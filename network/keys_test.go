@@ -115,7 +115,7 @@ func TestAnInviteEnrolsOnce(t *testing.T) {
 	}
 
 	joiner := newMember(t, RoleServer)
-	sealed, err := got.Enrol("nas", joiner.dev, joiner.key, nil)
+	sealed, err := got.Enrol("nas", joiner.dev, joiner.key, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +162,7 @@ func TestAnInviteEnrolsOnce(t *testing.T) {
 		t.Fatalf("a changed enrolment: %v", err)
 	}
 	// The device key must be the one held.
-	if _, err := inv.Enrol("nas", joiner.dev, n.server.key, nil); err == nil {
+	if _, err := inv.Enrol("nas", joiner.dev, n.server.key, nil, nil); err == nil {
 		t.Fatal("enrolled with a device key that does not match")
 	}
 }
@@ -256,7 +256,7 @@ func TestTheInviteSetsTheRole(t *testing.T) {
 	}
 	// The joining kakel asks to be an admin.
 	joiner := newMember(t, RoleAdmin)
-	sealed, err := got.Enrol("nas", joiner.dev, joiner.key, nil)
+	sealed, err := got.Enrol("nas", joiner.dev, joiner.key, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -278,7 +278,7 @@ func TestAnEnrolmentCannotAddFieldsToTheRoster(t *testing.T) {
 	inv, _ := NewInvite(n.r1, RoleServer, 15*time.Minute, now)
 	joiner := newMember(t, RoleServer)
 	joiner.dev.Unknown = []byte(`{"relayAdmin":true}`)
-	sealed, err := inv.Enrol("nas", joiner.dev, joiner.key, nil)
+	sealed, err := inv.Enrol("nas", joiner.dev, joiner.key, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -303,7 +303,7 @@ func TestABadEnrolmentDoesNotBurnTheInvite(t *testing.T) {
 		t.Fatal(err)
 	}
 	joiner := newMember(t, RoleServer)
-	sealed, _ := inv.Enrol("nas", joiner.dev, joiner.key, nil)
+	sealed, _ := inv.Enrol("nas", joiner.dev, joiner.key, nil, nil)
 	bent := append([]byte(nil), sealed...)
 	bent[len(bent)-1] ^= 1
 	if _, err := s.Enrol(inv.ID(), bent, now); !errors.Is(err, ErrForged) {
@@ -359,10 +359,10 @@ func TestAnAdminEnrolmentCarriesItsAdminKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	inv, _ := NewInvite(n.r1, RoleAdmin, 15*time.Minute, now)
-	if _, err := inv.Enrol("desk", joiner.dev, joiner.key, nil); err == nil {
+	if _, err := inv.Enrol("desk", joiner.dev, joiner.key, nil, nil); err == nil {
 		t.Fatal("an admin enrolled with no admin key")
 	}
-	sealed, err := inv.Enrol("desk", joiner.dev, joiner.key, adminPub)
+	sealed, err := inv.Enrol("desk", joiner.dev, joiner.key, adminPub, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -374,7 +374,7 @@ func TestAnAdminEnrolmentCarriesItsAdminKey(t *testing.T) {
 		t.Fatalf("the enrolment's admin key is %x, want %x", e.Admin, adminPub)
 	}
 	srv, _ := NewInvite(n.r1, RoleServer, 15*time.Minute, now)
-	sealed, err = srv.Enrol("nas", joiner.dev, joiner.key, adminPub)
+	sealed, err = srv.Enrol("nas", joiner.dev, joiner.key, adminPub, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

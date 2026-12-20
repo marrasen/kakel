@@ -1,11 +1,14 @@
 package app
 
 import (
+	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/network"
@@ -74,8 +77,8 @@ func TestANetworkThatCanNeverBeReadIsSetAside(t *testing.T) {
 				must(t, err)
 				// Ended first, as it may write the file.
 				netEnds(a)
-				must(t, os.WriteFile(at, []byte("{"), 0o600))
-				mend = func() { must(t, os.WriteFile(at, good, 0o600)) }
+				must(t, writeAgain(at, []byte("{")))
+				mend = func() { must(t, writeAgain(at, good)) }
 			}
 			b := stepsAgain(t, a)
 			was := b.st.Network.Problems
@@ -135,7 +138,7 @@ func TestANetworkThatCanNeverBeReadIsSetAside(t *testing.T) {
 			b.hubClose()
 			for _, name := range []string{"network", "hub"} {
 				must(t, os.RemoveAll(filepath.Join(root, name)))
-				must(t, os.Rename(filepath.Join(in[0], name), filepath.Join(root, name)))
+				must(t, renameOver(filepath.Join(in[0], name), filepath.Join(root, name)))
 			}
 			mend()
 			c := stepsAgain(t, b)
@@ -204,7 +207,7 @@ func TestASetAsideIsFinishedAtTheNextStart(t *testing.T) {
 	root, id := a.networkAt, a.net.m.Info.Network
 	to := filepath.Join(root, "network-aside-20260102-030405")
 	must(t, os.MkdirAll(filepath.Join(to, "network"), 0o700))
-	must(t, os.Rename(a.net.m.Dir, filepath.Join(to, "network", id)))
+	must(t, renameOver(a.net.m.Dir, filepath.Join(to, "network", id)))
 	must(t, os.WriteFile(filepath.Join(root, "network-aside.json"), []byte(`{"to":"network-aside-20260102-030405","moves":[`+
 		`{"from":"network/`+id+`","to":"network-aside-20260102-030405/network/`+id+`"},`+
 		`{"from":"hub","to":"network-aside-20260102-030405/hub"}]}`), 0o600))
@@ -350,7 +353,7 @@ func TestASignedRecoveryThatWaitsCanBeSetAside(t *testing.T) {
 
 	for _, name := range []string{"network", "hub"} {
 		must(t, os.RemoveAll(filepath.Join(root, name)))
-		must(t, os.Rename(filepath.Join(in[0], name), filepath.Join(root, name)))
+		must(t, renameOver(filepath.Join(in[0], name), filepath.Join(root, name)))
 	}
 	unlock()
 	c := wokenUp(t, b)
@@ -369,20 +372,25 @@ func putBackAsWritten(t *testing.T, root, aside string) {
 	must(t, os.Remove(filepath.Join(root, "network")))
 	if fileThere(filepath.Join(root, "hub")) {
 		t.Error("a hub is in the way still")
-		must(t, os.Rename(filepath.Join(root, "hub"), filepath.Join(root, "hub-away")))
+		must(t, renameOver(filepath.Join(root, "hub"), filepath.Join(root, "hub-away")))
 	}
 	in, err := os.ReadDir(aside)
 	must(t, err)
 	for _, e := range in {
-		must(t, os.Rename(filepath.Join(aside, e.Name()), filepath.Join(root, e.Name())))
+		must(t, renameOver(filepath.Join(aside, e.Name()), filepath.Join(root, e.Name())))
 	}
 }
 
 // Another network is created after the set-aside, with its hub here, and left. Then
-// the old one is put back as USAGE.md says, word for word.
+// the old one is put back as USAGE.md says, word for word. Its vault key and the keys
+// of the synced secrets are there as before.
 func TestANetworkIsPutBackAfterAnother(t *testing.T) {
 	a, _, pin := atHome(t)
 	port := a.hub.port
+	u := unlockedOf(t, a, true)
+	must(t, a.net.m.TurnOnSecrets(t.Context(), u, a.net.m.SecretsNow()))
+	ring, err := a.net.m.SecretsKeys(u)
+	must(t, err)
 	unlock := locksKeys(t, a)
 	b := stepsAgain(t, a)
 	setsAside(t, b)
@@ -425,6 +433,18 @@ func TestANetworkIsPutBackAfterAnother(t *testing.T) {
 	waitFor(t, c, "the hub", func() bool { return c.hub.srv != nil })
 	if string(c.hub.srv.Pin()) != string(pin) {
 		t.Error("another hub")
+	}
+	// Its vault key stayed in the secrets store, and it still opens the synced
+	// secrets.
+	v, err := b.vaultOpen()
+	must(t, err)
+	now, err := c.netUnlocked(v, false)
+	must(t, err)
+	if now.Vault == nil || !now.Vault.Equal(u.Vault) {
+		t.Fatal("put back, this computer's vault key is gone")
+	}
+	if got, err := c.net.m.SecretsKeys(now); err != nil || !slices.Equal(got, ring) {
+		t.Errorf("put back, it opens %d of the %d secrets keys: %v", len(got), len(ring), err)
 	}
 }
 
@@ -471,4 +491,19 @@ func TestSetAsideWithASilentHubSaysNothingOfTheKeyring(t *testing.T) {
 	if q := asksAside(t, b); strings.Contains(q.Text, "Try this first: unlock the system keyring") {
 		t.Errorf("the hub is silent, and the question says:\n%s", q.Text)
 	}
+}
+
+// writeAgain writes the file, and on Windows tries again for up to ten seconds
+// while another program has it open: Windows Defender may scan a file kakel
+// just wrote for seconds on a busy computer.
+func writeAgain(at string, b []byte) error {
+	start := time.Now()
+	err := os.WriteFile(at, b, 0o600)
+	for err != nil && runtime.GOOS == "windows" && time.Since(start) < 10*time.Second {
+		time.Sleep(50 * time.Millisecond)
+		if err = os.WriteFile(at, b, 0o600); err == nil {
+			log.Printf("test: %s could be written only after %v", at, time.Since(start).Round(time.Millisecond))
+		}
+	}
+	return err
 }

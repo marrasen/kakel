@@ -32,9 +32,7 @@ func (a *app) reconnectServer(name machines.ID, lived time.Duration) {
 	}
 	a.rejoins[name] = r
 	log.Printf("connecting to %s again, for its tunnels", oneLine(a.machines.Name(name)))
-	ctx, cancel := context.WithCancel(a.ctx)
-	r.stop = cancel
-	go watchWake(ctx, func() { a.events <- func() { a.wokeFor(name, r) } })
+	a.watchRejoin(name, r)
 	a.nextRejoin(name, r)
 }
 

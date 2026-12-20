@@ -6,6 +6,7 @@ import (
 	"strconv"
 
 	"github.com/marrasen/kakel/jail"
+	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/serve"
 	"github.com/marrasen/kakel/settings"
 )
@@ -184,6 +185,9 @@ func (a *app) clientFiles(c *serve.Client, e serve.FileEvent) {
 			a.serving.filesLogs = map[*serve.Client]*filesLog{}
 		}
 		a.serving.filesLogs[c] = fl
+		if device := deviceOfKey(c.Key()); device != "" && c.Name == netmember.Nameless(device) {
+			go func() { fl.setWho(a.nameOnceKnown(a.ctx, device)) }()
+		}
 	}
 	a.serving.mu.Unlock()
 	fl.add(e)

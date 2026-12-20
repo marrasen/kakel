@@ -74,6 +74,34 @@ older kakel lacks the hub's door key.
 - A tunnel to a machine reached through another kakel, with **Connect
   automatically** ticked, opens over that machine when the kakel connects. It
   opened over the kakel's own machine instead.
+- **Replace keys** no longer deletes this computer's new admin key when
+  another computer changes the network at the same moment. If it happened to
+  you, that computer can't change the network any more: remove it on another
+  laptop or desktop, and invite it again.
+- The recovery sheet now also removes a stolen computer whose admin key was
+  written into the line of one of your own.
+- **Your computers connect again after a restart.** A kakel that was
+  connected comes back by itself, also when it starts later than this one.
+  Before, kakel tried once as it started, said "Couldn't connect", and
+  stayed off. Now it tries again by itself, and at once when your network's
+  hub says that the other is there. One you disconnected stays off. (#482)
+- A kakel whose name came or changed just as it connected was refused, and you
+  had to click Open Window again. It is let in now.
+- Open Window on a kakel that is off says once why it can't, and no longer
+  again and again while kakel waits for it.
+- **Notices call a kakel by its name**, as on its card, and not by an ID such
+  as `net:8c29…`. So do titles, rows and the list of who is in. When a new
+  kakel's name isn't known yet, the notice waits for it a moment. (#483)
+- What changed in your network is no longer lost when kakel ends before it
+  said so: it says it at the next start. Two computers with the same name are
+  told apart by the start of their key.
+- **A card says when the hub can't be reached**, as *Can't reach the hub, last
+  seen 18:40*, and no longer only when the kakel was last seen, as if it were
+  off: nobody can know that then. One you are connected to counts as online.
+- All Commands no longer shows, and runs, another command than the one found
+  when a machine came or went while it was open.
+- A kakel that connects just as the hub stops hears that it stopped. It could
+  wait 30 seconds before it tried again.
 - Somebody you refused the moment they connected sometimes saw only a lost
   connection. Now they are told that they were refused.
 

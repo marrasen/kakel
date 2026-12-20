@@ -122,6 +122,10 @@ type AskRow struct {
 	// Warn is what its user has to look at, in the colour of a warning under
 	// Detail, "" for nothing.
 	Warn string
+	// Note is under Detail, for what may change while the question is open, as other
+	// rows are ticked: the new words fade in, and the rows stay as they are. A row
+	// that has one always has one.
+	Note string
 	// Head is a heading over it, "" for none.
 	Head   string
 	Ticked bool
@@ -584,6 +588,10 @@ func (a *app) ask(ctx context.Context, q Ask) (AskAnswered, error) {
 	if ctx.Value(noAsking{}) != nil {
 		return AskAnswered{}, errNoAsking
 	}
+	if d, ok := ctx.Value(dialAsking{}).(*windowDial); ok {
+		d.asking.Add(1)
+		defer d.asking.Add(-1)
+	}
 	q.ID = a.askIDs.Add(1)
 	reply := make(chan AskAnswered, 1)
 	a.events <- func() {
@@ -968,6 +976,9 @@ func (a *app) saveServer(in SaveServer) error {
 		return err
 	}
 	a.st.Saved = a.book.Hosts()
+	if h, ok := a.book.Lookup(in.Host.Name); ok {
+		a.rejoinSaved(machines.ID(h.ID))
+	}
 	// Its files say what goes wrong by its name, the new one.
 	if h, ok := a.book.Lookup(in.Host.Name); ok {
 		a.savedInPane(in.Pane, machines.ID(h.ID))

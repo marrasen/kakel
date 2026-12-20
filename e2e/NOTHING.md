@@ -23,7 +23,7 @@ Tick yours in the pull request that builds it.
 - [ ] #469 Hub and relay. No stage: it is words
 - [x] #470 Linux arm64. No stage: the test runs on one kind of computer
 - [ ] #471 Pushes that can't jam. No stage: it has tests of its own
-- [ ] #472 Who may open secrets. Stage: secret
+- [x] #472 Who may open secrets. Stage: secret
 - [ ] #473 Secrets records. Stage: secret
 - [ ] #474 Secrets in the app. Stages: secret, lost
 - [ ] #475 The docs, and a stranger's try. No stage: people do it
@@ -34,9 +34,9 @@ until it is ticked, the test only logs it there:
 - [x] #481 Open Window's first click does nothing after a kakel came back.
   Stages: away, restart. Until it is ticked, they click again after 15 s
   of nothing; after, only when a notice says connecting failed
-- [ ] #482 A desktop doesn't connect again to a kakel after a restart.
+- [x] #482 A desktop doesn't connect again to a kakel after a restart.
   Stage: restart
-- [ ] #483 Some notices name a kakel by a raw ID. Stages: away, office,
+- [x] #483 Some notices name a kakel by a raw ID. Stages: away, office,
   restart, lost, where such notices first showed. Every stage looks for new
   ones
 

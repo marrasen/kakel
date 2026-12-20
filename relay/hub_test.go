@@ -753,6 +753,60 @@ func TestHubSaysGoodbye(t *testing.T) {
 	}
 }
 
+// A kakel that gets its connection just as the hub stops hears that too. It
+// would wait hubIdle otherwise, before it tried again.
+func TestHubSaysGoodbyeToOneJustLetIn(t *testing.T) {
+	let, left := 0, 0
+	for round := range 40 {
+		n := newHubNet(t)
+		s, _ := n.running()
+		in, cancel := context.WithCancel(ctx(t))
+		var all sync.WaitGroup
+		links := make([]*hubLink, 8)
+		for i := range links {
+			pool := &HubPool{}
+			c := n.over(n.bound.String(), n.laptop.key, pool)
+			all.Go(func() {
+				go func() { _, _ = c.Rosters(in, 0) }()
+				for in.Err() == nil {
+					if ls := pool.all(); len(ls) > 0 {
+						select {
+						case <-ls[0].ready:
+							links[i] = ls[0]
+						case <-in.Done():
+						}
+						return
+					}
+					time.Sleep(50 * time.Microsecond)
+				}
+			})
+		}
+		// Somewhere in the handshakes, another place each round.
+		time.Sleep(time.Duration(round) * 250 * time.Microsecond)
+		_ = s.Close()
+		// Those let in know it by now, and nobody answers the others.
+		time.AfterFunc(50*time.Millisecond, cancel)
+		all.Wait()
+		end := time.Now().Add(2 * time.Second)
+		for _, l := range links {
+			if l == nil || l.err != nil {
+				continue
+			}
+			let++
+			for l.c.Context().Err() == nil && time.Now().Before(end) {
+				time.Sleep(time.Millisecond)
+			}
+			if l.c.Context().Err() == nil {
+				left++
+			}
+		}
+	}
+	t.Logf("%d connections were made as the hub stopped", let)
+	if left > 0 {
+		t.Errorf("%d of them still wait for the hub 2 seconds after it stopped", left)
+	}
+}
+
 // Closing hangs on nobody: not on a kakel that is gone, a stream that
 // stands still or a handshake half done.
 func TestHubCloseDoesNotHang(t *testing.T) {
@@ -1158,7 +1212,13 @@ func TestHubChecksAddressesWhenCrowded(t *testing.T) {
 	// Many at many.
 	start(newUDPWay(t, n.bound), 2*mostShaking)
 	awaitHub(t, 4*time.Second, "32 handshakes half done", func() bool { return shaking() >= mostShaking })
-	if got := shaking(); got > mostShaking {
+	// Of those who haven't shown their address, that is. A caller at the one
+	// address above has, once it was asked to, and its last datagram may
+	// come only now: such callers have a limit of their own.
+	h.mu.Lock()
+	got := h.shaking.others
+	h.mu.Unlock()
+	if got > mostShaking {
 		t.Errorf("%d handshakes are under way, past %d", got, mostShaking)
 	}
 	let = hold(netip.MustParseAddr("192.0.2.1"), mostShaking)

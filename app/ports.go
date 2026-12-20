@@ -343,7 +343,7 @@ func (a *app) netPortOffered(k portKey) (netmember.Port, bool) {
 
 // netPortKakelName is what the kakel device, known by its ID, is called here.
 func (a *app) netPortKakelName(device string) string {
-	if n := a.net.names[device]; n != "" {
+	if n := a.newsName(device); n != "" {
 		return n
 	}
 	return "a kakel of the network"

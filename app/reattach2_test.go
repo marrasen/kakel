@@ -39,9 +39,16 @@ func usualKey(t *testing.T, a *app) {
 	if err := os.WriteFile(a.serving.allowed, append(allowed, pub...), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	was := a.st.Serving.Addr
 	if err := a.stopServing(); err != nil {
 		t.Fatal(err)
 	}
+	// Held, so it isn't picked again: a window may be saved at it.
+	held, err := net.Listen("tcp", was)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = held.Close() }()
 	a.handle(StartServing{Port: "0"})
 }
 

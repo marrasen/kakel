@@ -106,6 +106,68 @@ func viaFollows(was, now *network.Roster, a, b network.PhoneAddr) bool {
 	return true
 }
 
+// secretsNews says who may open the synced secrets now, and who may not any
+// more. One that came to the network with them, or left it, is told by that too:
+// what leaves with it is no news of its own. old and fresh are the IDs of a
+// kakel that replaced its keys.
+func secretsNews(was, now *network.Roster, old, fresh string, say func(kind NewsKind, fill func(n *News))) {
+	if was.Secrets == nil && now.Secrets == nil {
+		return
+	}
+	line := func(r *network.Roster, id string) network.Device {
+		d, _ := r.Device(id)
+		d.ID = id
+		return d
+	}
+	after, before := now.Secrets, was.Secrets
+	if after != nil {
+		for _, rd := range after.Readers {
+			had, in := before.Reader(rd.Device)
+			if _, kept := before.Reader(old); rd.Device == fresh && fresh != "" && kept || in && bytes.Equal(had.Vault.Key, rd.Vault.Key) {
+				continue
+			}
+			say(NewsSecrets, func(n *News) { n.Device, n.Vault = line(now, rd.Device), rd.Vault.Key })
+		}
+	}
+	if before != nil {
+		for _, rd := range before.Readers {
+			_, left := now.Device(rd.Device)
+			if _, in := after.Reader(rd.Device); !in && left {
+				say(NewsSecretsOff, func(n *News) { n.Device, n.Vault = line(now, rd.Device), rd.Vault.Key })
+			}
+		}
+	}
+}
+
+// secretsKnown reports whether a and b, the part about the secrets before and
+// after, have the same of what this kakel doesn't know.
+func secretsKnown(a, b *network.Secrets) bool {
+	unknown := func(s *network.Secrets, device string) []byte {
+		if device == "" {
+			if s == nil {
+				return nil
+			}
+			return s.Unknown
+		}
+		r, _ := s.Reader(device)
+		return r.Unknown
+	}
+	if !bytes.Equal(unknown(a, ""), unknown(b, "")) {
+		return false
+	}
+	for _, s := range []*network.Secrets{a, b} {
+		if s == nil {
+			continue
+		}
+		for _, r := range s.Readers {
+			if !bytes.Equal(unknown(a, r.Device), unknown(b, r.Device)) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // otherNews says what is different in now from was that no other news has: a
 // computer's own line, the recovery sheet, and what this kakel doesn't know.
 func otherNews(was, now *network.Roster, say func(kind NewsKind, fill func(n *News))) {
@@ -128,7 +190,7 @@ func otherNews(was, now *network.Roster, say func(kind NewsKind, fill func(n *Ne
 	if !bytes.Equal(was.RecoveryKey, now.RecoveryKey) || !bytes.Equal(was.RecoveryBoxKey, now.RecoveryBoxKey) {
 		say(NewsSheet, func(*News) {})
 	}
-	if !bytes.Equal(was.Unknown, now.Unknown) {
+	if !bytes.Equal(was.Unknown, now.Unknown) || !secretsKnown(was.Secrets, now.Secrets) {
 		say(NewsOther, func(*News) {})
 	}
 }

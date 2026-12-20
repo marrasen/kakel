@@ -149,11 +149,30 @@ type hubLink struct {
 	// guards both.
 	users int
 	idle  *time.Timer
-	// moved is when the computer last moved to another network, in Unix
-	// nanoseconds, 0 for never: a connection that heard nothing since
-	// for hubMovedWait is given up for a new one, which tries every way
-	// again.
-	moved atomic.Int64
+	// moved is the computer's last move to another network, nil for
+	// never: a connection that heard nothing since for hubMovedWait is
+	// given up for a new one, which tries every way again.
+	moved atomic.Pointer[hubMove]
+	// again is the pool's connection for the same hub and lane, as link
+	// gives it: this one, or a new one once this one is dead.
+	again func() *hubLink
+}
+
+// hubMove is a move of the computer to another network, as one connection
+// saw it.
+type hubMove struct {
+	// at is when, in Unix nanoseconds.
+	at int64
+	// heard is how many datagrams the hub had sent over the sockets before
+	// (hubSocket.count). The clock can't say what came since: Windows' reads
+	// the same for a while, and what came just before the move would seem
+	// to have come after it.
+	heard uint64
+}
+
+// since reports whether the hub said something over s since m.
+func (m *hubMove) since(s *hubSocket) bool {
+	return s.count.Load() > m.heard
 }
 
 // hubMovedWait is how long a connection has after the computer moved to
@@ -162,20 +181,53 @@ type hubLink struct {
 const hubMovedWait = time.Second
 
 // Moved says this computer may be on another network now: each connection
-// gets a new socket, and goes on over it.
+// gets a new socket, and goes on over it. One the hub is silent on then, as
+// its address was one at home, is ended once another reaches the hub
+// (replace).
 func (p *HubPool) Moved() {
-	now := time.Now().UnixNano()
 	for _, l := range p.all() {
 		select {
 		case <-l.ready:
 			if l.err == nil {
-				l.sock.reopen(nil)
-				l.moved.Store(now)
+				// What came over the socket before says nothing (hear).
+				m := &hubMove{heard: l.sock.fresh(), at: time.Now().UnixNano()}
+				l.moved.Store(m)
 				// Asked at once, so a hub that still answers says so
 				// within hubMovedWait.
 				_ = l.c.SendDatagram(make([]byte, 32))
+				go l.replace(m)
 			}
 		default:
+		}
+	}
+}
+
+// replace ends l, on which the hub has been silent since the computer moved
+// (m), once another connection reaches the hub. Nothing on l would notice
+// for hubIdle, and the hub would go on calling this kakel there, its control
+// socket, in vain. With no other way to the hub, l may yet come back: it goes
+// on.
+func (l *hubLink) replace(m *hubMove) {
+	for {
+		select {
+		case <-l.c.Context().Done():
+			return
+		case <-time.After(hubMovedWait + hubMovedWait/10):
+		}
+		l.pool.mu.Lock()
+		used := l.users > 0
+		l.pool.mu.Unlock()
+		// Moved again, that move's replace sees to it.
+		if !used || l.moved.Load() != m || m.since(l.sock) {
+			return
+		}
+		n := l.again()
+		<-n.ready
+		over := n != l && n.err == nil && !m.since(l.sock)
+		n.release()
+		if over {
+			_ = l.c.CloseWithError(hubBye, "")
+			return
 		}
 	}
 }
@@ -263,6 +315,10 @@ func (p *HubPool) link(k hubKey, way *HubWay, pin []byte, key ed25519.PrivateKey
 	}
 	ctx, stop := context.WithTimeout(context.Background(), hubDialWithin)
 	l := &hubLink{pool: p, k: k, ready: make(chan struct{}), users: 1, stop: stop}
+	l.again = func() *hubLink {
+		n, _ := p.link(k, way, pin, key)
+		return n
+	}
 	if p.links == nil {
 		p.links = map[hubKey]*hubLink{}
 	}
@@ -281,8 +337,8 @@ func (l *hubLink) dead() bool {
 	if l.err != nil || l.c.Context().Err() != nil || l.sock.silentFor() > hubStale {
 		return true
 	}
-	moved := l.moved.Load()
-	return moved != 0 && l.sock.heard.Load() < moved && time.Since(time.Unix(0, moved)) > hubMovedWait
+	m := l.moved.Load()
+	return m != nil && !m.since(l.sock) && time.Since(time.Unix(0, m.at)) > hubMovedWait
 }
 
 // release gives back a user's place.
@@ -588,6 +644,9 @@ type hubSocket struct {
 	// heard is when the hub last said something, in Unix nanoseconds: the
 	// clock on the wall, which goes on while the computer sleeps.
 	heard atomic.Int64
+	// count is how many datagrams the hub sent over the sockets in use when
+	// they came (hear).
+	count atomic.Uint64
 
 	mu       sync.Mutex
 	c        *net.UDPConn
@@ -638,6 +697,20 @@ func (s *hubSocket) now() *net.UDPConn {
 func (s *hubSocket) reopen(failed *net.UDPConn) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.reopenLocked(failed)
+}
+
+// fresh replaces the socket, as the computer moved, and says how many
+// datagrams came over the ones before: as hear, under the same lock, so
+// that none is counted on both sides.
+func (s *hubSocket) fresh() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reopenLocked(nil)
+	return s.count.Load()
+}
+
+func (s *hubSocket) reopenLocked(failed *net.UDPConn) bool {
 	if s.closed {
 		return false
 	}
@@ -660,6 +733,17 @@ func (s *hubSocket) reopen(failed *net.UDPConn) bool {
 	return true
 }
 
+// hear notes that the hub said something over c, if that is the socket in
+// use: after a move, what still came over the one before counts for nothing.
+func (s *hubSocket) hear(c *net.UDPConn) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c == s.c {
+		s.heard.Store(time.Now().UnixNano())
+		s.count.Add(1)
+	}
+}
+
 // tooLong is Windows' word (WSAEMSGSIZE) that a datagram was longer than
 // the buffer: a stranger's, as none of the hub's is. Other systems cut it
 // short and say nothing.
@@ -676,7 +760,7 @@ func (s *hubSocket) ReadFrom(to []byte) (int, net.Addr, error) {
 		n, _, err := c.ReadFromUDPAddrPort(buf[:])
 		if err == nil {
 			if q, ok := s.door.from.open(buf[:n]); ok {
-				s.heard.Store(time.Now().UnixNano())
+				s.hear(c)
 				return copy(to, q), s.to, nil
 			}
 			continue

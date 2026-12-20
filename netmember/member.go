@@ -38,6 +38,7 @@ import (
 	"time"
 
 	"github.com/marrasen/kakel/internal/keyseal"
+	"github.com/marrasen/kakel/internal/newfile"
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/relay"
 )
@@ -87,6 +88,19 @@ type Info struct {
 	// longer names, or never will, for the program to remove.
 	NextAdminItem  string   `json:"nextAdminItem,omitempty"`
 	DropAdminItems []string `json:"dropAdminItems,omitempty"`
+	// VaultItem is the secrets vault item holding this kakel's vault key, ""
+	// when it has none (secrets.go), and NextVaultItem the one a key replacement
+	// made, as NextAdminItem. OldVaultItems are those of keys it had before,
+	// kept as they may open earlier secrets keys that the new one doesn't.
+	VaultItem     string   `json:"vaultItem,omitempty"`
+	NextVaultItem string   `json:"nextVaultItem,omitempty"`
+	OldVaultItems []string `json:"oldVaultItems,omitempty"`
+	// VaultKeys are the vault keys of the laptops and desktops let in on this
+	// kakel, by device ID: what its user compared then covers them.
+	VaultKeys map[string][]byte `json:"vaultKeys,omitempty"`
+	// SecretsAsk is this kakel's question to be let in to the synced secrets,
+	// which its device record carries, nil for none.
+	SecretsAsk *VaultAsk `json:"secretsAsk,omitempty"`
 	// OldKeysFor are the relays not yet known to let in the keys a
 	// key replacement put in place: the old device key is kept for them
 	// (catchUpWithOld) until none is left.
@@ -462,6 +476,9 @@ func readShared(path string) (b []byte, err error) {
 
 // writeWhole is WriteWhole.
 func writeWhole(path string, body []byte) error {
+	if err := newfile.Step(path); err != nil {
+		return err
+	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
 	if err != nil {
 		return err
@@ -810,6 +827,8 @@ type DeviceBody struct {
 	ServeKey string   `json:"serveKey,omitempty"`
 	ServeSig string   `json:"serveSig,omitempty"`
 	CodeHash string   `json:"codeHash,omitempty"`
+	// SecretsAsk asks the others to let it in to the synced secrets.
+	SecretsAsk *VaultAsk `json:"secretsAsk,omitempty"`
 }
 
 // Write makes an edit of this kakel's: the next revision of the record
@@ -878,7 +897,8 @@ func (m *Member) PushName(ctx context.Context) error {
 // saves member.json with the record's revision.
 func (m *Member) writeDevice() error {
 	body, err := json.Marshal(DeviceBody{Name: m.Info.DeviceName, LAN: m.Info.LAN, Network: m.Info.Name,
-		ServeKey: m.Info.ServeKey, ServeSig: m.Info.ServeSig, CodeHash: m.Info.CodeHash})
+		ServeKey: m.Info.ServeKey, ServeSig: m.Info.ServeSig, CodeHash: m.Info.CodeHash,
+		SecretsAsk: m.Info.SecretsAsk})
 	if err != nil {
 		return err
 	}
