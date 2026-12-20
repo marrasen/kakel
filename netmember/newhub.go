@@ -51,7 +51,9 @@ const mostLANAsked = 32
 // are taken only as they are from anybody (putRoster), and only when the
 // newest names the certificate shown. A certificate of a laptop's or
 // desktop's own device key is a hub that gathers: it is given this kakel's
-// versions too. It reports whether a newer roster was taken.
+// versions too. One of the recovery code's key is a new computer that recovers
+// the network with the sheet: it is given this kakel's whole copy. It reports
+// whether a newer roster was taken.
 func (m *Member) AskNewHubs(ctx context.Context) (took bool, err error) {
 	before, err := m.Roster()
 	if err != nil {
@@ -189,6 +191,9 @@ func peekAlso(ctx context.Context, ats []string, door []byte, search func() []st
 }
 
 func (m *Member) askNewHub(ctx context.Context, r *network.Roster, h relay.HubShown) error {
+	if r.IsRecoveryKey(h.Key) || m.spentKey(h.Key) {
+		return m.handCopy(ctx, r, h)
+	}
 	ctx, cancel := context.WithTimeout(ctx, answerWithin)
 	defer cancel()
 	if d, in := r.DeviceByKey(h.Key); in && d.ID == m.Info.Device {

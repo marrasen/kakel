@@ -321,6 +321,11 @@ type syncer struct {
 	disowned bool
 	// refused are the records set aside in this sync.
 	refused []refusal
+	// rescuing, when set, says that copies of the network are put together for
+	// a recovery (rescue.go), where no writer may be left to settle anything.
+	// It takes the highest revision seen of each record that has to be written
+	// again, by ID.
+	rescuing map[string]uint64
 }
 
 // taking is a record of the relay's to be kept, in the clear too, the
@@ -524,6 +529,13 @@ func (s *syncer) take(sl network.Sealed) {
 	// Checked even when it is the copy held: a relay serving the same
 	// old copy again is still behind a head.
 	if err := s.heads.Check(s.r, rec); err != nil {
+		if s.rescuing != nil && (!ok || network.Newer(rec, heldRec)) {
+			// Older than its writer's last word on it, but there may be no
+			// newer one left.
+			s.rescuing[sl.ID] = max(s.rescuing[sl.ID], s.named(sl.ID))
+			s.taking = append(s.taking, taking{sl: sl, rec: rec, over: heldSl.Sig})
+			return
+		}
 		if ok && rec.Revision < heldRec.Revision && network.LaterEdit(rec, heldRec) && s.heads.Check(s.r, heldRec) == nil {
 			// Not an old copy: an edit made apart from the copy held,
 			// and later, each sent to a relay the other couldn't reach.
@@ -646,6 +658,17 @@ func (s *syncer) clash(heldSl network.Sealed, heldRec network.Record, rel networ
 	win, lose, heldWins := heldRec, relRec, true
 	if network.LaterEdit(relRec, heldRec) {
 		win, lose, heldWins = relRec, heldRec, false
+	}
+	if s.rescuing != nil {
+		s.rescuing[win.ID] = max(s.rescuing[win.ID], heldRec.Revision, relRec.Revision)
+		if !heldWins {
+			if err := s.m.Store.GiveWay(rel, heldSl.Sig); err != nil {
+				s.cantKeep(whatRecord(relRec), err)
+				return
+			}
+		}
+		s.rep.Lost = append(s.rep.Lost, s.lostWords(lose, win))
+		return
 	}
 	if win.Writer != s.m.Info.Device {
 		if heldWins && relRec.Revision > heldRec.Revision {
@@ -1562,6 +1585,7 @@ func (m *Member) syncRoster(ctx context.Context, c *relay.NetworkClient, full bo
 		m.sawOther(p.Rosters, err)
 		errs = append(errs, fmt.Errorf("a roster version from the relay at %s doesn't check: %w", m.relayAt(c.Addr, c.Pin).Where(), err))
 	}
+	m.keepVouch(ctx, c, p, full)
 	if full {
 		refilled, err := m.refillRoster(ctx, c, p.Rosters)
 		rep.RosterRefilled = refilled

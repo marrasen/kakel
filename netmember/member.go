@@ -106,6 +106,9 @@ type Info struct {
 	// Joining is set while this kakel waits for the kakel that made the
 	// invite to approve it.
 	Joining *Joining `json:"joining,omitempty"`
+	// Recovering is set while this kakel recovers the network, and isn't in
+	// it yet (rescue.go).
+	Recovering bool `json:"recovering,omitzero"`
 }
 
 // Joining is a join waiting for approval.

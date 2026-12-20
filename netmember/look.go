@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/marrasen/kakel/network"
+	"github.com/marrasen/kakel/relay"
 )
 
 // The list that the recovery sheet signs (sheet.go): the whole network, with
@@ -99,6 +100,9 @@ type SheetLook struct {
 	// known, and Answered says that some hub or relay could be.
 	Silent   []network.Relay
 	Answered bool
+	// Refuse are, in a recovery, the hubs and relays that don't let its code in:
+	// a newer one may have replaced it.
+	Refuse []network.Relay
 	// More says that more were taken off, or let in aside, than are listed.
 	More bool
 	// Unknown are the names of the fields that this kakel doesn't know, which
@@ -137,6 +141,12 @@ const (
 // Look asks the hubs and relays, but the one at but, for what they hold, and
 // lists the network as it is now.
 func (m *Member) Look(ctx context.Context, but string) (SheetLook, error) {
+	return m.lookAs(ctx, but, nil)
+}
+
+// lookAs is Look, asking with the recovery code's key code too, when it isn't
+// nil: a kakel that isn't in the network yet is let in with that alone.
+func (m *Member) lookAs(ctx context.Context, but string, code ed25519.PrivateKey) (SheetLook, error) {
 	var out SheetLook
 	rls, err := m.Relays()
 	if err != nil {
@@ -147,10 +157,13 @@ func (m *Member) Look(ctx context.Context, but string) (SheetLook, error) {
 	if err != nil {
 		return out, err
 	}
-	seen := m.read(ctx, rls, rs[len(rs)-1], held, nil, nil)
+	seen := m.read(ctx, rls, rs[len(rs)-1], held, code, nil)
 	silent := askedFirst(rls)
 	for _, w := range seen {
 		if w.err != nil {
+			if code != nil && relay.KeyRefused(w.err) {
+				out.Refuse = append(out.Refuse, w.rl)
+			}
 			continue
 		}
 		out.Answered = true
@@ -161,7 +174,7 @@ func (m *Member) Look(ctx context.Context, but string) (SheetLook, error) {
 	if err != nil {
 		return out, err
 	}
-	list.Answered, list.Silent = out.Answered, silent
+	list.Answered, list.Silent, list.Refuse = out.Answered, silent, out.Refuse
 	list.told(seen)
 	return list, nil
 }

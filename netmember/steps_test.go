@@ -278,7 +278,7 @@ func TestRecoverWithTheCode(t *testing.T) {
 	server := join(t, laptop, admin, network.RoleServer, "server")
 	ctx := ctxOf(t)
 	freshAdmin := adminKey(t)
-	fresh, out2, err := Recover(ctx, t.TempDir(), RecoverRequest{Relay: tr.rl, Code: code, DeviceName: "fresh", Admin: freshAdmin})
+	fresh, out2, err := recoverThrough(ctx, t.TempDir(), recoverRequest{Relay: tr.rl, Code: code, DeviceName: "fresh", Admin: freshAdmin})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -319,7 +319,7 @@ func TestRecoverWithTheCode(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The old code is spent: the relay no longer lets it in.
-	if _, _, err := Recover(ctx, t.TempDir(), RecoverRequest{Relay: tr.rl, Code: code, DeviceName: "again", Admin: adminKey(t)}); err == nil {
+	if _, _, err := recoverThrough(ctx, t.TempDir(), recoverRequest{Relay: tr.rl, Code: code, DeviceName: "again", Admin: adminKey(t)}); err == nil {
 		t.Fatal("the old code recovered again")
 	}
 	// The fresh kakel, an admin now, adds a kakel.

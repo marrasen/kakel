@@ -425,6 +425,11 @@ type SheetUse struct {
 	// hub goes off, also when no hub or relay answers.
 	Old string
 	Hub network.Relay
+	// Join is this kakel, while it recovers the network and isn't in it yet:
+	// the list signed has it too. With it, Hub may go beside the others, when
+	// Old is "", and Door is the door key of a network that had none.
+	Join *network.Device
+	Door []byte
 	// Heals asks for a network that went two ways to be settled, and does
 	// nothing when it can't be.
 	Heals bool
@@ -591,10 +596,21 @@ func sent(read []wider) bool {
 // edit makes next, the version after the list's, what its user said: whom
 // they keep, and nothing else. It notes in t who goes.
 func (use SheetUse) edit(next *network.Roster, t *removing) error {
-	if len(use.Hub.Pin) > 0 {
+	switch {
+	case len(use.Hub.Pin) == 0:
+	case use.Join != nil && use.Old == "":
+		next.Relays = append(next.Relays, use.Hub)
+	default:
 		if err := putHub(next, use.Old, use.Hub); err != nil {
 			return err
 		}
+	}
+	if len(next.DoorKey) == 0 {
+		next.DoorKey = slices.Clone(use.Door)
+	}
+	if j := use.Join; j != nil {
+		next.Devices = append(next.Devices, *j)
+		next.Admins = append(next.Admins, slices.Clone(j.Admin))
 	}
 	for _, w := range use.Look.Rows {
 		if w.Of != "" && w.Keep {

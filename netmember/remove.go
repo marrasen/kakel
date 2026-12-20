@@ -455,6 +455,9 @@ func (m *Member) signOff(next network.Roster, signer ed25519.PrivateKey, base ui
 		rot.Code = t.fresh.String()
 		m.usedCode(after)
 	}
+	if m.Told().Recovering {
+		rot.Run, rot.Vouch = t.run, push.Vouch
+	}
 	if m.Info.Role == network.RoleAdmin {
 		rot.Reseal = true
 		for _, d := range t.gone {
@@ -765,6 +768,10 @@ type rotation struct {
 	// Done are the addresses of the relays that took Keys, or were past
 	// their epoch: the rotation goes once every relay in the roster is.
 	Done []string `json:"done,omitempty"`
+	// Run and Vouch are, in a recovery, the versions before Roster that aren't
+	// held, and the new code's vouch, to go on with after a crash.
+	Run   []network.SignedRoster `json:"run,omitempty"`
+	Vouch *network.RecoveryVouch `json:"vouch,omitempty"`
 }
 
 func (m *Member) saveRotation(r rotation) error {
