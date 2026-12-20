@@ -1,12 +1,16 @@
 package app
 
 import (
+	"context"
 	"errors"
+	"net/http"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/network"
+	"github.com/marrasen/kakel/relay"
 	"github.com/marrasen/kakel/secrets"
 )
 
@@ -20,6 +24,22 @@ func vaultKeyGone(t *testing.T, a *app, id string) bool {
 		t.Fatal(err)
 	}
 	return err != nil
+}
+
+// inTurn does what a test asks of a's network in a turn of the program's own, as
+// netStep does, so that none of its syncs runs beside it. A relay that says to
+// wait a moment is asked again.
+func inTurn(t *testing.T, a *app, do func(ctx context.Context) error) {
+	t.Helper()
+	for end := time.Now().Add(30 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+		err := a.net.mu.DoNow(t.Context(), do)
+		if err == nil {
+			return
+		}
+		if relay.AnsweredStatus(err) != http.StatusTooManyRequests || time.Now().After(end) {
+			t.Fatal(err)
+		}
+	}
 }
 
 // A laptop that joins in one page comes with a vault key of its own, and the
@@ -47,17 +67,18 @@ func TestAJoinBringsTheVaultKey(t *testing.T) {
 	}
 
 	au := unlockedOf(t, a, true)
-	must(t, a.net.m.TurnOnSecrets(t.Context(), au, a.net.m.SecretsNow()))
+	inTurn(t, a, func(ctx context.Context) error { return a.net.m.TurnOnSecrets(ctx, au, a.net.m.SecretsNow()) })
 	waitAll(t, "the laptop to hear that syncing is on", func() bool { return b.net.m.SecretsNow().On }, a, b)
-	if _, err := b.net.m.AskSecrets(t.Context(), bu, b.net.m.SecretsNow()); err != nil {
-		t.Fatal(err)
-	}
-	must(t, a.net.m.SyncAll(t.Context()))
+	inTurn(t, b, func(ctx context.Context) error {
+		_, err := b.net.m.AskSecrets(ctx, bu, b.net.m.SecretsNow())
+		return err
+	})
+	inTurn(t, a, func(ctx context.Context) error { return a.net.m.SyncAll(ctx) })
 	asks := a.net.m.SecretsAsks()
 	if len(asks) != 1 || !asks[0].Known {
 		t.Fatalf("the desktop is asked %+v", asks)
 	}
-	must(t, a.net.m.GiveSecrets(t.Context(), au, asks[0].Device, asks[0].Vault))
+	inTurn(t, a, func(ctx context.Context) error { return a.net.m.GiveSecrets(ctx, au, asks[0].Device, asks[0].Vault) })
 	waitAll(t, "the laptop to be let in to them", func() bool { return b.net.m.SecretsNow().Here }, a, b)
 	r, err := a.net.m.Roster()
 	must(t, err)
