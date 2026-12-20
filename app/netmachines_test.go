@@ -437,8 +437,10 @@ func TestJoiningOffersToShareAndMerge(t *testing.T) {
 	sh, _ := sharedNamed(a, "picard")
 
 	// The desktop has picard saved as its own, under another name, and
-	// web.
-	b := sharingApp(t, l.m, testhome.Dir(t))
+	// web. It reads the network itself: a may still be syncing its own.
+	m, err := netmember.Open(l.m.Dir)
+	must(t, err)
+	b := sharingApp(t, m, testhome.Dir(t))
 	must(t, b.book.Put(remote.Host{Name: "pic", Address: "picard.example", User: "marcus", Port: 22}, ""))
 	must(t, b.book.Put(remote.Host{Name: "web", Address: "web.example"}, ""))
 	pic, _ := b.book.Lookup("pic")
