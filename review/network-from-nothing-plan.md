@@ -199,8 +199,23 @@ long fingerprint to compare. Now the laptop shows **four words**, and
 the desktop asks which of three sets the laptop shows: *anchor lemon
 quiet stone*, one of two others, or **None of these**, which lets
 nobody in and says why that matters. Picking makes somebody look. The
-fingerprint is in a fold. If the laptop asked for the secrets, a tick of
+fingerprint is in a fold on the laptop's page. If the laptop asked for the secrets, a tick of
 its own says *Also give it my 42 passwords and notes*.
+
+*As built (#467):*
+
+- The button is **Join a network**, beside **Create a network**. The invite, the
+  passphrase and what to share are on one page, with one **Join**. The parts are
+  those of Create's steps.
+- What is shared has to be said before it happens. So a link, the launcher and
+  `kakel -network-join` fill the page in, and the user clicks **Join**.
+- The question on the desktop has no fold with the fingerprint: two things to
+  compare are one too many.
+- *This computer will be the hub* in Join (see "Other ways to start") isn't
+  built. A server, or a computer moved to with **Move the hub here…**, can be it.
+- A kakel closed while its join waits goes on with the same join, and the same
+  words, when it opens again. It ends with the invite. Only where no hub can be
+  asked whether there was a yes does it wait longer, a day at most.
 
 The laptop's card is under Your kakels on both. **Open Window** works in
 both directions.
@@ -990,6 +1005,28 @@ again.
   joining keys and the invite with Argon2id, which is slow on purpose,
   so nobody can try enough keys in the 15 minutes to get the same 44
   bits.
+
+  *What they are made of* (`network/joinwords.go`): the whole text of the
+  invite, as each computer has it, and the enrolment exactly as the new
+  computer signed it. The invite holds the network, the hub's addresses and
+  certificates, the roster to trust first, the role, the door key and the
+  secret. The enrolment holds the new computer's device, host and box keys, its
+  own admin key and its name. So each thing that somebody in between could swap
+  changes the words on one screen and not on the other.
+
+  *Why a guess doesn't work.* Nobody can start before the invite is made, for its
+  secret is new, nor before the new computer joins, for its keys are new. Then
+  each try costs a fifth of a second and 64 MiB. With a hundred thousand tries a
+  second for all 15 minutes, one attack in some 195 000 succeeds. A user
+  who looks at the other screen then finds none of the three sets there. One who
+  clicks without looking still picks wrong two times in three, and a wrong pick
+  closes the invite.
+
+  *What the words don't cover:* the name of the network in the link, which is only
+  for show, and an older kakel. The words are used only where the invite and the
+  enrolment both say that their kakel knows them. Taken out of either on the way,
+  one screen shows words and the other asks about a fingerprint, and the question
+  says to refuse then.
 - **A new or recovered kakel** has no older copy to compare with. A
   thief's device key, or the hub, could show it old passwords until it
   has met another kakel.

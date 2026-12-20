@@ -1947,40 +1947,81 @@ same link, for a phone camera or another screen. Inside the link, after
 `invite=`, is the invite's one line of text, starting `kakelnet1.`.
 That line alone works wherever the link works.
 
-Then, on the new kakel:
+Then, on the new computer:
 
-- **On a laptop or desktop**, any of these:
-  - Settings › Network › **Join a network**, and paste the invite.
-  - Paste the invite into the launcher. It offers one line, **Join
-    Home** (the network's name), noted *through* the relay's name. The
-    bare `kakelnet1.` line carries no name, so for it the line says
-    **Join Network**.
-    Picking it runs the same join, and opens Settings › Network with
-    the invite in the Join form, where the join shows how it goes.
-  - Run `kakel -network-join '<the invite>'`.
-  - Open the `kakel://network` link, where the system opens such links
-    with kakel. It doesn't join by itself, since a web page can hand
-    kakel a link: it opens Settings › Network with the invite in the
-    Join form. Click **Join**.
-- **On a server**: `kakel -serve -network-join '<the invite>'`. It
-  prints the device key to check. A server in a network needs no
-  `-relay` and no `-port`: your kakels reach it through the network's
-  relays, and directly at home. With `-install` beside it, the join
-  starts as the unit is written, the device key is printed there, and
-  the unit leaves the spent invite out (see [As a systemd
-  service](#as-a-systemd-service)). The service then waits for the
-  approval.
+- **On a laptop or desktop**: Settings › Network › **Join a network**. All it
+  needs is on one page:
+  1. **The invite.** Paste the line. The page says whose network it is for, and
+     until when it is good.
+  2. **A passphrase for your secrets**, typed twice. It is left out where this
+     computer has its secrets already.
+  3. **What does this computer share?** As when you [create a
+     network](#create-a-network): your other computers may use this one, and get
+     the machines saved here. Both are ticked, and you can untick them before
+     you click **Join**. Nothing is shared before this computer is let in.
+- **On a server**: `kakel -serve -install -network-join '<the line>'`, with an
+  invite for a **Server**. It prints four words and waits. Once it is let in, it
+  says so, and goes on to run kakel as a service (see [As a systemd
+  service](#as-a-systemd-service)). Without `-install` it waits the same way, and
+  then serves. A server in a network needs no `-relay` and no `-port`: your
+  kakels reach it through the network's hub or relays, and directly at home.
 
-The joining kakel shows its device key. The kakel that made the invite
-asks you to approve it, showing the same key: check they match. Once
-approved, the new kakel has a card under **Your kakels** in Machines on
-every kakel. Its dot is green while it is online. **Open Window** on the
-card opens a window on it through the relay: no code and no fingerprint.
+These open the same page with the invite filled in, for you to click **Join**:
+the invite pasted into the launcher (**Join Home**, or **Join Network** for a
+bare `kakelnet1.` line, which carries no name), `kakel -network-join '<the
+invite>'`, and the `kakel://network` link, where the system opens such links
+with kakel. A web page can hand kakel a link, so the page says that the invite
+came from outside: join only a network of your own.
 
-An invite works once. Pasted again, the join says why it can't be used:
-*used already*, *closed by the kakel that made it*, or that it ran
-out. A kakel already in a network can't join another: the launcher's
-join says so.
+#### The four words
+
+The computer that joins shows **four words**, as *anchor lemon quiet stone*. The
+one that made the invite asks **Let robin-laptop in?**, with three sets of words.
+Click the set that the other computer shows. Then it is in, and has a card under
+**Your kakels** in Machines on every kakel. Its dot is green while it is online.
+**Open Window** on the card opens a window on it: no code and no fingerprint.
+
+If none of the three is right, choose **None of these**. Enter and Escape do
+that too. Nobody is let in, and the invite is closed, also when you click a wrong
+set. Somebody may be in between the two computers, so make a new invite and send
+it another way, as by phone.
+
+The words are made on both computers, from the whole invite and from all that the
+new computer sends: its keys and its name. Whoever swaps any of that on the way
+makes the two screens show different words. They can't look for keys that
+happen to give the same words either: each try is slow on purpose, and they have
+until the invite runs out. The fingerprint of the new computer's key is under
+**Device key** on its page.
+
+A kakel of v0.12.2-beta.32 or older doesn't know the words. Then both computers
+show the fingerprint of the new computer's **device key** instead. Let it in only
+if the two are the same. If the new computer shows four words while the other one
+asks about a fingerprint, refuse.
+
+#### When a join doesn't get through
+
+What you picked stays on the page while kakel is open, so you can click **Join**
+again later, also from another network. An invite is good for 15 minutes: after
+that, make a new one.
+
+- **Home didn't answer.** The hub is off, its port isn't forwarded, or the
+  network you are on blocks UDP. Try once on your phone's hotspot: if that works,
+  your network blocks UDP.
+- **The invite works only where the hub is.** The hub has no name or address on
+  the internet yet. Join at home, or choose **Set up away from home…** on the
+  hub's computer and make a new invite.
+- **Used already**, **closed**, or **ran out**: make a new invite. If it was
+  used and it wasn't you, choose **None of these** where it asks.
+- **Home did not let this computer in**: somebody chose no there, or a wrong set
+  of words.
+
+**Cancel** takes the join back, also on the other computer, and leaves nothing of
+it here. If you close kakel while it waits, it goes on waiting with the same
+words when you open it again. If nobody lets it in before the invite runs out, it
+gives up by itself and says so. On a server, Ctrl+C is Cancel.
+
+An invite works once. A kakel already in a network can't join another, and says
+so.
 
 A portable copy keeps its files beside the program, so it joins as a
 kakel of its own, beside the kakel installed on the same computer. Its
@@ -2938,9 +2979,11 @@ in use is refused before anything is written, and so is a laptop or
 desktop of a network, whose hub is in Settings › Network. With the
 firewall ufw on, it prints the line that lets the others in. Keys named with `-allow` are let
 in once, as the unit is written, and the unit leaves `-allow` out: a key
-you take out later stays out. `-network-join` is the same: the join
-starts as the unit is written, the device key to check is printed
-there, and the unit leaves the spent invite out. With `-hub`, the hub's
+you take out later stays out. `-network-join` comes first: it prints four
+words to pick on the computer that made the invite, and waits until this one is
+let in. Only then is the unit written, without the spent invite. Refused, or
+with the invite run out, it says so, installs nothing and leaves nothing
+behind. With `-hub`, the hub's
 line is printed there too.
 
 A user's services stop when the user logs out, unless logind keeps
