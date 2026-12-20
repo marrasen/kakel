@@ -134,6 +134,8 @@ type recoverHere struct {
 	// the place of one.
 	gone []network.Relay
 	next bool
+	// list is the list of who stays, while it is shown.
+	list *recoverListed
 	// folder says that the folder of this computer's hub is made, and again
 	// that the hub is tried again in a moment.
 	folder, again bool
@@ -144,6 +146,13 @@ type recoverHere struct {
 	// the hub took it, or this computer couldn't keep the network.
 	item  string
 	admin ed25519.PrivateKey
+}
+
+// recoverListed is the list of who stays that the question id shows.
+type recoverListed struct {
+	id   uint64
+	look netmember.SheetLook
+	as   recoverAs
 }
 
 // Waits of a recovery. Tests shorten them.
@@ -528,14 +537,57 @@ func (a *app) recoverHeard(ctx context.Context) {
 		}
 		go func() {
 			// It may wait for a step that asks a hub.
-			st := r.State()
+			st, names := r.State(), rescueNames(r)
 			a.toLoop(func() {
 				if a.net.recover.r == r {
+					a.recoverNamed(names)
 					a.recoverStands(st)
 					a.showNetwork()
 				}
 			})
 		}()
+	})
+}
+
+// rescueNames are what r's copies call the computers and phones, by their ID.
+func rescueNames(r *netmember.Rescue) map[string]string {
+	m := r.Member()
+	if m == nil {
+		return nil
+	}
+	names := m.Names()
+	for id, b := range m.Phones() {
+		if names[id] == "" && b.Name != "" {
+			names[id] = b.Name
+		}
+	}
+	return names
+}
+
+// recoverNamed keeps names for the list of who stays, as those that it names are gone
+// from here. A list that is shown already, as a copy stopped halfway, or another came
+// after it, has them too then. What its user ticked stays.
+func (a *app) recoverNamed(names map[string]string) {
+	if a.net.gone == nil {
+		a.net.gone = map[string]string{}
+	}
+	isNew := false
+	for id, n := range names {
+		isNew = isNew || a.net.gone[id] != n
+		a.net.gone[id] = n
+	}
+	l := a.net.recover.list
+	if l == nil || !isNew {
+		return
+	}
+	a.askChanges(l.id, func(q *Ask) {
+		rows := a.recoverRows(l.look, l.as, netmember.Now())
+		for i := range rows {
+			if at := slices.IndexFunc(q.Later.Rows, func(r AskRow) bool { return r.ID == rows[i].ID }); at >= 0 {
+				rows[i].Ticked = q.Later.Rows[at].Ticked
+			}
+		}
+		q.Later.Rows = rows
 	})
 }
 
@@ -874,16 +926,13 @@ func (a *app) recoverGo() {
 	var as recoverAs
 	var names map[string]string
 	a.netStep(func(context.Context) (err error) {
+		// A copy brings the names last.
+		r.Settle(ctx)
 		if look, as, err = recoverLook(ctx, r, paper, port, gone); err != nil {
 			return err
 		}
-		m := r.Member()
-		names = m.Names()
-		for id, b := range m.Phones() {
-			if names[id] == "" && b.Name != "" {
-				names[id] = b.Name
-			}
-		}
+		r.Settle(ctx)
+		names = rescueNames(r)
 		return nil
 	}, func(err error) {
 		given := ctx.Err() != nil
@@ -907,13 +956,7 @@ func (a *app) recoverGo() {
 			a.netProblem(recoverForm, err)
 			return
 		}
-		// The list names them, as they are gone from here.
-		if a.net.gone == nil {
-			a.net.gone = map[string]string{}
-		}
-		for id, n := range names {
-			a.net.gone[id] = n
-		}
+		a.recoverNamed(names)
 		a.recoverStands(as.state)
 		if a.net.info.Name = as.state.Name; a.net.info.Name == "" {
 			a.net.info.Name = re.sheet.Name
@@ -1026,12 +1069,14 @@ func (a *app) recoverList(r *netmember.Rescue, look netmember.SheetLook, as reco
 	if s := a.sheetListWords(look, ""); s != "" {
 		text = append(text, s)
 	}
-	a.sheetListShow(look, rows, "Who stays in "+hubNetName(a.net.info.Name)+"?", "Recover the network", strings.Join(text, "\n\n"), func(look netmember.SheetLook) {
+	id := a.sheetListShow(look, rows, "Who stays in "+hubNetName(a.net.info.Name)+"?", "Recover the network", strings.Join(text, "\n\n"), func(look netmember.SheetLook) {
+		a.net.recover.list = nil
 		if a.net.recover.r == r && a.net.busy == "" {
 			a.recoverLeaves(r, look, as)
 			a.showNetwork()
 		}
-	}, func() {})
+	}, func() { a.net.recover.list = nil })
+	a.net.recover.list = &recoverListed{id: id, look: look, as: as}
 }
 
 // recoverLeaves asks once more when look leaves a hub or relay out that has

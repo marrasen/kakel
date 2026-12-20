@@ -104,6 +104,8 @@ type rescuedFrom struct {
 	sum []byte
 	// hashes are those of its roster versions, which name them.
 	hashes map[uint64]string
+	// heard is when the last part of it came.
+	heard time.Time
 }
 
 // comingCopy is the checked part of a copy's roster versions, while more come.
@@ -518,6 +520,7 @@ func (r *Rescue) begin(newest *network.Roster, from []network.SignedRoster, vouc
 // vouched one, the newest first, the data keys, the heads and the records. It
 // is the last of them when last.
 func (r *Rescue) put(f *rescuedFrom, earlier []network.SignedRoster, c network.Copy, last bool) error {
+	f.heard = time.Now()
 	for _, sr := range earlier {
 		_ = r.m.Store.PutEarlier(sr)
 	}
@@ -1077,6 +1080,34 @@ func (r *Rescue) Old(sheet network.SheetFacts) (network.Relay, bool) {
 		}
 	}
 	return first, best >= 0
+}
+
+// settleQuiet is how long a copy that comes in parts may be quiet before it isn't
+// waited for any more, and settleMost how long is waited in all.
+var (
+	settleQuiet = 10 * time.Second
+	settleMost  = 30 * time.Second
+)
+
+// SettleQuiet sets how long a copy may be quiet, for a test, and returns what it was.
+func SettleQuiet(d time.Duration) time.Duration {
+	was := settleQuiet
+	settleQuiet = d
+	return was
+}
+
+// Settle waits until every copy that is being handed over is here. The list of who is in
+// the network comes first, and what they are called after it. One that stops coming
+// holds nothing up for long.
+func (r *Rescue) Settle(ctx context.Context) {
+	for end := time.Now().Add(settleMost); time.Now().Before(end); {
+		r.mu.Lock()
+		comes := slices.ContainsFunc(r.from, func(f *rescuedFrom) bool { return !f.Whole && time.Since(f.heard) < settleQuiet })
+		r.mu.Unlock()
+		if !comes || !sleepCtx(ctx, 20*time.Millisecond) {
+			return
+		}
+	}
 }
 
 // Look lists the network, for the user to say who stays. The hub at old, which
