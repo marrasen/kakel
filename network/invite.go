@@ -304,7 +304,9 @@ func (i Invite) OpenEnrolment(sealed []byte, now time.Time) (Enrolment, error) {
 		e.Admin, e.Vault = nil, nil
 	}
 	e.Device.Role = i.Role
-	if e.Vault != nil && e.Vault.Check(i.Network, e.Device) != nil {
+	joins := e.Device
+	joins.Admin = e.Admin
+	if e.Vault != nil && e.Vault.Check(i.Network, joins) != nil {
 		return Enrolment{}, fmt.Errorf("%w: the vault key is not the joining computer's", ErrMalformed)
 	}
 	e.Device.Unknown = nil

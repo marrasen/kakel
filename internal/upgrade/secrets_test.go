@@ -105,7 +105,10 @@ func TestAnOlderKakelBesideSyncedSecrets(t *testing.T) {
 			if err := a.TurnOnSecrets(ctx(t), a.u); err != nil {
 				t.Fatal(err)
 			}
-			vk, err := b.VaultKeyOf(b.u.Vault)
+			if _, err := b.AskSecrets(ctx(t), b.u); err != nil {
+				t.Fatal(err)
+			}
+			vk, err := b.VaultKeyOf(b.u)
 			if err != nil {
 				t.Fatal(err)
 			}

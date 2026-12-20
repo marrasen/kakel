@@ -358,7 +358,7 @@ func Keeps(cur, next *Roster, sr SignedRoster) error {
 // admin key, changes only by that key, or goes with the kakel; a new admin
 // key is a kakel's (LooseKeysAdded); a new data key is the next one; an
 // address is one relay's; who opens the synced secrets changes only as
-// checkSecretsOwn says; and no version is larger than MostRoster.
+// CheckSecrets says; and no version is larger than MostRoster.
 func CheckOwn(cur, next *Roster, sr SignedRoster) error {
 	if cur.IsRecoveryKey(sr.Signer) {
 		return nil
@@ -369,7 +369,7 @@ func CheckOwn(cur, next *Roster, sr SignedRoster) error {
 	if next.Epoch > cur.Epoch+1 {
 		return ErrEpochJump
 	}
-	if err := checkSecretsOwn(cur, next, sr.Signer); err != nil {
+	if err := CheckSecrets(cur, next, sr.Signer); err != nil {
 		return err
 	}
 	tied := func(key ed25519.PublicKey) bool {

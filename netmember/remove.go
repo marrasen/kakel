@@ -124,9 +124,10 @@ type RemoveRequest struct {
 	PhoneKeys map[string][]byte
 	// Vault is this kakel's vault key, and OldVaults those it had before
 	// (Unlocked), when its secrets are open and it has one. With it the synced
-	// secrets get their new key in the same step. Without it the roster says
-	// that the new key is due, and the next computer that can makes it
-	// (MendSecrets).
+	// secrets get their new key in the same step, and with the recovery code and
+	// Admin beside it this kakel is let in to them when nobody else is left.
+	// Without it the roster says that the new key is due, and the next computer
+	// that can makes it (MendSecrets).
 	Vault     *ecdh.PrivateKey
 	OldVaults []*ecdh.PrivateKey
 	// EndSecrets is, with the code on a server, the user's word that the synced
@@ -223,6 +224,7 @@ func (m *Member) Remove(ctx context.Context, req RemoveRequest) (out Removal, er
 		}
 		look.Drop(slices.Concat([]string{req.Device}, req.Also, req.Relays)...)
 		return m.UseSheet(ctx, SheetUse{Look: look, Code: *req.Code, Device: req.Device, PhoneKeys: req.PhoneKeys,
+			Admin: m.ownAdmin(req.Admin), IfNobody: m.ownVault(Unlocked{Admin: req.Admin, Vault: req.Vault}),
 			Vaults: Unlocked{Vault: req.Vault, Old: req.OldVaults}.vaults(), EndSecrets: req.EndSecrets})
 	}
 	// The first relay that answers takes the change; the others are
@@ -436,7 +438,7 @@ func (m *Member) takeOff(next *network.Roster, t *removing, pub ed25519.PublicKe
 	if next.AdminDevices() == 0 {
 		return ErrLastAdmin
 	}
-	m.secretsGone(next, Unlocked{Vault: t.req.Vault, Old: t.req.OldVaults})
+	m.secretsGone(next, Unlocked{Admin: t.req.Admin, Vault: t.req.Vault, Old: t.req.OldVaults})
 	return nil
 }
 
@@ -458,6 +460,11 @@ func (m *Member) signOff(next network.Roster, signer ed25519.PrivateKey, base ui
 			// In the same version, so there is never a code that opens nothing.
 			if _, err := network.NewSecrets(&next, next.SecretsReaders(), t.secrets, t.secretsAbove); err != nil {
 				return network.SignedRoster{}, none, err
+			}
+			if _, in := next.Secrets.Reader(m.Info.Device); in {
+				if err := m.agree(sealOf(&next), false); err != nil {
+					return network.SignedRoster{}, none, err
+				}
 			}
 		}
 	}

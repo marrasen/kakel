@@ -76,9 +76,12 @@ type SecretsReader struct {
 
 // VaultKey is the public half of a laptop's or desktop's vault key, an X25519
 // key whose private half is in that computer's secrets store and nowhere else.
-// Sig is the computer's device key's word that the vault key is its own:
-// without it, a thief who may let computers in could put a key of their own in
-// the name of one that stays, and go on reading after they are removed.
+// Sig is the computer's device key's word that the vault key is its own, and
+// which admin key is. Without the first, a thief who may let computers in could
+// put a key of their own in the name of one that stays, and go on reading after
+// they are removed. Without the second, a thief who may not could give one that
+// is let in an admin key of their own, as its device key is public, and let
+// themselves in with it.
 type VaultKey struct {
 	Key []byte `json:"key"`
 	Sig []byte `json:"sig"`
@@ -110,16 +113,23 @@ const (
 func NewVaultKey() (*ecdh.PrivateKey, error) { return NewBoxKey() }
 
 // SignVaultKey is the public half of vault with the word of the device key of
-// the computer it belongs to.
-func SignVaultKey(network string, vault *ecdh.PublicKey, device ed25519.PrivateKey) (VaultKey, error) {
-	sig, err := sign(device, domainVaultKey, network, vault.Bytes())
+// the computer it belongs to, whose admin key is admin. Take that from the
+// computer's own store, never from a roster.
+func SignVaultKey(network string, vault *ecdh.PublicKey, admin ed25519.PublicKey, device ed25519.PrivateKey) (VaultKey, error) {
+	sig, err := sign(device, domainVaultKey, network, vaultWord(vault.Bytes(), admin))
 	return VaultKey{Key: vault.Bytes(), Sig: sig}, err
 }
 
-// Check says whether the vault key is that of the laptop or desktop d, and one
-// that a key can be wrapped for.
+// vaultWord is what a device key signs of its computer's vault key and admin
+// key: each has one length, so nothing can move from the one to the other.
+func vaultWord(vault []byte, admin ed25519.PublicKey) []byte { return slices.Concat(vault, admin) }
+
+// Check says whether the vault key is that of the laptop or desktop d, with the
+// admin key it has there, and one that a key can be wrapped for. One whose admin
+// key the roster ties to no computer has to have it tied first.
 func (v VaultKey) Check(network string, d Device) error {
-	if d.Role != RoleAdmin || verify(d.DeviceKey, domainVaultKey, network, v.Key, v.Sig) != nil || bytes.Equal(v.Key, d.BoxKey) {
+	if d.Role != RoleAdmin || len(v.Key) != 32 || len(d.Admin) != ed25519.PublicKeySize ||
+		verify(d.DeviceKey, domainVaultKey, network, vaultWord(v.Key, d.Admin), v.Sig) != nil || bytes.Equal(v.Key, d.BoxKey) {
 		return ErrVaultKey
 	}
 	// A few public keys lead to a secret that anybody knows. Go refuses those.
@@ -306,7 +316,9 @@ func (s *Secrets) past(network string, key SecretsKey) SecretsRing {
 	}
 	var out SecretsRing
 	for at := range slices.Chunk(b, pastKeySize) {
-		out = append(out, NumberedKey{binary.BigEndian.Uint64(at), SecretsKey(at[8:])})
+		if k := (NumberedKey{binary.BigEndian.Uint64(at), SecretsKey(at[8:])}); k.Epoch > 0 && k.Epoch < s.Epoch {
+			out = append(out, k)
+		}
 	}
 	return out
 }
@@ -515,43 +527,55 @@ func followsSecrets(cur, next *Secrets) error {
 	return nil
 }
 
-// checkSecretsOwn is the part of CheckOwn about the secrets: what an admin key
+// CheckSecrets is the part of CheckOwn about the secrets: what an admin key
 // may change of who opens them. signer is it.
 //
 //   - Turning syncing on lets in only the computer that signs.
 //   - Only a reader lets others in, or makes a new key, so a stolen laptop that
 //     may not open the secrets can't let itself in, or have the others seal them
 //     with a key of its own. Where no reader is left, whoever turns syncing on
-//     starts with a new key.
+//     starts with a new key. The others don't use that by themselves, as their
+//     user may not know of it: netmember/secretstrust.go.
 //   - Nobody takes out another reader that is in the network, nor gives it
 //     another key or number.
 //   - Whoever takes somebody out makes a new key with it, or says that it is
 //     due, and that stays until there is one.
 //   - Only the last reader takes the whole of it away, as it turns syncing off.
-//   - Each vault key that comes is its computer's own.
-func checkSecretsOwn(cur, next *Roster, signer ed25519.PublicKey) error {
+//   - Each vault key that comes is its computer's own, and is signed together
+//     with its admin key (VaultKey).
+//   - The line of a computer that left never counts again: one that comes back
+//     is let in anew, with a line that a reader makes.
+func CheckSecrets(cur, next *Roster, signer ed25519.PublicKey) error {
 	c, n := cur.Secrets, next.Secrets
+	if c != nil && n != nil {
+		for _, r := range c.Readers {
+			now, stays := n.Reader(r.Device)
+			_, was := cur.Device(r.Device)
+			if _, is := next.Device(r.Device); !was && is && stays && sameReader(r, now) {
+				return ErrSecretsRule
+			}
+		}
+	}
 	if sameSecrets(c, n) {
 		return nil
 	}
-	of := func(r *Roster) string {
-		i := slices.IndexFunc(r.Devices, func(d Device) bool { return d.Role == RoleAdmin && len(d.Admin) > 0 && bytes.Equal(d.Admin, signer) })
-		if i < 0 {
-			return ""
+	// mine reports whether the line id in r is the signer's. A thief may put its
+	// public key on a line of their own making too, so it is asked of each.
+	mine := func(r *Roster, id string) bool {
+		d, in := r.Device(id)
+		return in && d.Role == RoleAdmin && len(d.Admin) > 0 && bytes.Equal(d.Admin, signer)
+	}
+	// starts is mine for one that turns syncing on. A kakel from before admin
+	// keys had a line says with this version which is its own. That is enough to
+	// start, where nobody reads, and not to be taken for one that does.
+	starts := func(id string) bool {
+		if slices.ContainsFunc(cur.Devices, func(d Device) bool { return len(d.Admin) > 0 && bytes.Equal(d.Admin, signer) }) {
+			return mine(cur, id)
 		}
-		return r.Devices[i].ID
+		return mine(next, id)
 	}
-	me := of(cur)
-	// A kakel from before admin keys had a line says with this version which is
-	// its own. That is enough to start, where nobody reads, and not to be taken
-	// for one that does.
-	starts := cmp.Or(me, of(next))
-	var good []SecretsReader
-	reader := false
-	if c != nil {
-		good = cur.SecretsReaders()
-		reader = slices.ContainsFunc(good, func(r SecretsReader) bool { return r.Device == me })
-	}
+	good := cur.SecretsReaders()
+	reader := slices.ContainsFunc(good, func(r SecretsReader) bool { return mine(cur, r.Device) })
 	if n == nil {
 		if len(good) == 1 && reader {
 			return nil
@@ -561,11 +585,11 @@ func checkSecretsOwn(cur, next *Roster, signer ed25519.PublicKey) error {
 	for _, r := range n.Readers {
 		d, in := next.Device(r.Device)
 		was, had := c.Reader(r.Device)
-		same := had && bytes.Equal(was.Vault.Key, r.Vault.Key)
 		switch {
-		case !in && had && n.Epoch == c.Epoch && sameReader(was, r):
-			// An older kakel removed it, and left its line.
-		case !in, !same && r.Vault.Check(next.Network, d) != nil:
+		case had && n.Epoch == c.Epoch && sameReader(was, r):
+			// As it was, also when an older kakel removed the computer, and left
+			// its line.
+		case !in, r.Vault.Check(next.Network, d) != nil:
 			return ErrSecretsRule
 		}
 	}
@@ -576,7 +600,7 @@ func checkSecretsOwn(cur, next *Roster, signer ed25519.PublicKey) error {
 			return ErrEpochJump
 		case n.Due || !bytes.Equal(n.RecoveryFor, next.RecoveryBoxKey):
 			return ErrSecretsRule
-		case len(good) == 0 && (len(n.Readers) != 1 || n.Readers[0].Device != starts):
+		case len(good) == 0 && (len(n.Readers) != 1 || !starts(n.Readers[0].Device)):
 			return ErrSecretsRule
 		case len(good) > 0 && !reader:
 			return ErrSecretsRule
@@ -591,7 +615,7 @@ func checkSecretsOwn(cur, next *Roster, signer ed25519.PublicKey) error {
 	}
 	for _, r := range good {
 		_, in := n.Reader(r.Device)
-		if _, stays := next.Device(r.Device); !in && stays && r.Device != me {
+		if _, stays := next.Device(r.Device); !in && stays && !mine(cur, r.Device) {
 			return ErrSecretsRule
 		}
 	}

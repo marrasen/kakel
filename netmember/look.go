@@ -376,7 +376,7 @@ func (m *Member) lookHeld() (SheetLook, error) {
 	out.Top, out.FromStart = top, rs[0].Version == 1
 	out.Split, out.Parted = m.Split()
 	past := m.pastOf(held, rs)
-	reads := top.SecretsReaders()
+	reads := m.sheetReaders(held, rs)
 	for _, d := range top.Devices {
 		out.Rows = append(out.Rows, SheetRow{Gave: past.secrets[d.ID],
 			Secrets: slices.ContainsFunc(reads, func(r network.SecretsReader) bool { return r.Device == d.ID }), ID: d.ID, Kind: SheetKakel, Device: d, In: true, Keep: true, Fixed: d.ID == m.Info.Device, LetIn: past.letIn[d.ID], Changed: past.changed[d.ID]})

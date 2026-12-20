@@ -41,6 +41,15 @@ older kakel lacks the hub's door key.
 - A hub or relay now lets whoever has the recovery code read its sealed
   records, so the list can show names. The code could open them before too.
 
+### Fixed
+
+- **Replace keys** no longer deletes this computer's new admin key when
+  another computer changes the network at the same moment. If it happened to
+  you, that computer can't change the network any more: remove it on another
+  laptop or desktop, and invite it again.
+- The recovery sheet now also removes a stolen computer whose admin key was
+  written into the line of one of your own.
+
 ## v0.12.2-beta.32
 
 **Your own network, with one UDP port and no relay server.** This is a

@@ -1571,7 +1571,7 @@ func (a *app) networkJoin(invite string) {
 		if err != nil {
 			return err
 		}
-		vault, item, err := a.vaultKeyMake(v, inv.Network)
+		vault, item, err := a.vaultKeyMake(v)
 		if err != nil {
 			return errors.Join(err, v.Remove(it.ID))
 		}

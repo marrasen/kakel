@@ -673,7 +673,7 @@ func (a *app) netReplaceKeys(m *netmember.Member, v *secrets.Vault, admin ed2551
 	req := netmember.KeyReplacement{Unlocked: netmember.Unlocked{Admin: admin}, Admin: newAdmin, AdminItem: it.ID}
 	if a.net.info.VaultItem != "" {
 		req.Unlocked.Vault, req.Old = a.netVaultKeys(v)
-		if req.Vault, req.VaultItem, err = a.vaultKeyMake(v, a.net.info.Network); err != nil {
+		if req.Vault, req.VaultItem, err = a.vaultKeyMake(v); err != nil {
 			return errors.Join(err, v.Remove(it.ID))
 		}
 	}

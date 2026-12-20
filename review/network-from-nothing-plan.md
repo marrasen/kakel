@@ -799,10 +799,13 @@ key is in the secrets store, so it can't sign while the store is locked.
 - **The earlier keys go along**, sealed with the newest one (`Secrets.Past`).
   So whoever is let in later, and a new recovery code, opens all there is,
   though each is wrapped the newest key alone.
-- **A vault key is signed by its computer's device key.** An admin key decides
-  who is let in. Without this, a stolen laptop's could put a key of the
-  thief's own in the name of a computer that stays, and they would read on
-  after it was removed.
+- **A vault key is signed by its computer's device key, together with that
+  computer's admin key.** An admin key decides who is let in. Without the first,
+  a stolen laptop's could put a key of the thief's own in the name of a computer
+  that stays, and they would read on after it was removed. Without the second,
+  the thief could take off a computer that is let in, and put it back with an
+  admin key of theirs in its line, as its device key is public. That admin key
+  would then count as let in, and could let their own laptop in.
 - **A holder of the recovery code** may read the roster, and so the key wrapped
   for it, before it has joined.
 - **A record per secret**, kind `secret`, with a random ID. Its body is
@@ -820,12 +823,14 @@ network but not to the secrets, needs no words when it asks later: its key
 was compared then.
 
 **Who may change it.** Any admin key signs a roster. So each kakel and hub
-also checks what the one that signed did (`checkSecretsOwn`):
+also checks what the one that signed did (`CheckSecrets`):
 
-- Who turns syncing on lets in itself and nobody else.
+- Who turns syncing on lets in itself and nobody else. That takes that nobody
+  is let in.
+- The line of a computer that left never counts again. One that comes back is let
+  in anew, by one that is let in.
 - Only a computer that is let in lets others in, or makes a new key. So a
-  stolen laptop that isn't can't let itself in, and can't have the others
-  seal their secrets with a key that the thief made.
+  stolen laptop that isn't can't let itself in.
 - Nobody takes another one out, but by removing it from the network.
 - Whoever takes one out makes a new key in the same step, or says that it is
   **due**. While it is due nothing is sealed, and the next one let in that is
@@ -835,7 +840,31 @@ also checks what the one that signed did (`checkSecretsOwn`):
 - Only the last one let in turns it off for the network.
 - A new epoch is the next one.
 
-The recovery sheet may change all of it, as it may all else. Its list says on
+**Which key a computer seals with** (`netmember/secretstrust.go`). The rules
+leave one hole, and can't close it: where nobody is let in, anybody with an
+admin key may turn syncing on, and then let the others in with a key of their
+own, as their vault keys are in the versions from before. A thief can have nobody
+let in, by taking those off. A roster can't say whether the user of a computer
+agreed. So each computer keeps that itself:
+
+- Its user agrees by turning syncing on there, asking to be let in, joining with
+  a vault key, or using the recovery sheet there. So the page that asks names
+  who may open the secrets then.
+- From there on the computer follows each version. A new key counts when one
+  that was let in made it, or the recovery code did. So a removal, replaced keys,
+  a new sheet and a recovery ask nobody anything.
+- Where somebody started anew, a key counts only when it has the newest one that
+  counted sealed in it: then whoever made it had that.
+- With any other key the computer seals nothing, lets nobody in and makes no new
+  key. It says that somebody started the secrets anew. Once whoever did is
+  removed, and nobody else is let in, it goes on by itself with a new key. With
+  others let in it asks first, since its user may have removed one of them. One
+  yes on one computer is enough: it makes a new key, with the old ones in it, and
+  the others follow.
+
+The recovery sheet may change all of it, as it may all else. Where somebody
+started anew, it keeps only those let in before that, as it opens all there ever
+was. The others ask again. Its list says on
 each computer's row whether it may open the secrets, and each of the user's
 computers tells when one is let in or out (promises C and D).
 
@@ -849,8 +878,16 @@ computers that were let in keep what they have, and their keys to it.
 
 **When nobody is left** who could open them, as the only laptop let in was
 stolen, the sheet still can. Used on a laptop or desktop, or in a recovery, it
-lets that computer in. Without the sheet, syncing starts anew with a new key,
-and the old records wait for the sheet.
+lets that computer in. To remove a computer with the sheet, kakel asks to unlock
+the secrets for that, and goes on without when they stay locked. Then the old
+records wait for the sheet. Without the sheet, syncing starts anew with a new
+key, and they wait too.
+
+**When a key doesn't open**, as a thief who was let in wrapped junk for the
+others, each of those makes the next key without it, with all the earlier ones
+it has. What was sealed with the junk one is the thief's. Where the computer's
+own vault key is another, as after a restored backup, the only one let in turns
+syncing on again, and any other asks one that is let in.
 
 ### Which version is right
 
@@ -903,9 +940,9 @@ time win.
 | A kakel removed | New secrets key, every secret sealed again. The dialog ends with a list: *It could read these 42. Change the important ones.* The computer it is done on may not hold the secrets. Then the roster says that the change is **due**, and the next unlocked one that does hold them makes it. The hub lets the removed one read nothing from the first moment. |
 | Leaving the network, or being removed | Items stay here. One that leaves by itself, with its store open and the hub there, turns syncing off first. Otherwise its line goes as another computer removes it. |
 | Joining another network | Nothing goes there by itself: a mark names its network. |
-| A kakel's keys replaced | Its vault key too, in the same step, with a new secrets key that the old one doesn't open. A kakel too old to know that loses its place, and asks again. |
+| A kakel's keys replaced | Its vault key too, in the same step, with a new secrets key that the old one doesn't open. A kakel too old to know that loses its place, and asks again. When another computer changes the network just then, it signs again, and the new keys stay in the store. |
 | A new recovery code | The secrets key is wrapped for it in the same version of the roster that names it, and the half-done change is kept, so a crash leaves no code that opens nothing. Using the code makes a new secrets key. A laptop that doesn't sync opens the old one with the code for this alone, and forgets it. |
-| The code used on a server, to remove a kakel | Refused while syncing is on, as the server would have to open the secrets key. Use a laptop or desktop, or recover on a new one first. Its user may also go on without the synced secrets: then syncing is off, each computer keeps the items it has, and the sheet wins at the first try as ever (promise B). |
+| The code used on a server, to remove a kakel | The server may not open the secrets key, so it can't go along. When the list that was shown has synced secrets, kakel asks: *Turn off syncing for passwords and notes?* With a yes syncing is off, each computer keeps the copies it has, and the sheet wins at the first try as ever (promise B). Used on a laptop or desktop, syncing stays on. When the list has none, the sheet signs none, also when somebody turned it on since. |
 
 ### Limits
 
@@ -955,7 +992,10 @@ beat the other. So these are the promises, which
   is gone by that is named afterwards, with what to do again: *robin-office
   was let in while you were looking. Invite it again.* A hub that couldn't be
   asked is named over the list. After the sheet the only admin keys left are
-  those of the computers kept. An admin key that belongs to no computer has a
+  those of the computers kept. Where a thief wrote their admin key into the line of
+  one that is kept, that line gets the computer's own key back, if the sheet is
+  used there with the secrets unlocked, and else it has none. An admin key that
+  belongs to no computer has a
   row of its own, and goes unless the user keeps it.
   Settings that this version of kakel doesn't know can't be shown, so the
   sheet leaves them out, and the list says so. A change with an admin key
@@ -1015,10 +1055,18 @@ names every computer that was removed.
 **What is left of the secrets:** a stolen laptop that is let in, with its store
 open, has them all until it is removed, and so has any computer the thief lets
 in from it. Each is told and listed. It can also make a new secrets key that is
-wrapped for the recovery code with junk: no other computer can tell. The others
-go on opening all, and the next new key puts it right. Until then the sheet
+wrapped with junk for the recovery code, or for the others. No other computer can
+tell the first. The others go on opening all, and the next new key puts it right. Until then the sheet
 opens only the records from before. A sheet that can't open the newest key says
 so in the log, and the computers let in seal what they hold again.
+A stolen laptop that isn't let in gets none, at any version, and has nobody seal
+with a key of its own. It can turn syncing off or stop it for all, as it can take
+computers off: nothing is lost by that, and a yes or the sheet gets it going.
+`playSecretsThief`, a part of `TestWhateverAStolenLaptopPushes`, plays that.
+
+An older kakel that shares the secrets store takes this computer's vault key for
+a phone's, so it doesn't offer it to sign in with, copy it or type it. Its export
+to a file still has it, which only an update changes.
 
 **What is left:** until it is removed, a thief with an admin key can disturb
 the network: cut off a laptop, take the phones off, fill a hub. Each is

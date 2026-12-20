@@ -99,5 +99,14 @@ func TestShotsNetworkLeave(t *testing.T) {
 			}}}}
 		publish(st)
 		moving("list")
+		// A server asks this over it, when the network has synced secrets.
+		st.Asks = append([]app.Ask{}, st.Asks...)
+		st.Asks[0].Busy = "Waiting for your answer…"
+		st.Asks = append(st.Asks, app.Ask{ID: 3, Title: "Turn off syncing for passwords and notes?", Yes: "Turn Off", No: "Cancel", Danger: true, Wide: true,
+			Text: "A server can't keep it on when it uses the recovery sheet. Syncing ends in the whole network, and each laptop and desktop keeps the copies it has. " +
+				"What only a removed computer has is lost.",
+			Facts: []app.AskFact{{Label: "Synced by", Name: "robin-desktop and old-laptop"}}})
+		publish(st)
+		moving("syncing")
 	}
 }

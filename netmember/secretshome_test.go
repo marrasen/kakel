@@ -146,16 +146,23 @@ func (h *secretsHome) on(who ...*Member) {
 		h.t.Fatal(err)
 	}
 	for _, m := range who {
-		vk, err := m.VaultKeyOf(h.has[m][0])
-		if err != nil {
-			h.t.Fatal(err)
-		}
-		if err := h.laptop.GiveSecrets(ctxOf(h.t), h.u(h.laptop), m.Info.Device, vk); err != nil {
-			h.t.Fatal(err)
-		}
+		h.letIn(h.laptop, m)
 	}
 	h.sync()
 	h.use()
+}
+
+// letIn has m ask, and by say yes.
+func (h *secretsHome) letIn(by, m *Member) {
+	h.t.Helper()
+	_, err := m.AskSecrets(ctxOf(h.t), h.u(m))
+	h.must(err)
+	vk, err := m.VaultKeyOf(h.u(m))
+	h.must(err)
+	h.must(by.GiveSecrets(ctxOf(h.t), h.u(by), m.Info.Device, vk))
+	h.sync()
+	_, err = m.MendSecrets(ctxOf(h.t), h.u(m))
+	h.must(err)
 }
 
 // use notes the keys that a computer would seal with now.

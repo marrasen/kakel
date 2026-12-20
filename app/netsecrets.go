@@ -20,14 +20,13 @@ import (
 // on. The pages (#474) take netUnlocked inside withSecrets, and hand it to
 // TurnOnSecrets, GiveSecrets, MendSecrets and the others.
 
-// vaultKeyMake makes a vault key for this computer in the network with that ID,
-// kept in v before anything names it. item is what Vault.Remove and
-// netmember.Info.VaultItem take.
-func (a *app) vaultKeyMake(v *secrets.Vault, networkID string) (key *ecdh.PrivateKey, item string, err error) {
+// vaultKeyMake makes a vault key for this computer, kept in v before anything
+// names it. item is what Vault.Remove and netmember.Info.VaultItem take.
+func (a *app) vaultKeyMake(v *secrets.Vault) (key *ecdh.PrivateKey, item string, err error) {
 	if key, err = network.NewVaultKey(); err != nil {
 		return nil, "", err
 	}
-	if item, err = v.PutVaultKey(networkID, encodeVaultKey(key)); err != nil {
+	if item, err = v.PutVaultKey(encodeVaultKey(key)); err != nil {
 		return nil, "", err
 	}
 	return key, item, nil
@@ -86,7 +85,7 @@ func (a *app) netUnlocked(v *secrets.Vault, make bool) (u netmember.Unlocked, er
 	if u.Vault != nil || !make || a.net.m == nil {
 		return u, nil
 	}
-	key, item, err := a.vaultKeyMake(v, a.net.info.Network)
+	key, item, err := a.vaultKeyMake(v)
 	if err != nil {
 		return u, fmt.Errorf("couldn't make this computer's vault key: %w", err)
 	}

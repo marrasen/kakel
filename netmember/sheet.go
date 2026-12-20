@@ -444,6 +444,11 @@ type SheetUse struct {
 	// LetIn is this kakel's vault key, to let it in to the synced secrets: who
 	// has the sheet may open them anyway.
 	LetIn *network.VaultKey
+	// Admin is this kakel's own admin key, as its secrets have it, nil when they
+	// are locked. Its line gets that back, when somebody put another in it.
+	Admin ed25519.PublicKey
+	// IfNobody is LetIn for when none of those let in is left in the list.
+	IfNobody *network.VaultKey
 	// EndSecrets is, on a server, its user's word to go on without the synced
 	// secrets (ErrSecretsServer): syncing is off then, each computer keeps the
 	// items it has, and what only those removed had is lost.
@@ -478,6 +483,8 @@ func (m *Member) UseSheet(ctx context.Context, use SheetUse) (out Removal, err e
 		return out, err
 	}
 	server := m.Info.Role != network.RoleAdmin
+	// Only what the list shown has counts: what somebody turned on after it was
+	// made isn't in what is signed, so nobody can keep the sheet from winning.
 	if server && top.Secrets != nil && !use.EndSecrets {
 		return out, ErrSecretsServer
 	}
@@ -540,8 +547,6 @@ func (m *Member) UseSheet(ctx context.Context, use SheetUse) (out Removal, err e
 			if t.secrets, t.secretsAbove, err = m.sheetSecrets(g, read, append(slices.Clone(use.Vaults), use.Code.BoxKey())); err != nil {
 				return out, err
 			}
-		} else if g.base.Secrets != nil && !use.EndSecrets {
-			return out, ErrSecretsServer
 		}
 		sr, push, err := m.signOff(next, code, g.base.Version, t)
 		if err != nil {
@@ -680,6 +685,16 @@ func sent(read []wider) bool {
 // edit makes next, the version after the list's, what its user said: whom
 // they keep, and nothing else. It notes in t who goes.
 func (use SheetUse) edit(next *network.Roster, t *removing) error {
+	if next.Secrets != nil {
+		// First, so that a computer put back isn't let in by the line it had.
+		var not []string
+		for _, r := range next.Secrets.Readers {
+			if w := use.Look.Row(r.Device); w == nil || !w.Secrets {
+				not = append(not, r.Device)
+			}
+		}
+		next.DropSecretsReaders(not...)
+	}
 	switch {
 	case len(use.Hub.Pin) == 0:
 	case use.Join != nil && use.Old == "":
@@ -770,19 +785,47 @@ func (use SheetUse) edit(next *network.Roster, t *removing) error {
 	}
 	// Also those of who is put back.
 	next.DropUnknown()
+	use.ownAdmins(next, t)
 	if use.EndSecrets {
 		next.Secrets = nil
 	}
-	if use.LetIn != nil && next.Secrets != nil {
+	letIn := use.LetIn
+	if letIn == nil && len(next.SecretsReaders()) == 0 {
+		letIn = use.IfNobody
+	}
+	if letIn != nil && next.Secrets != nil {
 		id := use.me
 		if use.Join != nil {
 			id = use.Join.ID
 		}
 		// The key is made as it is signed.
 		next.Secrets.Readers = append(slices.DeleteFunc(next.Secrets.Readers, func(r network.SecretsReader) bool { return r.Device == id }),
-			network.SecretsReader{Device: id, Vault: *use.LetIn})
+			network.SecretsReader{Device: id, Vault: *letIn})
 	}
 	return giveKeys(next, t)
+}
+
+// ownAdmins puts right the admin keys in the lines of those who stay. Somebody
+// with an admin key may write theirs into another's line, and as it goes with
+// their own computer, that line would name a key that is none: nobody could sign
+// such a list, and the sheet would never remove them.
+func (use SheetUse) ownAdmins(next *network.Roster, t *removing) {
+	for i := range next.Devices {
+		d := &next.Devices[i]
+		if d.ID == use.me && d.Role == network.RoleAdmin && len(use.Admin) > 0 && !bytes.Equal(d.Admin, use.Admin) {
+			was := d.Admin
+			if d.Admin = slices.Clone(use.Admin); !next.IsAdminKey(d.Admin) {
+				next.Admins = append(next.Admins, slices.Clone(d.Admin))
+			}
+			if len(was) > 0 && !slices.ContainsFunc(next.Devices, func(o network.Device) bool { return bytes.Equal(o.Admin, was) }) {
+				next.Admins = slices.DeleteFunc(next.Admins, func(a ed25519.PublicKey) bool { return bytes.Equal(a, was) })
+			}
+		}
+		if len(d.Admin) > 0 && !next.IsAdminKey(d.Admin) {
+			d.Admin = nil
+			t.problem("Kakel %s had the admin key of a computer that was removed, so it has none now. To change the network from it, remove it and invite it again.", network.IDPrefix(d.ID))
+		}
+	}
 }
 
 // backAt is the row that puts the address a back as it was, nil for none. Of

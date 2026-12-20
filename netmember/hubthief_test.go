@@ -577,6 +577,9 @@ const (
 // sheet settles it. The other is a planned move of a hub that is alive, which
 // that hub says yes to. The third is to give two hubs a version each before
 // they hear of each other: see TestTwoHubsGivenAVersionEach.
+//
+// Beside each such network it plays one about the synced secrets alone, where the
+// thief takes computers off too, and puts them back: playSecretsThief.
 func TestWhateverAStolenLaptopPushes(t *testing.T) {
 	seed, runs := time.Now().UnixNano(), 4
 	if s := os.Getenv(thiefSeedEnv); s != "" {
@@ -602,6 +605,17 @@ func TestWhateverAStolenLaptopPushes(t *testing.T) {
 				}
 			}()
 			playThief(t, mrand.New(mrand.NewSource(seed)), int(uint64(seed)%4))
+		})
+		t.Run(fmt.Sprint("secrets, seed ", seed), func(t *testing.T) {
+			defer func() {
+				if t.Failed() {
+					t.Logf("play it again with %s=%d %s=1", thiefSeedEnv, seed, thiefRunsEnv)
+				}
+			}()
+			rnd := mrand.New(mrand.NewSource(seed))
+			for kind := range secretsKinds {
+				playSecretsThief(t, rnd, kind)
+			}
 		})
 	}
 }
@@ -1097,7 +1111,7 @@ func thiefsSecrets(rnd *mrand.Rand, h *hubHome, nx *network.Roster, op int) stri
 	if err != nil {
 		return err.Error()
 	}
-	vk, err := h.desktop.VaultKeyOf(vault)
+	vk, err := h.desktop.VaultKeyOf(Unlocked{Admin: h.admin2, Vault: vault})
 	if err != nil {
 		return err.Error()
 	}

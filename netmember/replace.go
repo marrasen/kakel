@@ -68,7 +68,7 @@ type KeyReplacement struct {
 // ReplaceKeysWith is ReplaceKeys with a new vault key too. In the same version
 // of the roster the new one is let in in place of the old, with a new secrets
 // key that the old one doesn't open.
-func (m *Member) ReplaceKeysWith(ctx context.Context, req KeyReplacement) (bool, error) {
+func (m *Member) ReplaceKeysWith(ctx context.Context, req KeyReplacement) (took bool, err error) {
 	admin, newAdmin, newItem := req.Unlocked.Admin, req.Admin, req.AdminItem
 	if !m.Joined() {
 		return false, errors.New("this kakel is not in the network yet")
@@ -86,6 +86,12 @@ func (m *Member) ReplaceKeysWith(ctx context.Context, req KeyReplacement) (bool,
 		return false, err
 	}
 	defer c.Close()
+	defer func() {
+		// Given up at a later try, which left the items of the one before.
+		if !took && !errors.Is(err, ErrUnsure) && newItem != "" && m.Info.NextAdminItem == newItem {
+			m.letNextKeysGo()
+		}
+	}()
 	through := m.relayAt(c.Addr, c.Pin)
 	for try := 1; ; try++ {
 		if _, _, err := m.Sync(ctx, c, 0); err != nil {
@@ -166,7 +172,7 @@ func (m *Member) ReplaceKeysWith(ctx context.Context, req KeyReplacement) (bool,
 			yes, again, _ := m.yesOf(ctx, own[0], push)
 			if again && try < removeTries {
 				m.dropRotation()
-				m.letNextKeysGo()
+				m.dropNextKeys()
 				continue
 			}
 			if yes == nil {
@@ -192,11 +198,13 @@ func (m *Member) ReplaceKeysWith(ctx context.Context, req KeyReplacement) (bool,
 					// them, or lets them go, once the relay answers.
 					return false, err
 				}
-				m.letNextKeysGo()
-				m.Change(func(i *Info) { i.NextAdminItem, i.NextVaultItem = "", "" })
 				if again {
+					// The next try has new keys, and the same items: those stay in
+					// the vault.
+					m.dropNextKeys()
 					continue
 				}
+				m.letNextKeysGo()
 				return false, err
 			}
 		}
@@ -213,13 +221,16 @@ func (m *Member) replaceVault(before, next *network.Roster, req KeyReplacement, 
 		return nil
 	}
 	if m.readsIn(before) && req.Vault != nil && req.Unlocked.Vault != nil {
-		_, err := network.SecretsKeyOf(before, req.Unlocked.Vault)
+		t, err := m.trusts(req.vaults())
+		if err != nil {
+			return err
+		}
+		if _, err = network.SecretsKeyOf(before, req.Unlocked.Vault); err == nil && !t.ok {
+			err = ErrSecretsNew
+		}
 		if err == nil {
-			ring, err := m.secretsRing(before, req.vaults())
-			if err != nil {
-				return err
-			}
-			vk, err := network.SignVaultKey(next.Network, req.Vault.PublicKey(), keys.Device)
+			ring := network.SecretsKeysOf(t.sound, req.vaults()...)
+			vk, err := network.SignVaultKey(next.Network, req.Vault.PublicKey(), req.Admin.Public().(ed25519.PublicKey), keys.Device)
 			if err != nil {
 				return err
 			}
@@ -227,7 +238,7 @@ func (m *Member) replaceVault(before, next *network.Roster, req KeyReplacement, 
 			_, err = network.NewSecrets(next, readers, ring, 0)
 			return err
 		}
-		log.Printf("network: this kakel's vault key doesn't open the synced secrets, so the new one isn't let in until another computer says yes: %v", err)
+		log.Printf("network: the new vault key isn't let in to the synced secrets until another computer says yes: %v", err)
 	}
 	next.DropSecretsReaders()
 	return nil
@@ -324,7 +335,11 @@ type Leftovers struct {
 
 // TakeLeftovers hands out the Leftovers, each once.
 func (m *Member) TakeLeftovers() Leftovers {
-	out := Leftovers{KeysReplaced: m.swapped, DropAdminItems: m.Info.DropAdminItems}
+	// None that is in use is ever among them: that key would be gone for good.
+	used := append([]string{m.Info.AdminItem, m.Info.NextAdminItem, m.Info.VaultItem, m.Info.NextVaultItem}, m.Info.OldVaultItems...)
+	out := Leftovers{KeysReplaced: m.swapped, DropAdminItems: slices.DeleteFunc(slices.Clone(m.Info.DropAdminItems), func(item string) bool {
+		return slices.Contains(used, item)
+	})}
 	m.swapped = false
 	if len(m.Info.DropAdminItems) > 0 {
 		m.Change(func(i *Info) { i.DropAdminItems = nil })

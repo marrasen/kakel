@@ -402,6 +402,10 @@ func (m *Member) signApproval(ctx context.Context, c *relay.NetworkClient, e net
 		return sr, r, nil, nil
 	}
 	next := r.Next()
+	if _, had := next.Secrets.Reader(e.Device.ID); had {
+		// Its line from before it left never counts again.
+		next.DropSecretsReaders()
+	}
 	d := e.Device
 	d.Admin = nil
 	// A key the roster names already is another's: never tied to this
@@ -660,7 +664,7 @@ func Join(ctx context.Context, root string, req JoinRequest, now time.Time) (*Me
 	dev := keys.Line(inv.Role)
 	var vault *network.VaultKey
 	if req.Vault != nil {
-		vk, err := network.SignVaultKey(inv.Network, req.Vault, keys.Device)
+		vk, err := network.SignVaultKey(inv.Network, req.Vault, admin, keys.Device)
 		if err != nil {
 			return nil, err
 		}
@@ -818,7 +822,13 @@ func (m *Member) Approved(ctx context.Context) (bool, error) {
 	if err := m.Store.PutWrappedKey(r, kp.Keys[i].Devices[m.Info.Device], m.Keys.Box); err != nil {
 		return false, fmt.Errorf("the data key on the relay doesn't open: %w", err)
 	}
-	m.Change(func(i *Info) { i.Joining = nil })
+	agreed := m.joinedWith()
+	m.Change(func(i *Info) {
+		i.Joining = nil
+		if agreed != nil {
+			i.SecretsAgreed = []SecretsSeal{*agreed}
+		}
+	})
 	if err := m.Save(); err != nil {
 		return false, err
 	}

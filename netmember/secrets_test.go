@@ -173,7 +173,7 @@ func TestTwoKeysWithOneNumber(t *testing.T) {
 	side := func(m *Member, key ed25519.PrivateKey) (network.SignedRoster, network.NumberedKey) {
 		var k network.SecretsKey
 		sr := signedBy(t, held, key, func(r *network.Roster) {
-			ring, err := m.secretsRing(held, h.has[m])
+			ring, err := m.SecretsKeys(h.u(m))
 			h.must(err)
 			k, err = network.NewSecrets(r, r.SecretsReaders(), ring, 0)
 			h.must(err)
@@ -193,16 +193,16 @@ func TestTwoKeysWithOneNumber(t *testing.T) {
 // four words, and a yes lets it in. It needs a yes from one that is let in.
 func TestAskedWithFourWords(t *testing.T) {
 	h := newSecretsHome(t)
-	if _, err := h.desktop.AskSecrets(ctxOf(t), h.has[h.desktop][0]); !errors.Is(err, ErrSecretsOff) {
+	if _, err := h.desktop.AskSecrets(ctxOf(t), h.u(h.desktop)); !errors.Is(err, ErrSecretsOff) {
 		t.Errorf("asked with syncing off: %v", err)
 	}
 	h.on()
-	words, err := h.desktop.AskSecrets(ctxOf(t), h.has[h.desktop][0])
+	words, err := h.desktop.AskSecrets(ctxOf(t), h.u(h.desktop))
 	h.must(err)
 	if len(strings.Fields(words)) != 4 {
 		t.Fatalf("the words are %q", words)
 	}
-	if again, err := h.desktop.AskSecrets(ctxOf(t), h.has[h.desktop][0]); again != words || err != nil {
+	if again, err := h.desktop.AskSecrets(ctxOf(t), h.u(h.desktop)); again != words || err != nil {
 		t.Errorf("asked again the words are %q, %v", again, err)
 	}
 	h.sync()
@@ -228,7 +228,7 @@ func TestAskedWithFourWords(t *testing.T) {
 		t.Errorf("the desktop asks still: %v", err)
 	}
 	// Taken back, it is gone.
-	_, err = h.third.AskSecrets(ctxOf(t), h.has[h.third][0])
+	_, err = h.third.AskSecrets(ctxOf(t), h.u(h.third))
 	h.must(err)
 	h.sync()
 	if len(h.laptop.SecretsAsks()) != 1 {
@@ -247,15 +247,18 @@ func TestAskedWithFourWords(t *testing.T) {
 func TestAJoinBringsItsVaultKey(t *testing.T) {
 	h := newSecretsHome(t)
 	h.on()
+	admins := map[*Member]ed25519.PrivateKey{}
 	joins := func(name string, vault *ecdh.PrivateKey) (*Member, network.Enrolment) {
+		admin := adminKey(t)
 		inv, err := h.laptop.Invite(ctxOf(t), network.RoleAdmin, time.Now())
 		h.must(err)
-		req := JoinRequest{Link: inv.Link, DeviceName: name, Admin: adminKey(t).Public().(ed25519.PublicKey), AdminItem: "a"}
+		req := JoinRequest{Link: inv.Link, DeviceName: name, Admin: admin.Public().(ed25519.PublicKey), AdminItem: "a"}
 		if vault != nil {
 			req.Vault, req.VaultItem = vault.PublicKey(), "v"
 		}
 		m, err := Join(ctxOf(t), t.TempDir(), req, time.Now())
 		h.must(err)
+		admins[m] = admin
 		m.SetHubAt(h.oldAddr(), h.old.at)
 		e, ok, err := h.laptop.Enrolment(ctxOf(t), inv.Invite.ID(), time.Now())
 		if !ok || err != nil {
@@ -282,13 +285,13 @@ func TestAJoinBringsItsVaultKey(t *testing.T) {
 	if _, err := m.SecretsKeys(Unlocked{Vault: second}); !errors.Is(err, ErrNotReader) {
 		t.Errorf("let in to the network alone it is told %v", err)
 	}
-	_, err := m.AskSecrets(ctxOf(t), second)
+	_, err := m.AskSecrets(ctxOf(t), Unlocked{Admin: admins[m], Vault: second})
 	h.must(err)
 	h.sync()
 	if a := h.laptop.SecretsAsks(); len(a) != 1 || !a[0].Known || a[0].Another {
 		t.Fatalf("its question is %+v", a)
 	}
-	_, err = m.AskSecrets(ctxOf(t), newVault(t))
+	_, err = m.AskSecrets(ctxOf(t), Unlocked{Admin: admins[m], Vault: newVault(t)})
 	h.must(err)
 	h.sync()
 	if a := h.laptop.SecretsAsks(); len(a) != 1 || a[0].Known || !a[0].Another {
@@ -385,10 +388,10 @@ func TestNoServerOpensTheSecrets(t *testing.T) {
 	}
 	h.on()
 	syncOK(t, box)
-	if _, err := box.AskSecrets(ctxOf(t), vault); !errors.Is(err, errSecretsRole) {
+	if _, err := box.AskSecrets(ctxOf(t), Unlocked{Admin: adminKey(t), Vault: vault}); !errors.Is(err, errSecretsRole) {
 		t.Errorf("a server asks: %v", err)
 	}
-	vk, err := box.VaultKeyOf(vault)
+	vk, err := box.VaultKeyOf(Unlocked{Admin: adminKey(t), Vault: vault})
 	h.must(err)
 	if err := h.laptop.GiveSecrets(ctxOf(t), h.u(h.laptop), box.Info.Device, vk); err == nil {
 		t.Error("a server is let in")
@@ -435,7 +438,7 @@ func TestTheLastReaderIsStolen(t *testing.T) {
 		look.Drop(h.laptop.Info.Device)
 		use := SheetUse{Look: look, Code: h.code}
 		if in {
-			vk, err := h.desktop.VaultKeyOf(h.has[h.desktop][0])
+			vk, err := h.desktop.VaultKeyOf(h.u(h.desktop))
 			h.must(err)
 			use.LetIn = &vk
 		}
@@ -481,7 +484,7 @@ func TestNewKeysWithoutAVaultKey(t *testing.T) {
 		t.Fatal(did, err)
 	}
 	h.sync()
-	_, err := h.laptop.AskSecrets(ctxOf(t), h.has[h.laptop][0])
+	_, err := h.laptop.AskSecrets(ctxOf(t), h.u(h.laptop))
 	h.must(err)
 	h.sync()
 	asks := h.desktop.SecretsAsks()
@@ -526,7 +529,8 @@ func TestAThiefWithALockedLaptop(t *testing.T) {
 	h.on(h.desktop)
 	before := roster(t, h.laptop)
 	stolen, theirs := h.desktop, newVault(t)
-	vk, err := stolen.VaultKeyOf(theirs)
+	line, _ := before.Device(stolen.Info.Device)
+	vk, err := network.SignVaultKey(stolen.Info.Network, theirs.PublicKey(), line.Admin, stolen.Keys.Device)
 	h.must(err)
 	for what, with := range map[string][]*ecdh.PrivateKey{"its box key": {stolen.Keys.Box}, "a vault key of their own": {theirs}} {
 		if ring, err := stolen.SecretsKeys(Unlocked{Vault: with[0]}); len(ring) != 0 || err == nil {
@@ -561,8 +565,7 @@ func TestAThiefWithALockedLaptop(t *testing.T) {
 	if err := stolen.GiveSecrets(ctxOf(t), Unlocked{Admin: stolen.Keys.Device, Vault: theirs}, h.third.Info.Device, vk); err == nil {
 		t.Error("they let another in")
 	}
-	_, err = stolen.AskSecrets(ctxOf(t), theirs)
-	h.must(err)
+	h.must(stolen.sayAsk(&VaultAsk{Vault: vk, Nonce: make([]byte, 16), At: time.Now().Unix()}))
 	h.sync()
 	asks := h.laptop.SecretsAsks()
 	if len(asks) != 1 || !asks[0].Another || asks[0].Known {
@@ -585,7 +588,7 @@ func TestNothingSecretIsLogged(t *testing.T) {
 	h := newSecretsHome(t)
 	h.on(h.desktop)
 	h.must(h.laptop.SetVaultItem("item-of-the-vault-key"))
-	words, err := h.third.AskSecrets(ctxOf(t), h.has[h.third][0])
+	words, err := h.third.AskSecrets(ctxOf(t), h.u(h.third))
 	h.must(err)
 	h.sync()
 	// A vault key that opens nothing, a removal while locked, the key made

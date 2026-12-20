@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"crypto/ecdh"
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"log"
@@ -398,22 +400,110 @@ func (a *app) removalGo(rm *removal, code *network.RecoveryCode, rekey bool) {
 		}
 	}
 	rekey = rekey && len(phones) > 0
-	if code != nil && !rekey {
+	switch {
+	case code == nil:
+	case a.net.info.Role != network.RoleAdmin:
+		// A server may not open the synced secrets, so it can't carry them over to
+		// the new sheet.
+		if req.Look.Top.Secrets != nil {
+			a.removalEndsSyncing(rm, func() {
+				req.EndSecrets = true
+				a.netRemove(rm, req)
+			})
+			return
+		}
+		a.netRemove(rm, req)
+		return
+	case a.sheetLetsIn(*req.Look):
+		a.removalLetsIn(rm, req, rekey, phones, names)
+		return
+	case !rekey:
 		a.netRemove(rm, req)
 		return
 	}
+	a.removalUnlocks(rm, req, rekey, phones, names, func() { a.removalSays(rm, "") })
+}
+
+// removalEndsSyncing asks whether to turn syncing off, which the recovery sheet
+// on a server does, and runs then after a yes.
+func (a *app) removalEndsSyncing(rm *removal, then func()) {
+	q := Ask{
+		Title: "Turn off syncing for passwords and notes?",
+		Text: "A server can't keep it on when it uses the recovery sheet. Syncing ends in the whole network, and each laptop and desktop keeps the copies it has. " +
+			"What only a removed computer has is lost.",
+		Yes: "Turn Off", No: "Cancel", Danger: true, Wide: true,
+	}
+	if readers := rm.look.Top.SecretsReaders(); len(readers) > 0 {
+		var names []string
+		for _, r := range readers {
+			names = append(names, a.kakelCalled(r.Device))
+		}
+		q.Facts = []AskFact{{Label: "Synced by", Name: wordsAnd(names)}}
+	}
+	a.removalChanges(rm, func(q *Ask) { q.Busy, q.Problem = "Waiting for your answer…", "" })
+	go func() {
+		_, err := a.ask(context.Background(), q)
+		a.events <- func() {
+			switch {
+			case err != nil:
+				a.removalSays(rm, "")
+			case a.net.m != rm.m:
+				a.removalSays(rm, "This kakel left the network.")
+			default:
+				then()
+			}
+		}
+	}()
+}
+
+// sheetLetsIn reports whether the recovery sheet, with look signed, has to let
+// this computer in to the synced secrets, as none that is let in stays.
+func (a *app) sheetLetsIn(look netmember.SheetLook) bool {
+	if look.Top.Secrets == nil || a.net.info.AdminItem == "" {
+		return false
+	}
+	return !slices.ContainsFunc(look.Rows, func(w netmember.SheetRow) bool {
+		return w.Kind == netmember.SheetKakel && w.Secrets && w.Keep
+	})
+}
+
+// removalLetsIn is removalUnlocks for a sheet that lets this computer in to the
+// synced secrets. The removal doesn't wait for that: with the secrets locked, or
+// gone, it goes on without.
+func (a *app) removalLetsIn(rm *removal, req netmember.RemoveRequest, rekey bool, phones, names []string) {
+	without := func() {
+		log.Printf("network: the recovery sheet is used with this computer's secrets locked, so nobody is let in to the synced secrets")
+		a.netRemove(rm, req)
+	}
+	if rekey {
+		// The phones' new keys go into the secrets, so it needs them open.
+		without = func() { a.removalSays(rm, "") }
+	} else if v, err := a.vault(); err != nil || !v.Exists() {
+		without()
+		return
+	}
+	a.removalUnlocks(rm, req, rekey, phones, names, without)
+}
+
+// removalUnlocks carries out req for rm with what is in the secrets, unlocked,
+// and runs not when they stay locked.
+func (a *app) removalUnlocks(rm *removal, req netmember.RemoveRequest, rekey bool, phones, names []string, not func()) {
 	a.removalChanges(rm, func(q *Ask) { q.Busy, q.Problem = "Unlock your secrets…", "" })
 	a.withSecretsOr("Couldn't remove "+rm.name, func(v *secrets.Vault) error {
 		err := func() (err error) {
 			if a.net.m != rm.m {
 				return errors.New("this kakel left the network")
 			}
-			if code == nil {
+			if req.Code == nil {
 				if req.Admin, err = a.netAdminKey(v); err != nil {
 					return err
 				}
+				req.Vault, req.OldVaults = a.netVaultKeys(v)
+			} else if u, err := a.netUnlocked(v, a.sheetLetsIn(*req.Look)); err != nil {
+				log.Printf("network: the recovery sheet is used without this computer's keys: %v", err)
+			} else {
+				req.Admin, req.Vault, req.OldVaults = u.Admin, u.Vault, u.Old
 			}
-			req.Vault, req.OldVaults = a.netVaultKeys(v)
 			var fresh []phoneNew
 			if rekey {
 				if fresh, err = a.phonesFreshFor(v, phones, names); err != nil {
@@ -431,7 +521,7 @@ func (a *app) removalGo(rm *removal, code *network.RecoveryCode, rekey bool) {
 			a.removalSays(rm, capital(err.Error())+".")
 		}
 		return nil
-	}, func() { a.removalSays(rm, "") })
+	}, not)
 }
 
 // netRemove does what rm asks, as req says, off the program's goroutine, and
@@ -469,7 +559,17 @@ func (a *app) netRemove(rm *removal, req netmember.RemoveRequest, fresh ...phone
 		case rm.d.ID != "":
 			out, err = m.Remove(ctx, req)
 		case req.Look != nil:
-			out, err = m.UseSheet(ctx, netmember.SheetUse{Look: *req.Look, Code: *req.Code, Old: rm.addr})
+			use := netmember.SheetUse{Look: *req.Look, Code: *req.Code, Old: rm.addr, EndSecrets: req.EndSecrets}
+			if req.Admin != nil {
+				use.Admin = req.Admin.Public().(ed25519.PublicKey)
+			}
+			if req.Vault != nil {
+				use.Vaults = append([]*ecdh.PrivateKey{req.Vault}, req.OldVaults...)
+				if vk, verr := m.VaultKeyOf(netmember.Unlocked{Admin: req.Admin, Vault: req.Vault}); verr == nil {
+					use.IfNobody = &vk
+				}
+			}
+			out, err = m.UseSheet(ctx, use)
 		default:
 			err = m.RemoveRelay(ctx, rm.addr, req.Admin)
 		}

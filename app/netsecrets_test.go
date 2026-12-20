@@ -1,13 +1,17 @@
 package app
 
 import (
+	"crypto/ed25519"
 	"errors"
+	"net/netip"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/network"
+	"github.com/marrasen/kakel/relay"
 	"github.com/marrasen/kakel/secrets"
 )
 
@@ -74,7 +78,7 @@ func TestTheVaultKeyFromJoiningToLeaving(t *testing.T) {
 	if err := desk.net.m.TurnOnSecrets(t.Context(), du); err != nil {
 		t.Fatal(err)
 	}
-	words, err := lap.net.m.AskSecrets(t.Context(), lu.Vault)
+	words, err := lap.net.m.AskSecrets(t.Context(), lu)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,6 +145,163 @@ func TestReplacingKeysReplacesTheVaultKey(t *testing.T) {
 		_, err := v.VaultKeySecret(was.VaultItem)
 		return errors.Is(err, secrets.ErrNoSuchItem)
 	}, desk, lap)
+}
+
+// Another computer changes the network just as this one replaces its keys, so it
+// signs again. Its new admin key and vault key stay in the secrets store, through
+// the syncs after that, and they work.
+func TestKeysReplacedAtTheSecondTryStayInTheSecrets(t *testing.T) {
+	desk, lap, _ := hubAndLaptop(t)
+	if err := lap.net.m.TurnOnSecrets(t.Context(), unlockedOf(t, lap, false)); err != nil {
+		t.Fatal(err)
+	}
+	waitAll(t, "the desktop to hear", func() bool { return desk.net.roster.Secrets != nil }, desk, lap)
+	was, admin := lap.net.info, adminOf(t, desk)
+	m, key := lap.net.m, lap.net.m.Keys.Device
+	var once sync.Once
+	sending := relay.Sending
+	defer func() { relay.Sending = sending }()
+	relay.Sending = func(k ed25519.PrivateKey, door string) error {
+		if k.Equal(key) && m.Told().NextAdminItem != "" {
+			once.Do(func() {
+				thiefPushes(t, desk, admin, func(r *network.Roster) {
+					r.Phones = append(r.Phones, network.Phone{ID: network.NewID(), WireGuard: slices.Repeat([]byte{9}, 32), Addr: netip.MustParseAddr("10.98.98.9")})
+				})
+			})
+		}
+		return sending(k, door)
+	}
+	lap.handle(NetworkReplaceKeys{})
+	waitAll(t, "a question", func() bool { return len(lap.st.Asks) > 0 }, desk, lap)
+	lap.handle(AskAnswered{ID: lap.st.Asks[0].ID, Yes: true})
+	waitAll(t, "the new keys", func() bool { return lap.net.info.Device != was.Device && lap.net.busy == "" }, desk, lap)
+	if len(lap.net.roster.Phones) != 1 {
+		t.Fatal("nobody changed the network meanwhile")
+	}
+	// The next syncs clear up what is left over.
+	v, err := lap.vault()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lap.net.m.SyncAll(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	lap.netWake()
+	waitAll(t, "the old keys to go", func() bool {
+		_, adminErr := v.Secret(was.AdminItem)
+		_, vaultErr := v.VaultKeySecret(was.VaultItem)
+		return errors.Is(adminErr, secrets.ErrNoSuchItem) && errors.Is(vaultErr, secrets.ErrNoSuchItem) && len(lap.net.m.Told().DropAdminItems) == 0
+	}, desk, lap)
+	now := unlockedOf(t, lap, false)
+	if now.Vault == nil || !lap.net.roster.IsAdminKey(now.Admin.Public().(ed25519.PublicKey)) {
+		t.Fatal("the new keys aren't in the secrets, or aren't the network's")
+	}
+	if ring, err := lap.net.m.SecretsKeys(now); err != nil || len(ring) != 2 {
+		t.Errorf("with its new vault key it opens %d keys: %v", len(ring), err)
+	}
+}
+
+// askedTo is a's newest question with that title, zero for none.
+func askedTo(a *app, title string) Ask {
+	for _, q := range a.st.Asks {
+		if q.Title == title {
+			return q
+		}
+	}
+	return Ask{}
+}
+
+// The recovery sheet used on a server ends syncing, as a server may not open the
+// synced secrets. It asks first, names who syncs, and takes a No. After a Yes
+// the sheet wins.
+func TestTheSheetOnAServerAsksToEndSyncing(t *testing.T) {
+	desk, lap, _ := hubAndLaptop(t)
+	box := netApp(t)
+	netLaptop{of: desk, m: desk.net.m, admin: adminOf(t, desk)}.joined(t, box, network.RoleServer, desk, lap)
+	all := []*app{desk, lap, box}
+	waitAll(t, "all", func() bool { return sameAll(all...) && len(box.net.names) >= 3 }, all...)
+	if err := lap.net.m.TurnOnSecrets(t.Context(), unlockedOf(t, lap, false)); err != nil {
+		t.Fatal(err)
+	}
+	waitAll(t, "the server to hear", func() bool { return box.net.roster.Secrets != nil }, all...)
+	thief := lap.net.info.Device
+	name := box.kakelCalled(thief)
+	removeClick(t, box, thief)
+	q := sheetListed(t, box, desk, lap)
+	const title = "Turn off syncing for passwords and notes?"
+	ask := func() Ask {
+		box.handle(asIs(removing(box), desk.st.Network.Code, nil, nil))
+		waitAll(t, "the question about syncing", func() bool { return askedTo(box, title).ID != 0 }, all...)
+		return askedTo(box, title)
+	}
+	a := ask()
+	if len(a.Facts) != 1 || !strings.Contains(a.Facts[0].Name, name) || !strings.Contains(a.Text, "keeps the copies it has") || !a.Danger {
+		t.Errorf("it asks %+v", a)
+	}
+	box.handle(AskAnswered{ID: a.ID})
+	waitAll(t, "the first question to go on", func() bool { r := removing(box); return r.ID == q.ID && r.Busy == "" }, all...)
+	if _, in := box.net.roster.Device(thief); !in || box.net.roster.Secrets == nil {
+		t.Fatal("a No removed the laptop, or turned syncing off")
+	}
+	box.handle(AskAnswered{ID: ask().ID, Yes: true})
+	isOut(t, thief, box)
+	if box.net.roster.Secrets != nil {
+		t.Error("syncing is on still")
+	}
+}
+
+// The laptop, the only one let in to the synced secrets, is removed with the
+// recovery sheet. The sheet lets the desktop in, with its secrets unlocked for
+// that. With them locked the laptop is removed all the same.
+func TestTheSheetLetsItsOwnComputerIn(t *testing.T) {
+	for _, unlocks := range []bool{true, false} {
+		desk, lap, _ := hubAndLaptop(t)
+		u := unlockedOf(t, lap, false)
+		if err := lap.net.m.TurnOnSecrets(t.Context(), u); err != nil {
+			t.Fatal(err)
+		}
+		before, err := lap.net.m.SecretsKeys(u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitAll(t, "the desktop to hear", func() bool { return desk.net.roster.Secrets != nil }, desk, lap)
+		thief := lap.net.info.Device
+		d, _ := desk.net.roster.Device(thief)
+		rm := &removal{m: desk.net.m, d: d, name: desk.netKakelName(d), opened: desk.net.roster}
+		desk.removalAsk(rm)
+		desk.removalSheet(rm, "Why.")
+		q := sheetListed(t, desk, lap)
+		v, err := desk.vault()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !unlocks {
+			v.Lock()
+			desk.ring.Lock()
+		}
+		desk.handle(asIs(q, desk.st.Network.Code, nil, nil))
+		if !unlocks {
+			other := func() Ask {
+				for _, x := range desk.st.Asks {
+					if x.ID != q.ID {
+						return x
+					}
+				}
+				return Ask{}
+			}
+			waitAll(t, "the question that unlocks", func() bool { return other().ID != 0 }, desk, lap)
+			desk.handle(AskAnswered{ID: other().ID})
+		}
+		isOut(t, thief, desk)
+		if here := desk.net.m.SecretsNow().Here; here != unlocks {
+			t.Fatalf("unlocked %v, and the desktop is let in %v", unlocks, here)
+		}
+		if unlocks {
+			if ring, err := desk.net.m.SecretsKeys(unlockedOf(t, desk, false)); err != nil || !slices.Contains(ring, before[0]) {
+				t.Errorf("the desktop opens %d keys: %v", len(ring), err)
+			}
+		}
+	}
 }
 
 // A vault key that is damaged, or gone from the store, is none: the rest works.

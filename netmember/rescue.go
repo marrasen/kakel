@@ -1265,7 +1265,7 @@ func (r *Rescue) Sign(ctx context.Context, req RescueSign) (*Member, Removal, er
 	me.Admin = req.Admin.Public().(ed25519.PublicKey)
 	var letIn *network.VaultKey
 	if req.Vault != nil {
-		vk, err := network.SignVaultKey(m.Info.Network, req.Vault, m.Keys.Device)
+		vk, err := network.SignVaultKey(m.Info.Network, req.Vault, me.Admin, m.Keys.Device)
 		if err != nil {
 			return nil, none, err
 		}

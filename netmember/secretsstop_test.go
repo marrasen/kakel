@@ -17,7 +17,7 @@ import (
 // code opens all that was ever sealed.
 func TestStoppedAtEveryStep(t *testing.T) {
 	vaultOf := func(h *secretsHome, m *Member) network.VaultKey {
-		vk, err := m.VaultKeyOf(h.has[m][0])
+		vk, err := m.VaultKeyOf(h.u(m))
 		if err != nil {
 			h.t.Fatal(err)
 		}
@@ -36,7 +36,12 @@ func TestStoppedAtEveryStep(t *testing.T) {
 		{"turn on", func(*secretsHome) {},
 			func(h *secretsHome) error { return h.laptop.TurnOnSecrets(ctxOf(h.t), h.u(h.laptop)) },
 			func(h *secretsHome) bool { return h.laptop.SecretsNow().Here }, 1},
-		{"let in", func(h *secretsHome) { h.on() },
+		{"let in", func(h *secretsHome) {
+			h.on()
+			_, err := h.desktop.AskSecrets(ctxOf(h.t), h.u(h.desktop))
+			h.must(err)
+			h.sync()
+		},
 			func(h *secretsHome) error {
 				return h.laptop.GiveSecrets(ctxOf(h.t), h.u(h.laptop), h.desktop.Info.Device, vaultOf(h, h.desktop))
 			},

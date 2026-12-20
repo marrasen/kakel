@@ -1081,7 +1081,7 @@ func (a *app) recoverWithKey(r *netmember.Rescue, look netmember.SheetLook, as r
 			if err != nil {
 				return err
 			}
-			vault, item, err := a.vaultKeyMake(v, r.Member().Info.Network)
+			vault, item, err := a.vaultKeyMake(v)
 			if err != nil {
 				return errors.Join(err, v.Remove(it.ID))
 			}

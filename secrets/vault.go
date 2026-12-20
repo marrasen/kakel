@@ -481,7 +481,23 @@ func (v *Vault) contentsOf(f *file, data []byte) (contents, error) {
 		return contents{}, fmt.Errorf("secrets: read what is in %s: %w", v.path, err)
 	}
 	wipe(plain)
+	for i, e := range c.Entries {
+		if e.isVaultKey() {
+			c.Entries[i].Kind = VaultKey
+		}
+	}
 	return c, nil
+}
+
+// vaultKeyStart begins the value of each vault key, and of no phone's key.
+const vaultKeyStart = "x25519:"
+
+// isVaultKey reports whether an item read from the file is a vault key. It is
+// written there as a phone's key with no phone. An older kakel doesn't know the
+// vault key's own kind, so it would offer it as a password to sign in with, and
+// take it in again from a file. A phone's key it leaves alone.
+func (e entry) isVaultKey() bool {
+	return e.Kind == PhoneKey && e.Phone == "" && strings.HasPrefix(e.Value, vaultKeyStart)
 }
 
 // refresh takes in whatever another window has written, so this
@@ -657,10 +673,14 @@ func (v *Vault) secret(id string) (string, error) {
 	return "", ErrNoSuchItem
 }
 
-// PutVaultKey keeps value, the private half of this computer's vault key in the
-// network with that ID, and returns its item's ID, which nothing but
-// VaultKeySecret and Remove take.
-func (v *Vault) PutVaultKey(network, value string) (string, error) {
+// PutVaultKey keeps value, the private half of this computer's vault key, which
+// begins with "x25519:", and returns its item's ID, which nothing but
+// VaultKeySecret and Remove take. The item says not which network it is for: an
+// older kakel that shares this store would take it away as it leaves that.
+func (v *Vault) PutVaultKey(value string) (string, error) {
+	if !strings.HasPrefix(value, vaultKeyStart) {
+		return "", errVaultKey
+	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if v.data == nil {
@@ -675,7 +695,7 @@ func (v *Vault) PutVaultKey(network, value string) (string, error) {
 	was := slices.Clone(v.items)
 	// The name is for an older kakel, which lists it.
 	v.items = append(v.items, entry{Item: Item{ID: id, Name: "Network vault key (leave this here)", Kind: VaultKey,
-		Network: network, Made: now, Changed: now}, Value: value})
+		Made: now, Changed: now}, Value: value})
 	if err := v.save(); err != nil {
 		v.items = was
 		return "", err
@@ -996,7 +1016,13 @@ func (v *Vault) save() error {
 	// Up by one before it is sealed, so the file on disk always says a
 	// higher number than the one it replaced.
 	v.saves++
-	raw, err := json.Marshal(contents{Saves: v.saves, LockAfter: int64(v.lockAfter / time.Second), Entries: v.items})
+	items := slices.Clone(v.items)
+	for i, e := range items {
+		if e.Kind == VaultKey {
+			items[i].Kind = PhoneKey // isVaultKey
+		}
+	}
+	raw, err := json.Marshal(contents{Saves: v.saves, LockAfter: int64(v.lockAfter / time.Second), Entries: items})
 	if err != nil {
 		return fmt.Errorf("secrets: write %s: %w", v.path, err)
 	}

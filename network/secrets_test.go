@@ -34,6 +34,7 @@ func newVaulted(t testing.TB) *vaulted {
 		}
 		*k = v
 	}
+	n.laptop.dev.Admin, n.desktop.dev.Admin = pubOf(n.adminA), pubOf(n.adminB)
 	_, n.r = next(t, n.r1, n.adminA, func(r *Roster) {
 		r.Devices[0].Admin, r.Devices[1].Admin = pubOf(n.adminA), pubOf(n.adminB)
 		n.third.dev.Admin = pubOf(n.adminC)
@@ -42,10 +43,14 @@ func newVaulted(t testing.TB) *vaulted {
 	return n
 }
 
-// vk is v's public half with the word of m.
+// vk is v's public half with the word of m, for the admin key it has.
 func (n *vaulted) vk(t testing.TB, m member, v *ecdh.PrivateKey) VaultKey {
 	t.Helper()
-	vk, err := SignVaultKey(n.r1.Network, v.PublicKey(), m.key)
+	admin := m.dev.Admin
+	if admin == nil {
+		admin = pubOf(n.adminB) // a server has none
+	}
+	vk, err := SignVaultKey(n.r1.Network, v.PublicKey(), admin, m.key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +184,7 @@ func TestAVaultKeyIsItsComputersOwn(t *testing.T) {
 		t.Fatal(err)
 	}
 	low := func(b []byte) VaultKey {
-		sig, err := sign(n.laptop.key, domainVaultKey, net, b)
+		sig, err := sign(n.laptop.key, domainVaultKey, net, vaultWord(b, n.laptop.dev.Admin))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -188,6 +193,8 @@ func TestAVaultKeyIsItsComputersOwn(t *testing.T) {
 	one := make([]byte, 32)
 	one[0] = 1
 	boxed := low(n.laptop.dev.BoxKey)
+	swapped, loose := n.laptop.dev, n.laptop.dev
+	swapped.Admin, loose.Admin = pubOf(n.adminC), nil
 	for what, c := range map[string]struct {
 		net string
 		vk  VaultKey
@@ -196,11 +203,13 @@ func TestAVaultKeyIsItsComputersOwn(t *testing.T) {
 		"another computer's": {net, good, n.desktop.dev},
 		"another network's":  {NewID(), good, n.laptop.dev},
 		"a server's":         {net, n.vk(t, n.server, n.deskV), n.server.dev},
-		"a zero key":         {net, low(make([]byte, 32)), n.laptop.dev},
-		"a low-order key":    {net, low(one), n.laptop.dev},
-		"a short key":        {net, low(good.Key[:31]), n.laptop.dev},
-		"its box key":        {net, boxed, n.laptop.dev},
-		"nothing":            {net, VaultKey{}, n.laptop.dev},
+		"with another admin key in the line, its": {net, good, swapped},
+		"with no admin key in the line, its":      {net, good, loose},
+		"a zero key":                              {net, low(make([]byte, 32)), n.laptop.dev},
+		"a low-order key":                         {net, low(one), n.laptop.dev},
+		"a short key":                             {net, low(good.Key[:31]), n.laptop.dev},
+		"its box key":                             {net, boxed, n.laptop.dev},
+		"nothing":                                 {net, VaultKey{}, n.laptop.dev},
 	} {
 		if err := c.vk.Check(c.net, c.d); !errors.Is(err, ErrVaultKey) {
 			t.Errorf("%s vault key is taken: %v", what, err)
@@ -257,6 +266,21 @@ func TestWhoMayChangeWhoOpensTheSecrets(t *testing.T) {
 	one := *n.r
 	one.Secrets = one.Secrets.clone()
 	one.Secrets.Readers = one.Secrets.Readers[:1]
+	// gone is n.r with the desktop removed and its line left, as an older kakel
+	// leaves it.
+	gone := *n.r
+	gone.Devices, gone.Admins = slices.Clone(gone.Devices), slices.Clone(gone.Admins)
+	gone.Drop(n.desktop.dev.ID)
+	gone.Admins = slices.DeleteFunc(gone.Admins, func(a ed25519.PublicKey) bool { return bytes.Equal(a, pubOf(n.adminB)) })
+	back := func(r *Roster, admin ed25519.PrivateKey) {
+		d := n.desktop.dev
+		d.Admin = pubOf(admin)
+		r.Devices = append(r.Devices, d)
+		if !r.IsAdminKey(d.Admin) {
+			r.Admins = append(r.Admins, d.Admin)
+		}
+	}
+	adminD := newAdminKey(t)
 	// loose is r with those lines' admin keys not on them.
 	loose := func(r *Roster, at ...int) *Roster {
 		c := *r
@@ -343,9 +367,23 @@ func TestWhoMayChangeWhoOpensTheSecrets(t *testing.T) {
 		{"a loose key turns it on, and says not whose it is", loose(&none, 3), change{n.adminC, func(r *Roster) { fresh(r, third) }, ErrSecretsRule}},
 		{"a loose key removes a reader", loose(n.r, 3), change{n.adminC, func(r *Roster) { drop(r, n.desktop); r.DropSecretsReaders() }, nil}},
 		{"a loose key says it is a reader, for a new key", loose(n.r, 3, 1), change{n.adminC, func(r *Roster) { r.Devices[1].Admin = pubOf(n.adminC); fresh(r, lap, desk) }, ErrSecretsRule}},
-		{"a loose key says it is a reader, to take it out", loose(n.r, 3, 1), change{n.adminC, func(r *Roster) {
+		{"a loose key says it is a reader, to let itself in", loose(n.r, 3, 1), change{n.adminC, func(r *Roster) {
+			r.Devices[1].Admin, r.Devices[3].Admin = pubOf(n.adminC), pubOf(n.adminC)
+			let(r, n.third, n.thirdV)
+		}, ErrSecretsRule}},
+		// The line of one that left doesn't count again.
+		{"one that left is put back, with its line", &gone, change{n.adminC, func(r *Roster) { back(r, n.adminB) }, ErrSecretsRule}},
+		{"one that left is put back, with its line and a thief's admin key", &gone, change{n.adminC, func(r *Roster) { back(r, adminD) }, ErrSecretsRule}},
+		{"one that left is put back, with its line off", &gone, change{n.adminC, func(r *Roster) { r.DropSecretsReaders(); back(r, n.adminB) }, nil}},
+		{"one that left is put back, and let in by a reader", &gone, change{n.adminA, func(r *Roster) {
+			back(r, n.adminB)
+			let(r, n.desktop, n.deskV)
+		}, nil}},
+		{"the line of one that left stays", &gone, change{n.adminC, func(*Roster) {}, nil}},
+		// Nor does a line with an admin key that its computer didn't name.
+		{"a reader's line gets the third's admin key, for a new key", n.r, change{n.adminC, func(r *Roster) {
 			r.Devices[1].Admin = pubOf(n.adminC)
-			r.DropSecretsReaders(n.desktop.dev.ID)
+			fresh(r, lap, third)
 		}, ErrSecretsRule}},
 	} {
 		t.Run(c.what, func(t *testing.T) {
@@ -434,10 +472,11 @@ func inviteFor(t *testing.T, r *Roster, role Role) Invite {
 // it. A server's is left out on both sides.
 func TestAnEnrolmentCarriesTheVaultKey(t *testing.T) {
 	n := newVaulted(t)
-	joins := newMember(t, RoleAdmin)
+	joins, admin := newMember(t, RoleAdmin), newAdminKey(t)
+	joins.dev.Admin = pubOf(admin)
 	inv := inviteFor(t, n.r, RoleAdmin)
 	good := n.vk(t, joins, n.thirdV)
-	admin := newAdminKey(t)
+	joins.dev.Admin = nil
 	box, err := inv.Enrol("new", joins.dev, joins.key, pubOf(admin), &good)
 	if err != nil {
 		t.Fatal(err)
@@ -488,6 +527,44 @@ func TestFourWordsStayTheSame(t *testing.T) {
 	} {
 		if got := FourWords(c.purpose, c.parts...); got != c.want {
 			t.Errorf("%s %s: %q", c.purpose, base64.StdEncoding.EncodeToString(bytes.Join(c.parts, []byte("|"))), got)
+		}
+	}
+}
+
+// The most earlier keys and the most computers let in still fit in a version
+// that an admin key signs.
+func TestTheMostKeysAndReadersFitInAVersion(t *testing.T) {
+	n := newVaulted(t)
+	n.on(t)
+	var before SecretsRing
+	for i := range 5000 {
+		k, err := newSecretsKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		before = append(before, NumberedKey{uint64(i + 1), k})
+	}
+	var sr SignedRoster
+	for _, readers := range []int{2, mostReaders} {
+		sr, _ = next(t, n.r, n.adminA, func(r *Roster) {
+			lines := r.SecretsReaders()
+			for len(lines) < readers {
+				m, admin := newMember(t, RoleAdmin), newAdminKey(t)
+				v, err := NewVaultKey()
+				if err != nil {
+					t.Fatal(err)
+				}
+				m.dev.Admin = pubOf(admin)
+				r.Devices, r.Admins = append(r.Devices, m.dev), append(r.Admins, pubOf(admin))
+				lines = append(lines, n.line(t, m, v))
+			}
+			if _, err := NewSecrets(r, lines, before, 0); err != nil {
+				t.Fatal(err)
+			}
+		})
+		t.Logf("%d let in and %d earlier keys of 5000: %d of %d bytes", readers, mostPastKeys, len(sr.Data), MostRoster)
+		if len(sr.Data) > MostRoster {
+			t.Errorf("a version with %d let in is too large: %d bytes", readers, len(sr.Data))
 		}
 	}
 }
