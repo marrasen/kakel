@@ -27,7 +27,10 @@ import (
 // Pages of the Network tab.
 const (
 	ntOutside = "outside"
-	ntCreate  = "create"
+	// ntUnread says that the network can't be read now.
+	ntUnread = "unread"
+	// ntSteps is Create a network, step by step (networksteps.go).
+	ntSteps   = "steps"
 	ntJoin    = "join"
 	ntRecover = "recover"
 	// ntRecovering waits for copies of the network that is recovered.
@@ -45,7 +48,7 @@ type networkTab struct {
 	pages *widget.Pages
 	node  gunim.Node
 	// mode is the form picked while this kakel is in no network: one of
-	// ntCreate, ntJoin and ntRecover, or "" for none.
+	// ntJoin and ntRecover, or "" for none.
 	mode string
 	// shown is the page shown, and sync shows the state on it.
 	shown string
@@ -67,20 +70,10 @@ type networkTab struct {
 	relays *relayList
 	// leave is the button that leaves the network.
 	leave *widget.Button
-	// createAddr is the Create form's relay field, while it is built.
-	createAddr *widget.TextField
-	// createHost is its public name field, createNoName what an empty
-	// one means, and createGo its Create.
-	createHost   *widget.TextField
-	createNoName *widget.Fold
-	createGo     *widget.Button
-	// createWhere is where the computers meet, and createPicked folds
-	// the fields of its choice in; createHereHost and createAwake are
-	// those of this computer.
-	createWhere    *widget.RadioGroup
-	createPicked   func(i int, u *gunim.UI)
-	createHereHost *widget.TextField
-	createAwake    *widget.Checkbox
+	// steps is Create a network while it is built, and stepsSeq the last
+	// NetSteps.Seq shown.
+	steps    *networkSteps
+	stepsSeq uint64
 }
 
 func newNetworkTab(w *Window) *networkTab {
@@ -98,6 +91,10 @@ func (t *networkTab) send(in gunim.Intent, u *gunim.UI) { u.Send(t.pages, in) }
 // want is the page the state asks for.
 func (t *networkTab) want(n app.NetworkState) string {
 	switch {
+	case n.Unread != "":
+		return ntUnread
+	case n.Steps != nil:
+		return ntSteps
 	case n.Sheet != nil:
 		return ntSheet
 	case n.Joining:
@@ -155,12 +152,23 @@ func (t *networkTab) refresh(u *gunim.UI) {
 			t.shown = "" // Closed and opened again: built anew.
 		}
 	}
+	if steps := t.st.Steps; steps != nil && steps.Seq != t.stepsSeq {
+		t.stepsSeq = steps.Seq
+		if t.shown == ntSteps {
+			t.shown = "" // Closed and opened again: built anew.
+		}
+	}
 	if want != t.shown {
 		was := t.shown
 		t.shown = want
 		node := t.build(want)
 		st, from, first := t.st, geom.Point{}, node
 		switch {
+		case want == ntSteps:
+			// The steps slide in from the right, and back out there.
+			from, first = geom.Pt(1, 0), t.steps.page.first
+		case was == ntSteps && t.mode == "":
+			from = geom.Pt(-1, 0)
 		case want == ntPhone:
 			// Add a phone slides in from the right, and back out there.
 			from = geom.Pt(1, 0)
@@ -195,8 +203,10 @@ func (t *networkTab) refresh(u *gunim.UI) {
 func (t *networkTab) build(k string) gunim.Node {
 	t.sync = nil
 	switch k {
-	case ntCreate:
-		return t.createPage()
+	case ntUnread:
+		return t.unreadPage()
+	case ntSteps:
+		return t.stepsPage()
 	case ntJoin:
 		return t.joinPage()
 	case ntRecover:
@@ -310,18 +320,96 @@ func (f *formNote) show(form string, n app.NetworkState, u *gunim.UI) {
 func (t *networkTab) outsidePage() gunim.Node {
 	create := widget.NewButton("Create a network")
 	create.Kind, create.Icon = widget.ButtonPrimary, icon.Network
-	create.OnClick = func(u *gunim.UI) gunim.Intent { t.pick(ntCreate, u); return nil }
+	create.OnClick = func(*gunim.UI) gunim.Intent { return app.NetworkStepsOpen{} }
 	join := widget.NewButton("Join a network")
 	join.Icon = icon.UserPlus
 	join.OnClick = func(u *gunim.UI) gunim.Intent { t.pick(ntJoin, u); return nil }
 	recover := widget.NewButton("Recover a network")
 	recover.Icon = icon.LifeBuoy
 	recover.OnClick = func(u *gunim.UI) gunim.Intent { t.pick(ntRecover, u); return nil }
-	about := widget.NewLabel("Your kakels can form a network of their own: each sees the others through a relay you run, " +
-		"with no account anywhere. Create the network on this kakel, or join one another kakel of yours made.")
+	waits := faintLabel("")
+	waits.Fades = true
+	waitsIn := widget.NewFold(under(waits, stepBelow), false)
+	// A recovery that was signed here goes first: what it waits for, and the way on.
+	kept := faintLabel("")
+	kept.Fades = true
+	keptKeys := widget.NewFold(under(widget.NewLabel(keyringWords), stepBelow), t.st.KeptKeyring)
+	keptAgain, keptAside := unreadButtons()
+	keptIn := widget.NewFold(under(ntColumn(widget.NewLabel("A recovery that you signed waits on this computer"),
+		kept, folded(keptKeys, under(faintLabel(asideWords), stepBelow), wrapButtons(keptAgain, keptAside))), stepBelow), false)
+	note, made := newFormNote(), newFormNote()
+	for _, f := range []*formNote{note, made} {
+		f.fold = widget.NewFold(under(f.says, stepBelow), false)
+	}
+	t.sync = func(n app.NetworkState, u *gunim.UI) {
+		note.show("join", n, u)
+		if n.Kept != "" {
+			kept.Text = n.Kept
+			keptKeys.SetOpen(n.KeptKeyring, u)
+		}
+		for _, b := range []*widget.Button{keptAgain, keptAside} {
+			b.Disabled, b.Why = n.Busy != "", n.Busy
+		}
+		keptIn.SetOpen(n.Kept != "", u)
+		for _, b := range []*widget.Button{create, join} {
+			b.Disabled, b.Why = n.Kept != "", ""
+			if b.Disabled {
+				b.Why = "A recovery waits here. Finish it, or set it aside, first."
+			}
+		}
+		n.Busy = ""
+		made.show("create", n, u)
+		if n.StepsWait != "" {
+			waits.Text = "You were creating the network " + n.StepsWait + ". Create a network goes on where you were."
+		}
+		waitsIn.SetOpen(n.StepsWait != "", u)
+	}
+	return ntColumn(ntHead("Your computers, together"),
+		widget.NewLabel("Open terminals and files on any of your computers from any other, wherever they are. They share your saved machines."),
+		faintLabel("It costs nothing and needs no account. One of your computers is where the others meet."),
+		folded(keptIn, waitsIn, note.fold, made.fold, wrapButtons(create, join, recover)))
+}
+
+// What the pages of a network that can't be read say of its keys.
+const (
+	keyringWords = "The system keyring holds the keys, and it may be locked. Unlock it, or sign out and in again, and choose Try again."
+	asideWords   = "Are the keys gone for good, as with a new keyring or a folder copied from another computer, or are files damaged? " +
+		"Then Try again can't help. Choose Set aside…, and you can create, join or recover a network here. Nothing is deleted."
+)
+
+// unreadButtons are Try again and Set aside…, for what can't be read.
+func unreadButtons() (again, aside *widget.Button) {
+	again = widget.NewButton("Try again")
+	again.Kind, again.Icon = widget.ButtonPrimary, icon.RefreshCw
+	again.OnClick = func(*gunim.UI) gunim.Intent { return app.NetworkOpenAgain{} }
+	aside = widget.NewButton("Set aside…")
+	aside.Icon = icon.Archive
+	aside.OnClick = func(*gunim.UI) gunim.Intent { return app.NetworkSetAside{} }
+	return again, aside
+}
+
+// unreadPage is the page of a kakel in a network that it can't read now. Nothing on
+// it makes, joins or recovers one: Set aside… leads to that.
+func (t *networkTab) unreadPage() gunim.Node {
+	why := faintLabel("")
+	why.Fades = true
+	locked := widget.NewFold(under(widget.NewLabel(keyringWords), stepBelow), t.st.UnreadKeyring)
+	again, aside := unreadButtons()
 	note := newFormNote()
-	t.sync = func(n app.NetworkState, u *gunim.UI) { note.show("join", n, u) }
-	return ntColumn(ntHead("Your network"), about, note.fold, buttons(create, join, recover))
+	note.fold = widget.NewFold(under(note.says, stepBelow), false)
+	t.sync = func(n app.NetworkState, u *gunim.UI) {
+		if n.Unread != "" {
+			why.Text = n.Unread
+		}
+		locked.SetOpen(n.UnreadKeyring, u)
+		note.show("open", n, u)
+		for _, b := range []*widget.Button{again, aside} {
+			b.Disabled, b.Why = n.Busy != "", n.Busy
+		}
+	}
+	return ntColumn(ntHead("kakel can't open your network"),
+		widget.NewLabel("This computer is in a network, but kakel can't read it now. Until it can, your other computers and this one can't reach each other."),
+		why, folded(locked, under(faintLabel(asideWords), stepBelow), note.fold, wrapButtons(again, aside)))
 }
 
 // back is a form's Back, to the page of a kakel in no network.
@@ -335,128 +423,6 @@ func (t *networkTab) back() *widget.Button {
 // formButtons are a form's buttons, go first; busy, go waits.
 func formButtons(goB *widget.Button, others ...gunim.Node) gunim.Node {
 	return buttons(append([]gunim.Node{goB}, others...)...)
-}
-
-// Where the network's computers meet, on the Create form.
-const (
-	createHere      = 0
-	createElsewhere = 1
-)
-
-// createPage makes a network: on this computer as its hub, or on a
-// relay or hub elsewhere. Picking one folds the other's fields away.
-func (t *networkTab) createPage() gunim.Node {
-	plan := t.st.HubPlan
-	if plan == nil {
-		plan = &app.NetHubPlan{}
-	}
-	name := ntField("Name, as Home")
-	where := widget.NewRadioGroup(
-		widget.RadioItem{Label: "This computer", Icon: icon.Monitor,
-			Detail: "One computer is the hub: the others find each other through it. Pick one that stays on."},
-		widget.RadioItem{Label: "A relay or hub elsewhere", Icon: icon.Server,
-			Detail: "One you run on a server, with kakel -serve -hub, or kakel -relay."})
-	if plan.Laptop {
-		where.SetSelected(createElsewhere, nil)
-	}
-	t.createWhere = where
-
-	// This computer: the public name, the port to forward, staying awake.
-	laptop := widget.NewFold(faintLabel("A laptop makes a poor hub: when you take it with you, the others lose each other."), plan.Laptop)
-	hereHost := ntField("Your home's public name, as home.example.net, for your computers elsewhere")
-	t.createHereHost = hereHost
-	forward := faintLabel(forwardWords(plan))
-	forward.Fades = true
-	awake := widget.NewCheckbox("Keep this computer awake")
-	awake.SetChecked(true, nil)
-	t.createAwake = awake
-	here := widget.NewFold(ntColumn(laptop, hereHost, forward, awake,
-		faintLabel("While it is on mains power. Without it, the computer may go to sleep when nobody uses it, and nobody can reach it."),
-		faintLabel("kakel must be running on it: it stays in the tray when you close its window.")), where.Selected() == createHere)
-
-	addr := ntField("The hub's line, kakelhub1.…, a relay's host:port, or its claim line")
-	t.createAddr = addr
-	print := ntField("Fingerprint the relay printed, SHA256:…")
-	claim := ntField("Claim token the relay printed")
-	host := ntField("The relay's public name, as home.example.net, for your kakels elsewhere")
-	t.createHost = host
-	// A claim line holds the fingerprint and the token: their fields fold
-	// away, and the public name the line may lack folds in. Left empty,
-	// it says what that means.
-	apart := widget.NewFold(ntColumn(print, claim), true)
-	noName := widget.NewFold(faintLabel("Without a public name, your kakels and phones away from home can't reach the hub. "+
-		"At home they find it on the LAN. You can give one later."), true)
-	t.createNoName = noName
-	whole := widget.NewFold(ntColumn(host, noName,
-		faintLabel("Forward the relay's UDP port on your router to it, for your kakels elsewhere.")), false)
-	host.OnChange = func(s string, u *gunim.UI) gunim.Intent {
-		noName.SetOpen(strings.TrimSpace(s) == "", u)
-		return nil
-	}
-	elsewhere := widget.NewFold(ntColumn(
-		faintLabel("Start the hub first: kakel -serve -hub 24873 -hub-name home.example.net -install, and paste the one line it prints. "+
-			"A relay, kakel -relay -network-listen :7443 -wireguard-listen :51820, prints a claim line to paste at home, "+
-			"or copy its address, fingerprint and claim token here."),
-		addr, foldsAt(apart, whole)), where.Selected() == createElsewhere)
-	t.createPicked = func(i int, u *gunim.UI) {
-		here.SetOpen(i == createHere, u)
-		elsewhere.SetOpen(i == createElsewhere, u)
-	}
-	where.OnChange = func(i int, u *gunim.UI) gunim.Intent { t.createPicked(i, u); return nil }
-
-	create := widget.NewButton("Create")
-	create.Kind = widget.ButtonPrimary
-	commit := func(u *gunim.UI) {
-		if where.Selected() == createHere {
-			t.send(app.NetworkCreate{Name: name.Text(), Here: true, Host: hereHost.Text(), Awake: awake.Checked()}, u)
-			return
-		}
-		in := app.NetworkCreate{Name: name.Text(), Relay: addr.Text(), Fingerprint: print.Text(), Claim: claim.Text()}
-		// A public name typed, then folded away by a line that has its
-		// own or by no line at all, isn't sent.
-		if whole.Open() {
-			in.Host = host.Text()
-		}
-		t.send(in, u)
-	}
-	create.OnClick = func(u *gunim.UI) gunim.Intent { commit(u); return nil }
-	t.createGo = create
-	for _, f := range []*widget.TextField{name, hereHost, addr, print, claim, host} {
-		f.Keys = enterKeys(commit)
-	}
-	addr.OnChange = func(s string, u *gunim.UI) gunim.Intent {
-		line := app.IsClaimLine(s)
-		apart.SetOpen(!line, u)
-		// A line that names the relay's public host needs none typed.
-		whole.SetOpen(line && !app.ClaimLineHasHost(s), u)
-		return nil
-	}
-	note := newFormNote()
-	t.sync = func(n app.NetworkState, u *gunim.UI) {
-		note.show(ntCreate, n, u)
-		create.Disabled = n.Busy != ""
-		if n.HubPlan != nil {
-			forward.Text = forwardWords(n.HubPlan)
-		}
-	}
-	return ntColumn(ntHead("Create a network"), name,
-		sectionHeading("Where do your computers meet?"), where, foldsAt(here, elsewhere),
-		faintLabel("The network's admin key goes in your secrets, which kakel starts if you have none. You get a recovery sheet to put on paper."),
-		note.fold, formButtons(create, t.back()))
-}
-
-// forwardWords says what the router must forward to this computer, for
-// the hub here to be reached from elsewhere.
-func forwardWords(plan *app.NetHubPlan) string {
-	if plan == nil || plan.Port == 0 {
-		return "To be reached from elsewhere, your router must forward one UDP port to this computer."
-	}
-	to := "this computer"
-	if plan.At != "" {
-		to += ", " + plan.At
-	}
-	return "To be reached from elsewhere, your router must forward UDP port " + strconv.Itoa(plan.Port) + " to " + to +
-		", port " + strconv.Itoa(plan.Port) + "."
 }
 
 // joinPage joins with an invite.
@@ -477,7 +443,7 @@ func (t *networkTab) joinPage() gunim.Node {
 		join.Disabled = n.Busy != ""
 	}
 	return ntColumn(ntHead("Join a network"),
-		faintLabel("On a kakel already in the network, open Settings › Network › Add a kakel…, copy the invite, and paste it here."),
+		faintLabel("On a kakel already in the network, open Settings › Network › Add a computer…, copy the invite, and paste it here."),
 		invite, note.fold, formButtons(join, t.back()))
 }
 
@@ -534,11 +500,12 @@ func netTitle(n app.NetworkState) string {
 	return "your network"
 }
 
-// memberPage is the network this kakel is in: Add a kakel… over its
+// memberPage is the network this kakel is in: Add a computer… over its
 // kakels, its ports, its keys, its relays and this kakel.
 func (t *networkTab) memberPage() gunim.Node {
 	title := ntHead(netTitle(t.st))
 	state := newStateLine()
+	standing := newHubStanding(true)
 	list := widget.NewList()
 	relays := newRelayList()
 	t.relays = relays
@@ -552,7 +519,7 @@ func (t *networkTab) memberPage() gunim.Node {
 	for _, l := range []*widget.Label{title, role, devPrint, kept} {
 		l.Fades = true
 	}
-	add := widget.NewButton("Add a kakel…")
+	add := widget.NewButton("Add a computer…")
 	add.Kind, add.Icon = widget.ButtonPrimary, icon.UserPlus
 	add.OnClick = func(u *gunim.UI) gunim.Intent { return app.NetworkInvite{Role: "admin"} }
 	newKeys := widget.NewButton("Replace this kakel's keys…")
@@ -591,12 +558,8 @@ func (t *networkTab) memberPage() gunim.Node {
 		ports.show(n, u)
 		keys.show(n, u)
 		lend.show(n, u)
-		words, on := relaysWords(n.Relays)
-		if on {
-			state.show(words, widget.ToastSuccessInk, true)
-		} else {
-			state.show(words, look.Faint, false)
-		}
+		showStanding(state, n)
+		standing.show(n, u)
 		relays.show(n, u)
 		role.Text = "A " + roleTitle(n.Role) + " in the network"
 		devPrint.Text = n.Fingerprint
@@ -619,10 +582,10 @@ func (t *networkTab) memberPage() gunim.Node {
 			u.Invalidate()
 		}
 	}
-	// What is used most comes first: Add a kakel… at the head of the kakels, then
+	// What is used most comes first: Add a computer… at the head of the kakels, then
 	// the ports, used each day, and the switch for home. What is set up
 	// once follows: keys, lending, the relays, and this kakel's keys.
-	parts := []gunim.Node{pageHead(title, nil), state.node, foldsAt(fork.fold, split.fold), asks.node,
+	parts := []gunim.Node{pageHead(title, nil), folded(state.node, standing.node), foldsAt(fork.fold, split.fold), asks.node,
 		section("Your kakels", "Each kakel in the network, by the name it gave.", buttons(add), note.fold, list),
 		phones.node, foldsAt(hub.node, hubElse.fold, paper.fold)}
 	parts = append(parts, ports.sections()...)
@@ -1099,7 +1062,7 @@ func (t *networkTab) invitePage() gunim.Node {
 	words := ntColumn(until, link, how)
 	beside := widget.Row(code, words).Grow(words, 1)
 	beside.Cross, beside.Gap = widget.CrossStart, settingsRows
-	return ntColumn(ntHead("Add a kakel"), kind, beside, note.fold, buttons(copyB, done))
+	return ntColumn(ntHead("Add a computer"), kind, beside, note.fold, buttons(copyB, done))
 }
 
 // lanWords says how this kakel stands on the LAN, for Settings ›

@@ -169,8 +169,7 @@ func (d *day) removeServer() {
 	})
 	k.command(win, "Go to Machines")
 	k.reveal(win, server.Name+"'s card", named("group", server.Name))
-	card := stillCard(k, win, server.Name)
-	d.click(k, win, "#355", server.Name+"'s menu", inside(named("button", "ellipsis"), card))
+	d.click(k, win, "#355", server.Name+"'s menu", onCard(server.Name, named("button", "ellipsis")))
 	d.click(k, win, "#355", "Remove from network…", named("menu item", "Remove from network…"))
 	d.vaultIfAsked(k)
 	remove := func(n node) bool { return n.shown() && named("button", "Remove")(n) }

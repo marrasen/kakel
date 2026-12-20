@@ -201,10 +201,7 @@ port \<port\>*, or *UDP port \<port\> at home*. Its row says *can take
 your kakels over UDP port \<port\> · not in the network yet*, then
 *your kakels come in over UDP port \<port\>*, with *, and TCP* while it
 has TCP too. The rest of the words move from relay to hub together, in
-issue #469. A claim line with no public name, in Create a network, says
-under the empty field: *Without a public name, your kakels and phones
-away from home can't reach the hub. At home they find it on the LAN.
-You can give one later.* A kakel reached through such a hub says *via
+issue #469. A kakel reached through such a hub says *via
 the hub* on its card, and one through a hub with a public name *via
 \<host\>*. Every sentence that names such a relay, on screen, in a
 notice or in the Window Log (*The relay at \<where\> holds back…*,
@@ -212,10 +209,33 @@ notice or in the Window Log (*The relay at \<where\> holds back…*,
 one the roster no longer lists is *the hub*. Add a phone calls it by its
 name in the network, as *home*.
 
-The hub can run in the desktop's own kakel. Create a network asks
-*Where do your computers meet?*: **This computer** or **A relay or hub
-elsewhere**. For this computer it says which **UDP port** the router
-must forward, and to which address, and has *Keep this computer awake*.
+**Create a network** goes through steps: **Name**, **Hub**, **Router**,
+**Address**, **Passphrase**, **Share** and **Recovery**, then a page titled
+*\<network\> is ready*, or *is created* while its hub is off or blocked. Their
+words are for somebody who knows nothing of networks: a *port* is *a numbered
+door*, *the address your router shows for the internet* is never called a WAN
+address, and *your home's name on the internet* never DDNS, though each is named
+once as *often called …*, for the user to look for on the router's page. A
+computer is a *computer* there, not a kakel, and **Add a computer…** adds one.
+
+A network that can't be read is *kakel can't open your network*, with its reason,
+**Try again** and **Set aside…**, and never a page that offers another one. To *set
+aside* is to move a network's folder, and its hub's, out of the way: nothing is
+deleted, so it is never *remove*, *reset* or *forget*. The page always says both what
+to do when the keyring may be locked and when the keys are gone for good. A recovery
+that was signed and can't go on is *A recovery that you signed waits on this
+computer*, with the same two buttons.
+
+The step Hub asks *Where do your computers meet?*: **This computer**, **Another
+computer of mine** or **Later**. Away from home is **from outside**: *Works at
+home only*, with **Set up away from home…**, *Nobody has come in from outside
+yet*, with *It didn't work*, and *Reached from outside: \<computer\>, today at
+14:02*, or *Reached from outside over IPv6 only: …*, which is no proof of the port
+forward. **Change router and address…** goes through those two steps again, however
+the hub stands. Never *works* before somebody came in: kakel *can't test the port forward
+from inside your home*. Windows is named only on Windows.
+
+The hub can run in the desktop's own kakel.
 On the network's page its section is **Hub**, with the switch *This
 computer is the hub*, its line *Runs on UDP port \<port\>…* or *Off…*,
 what keeps the others out (a port in use, the firewall: on Windows, a
@@ -233,8 +253,8 @@ question. The line under it says the router *must forward* the port
 until a kakel over QUIC, let in, or a phone has come in from out on the
 internet over IPv4, and not from the hub's own network; then it
 *forwards*. A connection over TCP or IPv6 never counts: neither says
-anything of the forwarded UDP port. The line under the network's name calls it *the hub at
-\<where\>*.
+anything of the forwarded UDP port. On another computer the line under the
+network's name calls it *the hub at \<where\>*.
 
 A hub can run on a server too, as `kakel -serve -hub`. What it prints is
 the **hub's line**, the one that starts `kakelhub1.`: *paste this one

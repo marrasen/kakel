@@ -537,14 +537,17 @@ type Server struct {
 // It refuses to start when nobody is allowed to connect. A listening
 // port that turns every caller away is worse than no port: it says the
 // window is being served when it is not, and it is one forgotten line
-// in a file away from being served to whoever adds it.
+// in a file away from being served to whoever adds it. Only one with no
+// address yet may wait for the first to be let in: its ways in come
+// Later, as a network's, whose roster lets each kakel in as it joins.
 func Listen(cfg Config) (*Server, error) {
 	switch {
 	case cfg.HostKey == nil:
 		return nil, errors.New("serve: no host key to identify this machine by")
 	case cfg.LendOnly && (cfg.Allowed.Len() > 0 || len(cfg.Shares) > 0 || cfg.Claim != ""):
 		return nil, errors.New("serve: a server lending keys only lets nobody else in")
-	case cfg.Allowed.Len() == 0 && len(cfg.Shares) == 0 && cfg.Claim == "" && !cfg.LendOnly:
+	case cfg.Allowed.Len() == 0 && len(cfg.Shares) == 0 && cfg.Claim == "" && !cfg.LendOnly &&
+		(!cfg.Later || cfg.Addr != "" || len(cfg.Listeners) > 0):
 		return nil, errors.New(
 			"serve: no keys are allowed to connect")
 	case cfg.Addr == "" && len(cfg.Listeners) == 0 && !cfg.Later:

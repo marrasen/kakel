@@ -502,6 +502,33 @@ func TestABusyHubsFileIsTriedAgain(t *testing.T) {
 	}
 }
 
+// So is member.json, which a kakel beside this one writes often: a network isn't
+// said to be one that can't be read for that moment.
+func TestANetworkIsOpenedWhileItsFileIsBusy(t *testing.T) {
+	h := newHubHome(t)
+	root := t.TempDir()
+	if err := os.CopyFS(filepath.Join(Base(root), h.laptop.Info.Network), os.DirFS(h.laptop.Dir)); err != nil {
+		t.Fatal(err)
+	}
+	wasRead := readFile
+	t.Cleanup(func() { readFile = wasRead })
+	busy := 0
+	readFile = func(path string) ([]byte, error) {
+		if strings.HasPrefix(path, root) && filepath.Base(path) == memberFile {
+			if busy++; busy <= 2 {
+				return nil, fs.ErrPermission
+			}
+		}
+		return wasRead(path)
+	}
+	if m, err := Find(root); err != nil || m == nil || m.Info.Network != h.laptop.Info.Network {
+		t.Errorf("it finds %v, %v", m, err)
+	}
+	if busy != 3 {
+		t.Errorf("read %d times", busy)
+	}
+}
+
 // The network's name stays as the user wrote it, also first in a sentence.
 func TestAQuestionKeepsTheNetworksName(t *testing.T) {
 	for name, want := range map[string]string{"Örebro": "Örebro has another", "örebro": "örebro has another", "home": "home has another", "": "The network has another"} {

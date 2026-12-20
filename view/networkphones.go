@@ -617,14 +617,20 @@ type phoneLine struct {
 	tone  string
 }
 
-func newPhoneLine() *phoneLine {
+func newPhoneLine() *phoneLine { return newPhoneLineIn(noPad) }
+
+// newPhoneLineIn is one with room round it, which folds away with it.
+func newPhoneLineIn(room theme.Token[geom.Insets]) *phoneLine {
 	l := &phoneLine{says: widget.NewLabel(""), marks: widget.NewPages(phoneMark(""))}
 	l.says.Fades = true
 	row := widget.Row(l.marks, l.says).Grow(l.says, 1)
 	row.Cross, row.Gap = widget.CrossStart, settingsButtons
-	l.fold = widget.NewFold(row, false)
+	l.fold = widget.NewFold(under(row, room), false)
 	return l
 }
+
+// noPad is no room at all.
+var noPad = theme.Insets("kakel.pad.none", geom.Insets{})
 
 // phoneMark is the icon of a line's tone.
 func phoneMark(tone string) *widget.Icon {

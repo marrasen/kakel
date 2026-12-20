@@ -65,6 +65,7 @@ func (a *app) handleNetworkHub(in any) bool {
 		a.hubTCPSwitch(in.On)
 	case NetworkShown:
 		a.hubLookAtFirewall(true)
+		a.hubDoubtLook()
 	default:
 		return false
 	}

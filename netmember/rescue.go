@@ -1386,6 +1386,9 @@ func (r *Rescue) Stop() bool {
 // whether the hub took it.
 var ErrRescueWaits = errors.New("the recovery was signed, and it isn't known whether it was taken")
 
+// ErrSignedUnread says that what a recovery signed can't be read now.
+var ErrSignedUnread = errors.New("what was signed can't be read now, as while this computer's keyring is locked")
+
 // Rescuing reports whether a recovery was cut short under root.
 func Rescuing(root string) bool { return rescueDir(root) != "" }
 
@@ -1402,7 +1405,7 @@ func rescueDir(root string) string {
 		}
 		dir := filepath.Join(Base(root), e.Name())
 		var info Info
-		if b, err := os.ReadFile(filepath.Join(dir, memberFile)); err == nil && json.Unmarshal(b, &info) == nil && info.Recovering {
+		if b, err := readShared(filepath.Join(dir, memberFile)); err == nil && json.Unmarshal(b, &info) == nil && info.Recovering {
 			return dir
 		}
 	}
@@ -1439,7 +1442,7 @@ func standIn(dir string) RescueStand {
 		return RescueNone
 	}
 	var info Info
-	b, err := os.ReadFile(filepath.Join(dir, memberFile))
+	b, err := readShared(filepath.Join(dir, memberFile))
 	if err == nil {
 		err = json.Unmarshal(b, &info)
 	}
@@ -1467,7 +1470,7 @@ func DropRescue(root string) (adminItem string, err error) {
 		return "", nil
 	}
 	var info Info
-	b, err := os.ReadFile(filepath.Join(dir, memberFile))
+	b, err := readShared(filepath.Join(dir, memberFile))
 	if err == nil {
 		err = json.Unmarshal(b, &info)
 	}
@@ -1519,7 +1522,7 @@ func (m *Member) resumeRescue(ctx context.Context) (bool, error) {
 	rot, ok := m.readRotation()
 	if !ok {
 		if !in && standIn(m.Dir) == RescueSigned {
-			return false, fmt.Errorf("%w: what was signed can't be read now, as while this computer's keyring is locked", ErrRescueWaits)
+			return false, fmt.Errorf("%w: %w", ErrRescueWaits, ErrSignedUnread)
 		}
 		return in, nil
 	}

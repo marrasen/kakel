@@ -330,6 +330,7 @@ func (l *hubLink) make(ctx context.Context, addrs []string, doorKey, pin []byte,
 		return
 	}
 	close(l.ready)
+	sayCalled(l.c, l.sock.to)
 	go hubBeats(l.c, hubBeat)
 	<-l.c.Context().Done()
 	l.pool.forget(l)

@@ -9,6 +9,9 @@ change how something behaves.
 
 ## Unreleased
 
+**Your own network, step by step.** Create a network now takes you through it,
+one page at a time, with what to type in your router and what each thing means.
+
 **Your way back in.** If every laptop and desktop is lost, the recovery
 sheet brings your network back from any computer that is left, also a
 server, or from a backup file. Update all your kakels, also the servers:
@@ -18,6 +21,17 @@ older kakel lacks the hub's door key.
 
 ### Added
 
+- **Create a network, step by step.** Seven steps: the name, the hub, your
+  router, your home's name on the internet, a passphrase for your secrets, what
+  to share, and the recovery sheet. **Back** keeps what you typed, and if you
+  close kakel on the way, it goes on where you were. Each value for the port
+  forward has **Copy**. kakel says whether the address your router shows can
+  work, and whether your home's name leads there. Nothing is made before you
+  click **Create**. A hub on a server, and an older `kakel -relay`, are under
+  **Another computer of mine**. See USAGE.md › "Create a network".
+- **Works at home only, or reached from outside?** Settings › Network says it
+  under the network's name, with who came in last, and what to check when nobody
+  can. **Set up away from home…** does the router's steps later.
 - **The recovery sheet** now has all that a new computer needs: the
   network's name, the hub's address and port, the hub's door key and the
   recovery code. Copy it or save it as a file, and tick **I have it on
@@ -31,9 +45,17 @@ older kakel lacks the hub's door key.
 - **Save a backup…** saves a file that brings the network back when no
   computer is left. Only the recovery code opens it. Settings › Network says
   how old the last one is.
+- **Set aside…** is the way on when kakel can't open your network and never
+  will, as after its keys were lost. It moves the network's folder away,
+  deletes nothing, and lets you create, join or recover a network. See
+  USAGE.md › "Create a network".
 
 ### Changed
 
+- **Add a kakel…** is **Add a computer…** now.
+- When only your own network may use this computer, it is shared again when
+  kakel starts, without asking.
+- You can let your other computers use this one before there are any.
 - **Recover with a code** is **Recover a network** now. It works with no
   relay or hub left. One that still runs is found with the sheet.
 - A recovery always lists the whole network first, and gives it a new key,
@@ -259,7 +281,7 @@ nothing needs to change.
   Settings › Network › Relays adds a second relay (Add a relay…),
   replaces a relay's certificate (Replace certificate…) and removes one.
   Your kakels try the relays in order.
-- **Invites.** Settings › Network › Add a kakel… makes a one-use
+- **Invites.** Settings › Network › Add a computer… makes a one-use
   invite that lasts 15 minutes: a `kakel://network` link, a QR code and
   one line of text. Join with Settings › Network › Join a network, by
   pasting the invite into the launcher (*Join Home*), with `kakel

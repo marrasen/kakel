@@ -10,6 +10,7 @@
 package keyseal
 
 import (
+	"cmp"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -17,6 +18,7 @@ import (
 	"io/fs"
 	"log"
 	"os"
+	"strings"
 
 	"github.com/marrasen/kakel/internal/newfile"
 	"github.com/marrasen/kakel/internal/sealbox"
@@ -63,15 +65,47 @@ type file struct {
 	// Nonce is the sealbox nonce of a secret sealed with a key in the
 	// keyring.
 	Nonce []byte `json:"nonce,omitempty"`
+	// Entry is the keyring's entry with that key, "" for the id alone: another
+	// file had that one (entryFor).
+	Entry string `json:"entry,omitempty"`
 }
+
+// entry is the keyring's entry that holds the key of f, which id names.
+func (f file) entry(id string) string { return cmp.Or(f.Entry, id) }
+
+// KeyringError says that the system keyring doesn't give the key that the secret at
+// Path is sealed with: it may be locked.
+type KeyringError struct {
+	Path string
+	Err  error
+}
+
+func (e *KeyringError) Error() string {
+	return fmt.Sprintf("the key that opens %s is not in the system keyring: %v", e.Path, e.Err)
+}
+
+func (e *KeyringError) Unwrap() error { return e.Err }
 
 // errNoStore says the computer offers no store: the secret goes in a
 // plain file.
 var errNoStore = errors.New("keyseal: no keyring here")
 
+// errNoKey says that the keyring answers, and has no such entry.
+var errNoKey = errors.New("no such entry")
+
+// entryFor is the keyring's entry for a key made now for id: id, unless the
+// keyring has a key there, or may have one. That is another file's, as of a
+// network's folder that was set aside, and nobody could open it again without it.
+func entryFor(id string) string {
+	if _, err := getKey(id); errors.Is(err, errNoKey) || errors.Is(err, errNoStore) {
+		return id
+	}
+	return id + "-" + strings.ToLower(rand.Text()[:8])
+}
+
 // Write puts secret at path, sealed the best way the computer offers,
-// and says how. id names the entry in the keyring, and must be unique
-// to path. Nothing may be at path already.
+// and says how. id names the entry in the keyring. A key that is there under it
+// already stays. Nothing may be at path already.
 func Write(path, id string, secret []byte) (How, error) {
 	f := sealed(path, id, secret)
 	body, err := json.Marshal(f)
@@ -80,7 +114,7 @@ func Write(path, id string, secret []byte) (How, error) {
 	}
 	if err := newfile.Write(path, body, 0o600); err != nil {
 		if f.Seal == Keyring {
-			_ = forgetKey(id)
+			_ = forgetKey(f.entry(id))
 		}
 		return "", err
 	}
@@ -104,14 +138,14 @@ func Replace(path, id string, secret []byte) (How, error) {
 		// With the key there: another under its name would shut the old one.
 		// When it can't be read nobody opens the old one now, and the new one
 		// is sealed as any.
-		key, _ = getKey(id)
+		key, _ = getKey(old.entry(id))
 	}
 	if key != nil {
 		nonce, box, err := sealbox.Seal(key, secret, []byte(id))
 		if err != nil {
 			return "", err
 		}
-		f = file{Seal: Keyring, Data: box, Nonce: nonce}
+		f = file{Seal: Keyring, Data: box, Nonce: nonce, Entry: old.Entry}
 	} else {
 		f = sealed(path, id, secret)
 	}
@@ -119,8 +153,8 @@ func Replace(path, id string, secret []byte) (How, error) {
 		return "", err
 	}
 	if err := replaceFile(path, body, 0o600); err != nil {
-		if f.Seal == Keyring && old.Seal != Keyring {
-			_ = forgetKey(id)
+		if f.Seal == Keyring && key == nil {
+			_ = forgetKey(f.entry(id))
 		}
 		return "", err
 	}
@@ -134,10 +168,10 @@ var replaceFile = newfile.Replace
 func sealed(path, id string, secret []byte) file {
 	f := file{Seal: Plain, Data: secret}
 	if !Off {
-		sealed, how, nonce, err := seal(id, secret)
+		sealed, err := seal(id, secret)
 		switch {
 		case err == nil:
-			f = file{Seal: how, Data: sealed, Nonce: nonce}
+			f = sealed
 		case err != errNoStore: //nolint:errorlint // Bare, it means this computer has no keyring at all: nothing to say.
 			// A keyring, or a bus to one, that failed: say why, as the
 			// keys go in a plain file instead. The log is the Window Log.
@@ -168,9 +202,9 @@ func Read(path, id string) ([]byte, How, error) {
 		}
 		return plain, DPAPI, nil
 	case Keyring:
-		key, err := getKey(id)
+		key, err := getKey(f.entry(id))
 		if err != nil {
-			return nil, "", fmt.Errorf("the key that opens %s is not in the system keyring: %w", path, err)
+			return nil, "", &KeyringError{Path: path, Err: err}
 		}
 		plain, err := sealbox.Open(key, f.Nonce, f.Data, []byte(id))
 		if err != nil {
@@ -191,35 +225,40 @@ func Remove(path, id string) error {
 	if err == nil {
 		var f file
 		if json.Unmarshal(body, &f) == nil && f.Seal == Keyring {
-			_ = forgetKey(id)
+			_ = forgetKey(f.entry(id))
 		}
 	}
 	return os.Remove(path)
 }
 
 // seal seals secret with the store the computer offers.
-func seal(id string, secret []byte) (sealed []byte, how How, nonce []byte, err error) {
+func seal(id string, secret []byte) (file, error) {
 	if b, err := protect(secret); err == nil {
-		return b, DPAPI, nil, nil
+		return file{Seal: DPAPI, Data: b}, nil
 	} else if !errors.Is(err, errNoStore) {
-		return nil, "", nil, err
+		return file{}, err
 	}
 	key := make([]byte, 32)
 	if _, err := rand.Read(key); err != nil {
-		return nil, "", nil, err
+		return file{}, err
 	}
-	if err := setKey(id, key); err != nil {
-		return nil, "", nil, err
+	at := entryFor(id)
+	if err := setKey(at, key); err != nil {
+		return file{}, err
 	}
 	// Read back, so a keyring that takes a key and loses it is found now.
-	if back, err := getKey(id); err != nil || string(back) != string(key) {
-		_ = forgetKey(id)
-		return nil, "", nil, fmt.Errorf("%w: the keyring lost the key it was given", errNoStore)
+	if back, err := getKey(at); err != nil || string(back) != string(key) {
+		_ = forgetKey(at)
+		return file{}, fmt.Errorf("%w: the keyring lost the key it was given", errNoStore)
 	}
 	nonce, box, err := sealbox.Seal(key, secret, []byte(id))
 	if err != nil {
-		_ = forgetKey(id)
-		return nil, "", nil, err
+		_ = forgetKey(at)
+		return file{}, err
 	}
-	return box, Keyring, nonce, nil
+	f := file{Seal: Keyring, Data: box, Nonce: nonce}
+	if at != id {
+		f.Entry = at
+	}
+	return f, nil
 }

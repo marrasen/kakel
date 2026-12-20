@@ -19,7 +19,7 @@ import (
 	"github.com/marrasen/kakel/relay"
 )
 
-// testInviteLink is a kakel://network link as Add a kakel makes one,
+// testInviteLink is a kakel://network link as Add a computer makes one,
 // for a kakel of role, its secret filled with fill.
 func testInviteLink(role network.Role, fill byte) string {
 	inv := network.Invite{

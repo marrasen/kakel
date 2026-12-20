@@ -42,13 +42,6 @@ func TestShotsHubHere(t *testing.T) {
 	publish(st)
 	settle()
 	tab := win.settings.network
-	tab.pick(ntCreate, lastUI)
-	moving("create")
-	pickElsewhere(tab)
-	moving("create-elsewhere")
-	tab.createWhere.SetSelected(createHere, lastUI)
-	tab.createPicked(createHere, lastUI)
-	moving("create-here")
 
 	// Made: the member page, the hub running here.
 	hub := &app.NetHubHere{Runs: true, Port: 24873, At: "192.168.1.20", Awake: true, Held: true, Named: true}

@@ -453,6 +453,7 @@ func (a *app) netTakeShared(m *netmember.Member, snap sharedSnap) {
 		// the way.
 		a.offerToMergeTwins()
 	}
+	a.stepsShare()
 	a.netTellServed()
 	a.offerToMoveIn(snap.served)
 }

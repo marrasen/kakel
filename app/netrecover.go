@@ -10,10 +10,12 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/marrasen/gunim/driver"
 
@@ -184,9 +186,35 @@ func adminPub(code network.RecoveryCode) ed25519.PublicKey {
 	return code.AdminKey().Public().(ed25519.PublicKey)
 }
 
+// homeLine is where a sheet says where home is, newest and older ones.
+var homeLine = regexp.MustCompile(`(?i)\b(?:hub address|your home):`)
+
+// readSheet is network.ReadSheet, for a sheet that its user types: the home's name
+// may have letters as å, ä and ö, as the Address step takes it.
+func readSheet(text string) (s network.Sheet, bad []string, err error) {
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		at := homeLine.FindAllStringIndex(line, -1)
+		if len(at) == 0 {
+			continue
+		}
+		from := at[len(at)-1][1]
+		lines[i] = line[:from] + homeWord.ReplaceAllStringFunc(line[from:], func(w string) string {
+			if !strings.Contains(w, ".") || !strings.ContainsFunc(w, func(r rune) bool { return r > unicode.MaxASCII }) {
+				return w
+			}
+			return asHost(w)
+		})
+	}
+	return network.ReadSheet(strings.Join(lines, "\n"))
+}
+
+// homeWord is a word of homeLine.
+var homeWord = regexp.MustCompile(`[^\s,;]+`)
+
 // recoverSheet is what is typed, as a sheet.
 func recoverSheet(in NetworkRecover) (network.Sheet, error) {
-	s, bad, err := network.ReadSheet(in.Code)
+	s, bad, err := readSheet(in.Code)
 	if err != nil {
 		return s, errNoCodeIn
 	}
@@ -198,6 +226,7 @@ func recoverSheet(in NetworkRecover) (network.Sheet, error) {
 				in.Port = port
 			}
 		}
+		h = asHost(h)
 		if err := network.CheckHubHost(h); err != nil {
 			return s, err
 		}
@@ -231,6 +260,9 @@ func (a *app) networkRecover(in NetworkRecover) {
 	}
 	re := &a.net.recover
 	if re.r != nil || a.net.busy != "" {
+		return
+	}
+	if a.netUnread("Couldn't recover a network") {
 		return
 	}
 	if a.net.m != nil {
@@ -383,6 +415,19 @@ func (a *app) recoverKeptAsk(in NetworkRecover, stand netmember.RescueStand) {
 			"The sheet you have is used up, and the new recovery sheet is only here. Give it up, and nobody has that sheet any more. " +
 			"To keep it, see that the disk has room, and that no other program has kakel's folder open. Then wait a moment."
 	}
+	if a.net.keptStuck {
+		again := "Choose Try again in Settings › Network first. If it works, nothing is lost. "
+		if a.net.keptKeyring {
+			again = "Unlock the system keyring, or sign out and in again, and choose Try again in Settings › Network. Then nothing is lost. "
+		}
+		used := "If your hub took the recovery, the sheet you have is used up, and"
+		if stand == netmember.RescueTaken {
+			used = "The sheet you have is used up, and"
+		}
+		text = "You recovered a network on this computer before, and kakel can't go on with that now. " + a.net.kept + "\n\n" +
+			again + "If that never works, choose Set aside… there, which keeps the folder.\n\n" +
+			used + " the new recovery sheet is only here. Give it up, and nobody has that sheet any more."
+	}
 	id := uint64(0)
 	id = a.askStays(Ask{Title: "Give up the recovery that was signed?", Yes: "Give it up", Danger: true, Text: text}, func(ans AskAnswered) {
 		if ans.Ticking {
@@ -409,6 +454,7 @@ func (a *app) recoverKeptAsk(in NetworkRecover, stand netmember.RescueStand) {
 				return
 			}
 			log.Printf("network: recover: the recovery signed before is given up by its user")
+			a.netKeeps(nil)
 			a.recoverDropKey(item)
 			a.recoverHubGone(func() { a.networkRecover(in) })
 		})
@@ -1255,6 +1301,9 @@ func (a *app) recoverDone(m *netmember.Member, lost netmember.Lost, hubErr error
 // recoverGoOn goes on with a recovery that kakel stopped in the middle of.
 func (a *app) recoverGoOn(root string) {
 	a.net.busy = "Going on with the recovery…"
+	if a.net.keptAgain != nil {
+		a.net.keptAgain.Stop()
+	}
 	var m *netmember.Member
 	var item string
 	stand := netmember.RescueNone
@@ -1271,12 +1320,15 @@ func (a *app) recoverGoOn(root string) {
 		a.net.busy = ""
 		switch {
 		case a.net.m != nil:
+			a.netKeeps(nil)
 		case signedStill(err):
+			a.netKeeps(err)
+			a.net.kept = capital(signedWords(err, "kakel goes on by itself to")) + "."
 			// Said once, and not each time it is asked.
 			if p := errors.New(signedWords(err, "kakel goes on by itself to")); a.net.form != recoverForm || !strings.HasPrefix(a.net.problem, capital(p.Error())) {
 				a.netProblem(recoverForm, p)
 			}
-			time.AfterFunc(recoverAskAgain, func() {
+			a.net.keptAgain = time.AfterFunc(recoverAskAgain, func() {
 				a.toLoop(func() {
 					if a.net.m == nil && a.net.recover.r == nil && a.net.busy == "" && netmember.Rescuing(root) {
 						a.recoverGoOn(root)
@@ -1285,6 +1337,7 @@ func (a *app) recoverGoOn(root string) {
 				})
 			})
 		case m != nil:
+			a.netKeeps(nil)
 			if a.net.form == recoverForm {
 				a.netProblem(recoverForm, nil)
 			}
@@ -1292,9 +1345,20 @@ func (a *app) recoverGoOn(root string) {
 				a.hub.keptRead = false
 			}
 			a.recoverDone(m, netmember.Lost{}, hubErr, false)
+		case err != nil && stand > netmember.RescueUnsigned:
+			// As while the keyring is locked: nobody but its user can say when that
+			// is over.
+			a.netKeeps(err)
+			a.net.keptStuck = true
+			if a.net.keptSaid != a.net.kept {
+				a.net.keptSaid = a.net.kept
+				a.failed("Couldn't go on with the recovery", a.net.kept+
+					" Open Settings › Network: Try again goes on with it once its keys are back, and Set aside… lets you create, join or recover a network here.")
+			}
 		case err != nil:
 			a.failed("Couldn't go on with the recovery", reason(err))
 		default:
+			a.netKeeps(nil)
 			if a.net.form == recoverForm {
 				a.netProblem(recoverForm, nil)
 			}
@@ -1370,7 +1434,7 @@ func (a *app) recoverCalled(f netmember.RescueFrom) string {
 // so far, for the form: says in words, "" for nothing yet, and lacks that the
 // code is there but not all that finds the other computers.
 func SheetReads(text string) (says string, lacks bool) {
-	s, bad, err := network.ReadSheet(text)
+	s, bad, err := readSheet(text)
 	if err != nil {
 		return "", false
 	}
@@ -1385,7 +1449,7 @@ func SheetReads(text string) (says string, lacks bool) {
 	}
 	at := "at home"
 	if len(s.Hosts) > 0 {
-		at = "at " + s.Hosts[0]
+		at = "at " + homeShown(s.Hosts[0])
 	}
 	return "The sheet of " + hubNetName(s.Name) + ". Its hub was " + at + ", UDP port " + strconv.Itoa(s.Port) + ".", false
 }

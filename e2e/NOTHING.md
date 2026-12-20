@@ -17,7 +17,7 @@ Tick yours in the pull request that builds it.
 - [x] #464 A new hub. Stage: newhub
 - [x] #465 Everything is lost. Stage: lost. Its sheet-alone and backup-alone
   days are also in `TestRecoverWhenEverythingIsLost`, with no namespaces
-- [ ] #466 Make a network, step by step. Stages: make, cabin, office
+- [x] #466 Make a network, step by step. Stages: make, cabin, office
 - [ ] #467 Join in one page. Stages: laptop, cabin, office
 - [x] #468 The phone's first time. Stage: phone
 - [ ] #469 Hub and relay. No stage: it is words
@@ -66,17 +66,13 @@ a person would, and the log says so.
 
 ## The hub is the desktop's kakel (#462)
 
-The stand-in for the stage make is no longer a relay over TCP. In
-`makeToday` the desktop's kakel makes the network on today's Create
-form with **This computer** as the hub, and only its UDP port is
-forwarded. `setHub` is called with no `relay`, so from then on every
-stage fails if:
+In the stage make the desktop's kakel makes the network, with **This
+computer** as the hub, and only its UDP port is forwarded. `setHub` is
+called with no `relay`, so from then on every stage fails if:
 
 - the hub's computer listens on TCP anywhere but at Direct at home's port,
 - TCP comes in from the internet through home's router, or
 - nothing has the hub's UDP port.
-
-The stage make itself still waits for the step-by-step pages of #466.
 
 ## What it runs on
 

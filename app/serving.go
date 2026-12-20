@@ -462,7 +462,10 @@ func (a *app) startServing(in StartServing) error {
 	// The kakels of the network are let in by the roster: none to add
 	// first.
 	allowed = allowed.Plus(a.netAllowed())
-	if allowed.Len() == 0 && claim == "" {
+	// Served to the network alone, it waits for the first of them: the roster
+	// lets each in as it joins.
+	toNet := in.NoPort && !in.Relay
+	if allowed.Len() == 0 && claim == "" && !toNet {
 		return fmt.Errorf("no key may connect yet. Put the public key of the machine you will connect from in %s", allowedAt)
 	}
 	host := "127.0.0.1"
@@ -923,8 +926,9 @@ func (a *app) showServing() {
 	}
 	a.st.Serving = s
 	a.showSharing()
-	if a.st.Network.In && a.st.Network.Serving != s.On {
-		// The ports this kakel offers are reached only while it serves.
+	if a.st.Network.In && a.st.Network.Serving != s.On || a.st.Network.Steps != nil && a.st.Network.Steps.Everything != s.On {
+		// The ports this kakel offers are reached only while it serves, and the
+		// step Share says whether it does.
 		a.showNetwork()
 	}
 }
@@ -1518,6 +1522,8 @@ func (a *app) offerToServeAgain() {
 	}
 	said := port + ", listening on " + where
 	switch {
+	case s.NoPort && !s.RelayOn:
+		said = "for your network's computers"
 	case s.RelayOn && s.NoPort:
 		said = "through the relay " + s.RelayHost + ", as " + s.Code
 	case s.RelayOn:
@@ -1796,3 +1802,27 @@ func (id notOpenHere) Error() string {
 }
 
 func (notOpenHere) Is(target error) bool { return target == serve.ErrNotOpen }
+
+// serveAgain turns Everything on as it was when kakel last closed: at once as
+// the user said to, or after asking. Where only the network's own computers come
+// in, as its user chose, there is nothing to ask.
+func (a *app) serveAgain() {
+	last := a.servedLast()
+	if a.net.unread != "" && last.NoPort && !last.Relay {
+		// Its network is on its way (networkOpenAgain).
+		return
+	}
+	switch a.settings.ServeAtStart() {
+	case settings.ServeNever:
+		return
+	case settings.ServeAlways:
+	default:
+		if !last.NoPort || last.Relay || !a.netServes() {
+			go a.offerToServeAgain()
+			return
+		}
+	}
+	if err := a.startServing(last); err != nil {
+		a.failed("Couldn't turn on "+settings.EverythingShare, err.Error())
+	}
+}
