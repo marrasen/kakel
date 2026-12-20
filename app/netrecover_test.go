@@ -1246,3 +1246,32 @@ func TestAHubWhoseFolderWasHeldServesAfterCancel(t *testing.T) {
 		})
 	}
 }
+
+// A home's name with å, ä or ö is taken as the Address step takes it: in the field
+// for it, also with the port behind, and on the sheet's line.
+func TestRecoverTakesAHomesNameWithOtherLetters(t *testing.T) {
+	code, err := network.NewRecoveryCode()
+	must(t, err)
+	const name, ascii = "hemma.björkås.example", "hemma.xn--bjrks-pra0j.example"
+	whole := func(line string) string {
+		return "Network: Åsas nät\n" + line + "\nUDP port: 24873\nDoor key: ABCD-EFGH-JKLM-NPQR\nRecovery code: " + code.String()
+	}
+	for what, in := range map[string]NetworkRecover{
+		"the field":           {Code: code.String(), Host: " " + name + " ", Port: "24873", Door: "ABCD-EFGH-JKLM-NPQR"},
+		"the field with port": {Code: code.String(), Host: name + ":24873", Door: "ABCD-EFGH-JKLM-NPQR"},
+		"the sheet":           {Code: whole("Hub address: " + name)},
+		"a name of two":       {Code: whole("hub address: " + name + ", home.example.net\r")},
+		"an older sheet":      {Code: "Your home: " + name + ", UDP port 24873\nRecovery code: " + code.String(), Door: "ABCD-EFGH-JKLM-NPQR"},
+	} {
+		s, err := recoverSheet(in)
+		if err != nil || len(s.Hosts) == 0 || s.Hosts[0] != ascii || s.Port != 24873 {
+			t.Errorf("%s: %v, port %d, %v", what, s.Hosts, s.Port, err)
+		}
+	}
+	if says, lacks := SheetReads(whole("Hub address: " + name)); lacks || says != "The sheet of Åsas nät. Its hub was at "+name+", UDP port 24873." {
+		t.Errorf("the form says %q", says)
+	}
+	if _, err := recoverSheet(NetworkRecover{Code: code.String(), Host: "hemma björkås"}); err == nil {
+		t.Error("what is no name is taken")
+	}
+}

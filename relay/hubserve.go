@@ -190,6 +190,8 @@ func newHub(s *NetworkServer, w *relayWG, bind *hubBind, at netip.AddrPort, secr
 		DisableVersionNegotiationPackets: true, VerifySourceAddress: h.crowded, ConnContext: h.shake}
 	cfg := hubConfig(hubStreamMost)
 	cfg.MaxIncomingStreams = mostHubStreams
+	// For the one that hearCalled takes.
+	cfg.MaxIncomingUniStreams = 1
 	ln, err := h.tr.Listen(h.tls(), cfg)
 	if err != nil {
 		return nil, err
@@ -339,7 +341,7 @@ func (h *hub) serve(c *quic.Conn) {
 	}
 	defer h.drop(hc)
 	if h.s.hubConnIn(hc) {
-		h.s.sawFrom(c.RemoteAddr(), key)
+		go h.s.hearCalled(c, h.s.sawFrom(c.RemoteAddr(), key))
 	} else {
 		// One removed may knock to ask why. It didn't come in.
 		defer h.asking(hc).Stop()

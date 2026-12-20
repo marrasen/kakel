@@ -1823,8 +1823,40 @@ phone.
 
 **kakel can't open your network.** When kakel can't read the network this
 computer is in, as with a locked system keyring, Settings › Network says so and
-why. It offers no new network then, and leaves everything as it is. Unlock the
-keyring and click **Try again**: kakel needs no restart.
+why. It leaves everything as it is.
+
+- **The keyring may only be locked.** Unlock it, or sign out and in again, and
+  click **Try again**: kakel needs no restart.
+- **The keys are gone for good, or files are damaged**, as with a new keyring or
+  a folder copied from another computer. **Try again** can't help then. Click
+  **Set aside…**: kakel asks first, and then moves the network's folder, and
+  the hub's if this computer was the hub, into a folder called
+  `network-aside-` with the date and time. Nothing is deleted. After that you
+  can create, join or recover a network here.
+
+What you lose here is this computer's place in the network, and changes that it
+hadn't sent yet. If it was the hub, your other computers can't meet from
+different places until there is a hub again. They keep the network. Let one of
+them add this computer again, or recover the network here with your recovery
+sheet: see [Everything is lost](#everything-is-lost).
+
+A recovery that you signed, and that kakel can't go on with, is said on the same
+page: *A recovery that you signed waits on this computer*. **Try again** and
+**Set aside…** are there too. Its folder has your new recovery sheet, the only
+one, so set it aside only when its keys are gone for good. Until it is done or
+set aside, kakel creates and joins no network.
+
+**To put it back**, if the keys come back after all:
+
+1. If you have created, joined or recovered a network here since, leave that one
+   first, if you can do without it: a computer is in one network at a time.
+2. Close kakel. Open the folder `network-aside-…`: the question and the notice
+   after it said where it is, and kakel's log says so too.
+3. In it are `network` and, if this computer was the hub, `hub`. Delete the
+   folder `network` beside `network-aside-…` if it is empty, and move both into
+   its place. If a `hub` or a `network` with something in it is there, move
+   that one away first.
+4. Start kakel.
 
 **What your router's address means.**
 

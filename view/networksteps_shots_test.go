@@ -13,6 +13,7 @@ import (
 
 	"github.com/marrasen/kakel/app"
 	"github.com/marrasen/kakel/look"
+	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/themes"
 )
 
@@ -261,6 +262,28 @@ func TestShotsNetworkSteps(t *testing.T) {
 	st.Network = app.NetworkState{Unread: "The system keyring is locked.", UnreadKeyring: true}
 	publish(st)
 	moving("26-cant-be-read")
+	st.Network.UnreadKeyring, st.Network.Form, st.Network.Problems = false, "open", 1
+	st.Network.Unread, st.Network.Problem = "member.json is damaged.", "Member.json is damaged."
+	publish(st)
+	moving("26-cant-be-read-still")
+	st.Network.Busy = "Waiting for your answer…"
+	q := app.AsideQuestion(netmember.AsideLook{Dir: "x"}, "x", "/home/robin/.local/share/kakel/network-aside-20260102-030405")
+	q.ID = 91
+	st.Asks = []app.Ask{q}
+	publish(st)
+	moving("28-set-aside")
+	st.Asks, st.Network = nil, app.NetworkState{}
+	publish(st)
+	moving("29-set-aside-done")
+	st.Network = app.NetworkState{Kept: "The system keyring is locked.", KeptKeyring: true}
+	publish(st)
+	moving("30-recovery-waits")
+	st.Network = app.NetworkState{}
+	publish(st)
+	moving("31-recovery-over")
+	st.Network = app.NetworkState{Unread: "The system keyring is locked.", UnreadKeyring: true}
+	publish(st)
+	settle()
 	before.Steps = nil
 	st.Network = before
 	publish(st)

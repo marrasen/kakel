@@ -162,10 +162,10 @@ type hubHere struct {
 	doubt                   NetPhoneLine
 	doubtLooks              bool
 	doubtLooked, homeLooked time.Time
-	// homeAt is where the home's name led then, and awaySeen when the last of
-	// those from outside came in, as taken in.
+	// homeAt is where the home's name led then, and homeElse when it last was
+	// known to lead elsewhere, or was another name.
 	homeAt   []netip.Addr
-	awaySeen time.Time
+	homeElse time.Time
 }
 
 // hubKept is what the hub keeps of itself, hub.json in its folder: its
@@ -1318,11 +1318,12 @@ func (a *app) hubState() *NetHubHere {
 	return h
 }
 
-// lastFromAway and reachedFromAway ask the hub srv who came in from outside.
+// lastFromAway, reachedFromAway and lastFromAwayBy ask the hub srv who came in from outside.
 // Tests set them, as no test comes from there.
 var (
 	lastFromAway    = (*relay.NetworkServer).LastFromAway
 	reachedFromAway = (*relay.NetworkServer).ReachedFromAway
+	lastFromAwayBy  = (*relay.NetworkServer).LastFromAwayBy
 )
 
 // hubLastAway is who came in last from outside. Some routers send a connection
@@ -1347,13 +1348,11 @@ func (a *app) hubLastAway() (relay.AwayIn, bool) {
 func (a *app) hubNotesAway(in relay.AwayIn) hubKept {
 	k := a.hubKept()
 	four, proven := reachedFromAway(a.hub.srv), k.Proven
-	if !in.V6() && !in.At.Equal(a.hub.awaySeen) && len(a.hubHosts(a.net.roster)) == 1 {
-		// They came by the home's name, so it leads home.
-		if at := publicIn(a.hub.homeAt, false); len(at) == 1 {
-			proven = at[0].String()
-		}
+	if by, ok := lastFromAwayBy(a.hub.srv); ok && by.At.After(a.hub.homeElse) && slices.Contains(publicIn(a.hub.homeAt, false), by.By) {
+		// They called the address that the home's name leads to, and got here. One
+		// that called another address, as the name's old one, says nothing of it.
+		proven = by.By.String()
 	}
-	a.hub.awaySeen = in.At
 	if (k.Away || !four) && (k.Away6 || !in.V6()) && in.ID == k.AwayBy && in.At.Sub(k.AwayAt) <= time.Hour && proven == k.Proven {
 		return k
 	}

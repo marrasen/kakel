@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"log"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -448,6 +449,9 @@ func (a *app) stepsOpen(away bool) {
 			}
 		}
 	case a.net.m != nil:
+		return
+	case a.netKept() != nil:
+		a.failed("Couldn't create a network", reason(errRecoveryWaits))
 		return
 	case !s.kept:
 		fresh := stepsFresh()
@@ -999,6 +1003,7 @@ func (a *app) stepsAway() {
 	done := func() {
 		a.hubKeep(func(k *hubKept) { k.WAN, k.Proven = wan, "" })
 		a.hub.doubt, a.hub.doubtLooked, a.hub.homeLooked, a.hub.homeAt = NetPhoneLine{}, time.Time{}, time.Time{}, nil
+		a.hub.homeElse = time.Now()
 		a.hubKnowsHome()
 		a.stepsShut()
 		a.hubDoubtLook()
@@ -1081,10 +1086,14 @@ func (a *app) hubHomeLook() {
 				a.showNetwork()
 				return
 			}
+			was := a.hub.homeLooked
 			a.hub.homeLooked = time.Now()
 			if err != nil {
 				log.Printf("hub: look up %s: %v", host, err)
 			} else {
+				if old := publicIn(a.hub.homeAt, false); len(old) > 0 && !sameAddrs(old, publicIn(at, false)) {
+					a.hub.homeElse = was
+				}
 				a.hub.homeAt = at
 			}
 			a.hubKnowsHome()
@@ -1099,6 +1108,12 @@ func (a *app) hubHomeLook() {
 			a.showNetwork()
 		})
 	}()
+}
+
+// sameAddrs reports whether a and b, each with no address twice, are the same, in
+// any order.
+func sameAddrs(a, b []netip.Addr) bool {
+	return len(a) == len(b) && !slices.ContainsFunc(a, func(x netip.Addr) bool { return !slices.Contains(b, x) })
 }
 
 // stepsState is the steps as shown, nil while they are closed.

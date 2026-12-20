@@ -1386,6 +1386,9 @@ func (r *Rescue) Stop() bool {
 // whether the hub took it.
 var ErrRescueWaits = errors.New("the recovery was signed, and it isn't known whether it was taken")
 
+// ErrSignedUnread says that what a recovery signed can't be read now.
+var ErrSignedUnread = errors.New("what was signed can't be read now, as while this computer's keyring is locked")
+
 // Rescuing reports whether a recovery was cut short under root.
 func Rescuing(root string) bool { return rescueDir(root) != "" }
 
@@ -1519,7 +1522,7 @@ func (m *Member) resumeRescue(ctx context.Context) (bool, error) {
 	rot, ok := m.readRotation()
 	if !ok {
 		if !in && standIn(m.Dir) == RescueSigned {
-			return false, fmt.Errorf("%w: what was signed can't be read now, as while this computer's keyring is locked", ErrRescueWaits)
+			return false, fmt.Errorf("%w: %w", ErrRescueWaits, ErrSignedUnread)
 		}
 		return in, nil
 	}

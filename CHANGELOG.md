@@ -45,6 +45,10 @@ older kakel lacks the hub's door key.
 - **Save a backup…** saves a file that brings the network back when no
   computer is left. Only the recovery code opens it. Settings › Network says
   how old the last one is.
+- **Set aside…** is the way on when kakel can't open your network and never
+  will, as after its keys were lost. It moves the network's folder away,
+  deletes nothing, and lets you create, join or recover a network. See
+  USAGE.md › "Create a network".
 
 ### Changed
 

@@ -19,14 +19,17 @@ import (
 func hubAtHomeNamed(t *testing.T) (a *app, came *relay.AwayIn, leads *[]netip.Addr) {
 	t.Helper()
 	came, leads = &relay.AwayIn{}, &[]netip.Addr{netip.MustParseAddr("8.8.4.4")}
-	last, reached := lastFromAway, reachedFromAway
+	last, reached, by := lastFromAway, reachedFromAway, lastFromAwayBy
 	out := func(in relay.AwayIn) bool {
 		// As the hub does: home's own address is nobody from outside.
 		return in.From.IsValid() && (a == nil || !homeHas(a, in.From))
 	}
 	lastFromAway = func(*relay.NetworkServer) (relay.AwayIn, bool) { return *came, out(*came) }
 	reachedFromAway = func(*relay.NetworkServer) bool { return out(*came) && !came.V6() }
-	t.Cleanup(func() { lastFromAway, reachedFromAway = last, reached })
+	lastFromAwayBy = func(*relay.NetworkServer) (relay.AwayIn, bool) {
+		return *came, out(*came) && !came.V6() && came.By.IsValid()
+	}
+	t.Cleanup(func() { lastFromAway, reachedFromAway, lastFromAwayBy = last, reached, by })
 	a = stepsApp(t)
 	network.LookupHost = func(context.Context, string) ([]netip.Addr, error) {
 		if *leads == nil {
@@ -100,11 +103,16 @@ func TestAVisitorCountsOnceHomesAddressIsKnown(t *testing.T) {
 }
 
 // After somebody came in, the page goes on saying that the home's name leads
-// elsewhere, until somebody comes in by the name's new address.
+// elsewhere, until somebody comes in by the name's new address. One that comes in by
+// the old address, as their kakel knows that still, or that doesn't say which they
+// called, as a phone, is no proof of the new one.
 func TestTheNameIsDoubtedAfterAVisitToo(t *testing.T) {
 	a, came, leads := hubAtHomeNamed(t)
-	visit := func() {
+	visit := func(by string) {
 		*came = relay.AwayIn{ID: a.net.info.Device, At: time.Now(), From: netip.MustParseAddr("1.1.1.1")}
+		if by != "" {
+			came.By = netip.MustParseAddr(by)
+		}
 		a.showNetwork()
 	}
 	look := func() {
@@ -114,7 +122,7 @@ func TestTheNameIsDoubtedAfterAVisitToo(t *testing.T) {
 		a.handle(NetworkShown{})
 		waitFor(t, a, "the name to be looked up", func() bool { return a.hub.homeLooked.After(was) })
 	}
-	visit()
+	visit("8.8.4.4")
 	if h := a.st.Network.Hub; !h.Away || h.Doubt.Text != "" {
 		t.Fatalf("after the visit: %+v", h)
 	}
@@ -132,7 +140,14 @@ func TestTheNameIsDoubtedAfterAVisitToo(t *testing.T) {
 	// The provider changed the address, and the name followed.
 	*leads = []netip.Addr{netip.MustParseAddr("8.8.8.8")}
 	look()
-	visit()
+	for _, by := range []string{"8.8.4.4", ""} {
+		visit(by)
+		look()
+		if d, p := a.st.Network.Hub.Doubt, a.hubKept().Proven; d.Text == "" || p != "8.8.4.4" {
+			t.Errorf("after a visit by %q home was last reached at %q, and the page says %+v", by, p, d)
+		}
+	}
+	visit("8.8.8.8")
 	look()
 	if d := a.st.Network.Hub.Doubt; d.Text != "" {
 		t.Errorf("somebody came in by the name: %+v", d)
@@ -193,5 +208,35 @@ func TestWhatIsDoubtedOfTheName(t *testing.T) {
 		if (got.Text == "") != (c.says == "") || !strings.Contains(got.Text, c.says) {
 			t.Errorf("%s: %+v", c.what, got)
 		}
+	}
+}
+
+// A visit by an address from before the name led elsewhere and back proves nothing
+// of where it leads now.
+func TestAVisitFromBeforeTheNameChangedProvesNothing(t *testing.T) {
+	a, came, leads := hubAtHomeNamed(t)
+	look := func(at string) {
+		t.Helper()
+		*leads = []netip.Addr{netip.MustParseAddr(at)}
+		was := a.hub.homeLooked
+		a.hub.doubtLooked = time.Time{}
+		a.handle(NetworkShown{})
+		waitFor(t, a, "the name to be looked up", func() bool { return a.hub.homeLooked.After(was) })
+	}
+	in := relay.AwayIn{ID: a.net.info.Device, At: time.Now(), From: netip.MustParseAddr("1.1.1.1"), By: netip.MustParseAddr("8.8.8.8")}
+	time.Sleep(20 * time.Millisecond)
+	look("9.9.9.9")
+	time.Sleep(20 * time.Millisecond)
+	look("8.8.8.8")
+	*came = in
+	a.showNetwork()
+	if p := a.hubKept().Proven; p != "" {
+		t.Errorf("home is said to be reached at %q", p)
+	}
+	in.At = time.Now()
+	*came = in
+	a.showNetwork()
+	if p := a.hubKept().Proven; p != "8.8.8.8" {
+		t.Errorf("after a visit by the name's address home was last reached at %q", p)
 	}
 }

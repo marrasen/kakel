@@ -255,26 +255,11 @@ func keyID(network string) string { return "kakel-network-" + network }
 // it is in none. An error is not that: there may be one that can't be read
 // now. Folders being made (their names start with a dot) are left alone.
 func Find(root string) (*Member, error) {
-	entries, err := os.ReadDir(Base(root))
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
+	dir, err := networkDir(root)
+	if err != nil || dir == "" {
 		return nil, err
 	}
-	for _, e := range entries {
-		if !e.IsDir() || !network.ValidID(e.Name()) {
-			continue
-		}
-		dir := filepath.Join(Base(root), e.Name())
-		if _, err := os.Stat(filepath.Join(dir, memberFile)); errors.Is(err, fs.ErrNotExist) {
-			continue
-		} else if err != nil {
-			return nil, err
-		}
-		return Open(dir)
-	}
-	return nil, nil
+	return Open(dir)
 }
 
 // Open opens the network kept in dir.
@@ -337,6 +322,10 @@ func start(root string, info Info, keys Keys) (*Member, error) {
 		}
 		return nil, err
 	}
+	if !info.Recovering && HowRescue(root) > RescueUnsigned {
+		// Its network, and the new recovery sheet, are only here.
+		return nil, ErrRescueKept
+	}
 	if err := os.MkdirAll(Base(root), 0o700); err != nil {
 		return nil, err
 	}
@@ -374,14 +363,7 @@ func (m *Member) settle() error {
 		// with drop: the key in the keyring is the new folder's.
 		_ = os.RemoveAll(to)
 	}
-	err := moveFolder(m.Dir, to)
-	for try := 0; err != nil && try < 5; try++ {
-		// On Windows a program that reads a file in it, as one that looks for
-		// viruses, holds it for a moment.
-		time.Sleep(50 * time.Millisecond)
-		err = moveFolder(m.Dir, to)
-	}
-	if err != nil {
+	if err := moveSoon(m.Dir, to); err != nil {
 		return err
 	}
 	st, err := network.OpenStore(filepath.Join(to, storeDir))

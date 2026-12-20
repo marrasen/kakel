@@ -3,12 +3,16 @@
 package relay
 
 import (
+	"context"
 	"crypto/ed25519"
+	"io"
 	"net"
 	"net/netip"
 	"slices"
 	"sync/atomic"
 	"time"
+
+	"github.com/quic-go/quic-go"
 
 	"github.com/marrasen/kakel/network"
 )
@@ -92,6 +96,9 @@ type AwayIn struct {
 	ID   string
 	At   time.Time
 	From netip.Addr
+	// By is the address that it called, as it says itself, for a kakel that does
+	// (LastFromAwayBy).
+	By netip.Addr
 	// nth counts those that came in: the clock may say the same of two.
 	nth uint64
 }
@@ -104,13 +111,13 @@ func (in AwayIn) V6() bool { return in.From.Is6() }
 // sawFrom notes a QUIC connection let in from a, by the kakel with the device
 // key key: past the door key and the client certificate. Only UDP counts: a TCP
 // connection proves nothing of the forwarded UDP port, and anybody may open
-// one.
-func (s *NetworkServer) sawFrom(a net.Addr, key ed25519.PublicKey) {
+// one. It returns the visit, nil for one that isn't from outside.
+func (s *NetworkServer) sawFrom(a net.Addr, key ed25519.PublicKey) *AwayIn {
 	id := ""
 	if len(key) == ed25519.PublicKeySize {
 		id = network.DeviceID(key)
 	}
-	s.saw(addrOf(a), id)
+	return s.saw(addrOf(a), id)
 }
 
 // sawFromAt notes the WireGuard handshake of the phone with the ID phone from
@@ -121,11 +128,12 @@ func (s *NetworkServer) sawFromAt(at, phone string) {
 	}
 }
 
-// saw notes that the kakel or phone id came in from a, if that is outside.
-func (s *NetworkServer) saw(a netip.Addr, id string) {
+// saw notes that the kakel or phone id came in from a, if that is outside: nil when
+// it isn't.
+func (s *NetworkServer) saw(a netip.Addr, id string) *AwayIn {
 	a = a.Unmap().WithZone("")
 	if !a.IsValid() || !cameFromAway(a) || s.homeOwn(a) {
-		return
+		return nil
 	}
 	in := &AwayIn{ID: id, At: time.Now(), From: a, nth: s.awayCount.Add(1)}
 	if in.V6() {
@@ -133,6 +141,60 @@ func (s *NetworkServer) saw(a netip.Addr, id string) {
 	} else {
 		s.fromAway4.Store(in)
 	}
+	return in
+}
+
+// The hub sees where a kakel comes from, and not which of home's addresses it
+// called: the router writes the hub's own in its place. So the kakel says it, on a
+// QUIC stream of one way, as it has connected. An older hub takes no such stream,
+// and of an older kakel, or a phone, the address isn't known.
+
+const (
+	// mostCalled is the longest address a kakel may say.
+	mostCalled = 64
+	// calledWithin is how long the hub waits for it.
+	calledWithin = 10 * time.Second
+)
+
+// sayCalled tells the hub at the other end of c that it was called at to.
+func sayCalled(c *quic.Conn, to *net.UDPAddr) {
+	st, err := c.OpenUniStream()
+	if err != nil {
+		return
+	}
+	_, _ = io.WriteString(st, to.AddrPort().Addr().Unmap().WithZone("").String())
+	_ = st.Close()
+}
+
+// hearCalled notes which address the kakel of the visit in called, as it says on c.
+func (s *NetworkServer) hearCalled(c *quic.Conn, in *AwayIn) {
+	ctx, stop := context.WithTimeout(c.Context(), calledWithin)
+	defer stop()
+	st, err := c.AcceptUniStream(ctx)
+	if err != nil {
+		return
+	}
+	_ = st.SetReadDeadline(time.Now().Add(calledWithin))
+	b, err := io.ReadAll(io.LimitReader(st, mostCalled+1))
+	if err != nil || len(b) > mostCalled {
+		st.CancelRead(hubDone)
+		return
+	}
+	if by, err := netip.ParseAddr(string(b)); err == nil && in != nil && !in.V6() {
+		said := *in
+		said.By = by.Unmap().WithZone("")
+		s.fromAwayBy.Store(&said)
+	}
+}
+
+// LastFromAwayBy is the kakel that came in last from out on the internet over IPv4
+// and said which address it called (By), and false while none has.
+func (s *NetworkServer) LastFromAwayBy() (AwayIn, bool) {
+	in := s.from(&s.fromAwayBy)
+	if in == nil {
+		return AwayIn{}, false
+	}
+	return *in, true
 }
 
 // SetHomeAddrs gives the addresses that home is known to have on the internet

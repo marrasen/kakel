@@ -330,12 +330,33 @@ func (t *networkTab) outsidePage() gunim.Node {
 	waits := faintLabel("")
 	waits.Fades = true
 	waitsIn := widget.NewFold(under(waits, stepBelow), false)
+	// A recovery that was signed here goes first: what it waits for, and the way on.
+	kept := faintLabel("")
+	kept.Fades = true
+	keptKeys := widget.NewFold(under(widget.NewLabel(keyringWords), stepBelow), t.st.KeptKeyring)
+	keptAgain, keptAside := unreadButtons()
+	keptIn := widget.NewFold(under(ntColumn(widget.NewLabel("A recovery that you signed waits on this computer"),
+		kept, folded(keptKeys, under(faintLabel(asideWords), stepBelow), wrapButtons(keptAgain, keptAside))), stepBelow), false)
 	note, made := newFormNote(), newFormNote()
 	for _, f := range []*formNote{note, made} {
 		f.fold = widget.NewFold(under(f.says, stepBelow), false)
 	}
 	t.sync = func(n app.NetworkState, u *gunim.UI) {
 		note.show("join", n, u)
+		if n.Kept != "" {
+			kept.Text = n.Kept
+			keptKeys.SetOpen(n.KeptKeyring, u)
+		}
+		for _, b := range []*widget.Button{keptAgain, keptAside} {
+			b.Disabled, b.Why = n.Busy != "", n.Busy
+		}
+		keptIn.SetOpen(n.Kept != "", u)
+		for _, b := range []*widget.Button{create, join} {
+			b.Disabled, b.Why = n.Kept != "", ""
+			if b.Disabled {
+				b.Why = "A recovery waits here. Finish it, or set it aside, first."
+			}
+		}
 		n.Busy = ""
 		made.show("create", n, u)
 		if n.StepsWait != "" {
@@ -346,18 +367,34 @@ func (t *networkTab) outsidePage() gunim.Node {
 	return ntColumn(ntHead("Your computers, together"),
 		widget.NewLabel("Open terminals and files on any of your computers from any other, wherever they are. They share your saved machines."),
 		faintLabel("It costs nothing and needs no account. One of your computers is where the others meet."),
-		folded(waitsIn, note.fold, made.fold, wrapButtons(create, join, recover)))
+		folded(keptIn, waitsIn, note.fold, made.fold, wrapButtons(create, join, recover)))
+}
+
+// What the pages of a network that can't be read say of its keys.
+const (
+	keyringWords = "The system keyring holds the keys, and it may be locked. Unlock it, or sign out and in again, and choose Try again."
+	asideWords   = "Are the keys gone for good, as with a new keyring or a folder copied from another computer, or are files damaged? " +
+		"Then Try again can't help. Choose Set aside…, and you can create, join or recover a network here. Nothing is deleted."
+)
+
+// unreadButtons are Try again and Set aside…, for what can't be read.
+func unreadButtons() (again, aside *widget.Button) {
+	again = widget.NewButton("Try again")
+	again.Kind, again.Icon = widget.ButtonPrimary, icon.RefreshCw
+	again.OnClick = func(*gunim.UI) gunim.Intent { return app.NetworkOpenAgain{} }
+	aside = widget.NewButton("Set aside…")
+	aside.Icon = icon.Archive
+	aside.OnClick = func(*gunim.UI) gunim.Intent { return app.NetworkSetAside{} }
+	return again, aside
 }
 
 // unreadPage is the page of a kakel in a network that it can't read now. Nothing on
-// it makes, joins or recovers one.
+// it makes, joins or recovers one: Set aside… leads to that.
 func (t *networkTab) unreadPage() gunim.Node {
 	why := faintLabel("")
 	why.Fades = true
-	locked := widget.NewFold(under(widget.NewLabel("The system keyring holds the keys. It may be locked: unlock it, or sign out and in again."), stepBelow), t.st.UnreadKeyring)
-	again := widget.NewButton("Try again")
-	again.Kind, again.Icon = widget.ButtonPrimary, icon.RefreshCw
-	again.OnClick = func(*gunim.UI) gunim.Intent { return app.NetworkOpenAgain{} }
+	locked := widget.NewFold(under(widget.NewLabel(keyringWords), stepBelow), t.st.UnreadKeyring)
+	again, aside := unreadButtons()
 	note := newFormNote()
 	note.fold = widget.NewFold(under(note.says, stepBelow), false)
 	t.sync = func(n app.NetworkState, u *gunim.UI) {
@@ -366,11 +403,13 @@ func (t *networkTab) unreadPage() gunim.Node {
 		}
 		locked.SetOpen(n.UnreadKeyring, u)
 		note.show("open", n, u)
-		again.Disabled, again.Why = n.Busy != "", n.Busy
+		for _, b := range []*widget.Button{again, aside} {
+			b.Disabled, b.Why = n.Busy != "", n.Busy
+		}
 	}
 	return ntColumn(ntHead("kakel can't open your network"),
 		widget.NewLabel("This computer is in a network, but kakel can't read it now. Until it can, your other computers and this one can't reach each other."),
-		why, folded(locked, note.fold, buttons(again)))
+		why, folded(locked, under(faintLabel(asideWords), stepBelow), note.fold, wrapButtons(again, aside)))
 }
 
 // back is a form's Back, to the page of a kakel in no network.

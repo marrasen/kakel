@@ -218,8 +218,13 @@ address, and *your home's name on the internet* never DDNS, though each is named
 once as *often called …*, for the user to look for on the router's page. A
 computer is a *computer* there, not a kakel, and **Add a computer…** adds one.
 
-A network that can't be read is *kakel can't open your network*, with its reason
-and **Try again**, and never a page that offers another one.
+A network that can't be read is *kakel can't open your network*, with its reason,
+**Try again** and **Set aside…**, and never a page that offers another one. To *set
+aside* is to move a network's folder, and its hub's, out of the way: nothing is
+deleted, so it is never *remove*, *reset* or *forget*. The page always says both what
+to do when the keyring may be locked and when the keys are gone for good. A recovery
+that was signed and can't go on is *A recovery that you signed waits on this
+computer*, with the same two buttons.
 
 The step Hub asks *Where do your computers meet?*: **This computer**, **Another
 computer of mine** or **Later**. Away from home is **from outside**: *Works at

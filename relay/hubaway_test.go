@@ -6,10 +6,14 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
+	"math/big"
 	"net"
 	"net/netip"
 	"testing"
 	"time"
+
+	"github.com/quic-go/quic-go"
 )
 
 // onLinks has this computer's interfaces be ifcs for the test.
@@ -192,5 +196,55 @@ func TestARemovedKakelIsNotTheLastFromOutside(t *testing.T) {
 	}
 	if in, _ := s.LastFromAway(); in.ID != laptop {
 		t.Errorf("the last one from outside is %+v, and %s came in", in, laptop)
+	}
+}
+
+// A kakel from outside says which address it called, so the hub knows which of
+// home's addresses leads here. A phone's visit after it doesn't hide that.
+func TestAKakelSaysWhichAddressItCalled(t *testing.T) {
+	was := cameFromAway
+	cameFromAway = func(netip.Addr) bool { return true }
+	t.Cleanup(func() { cameFromAway = was })
+	n := newHubNet(t)
+	s, _ := n.running()
+	if in, ok := s.LastFromAwayBy(); ok {
+		t.Fatalf("somebody came in before anybody did: %+v", in)
+	}
+	if _, err := n.quic(n.laptop.key).Rosters(ctx(t), 0); err != nil {
+		t.Fatal(err)
+	}
+	awaitHub(t, 5*time.Second, "the hub hears the address", func() bool { _, ok := s.LastFromAwayBy(); return ok })
+	s.sawFromAt("203.0.113.7:51820", "p1")
+	in, ok := s.LastFromAwayBy()
+	if !ok || in.By != netip.MustParseAddr("127.0.0.1") || in.ID == "p1" || in.At.IsZero() {
+		t.Errorf("the hub says %+v, %v", in, ok)
+	}
+}
+
+// A hub that takes no stream of one way, as an older one, isn't told, and nothing
+// waits for it: the other streams go on.
+func TestAnOlderHubIsNotToldWhichAddress(t *testing.T) {
+	_, key, _ := ed25519.GenerateKey(rand.Reader)
+	raw, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{SerialNumber: big.NewInt(1)}, &x509.Certificate{SerialNumber: big.NewInt(1)}, key.Public(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := quic.ListenAddr("127.0.0.1:0", &tls.Config{NextProtos: []string{hubProto}, Certificates: []tls.Certificate{{Certificate: [][]byte{raw}, PrivateKey: key}}},
+		&quic.Config{MaxIncomingUniStreams: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	c, err := quic.DialAddr(ctx(t), ln.Addr().String(), &tls.Config{NextProtos: []string{hubProto}, InsecureSkipVerify: true}, hubConfig(hubStreamMost)) //nolint:gosec // a test's own
+	if err != nil {
+		t.Fatal(err)
+	}
+	began := time.Now()
+	sayCalled(c, ln.Addr().(*net.UDPAddr))
+	if d := time.Since(began); d > 5*time.Second {
+		t.Errorf("it waited %v", d)
+	}
+	if _, err := c.OpenStream(); err != nil || c.Context().Err() != nil {
+		t.Errorf("the connection: %v, %v", err, c.Context().Err())
 	}
 }

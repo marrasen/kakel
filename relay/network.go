@@ -355,6 +355,8 @@ type NetworkServer struct {
 	// address out on the internet over UDP, over IPv4 and IPv6, nil for none
 	// (hubaway.go).
 	fromAway4, fromAway6 atomic.Pointer[AwayIn]
+	// fromAwayBy is the last kakel over IPv4 that said which address it called.
+	fromAwayBy atomic.Pointer[AwayIn]
 	// awayCount is how many came in so.
 	awayCount atomic.Uint64
 }
