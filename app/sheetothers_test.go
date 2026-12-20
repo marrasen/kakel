@@ -264,7 +264,11 @@ func TestAComputerLeavesItsNetworkWithNobodyThere(t *testing.T) {
 	m := a.net.m
 	a.handle(AskAnswered{ID: a.st.Asks[0].ID, Yes: true})
 	waitFor(t, a, "it out", func() bool { return a.net.m == nil && !a.st.Network.In && !a.st.Network.Joining })
-	waitFor(t, a, "its copy gone", func() bool { _, err := m.Roster(); return err != nil })
+	// The notice comes last, once the copy is gone and the keys after it.
+	waitFor(t, a, "it to say so", func() bool { return lastSaid(a, "Left Home").Title != "" })
+	if _, err := m.Roster(); err == nil {
+		t.Error("its copy of the network is still there")
+	}
 	if v, err := a.vault(); err != nil {
 		t.Error(err)
 	} else if _, err := v.Secret(item); err == nil {
