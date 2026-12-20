@@ -1,0 +1,199 @@
+package netmember
+
+import (
+	"crypto/ecdh"
+	"crypto/ed25519"
+	"fmt"
+	"log"
+	"testing"
+
+	"github.com/marrasen/kakel/network"
+)
+
+// The laptop stops before each of its writes and sends, in everything that
+// changes who opens the secrets. Never is there a version, with anybody, that
+// names a code or a key that opens nothing. Started again, the same click goes
+// on from there, and at the end everybody let in seals with one key, and the
+// code opens all that was ever sealed.
+func TestStoppedAtEveryStep(t *testing.T) {
+	vaultOf := func(h *secretsHome, m *Member) network.VaultKey {
+		vk, err := m.VaultKeyOf(h.has[m][0])
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		return vk
+	}
+	for _, op := range []struct {
+		name string
+		// before sets the network up, do is the click, and again the same one
+		// after a start, when done says that it is called for.
+		before func(h *secretsHome)
+		do     func(h *secretsHome) error
+		done   func(h *secretsHome) bool
+		// reads are how many open the secrets in the end.
+		reads int
+	}{
+		{"turn on", func(*secretsHome) {},
+			func(h *secretsHome) error { return h.laptop.TurnOnSecrets(ctxOf(h.t), h.u(h.laptop)) },
+			func(h *secretsHome) bool { return h.laptop.SecretsNow().Here }, 1},
+		{"let in", func(h *secretsHome) { h.on() },
+			func(h *secretsHome) error {
+				return h.laptop.GiveSecrets(ctxOf(h.t), h.u(h.laptop), h.desktop.Info.Device, vaultOf(h, h.desktop))
+			},
+			func(h *secretsHome) bool { return len(h.laptop.SecretsNow().Readers) == 2 }, 2},
+		{"turn off", func(h *secretsHome) { h.on(h.desktop) },
+			func(h *secretsHome) error { return h.laptop.TurnOffSecrets(ctxOf(h.t), h.u(h.laptop)) },
+			func(h *secretsHome) bool { return !h.laptop.SecretsNow().Here }, 1},
+		{"make the key that is due", func(h *secretsHome) {
+			h.on(h.desktop, h.third)
+			if err := h.third.TurnOffSecrets(ctxOf(h.t), h.u(h.third)); err != nil {
+				h.t.Fatal(err)
+			}
+			h.sync()
+		},
+			func(h *secretsHome) error { _, err := h.laptop.MendSecrets(ctxOf(h.t), h.u(h.laptop)); return err },
+			func(h *secretsHome) bool { return !h.laptop.SecretsNow().Due }, 2},
+		{"remove one, as one let in", func(h *secretsHome) { h.on(h.desktop, h.third) },
+			func(h *secretsHome) error {
+				u := h.u(h.laptop)
+				_, err := h.laptop.Remove(ctxOf(h.t), RemoveRequest{Device: h.third.Info.Device, Admin: u.Admin, Vault: u.Vault})
+				return err
+			},
+			func(h *secretsHome) bool { return len(h.laptop.SecretsNow().Readers) == 2 }, 2},
+		{"remove one with the sheet", func(h *secretsHome) { h.on(h.desktop, h.third) },
+			func(h *secretsHome) error {
+				out, err := h.laptop.Remove(ctxOf(h.t), RemoveRequest{Device: h.third.Info.Device, Code: &h.code, Look: shownTo(h.t, h.laptop)})
+				if err == nil {
+					h.codes = append(h.codes, out.Code)
+				}
+				return err
+			},
+			func(h *secretsHome) bool { return len(h.laptop.SecretsNow().Readers) == 2 }, 2},
+		{"the sheet from a laptop not let in", func(h *secretsHome) {
+			h.on(h.desktop)
+			if err := h.laptop.TurnOffSecrets(ctxOf(h.t), h.u(h.laptop)); err != nil {
+				h.t.Fatal(err)
+			}
+			h.sync()
+			if _, err := h.desktop.MendSecrets(ctxOf(h.t), h.u(h.desktop)); err != nil {
+				h.t.Fatal(err)
+			}
+			h.sync()
+			h.use()
+		},
+			func(h *secretsHome) error {
+				out, err := h.laptop.Remove(ctxOf(h.t), RemoveRequest{Device: h.third.Info.Device, Code: &h.code, Look: shownTo(h.t, h.laptop)})
+				if err == nil {
+					h.codes = append(h.codes, out.Code)
+				}
+				return err
+			},
+			func(h *secretsHome) bool { _, in := roster(h.t, h.laptop).Device(h.third.Info.Device); return !in }, 1},
+		{"new keys", func(h *secretsHome) { h.on(h.desktop) },
+			func(h *secretsHome) error {
+				u := h.u(h.laptop)
+				admin, vault := adminKey(h.t), newVault(h.t)
+				// In the store first, as the app puts them.
+				h.admins = append(h.admins, admin)
+				h.has[h.laptop] = append([]*ecdh.PrivateKey{vault}, h.has[h.laptop]...)
+				_, err := h.laptop.ReplaceKeysWith(ctxOf(h.t), KeyReplacement{Unlocked: u, Admin: admin, AdminItem: "admin 2", Vault: vault,
+					VaultItem: fmt.Sprintf("vault %d", len(h.has[h.laptop]))})
+				return err
+			},
+			func(h *secretsHome) bool { return h.laptop.Info.Device != h.was }, 2},
+	} {
+		t.Run(op.name, func(t *testing.T) {
+			n := 0
+			for ; ; n++ {
+				h := newSecretsHome(t)
+				op.before(h)
+				h.noLockout("before")
+				h.was = h.laptop.Info.Device
+				stop, err := stopAfter(h.laptop.Dir, n, []ed25519.PrivateKey{h.desktop.Keys.Device, h.third.Keys.Device},
+					func() error { return op.do(h) })
+				when := fmt.Sprintf("stopped after %d steps", n)
+				if !stop && err != nil {
+					t.Fatalf("with nothing in its way: %v", err)
+				}
+				h.use()
+				h.noLockout(when)
+				if stop {
+					h.reopen()
+					h.noLockout(when + ", started again")
+					h.sync()
+					h.laptop.FinishKeys(ctxOf(t))
+					h.sync()
+					h.keysNow()
+					if !op.done(h) {
+						if err := op.do(h); err != nil {
+							t.Fatalf("%s, the same click fails: %v", when, err)
+						}
+						h.keysNow()
+					}
+				}
+				h.sync()
+				for _, m := range []*Member{h.laptop, h.desktop} {
+					if _, err := m.MendSecrets(ctxOf(t), h.u(m)); err != nil {
+						t.Fatalf("%s: %v", when, err)
+					}
+				}
+				h.sync()
+				h.use()
+				h.noLockout(when + ", at the end")
+				h.allRead(when, op.reads)
+				if t.Failed() || !stop {
+					break
+				}
+			}
+			log.Printf("%s: %d steps", op.name, n)
+			if n < 3 {
+				t.Errorf("only %d steps were seen", n)
+			}
+		})
+	}
+}
+
+// keysNow finds which admin and vault key of the laptop's the roster names, as
+// the app does by the items in Info.
+func (h *secretsHome) keysNow() {
+	h.t.Helper()
+	d, _ := roster(h.t, h.laptop).Device(h.laptop.Info.Device)
+	for _, k := range h.admins {
+		if k.Public().(ed25519.PublicKey).Equal(d.Admin) {
+			h.admin = k
+		}
+	}
+	if rd, in := roster(h.t, h.laptop).Secrets.Reader(h.laptop.Info.Device); in {
+		ks := h.has[h.laptop]
+		for i, k := range ks {
+			if string(k.PublicKey().Bytes()) == string(rd.Vault.Key) {
+				ks[0], ks[i] = ks[i], ks[0]
+			}
+		}
+	}
+}
+
+// allRead checks that want computers seal with one key now.
+func (h *secretsHome) allRead(when string, want int) {
+	h.t.Helper()
+	var first network.NumberedKey
+	n, now := 0, roster(h.t, h.laptop)
+	for _, m := range h.all() {
+		if _, in := now.Device(m.Info.Device); !in || !m.SecretsNow().Here {
+			continue
+		}
+		ring, err := m.SecretsKeys(h.u(m))
+		if err != nil {
+			h.t.Errorf("%s: %s can't seal: %v", when, m.Info.DeviceName, err)
+			continue
+		}
+		if n++; n == 1 {
+			first = ring[0]
+		} else if ring[0] != first {
+			h.t.Errorf("%s: %s seals with another key", when, m.Info.DeviceName)
+		}
+	}
+	if n != want {
+		h.t.Errorf("%s: %d computers open the secrets, want %d", when, n, want)
+	}
+}

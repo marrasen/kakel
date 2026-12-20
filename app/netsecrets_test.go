@@ -1,0 +1,160 @@
+package app
+
+import (
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/marrasen/kakel/netmember"
+	"github.com/marrasen/kakel/network"
+	"github.com/marrasen/kakel/secrets"
+)
+
+// unlockedOf is what a's secrets store gives for who opens the synced secrets.
+func unlockedOf(t *testing.T, a *app, make bool) netmember.Unlocked {
+	t.Helper()
+	v, err := a.vault()
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := a.netUnlocked(v, make)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u
+}
+
+// A laptop joins with a vault key of its own, in its secrets store, and nothing
+// of the app's lists, shows, copies, types or exports it. The desktop, which
+// made the network, gets one when it first needs it. The two then sync with the
+// calls that the pages will make. As the laptop leaves, it is out of the synced
+// secrets at once, and its vault key is gone.
+func TestTheVaultKeyFromJoiningToLeaving(t *testing.T) {
+	desk, lap, _ := hubAndLaptop(t)
+	if lap.net.info.VaultItem == "" || desk.net.info.VaultItem != "" {
+		t.Fatalf("the laptop's vault item is %q, and the desktop's %q", lap.net.info.VaultItem, desk.net.info.VaultItem)
+	}
+	if desk.net.roster.Secrets != nil {
+		t.Fatal("joining turned syncing on")
+	}
+	item := lap.net.info.VaultItem
+	lu := unlockedOf(t, lap, false)
+	if lu.Vault == nil || lu.Admin == nil {
+		t.Fatal("the laptop's store doesn't give its vault key")
+	}
+
+	// Nothing reaches it by its ID, or in a list.
+	lap.showVault()
+	if slices.ContainsFunc(lap.st.Secrets.Items, func(it SecretItem) bool { return it.ID == item || it.Kind == secrets.VaultKey }) {
+		t.Error("the list shows it")
+	}
+	if slices.ContainsFunc(lap.offered(), func(it secrets.Item) bool { return it.ID == item }) {
+		t.Error("it is offered to sign in with")
+	}
+	v, err := lap.vault()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.Secret(item); !errors.Is(err, secrets.ErrNoSuchItem) {
+		t.Errorf("what the app copies, types, shows and edits with gives it: %v", err)
+	}
+	all, err := v.Everything()
+	if err != nil || slices.ContainsFunc(all, func(e secrets.Export) bool { return strings.HasPrefix(e.Value, "x25519:") }) {
+		t.Errorf("the export has it: %v", err)
+	}
+
+	du := unlockedOf(t, desk, true)
+	if du.Vault == nil || desk.net.info.VaultItem == "" || desk.net.m.Told().VaultItem != desk.net.info.VaultItem {
+		t.Fatal("the desktop made no vault key")
+	}
+	if again := unlockedOf(t, desk, true); !again.Vault.Equal(du.Vault) {
+		t.Error("asked again it makes another")
+	}
+	if err := desk.net.m.TurnOnSecrets(t.Context(), du); err != nil {
+		t.Fatal(err)
+	}
+	words, err := lap.net.m.AskSecrets(t.Context(), lu.Vault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := desk.net.m.SyncAll(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	asks := desk.net.m.SecretsAsks()
+	if len(asks) != 1 || asks[0].Words() != words || !asks[0].Known {
+		t.Fatalf("the desktop is asked %+v", asks)
+	}
+	if err := desk.net.m.GiveSecrets(t.Context(), du, asks[0].Device, asks[0].Vault); err != nil {
+		t.Fatal(err)
+	}
+	waitAll(t, "the laptop to be let in", func() bool { return lap.net.m.SecretsNow().Here }, desk, lap)
+	if _, err := lap.net.m.SecretsKeys(lu); err != nil {
+		t.Errorf("let in, the laptop can't seal: %v", err)
+	}
+
+	leaveNow(t, lap)
+	waitAll(t, "the laptop out, and the desktop told", func() bool {
+		return lastSaid(lap, "Left Home").Title != "" && len(desk.net.m.SecretsNow().Readers) == 1
+	}, desk, lap)
+	if !desk.net.m.SecretsNow().Due {
+		t.Error("no new key is due")
+	}
+	if _, err := v.VaultKeySecret(item); !errors.Is(err, secrets.ErrNoSuchItem) {
+		t.Errorf("the laptop left, and its vault key is still in its store: %v", err)
+	}
+}
+
+// Replace keys in Settings gives the kakel a new vault key with the rest, and
+// the old one leaves the store.
+func TestReplacingKeysReplacesTheVaultKey(t *testing.T) {
+	desk, lap, _ := hubAndLaptop(t)
+	lu := unlockedOf(t, lap, false)
+	if err := lap.net.m.TurnOnSecrets(t.Context(), lu); err != nil {
+		t.Fatal(err)
+	}
+	before, err := lap.net.m.SecretsKeys(lu)
+	if err != nil {
+		t.Fatal(err)
+	}
+	was := lap.net.info
+	lap.handle(NetworkReplaceKeys{})
+	waitAll(t, "a question", func() bool { return len(lap.st.Asks) > 0 }, desk, lap)
+	lap.handle(AskAnswered{ID: lap.st.Asks[0].ID, Yes: true})
+	waitAll(t, "the new keys", func() bool { return lap.net.info.Device != was.Device && lap.net.busy == "" }, desk, lap)
+	now := unlockedOf(t, lap, false)
+	if lap.net.info.VaultItem == was.VaultItem || now.Vault == nil || now.Vault.Equal(lu.Vault) {
+		t.Fatal("the vault key is the same")
+	}
+	ring, err := lap.net.m.SecretsKeys(now)
+	if err != nil || len(ring) != 2 || ring[1] != before[0] {
+		t.Errorf("with its new vault key it opens %d keys: %v", len(ring), err)
+	}
+	if was, _ := lap.net.m.SecretsKeys(lu); slices.Contains(was, ring[0]) {
+		t.Error("the old vault key opens the new secrets key")
+	}
+	v, err := lap.vault()
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitAll(t, "the old vault key to go", func() bool {
+		_, err := v.VaultKeySecret(was.VaultItem)
+		return errors.Is(err, secrets.ErrNoSuchItem)
+	}, desk, lap)
+}
+
+// A vault key that is damaged, or gone from the store, is none: the rest works.
+func TestADamagedVaultKey(t *testing.T) {
+	k, err := network.NewVaultKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if back, err := decodeVaultKey(encodeVaultKey(k)); err != nil || !back.Equal(k) {
+		t.Errorf("written and read it is another: %v", err)
+	}
+	for _, bad := range []string{"", "x25519:", "x25519:!", encodeVaultKey(k)[7:], "ed25519:" + encodeVaultKey(k)[7:], encodeVaultKey(k)[:20]} {
+		if _, err := decodeVaultKey(bad); err == nil {
+			t.Errorf("%q is taken", bad)
+		}
+	}
+}
