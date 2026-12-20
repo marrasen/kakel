@@ -183,6 +183,10 @@ func run() error {
 		return app.AcceptHub(os.Stdin, os.Stdout)
 	}
 	if opts.InstallsService() {
+		// It goes on without its terminal: a join waits for somebody elsewhere.
+		stop()
+		ctx, stop = signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
 		return app.InstallService(ctx, os.Stdout, opts, os.Args[1:])
 	}
 	if path := os.Getenv("KAKEL_PROFILE"); path != "" {

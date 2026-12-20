@@ -10,11 +10,13 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/signal"
 	"os/user"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/marrasen/kakel/conf"
@@ -83,6 +85,7 @@ func InstallService(ctx context.Context, out io.Writer, opts Options, args []str
 }
 
 func installService(ctx context.Context, out io.Writer, opts Options, args []string, s serviceSetup) error {
+	defer outlivesItsTerminal()()
 	if err := os.MkdirAll(s.unitDir, 0o755); err != nil {
 		return err
 	}
@@ -138,6 +141,17 @@ func installService(ctx context.Context, out io.Writer, opts Options, args []str
 	}
 	_, _ = fmt.Fprintf(out, "Read what it says:\n\n  journalctl --user -u %s\n", name)
 	return nil
+}
+
+// outlivesItsTerminal has kakel go on as the SSH connection or the terminal it was
+// started in closes, until what it returns is called: what it prints then goes
+// nowhere, where it would end it. An install that waits to be let in is to go on.
+func outlivesItsTerminal() (stop func()) {
+	// Taken in, not ignored: a program started from here, as systemctl, would
+	// inherit that.
+	gone := make(chan os.Signal, 1)
+	signal.Notify(gone, syscall.SIGPIPE, syscall.SIGHUP)
+	return func() { signal.Stop(gone) }
 }
 
 // ended watches the service name, started at began, for a moment, and
