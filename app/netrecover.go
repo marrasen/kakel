@@ -1004,11 +1004,17 @@ func (a *app) recoverLeaves(r *netmember.Rescue, look netmember.SheetLook, as re
 	if len(out) > 1 {
 		has, it = "have", "them"
 	}
+	becomes := ""
+	if here, _ := as.signs(look); here {
+		// No row said so, as they said that this one has to stay.
+		becomes = strings.TrimSpace("This computer becomes the hub then, " + as.where() + ". " + sentences(as.notes()))
+		becomes = "\n\n" + becomes
+	}
 	var id uint64
 	id = a.askStays(Ask{Title: "Leave " + it + " out now?", Yes: "Leave " + it + " out", No: "Go back to the list", Danger: true,
 		Text: capital(what) + " " + has + " the names of your computers, and all else that your network keeps. An older kakel hands that over only once this computer is in the network. " +
 			"Leave " + it + " out now, and what only " + it + " had is lost.\n\nGo back, and tick " + it + ", to keep all of it. You can remove " + it + " afterwards. " +
-			"Is " + it + " not yours? Then leave " + it + " out."}, func(ans AskAnswered) {
+			"Is " + it + " not yours? Then leave " + it + " out." + becomes}, func(ans AskAnswered) {
 		if ans.Ticking {
 			return
 		}

@@ -1054,11 +1054,12 @@ func TestLeavingOutTheNamesIsAsked(t *testing.T) {
 	lives, _, look := aliveScene(false, true, true)
 	r := &netmember.Rescue{}
 	a.net.recover.r, a.net.info.Name = r, "Home"
-	as := recoverAs{alive: []network.Relay{lives}}
+	as := recoverAs{alive: []network.Relay{lives}, hosts: []string{"home.example.net"}, port: 5}
 	as.state.Holding = [][]byte{lives.Pin}
 	a.recoverLeaves(r, look, as)
 	q := a.st.Asks[0]
-	if q.Title != "Leave it out now?" || !q.Danger || q.No != "Go back to the list" || !strings.Contains(q.Text, "what only it had is lost") {
+	if q.Title != "Leave it out now?" || !q.Danger || q.No != "Go back to the list" || !strings.Contains(q.Text, "what only it had is lost") ||
+		!strings.HasSuffix(q.Text, "\n\nThis computer becomes the hub then, at home.example.net, UDP port 5.") {
 		t.Errorf("it asks %+v", q)
 	}
 	a.handle(AskAnswered{ID: q.ID})
