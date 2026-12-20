@@ -668,7 +668,8 @@ has nothing to open today. Two sources are added:
 
 - **Any kakel that is left**, also a server. Each keeps, with its copy
   of the records, the little more a recovery needs: the signed start
-  (the "vouch") and the keys wrapped for the code. On a new computer at
+  (the "vouch") and the keys, which it wraps for the code when it hands
+  its copy over. On a new computer at
   home, **Recover one** takes the recovery sheet, starts a hub on the
   same port with the same door key, and gathers as above, showing the
   certificate of the recovery key. The version it then signs is taken

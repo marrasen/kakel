@@ -7,6 +7,40 @@ and the numbering follows [semantic versioning](https://semver.org/spec/v2.0.0.h
 While the major version is 0 the shape is still moving: a minor bump may
 change how something behaves.
 
+## Unreleased
+
+**Your way back in.** If every laptop and desktop is lost, the recovery
+sheet brings your network back from any computer that is left, also a
+server, or from a backup file. Update all your kakels, also the servers:
+only an updated one can help in a recovery. They then keep what it needs by
+themselves. Then make a new recovery sheet, as kakel asks you to: one from an
+older kakel lacks the hub's door key.
+
+### Added
+
+- **The recovery sheet** now has all that a new computer needs: the
+  network's name, the hub's address and port, the hub's door key and the
+  recovery code. Copy it or save it as a file, and tick **I have it on
+  paper** to go on. When something on it changes, kakel says that the sheet
+  is old, and shows a new one with the same code.
+- **Recover a network** takes the sheet, typed or from a file, and makes the
+  new computer the hub in the lost one's place. The computers that are left
+  come by themselves and hand over what they know. You see who is in the
+  network, and say who stays, before anything changes. It goes on after
+  kakel was closed halfway.
+- **Save a backup…** saves a file that brings the network back when no
+  computer is left. Only the recovery code opens it. Settings › Network says
+  how old the last one is.
+
+### Changed
+
+- **Recover with a code** is **Recover a network** now. It works with no
+  relay or hub left. One that still runs is found with the sheet.
+- A recovery always lists the whole network first, and gives it a new key,
+  so computers you leave out can't read what comes after.
+- A hub or relay now lets whoever has the recovery code read its sealed
+  records, so the list can show names. The code could open them before too.
+
 ## v0.12.2-beta.32
 
 **Your own network, with one UDP port and no relay server.** This is a

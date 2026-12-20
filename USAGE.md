@@ -1538,9 +1538,9 @@ step keeps the network working.
    **Stop using TCP…** says so and asks you to try first.
 6. When they are all updated, click **Stop using TCP…** on the relay's
    row. Your kakels then use UDP alone for it, and new invites start
-   `kakelnet2.`. Keep the relay's door key with your recovery code: a
-   recovery over UDP needs it (see [Remove, replace and
-   recover](#remove-replace-and-recover)).
+   `kakelnet2.`. Make a new recovery sheet when kakel says that yours is
+   old: a recovery over UDP needs the door key that stands on it (see
+   [Everything is lost](#everything-is-lost)).
 7. Remove the TCP port forward from the router. A kakel still on the
    old release can't reach the relay from then on. **Use TCP again…**
    undoes step 6, while the port is still forwarded. A kakel that
@@ -1790,9 +1790,10 @@ that `kakel -serve -hub` runs, paste its `kakelhub1.` line there: see
 network's admin key goes in your secrets, which kakel starts if you
 have none.
 
-kakel then shows a recovery code, once. Write it down and keep it away
-from your computers. With it, a new kakel takes the network back and
-reads its config if every laptop and desktop of yours is lost.
+kakel then shows your recovery sheet, once. Put it on paper, tick **I have
+it on paper**, and keep it away from your computers. It is your way back in
+if every laptop and desktop of yours is lost: see
+[Everything is lost](#everything-is-lost).
 
 ### Add a kakel
 
@@ -2496,19 +2497,96 @@ key reads what phones send through it.
   question.
 - **Replace certificate…** on a relay's row in Settings › Network ›
   Relays, as above.
-- **Recover with a code**: on a fresh kakel, with every laptop and
-  desktop lost, Settings › Network › Recover with a code takes the
-  relay's address, its fingerprint and the recovery code. For a relay
-  your kakels reach over UDP alone, give its UDP port in the address,
-  as `home.example.net:51820`, and its door key too: `kakel -relay`
-  keeps it in `door_key` in its `-dir`, and prints it at a start only
-  until the relay is claimed. Without the door key, kakel can reach such a relay only over
-  TCP, so keep a copy with the recovery code. The kakel
-  becomes an admin of the network again and reads the config back. A
-  new code replaces the old one, shown once. If kakel can't check the
-  recovery against every relay for an hour, Settings › Network says *A
-  recovery waits*, with **Take it anyway**: take it only if those
-  relays are lost for good, since someone may be blocking them.
+- **Recover a network**, when every laptop and desktop is lost: see
+  [Everything is lost](#everything-is-lost).
+
+### Everything is lost
+
+A fire or a thief took every laptop and desktop. Two things bring your
+network back: the **recovery sheet**, and one of these: a computer of the
+network that is left, also a server, or a **backup file**. Without the
+sheet nobody can recover it. With the sheet alone, and nobody left and no
+backup, nobody can either: the sheet holds the key, not your network.
+
+**The recovery sheet** is shown when you make a network, and each time its
+code is replaced. It says the network's name, the hub's address and UDP
+port, the hub's door key and the recovery code. A network with a relay has
+the relay's address and fingerprint on it too. Print it or write it down.
+**Copy** and **Save as a file…** help with that: whoever has the file can
+take over your network, so delete it once it is printed. kakel doesn't keep
+the code, so it can't show it again.
+
+When the network's name, or the hub's address, port or door key changes,
+kakel says once that your sheet is old. So it does for a sheet that an older
+kakel made. Settings › Network › Recovery sheet says it as long as it is so.
+Click **Make a new sheet…** there and type the code of the old sheet. The new
+one has the same code, and the old one still opens your network, if you
+know what changed. If you lost the sheet, kakel can't make one. Make a new
+network then, while your computers still work.
+
+**A backup file** holds this computer's copy of the network: who is in it,
+the shared machines and the keys. Only the recovery code opens it. **Save a
+backup…** is beside the sheet, and under Recovery sheet in Settings ›
+Network, which says how old the last one is. What came later isn't in it.
+Keep it away from your computers, as on a USB stick. You need one if no
+server is in your network. After the code is replaced, the old file opens
+only with the old sheet: save a new one.
+
+**To recover**, install kakel on a new computer, at home if you can:
+
+1. In Settings › Network, click **Recover a network**, and type or paste
+   your sheet, or open it with **Open a file…**. With the code alone, type
+   the hub's address, port and door key too, if you know them.
+   A backup file needs only the code: open it there.
+2. This computer takes the place of the lost hub, on the same port. On your
+   router, forward that UDP port to this computer. The page says to which
+   address. Computers at home come without it.
+3. The computers that are left come by themselves, within a minute or so,
+   and hand over their copies. Each must be on, and have this version of
+   kakel or a newer one. Wait for all that are left: each may know something
+   the others don't. A backup file can be opened here too, and the newest of
+   everything counts.
+4. Click **Next**. kakel lists every computer, hub and phone in the network.
+   Untick what is lost or stolen, and click **Recover the network**. Until
+   then nothing has changed.
+5. The old code is used up. Put the new recovery sheet on paper, and destroy
+   the old one. The computers that are left follow by themselves, with no
+   question. Your phones need new codes: choose **Show the codes again…**
+   from each phone's menu.
+
+If a hub or relay of the network still runs, kakel finds it with the sheet
+and recovers through it, so this computer needs no hub. A sheet of an older
+kakel doesn't say where the relay is: click **My relay still runs…** and type
+its address and fingerprint. For one on UDP alone, give its UDP port in the
+address, as `home.example.net:51820`, and its door key: `kakel -relay` keeps
+it in `door_key` in its `-dir`.
+
+What can go wrong:
+
+- **The code isn't right.** kakel says so at once: check what you typed. A
+  mistake elsewhere on the sheet can't be found that way. If nobody comes,
+  check the port and the door key.
+- **The sheet was replaced by a newer one.** A computer that calls says so,
+  and hands over nothing. Look for the newer sheet.
+- **The UDP port is in use** on this computer. Close what uses it, and kakel
+  tries again.
+- **A computer doesn't come.** Update kakel on it, and see that it is on. A
+  computer elsewhere needs the port forward. If your home has no name and its
+  address changed, it can't find you: bring it home, or add it again later with an invite.
+- **You close kakel halfway.** It goes on where it was at the next start. Before
+  you have said who stays, **Cancel** gives it all up, and nothing changed.
+- **You opened an old backup.** What changed after it is lost, unless a
+  computer that is left knows it. Computers that joined later must join again.
+
+If kakel can't check the recovery against every relay for an hour, Settings ›
+Network says *A recovery waits*, with **Take it anyway**: take it only if those
+relays are lost for good, since someone may be blocking them.
+
+**What a thief gets.** A backup file opens only with the code. What each
+kakel keeps for a recovery is of no use without the code either. Your kakels
+hand a copy only to a computer that proves that it has the sheet. So the sheet
+is the one thing to guard: whoever has it, and reaches one of your computers or
+a backup, has your network.
 
 ### Share links beside the network
 
