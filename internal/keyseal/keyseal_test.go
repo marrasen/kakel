@@ -35,3 +35,31 @@ func TestAPlainFileKeepsTheSecret(t *testing.T) {
 		t.Fatal("each way says itself")
 	}
 }
+
+// A secret put in place of another is whole or not there: when the disk is full
+// the old one stays, and opens.
+func TestReplaceKeepsTheOldOneOnAFullDisk(t *testing.T) {
+	was := Off
+	Off = true
+	t.Cleanup(func() { Off = was })
+	path := filepath.Join(t.TempDir(), "keys")
+	holds := func(want string) {
+		t.Helper()
+		if got, _, err := Read(path, "test-id"); err != nil || string(got) != want {
+			t.Errorf("it holds %q, not %q: %v", got, want, err)
+		}
+	}
+	for _, s := range []string{"the first", "the second"} {
+		if _, err := Replace(path, "test-id", []byte(s)); err != nil {
+			t.Fatal(err)
+		}
+		holds(s)
+	}
+	full := replaceFile
+	t.Cleanup(func() { replaceFile = full })
+	replaceFile = func(string, []byte, fs.FileMode) error { return errors.New("no space left on device") }
+	if _, err := Replace(path, "test-id", []byte("the third")); err == nil {
+		t.Error("with the disk full it says that it is written")
+	}
+	holds("the second")
+}

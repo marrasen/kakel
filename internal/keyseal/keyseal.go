@@ -73,6 +73,65 @@ var errNoStore = errors.New("keyseal: no keyring here")
 // and says how. id names the entry in the keyring, and must be unique
 // to path. Nothing may be at path already.
 func Write(path, id string, secret []byte) (How, error) {
+	f := sealed(path, id, secret)
+	body, err := json.Marshal(f)
+	if err != nil {
+		return "", err
+	}
+	if err := newfile.Write(path, body, 0o600); err != nil {
+		if f.Seal == Keyring {
+			_ = forgetKey(id)
+		}
+		return "", err
+	}
+	return f.Seal, nil
+}
+
+// Replace is Write in place of the secret at path, or with none there: the old
+// one stays whole when the new one can't be written, as on a full disk, and
+// after a crash the one or the other is there.
+func Replace(path, id string, secret []byte) (How, error) {
+	body, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return Write(path, id, secret)
+	}
+	if err != nil {
+		return "", err
+	}
+	var old, f file
+	var key []byte
+	if json.Unmarshal(body, &old) == nil && old.Seal == Keyring {
+		// With the key there: another under its name would shut the old one.
+		// When it can't be read nobody opens the old one now, and the new one
+		// is sealed as any.
+		key, _ = getKey(id)
+	}
+	if key != nil {
+		nonce, box, err := sealbox.Seal(key, secret, []byte(id))
+		if err != nil {
+			return "", err
+		}
+		f = file{Seal: Keyring, Data: box, Nonce: nonce}
+	} else {
+		f = sealed(path, id, secret)
+	}
+	if body, err = json.Marshal(f); err != nil {
+		return "", err
+	}
+	if err := replaceFile(path, body, 0o600); err != nil {
+		if f.Seal == Keyring && old.Seal != Keyring {
+			_ = forgetKey(id)
+		}
+		return "", err
+	}
+	return f.Seal, nil
+}
+
+// replaceFile is newfile.Replace. A test has the disk be full.
+var replaceFile = newfile.Replace
+
+// sealed is secret sealed the best way the computer offers, for path.
+func sealed(path, id string, secret []byte) file {
 	f := file{Seal: Plain, Data: secret}
 	if !Off {
 		sealed, how, nonce, err := seal(id, secret)
@@ -85,17 +144,7 @@ func Write(path, id string, secret []byte) (How, error) {
 			log.Printf("keyseal: the system keyring didn't take the key for %s, so it is kept in a plain file: %v", path, err)
 		}
 	}
-	body, err := json.Marshal(f)
-	if err != nil {
-		return "", err
-	}
-	if err := newfile.Write(path, body, 0o600); err != nil {
-		if f.Seal == Keyring {
-			_ = forgetKey(id)
-		}
-		return "", err
-	}
-	return f.Seal, nil
+	return f
 }
 
 // Read opens the secret Write put at path. id is the one given to
