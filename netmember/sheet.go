@@ -527,6 +527,9 @@ func (m *Member) UseSheet(ctx context.Context, use SheetUse) (out Removal, err e
 				continue
 			}
 		}
+		if m.Told().Recovering {
+			m.noteGiven(g.read)
+		}
 		took, unsure, err := m.give(ctx, g, sr, push.Vouch, code)
 		if puts || use.Heals || use.Old != "" && !sent(g.read) {
 			// It stands here, and each is given it as it answers.
@@ -579,6 +582,24 @@ func (m *Member) UseSheet(ctx context.Context, use SheetUse) (out Removal, err e
 		out.Lost = lost
 		m.relaysGone(top, t.after)
 		return out, nil
+	}
+}
+
+// noteGiven keeps who is given what a recovery signed, to ask them after a
+// crash, and nobody else, as one that never answers would hold it up for ever.
+func (m *Member) noteGiven(read []wider) {
+	rot, ok := m.readRotation()
+	if !ok {
+		return
+	}
+	rot.Given = nil
+	for _, w := range read {
+		if w.err == nil {
+			rot.Given = append(rot.Given, w.rl.Pin)
+		}
+	}
+	if err := m.saveRotation(rot); err != nil {
+		log.Printf("network: recover: keep who is given what was signed: %v", err)
 	}
 }
 

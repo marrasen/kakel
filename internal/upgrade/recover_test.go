@@ -150,6 +150,40 @@ func TestRecoverANetworkOfBeta31(t *testing.T) {
 	}
 }
 
+// The relay still runs, and is that of beta.31: it gives who is in the network
+// before this computer is, but none of the names, and that is said, so that the
+// list of who stays can say why (app.recoverListWords).
+func TestAnOldRelayGivesNoNames(t *testing.T) {
+	oldNetworks(t)
+	rootA, rootB := t.TempDir(), t.TempDir()
+	var at struct{ Addr, Fingerprint, Claim string }
+	beta31.start(t, &at, "relay", t.TempDir(), "127.0.0.1:0")
+	var made struct{ Code string }
+	beta31.run(t, &made, "create", rootA, at.Addr, at.Fingerprint, at.Claim)
+	joinOld(t, beta31, rootA, rootB)
+	beta31.run(t, nil, "sync", rootB)
+
+	pin, err := relay.ParseFingerprint(at.Fingerprint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := rescueOf(t, made.Code)
+	if err := r.TakeRelay(ctx(t), network.Relay{Address: at.Addr, Pin: pin}, nil); err != nil {
+		t.Fatal(err)
+	}
+	now, err := r.Member().Roster()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(now.Devices) != 2 {
+		t.Errorf("the list is of %d kakels", len(now.Devices))
+	}
+	// Its own name this computer knows.
+	if st, names := r.State(), r.Member().Names(); names[r.Member().Info.Device] == "" || len(names) != 1 || len(st.Nameless) != 1 {
+		t.Errorf("with the names %v, the recovery says that these gave none: %v", names, st.Nameless)
+	}
+}
+
 // A network made by beta.32 with its hub at home: everything is lost but a
 // kakel that was updated once and synced. The sheet alone brings it back.
 func TestRecoverANetworkOfBeta32(t *testing.T) {

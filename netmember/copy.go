@@ -3,6 +3,7 @@ package netmember
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -94,6 +95,12 @@ func (m *Member) RecoveryCopy() (network.Copy, error) {
 		}
 	}
 	out.Rosters, out.Vouch = slices.Clone(held[at:]), v
+	out.Heard = map[uint64]int64{}
+	for i := max(at, m.joinedAt(rs, sameKakels(rs, held))+1); i < len(rs); i++ {
+		if t := m.Store.RosterAt(rs[i].Version); !t.IsZero() {
+			out.Heard[rs[i].Version] = t.Unix()
+		}
+	}
 	top := rs[len(rs)-1]
 	ring, err := m.Store.Keyring(m.Keys.Box)
 	if err != nil {
@@ -135,8 +142,10 @@ func (m *Member) handCopy(ctx context.Context, r *network.Roster, h relay.HubSho
 	c := h.Client(m.Keys.Device, r.DoorKey)
 	defer c.Close()
 	if !r.IsRecoveryKey(h.Key) {
-		var err error
-		Aside(ctx, func() { err = c.SayReplaced(ctx) })
+		by, err := m.replacing(h.Key)
+		if err == nil {
+			Aside(ctx, func() { err = c.SayReplaced(ctx, by) })
+		}
 		return errors.Join(errOldSheet, err)
 	}
 	whole, err := m.RecoveryCopy()
@@ -149,6 +158,21 @@ func (m *Member) handCopy(ctx context.Context, r *network.Roster, h relay.HubSho
 	}
 	log.Printf("network: the hub at %s recovers the network with the recovery sheet: this kakel handed it its copy", h.At)
 	return nil
+}
+
+// replacing is the version in which the recovery code with key, which the
+// network had once, replaced itself: the proof of that.
+func (m *Member) replacing(key ed25519.PublicKey) (network.SignedRoster, error) {
+	held, rs, err := m.chain()
+	if err != nil {
+		return network.SignedRoster{}, err
+	}
+	for i := len(rs) - 1; i > 0; i-- {
+		if rs[i-1].IsRecoveryKey(key) && !rs[i].IsRecoveryKey(key) {
+			return held[i], nil
+		}
+	}
+	return network.SignedRoster{}, errors.New("this kakel doesn't hold the version that replaced it")
 }
 
 // spentKey reports whether key is that of a recovery code the network had once.
@@ -270,11 +294,11 @@ type SheetAge struct {
 func (m *Member) Sheet() SheetAge {
 	r, err := m.Roster()
 	if err != nil {
-		return SheetAge{}
+		return SheetAge{Unknown: true}
 	}
 	now, err := m.SheetFacts()
 	if err != nil {
-		return SheetAge{}
+		return SheetAge{Unknown: true}
 	}
 	rec, ok := m.sheetRecord()
 	if !ok || !bytes.Equal(rec.Key, r.RecoveryKey) {

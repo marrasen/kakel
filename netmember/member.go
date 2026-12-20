@@ -235,6 +235,10 @@ type Member struct {
 	writers map[string]wrote
 	// addingMu guards phonesAddingFile.
 	addingMu sync.Mutex
+	// heard is, in a recovery, when the others heard of each roster version, by
+	// its hash.
+	heardMu sync.Mutex
+	heard   map[string]time.Time
 	// usedMu guards used, the hashes of the versions this kakel signed with
 	// the recovery code since it started.
 	usedMu sync.Mutex
@@ -280,6 +284,10 @@ func Open(dir string) (*Member, error) {
 	}
 	if err := json.Unmarshal(b, &m.Info); err != nil {
 		return nil, fmt.Errorf("%s is damaged: %w", filepath.Join(dir, memberFile), err)
+	}
+	if !strings.HasPrefix(filepath.Base(dir), ".") {
+		// In its place, a recovery is over (Member.rescued).
+		m.Info.Recovering = false
 	}
 	if _, err := os.Stat(filepath.Join(dir, keysFile)); errors.Is(err, fs.ErrNotExist) {
 		// A key replacement stopped after the old keys went and before

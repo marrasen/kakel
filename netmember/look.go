@@ -103,6 +103,9 @@ type SheetLook struct {
 	// Refuse are, in a recovery, the hubs and relays that don't let its code in:
 	// a newer one may have replaced it.
 	Refuse []network.Relay
+	// FromStart says that the versions held go back to the network's first: who
+	// is in it with nobody to have let them in was in that.
+	FromStart bool
 	// More says that more were taken off, or let in aside, than are listed.
 	More bool
 	// Unknown are the names of the fields that this kakel doesn't know, which
@@ -295,7 +298,7 @@ func (m *Member) lookHeld() (SheetLook, error) {
 		return out, err
 	}
 	top := rs[len(rs)-1]
-	out.Top = top
+	out.Top, out.FromStart = top, rs[0].Version == 1
 	out.Split, out.Parted = m.Split()
 	past := m.pastOf(held, rs)
 	for _, d := range top.Devices {
@@ -396,15 +399,16 @@ func (m *Member) pastOf(held []network.SignedRoster, rs []*network.Roster) past 
 	same := sameKakels(rs, held)
 	// This kakel heard each version after the one that let it in as it was
 	// handed on. Those before came all at once, whenever they were signed.
-	joined := max(0, slices.IndexFunc(rs, func(r *network.Roster) bool {
-		return slices.ContainsFunc(r.Devices, func(d network.Device) bool { return nowCalled(same, d.ID) == m.Info.Device })
-	}))
+	joined := m.joinedAt(rs, same)
 	top, since := rs[len(rs)-1], map[string]int{}
 	// setBy is who had each address go where it goes.
 	setBy := map[string]SheetBy{}
 	for i := 1; i < len(rs); i++ {
 		by := m.signerLine(rs[i-1], held[i].Signer, out.letIn, same)
-		if i > joined {
+		if m.Told().Recovering {
+			// It heard them all just now: the copies say when others did.
+			by.At = m.heardAt(rs[i])
+		} else if i > joined {
 			by.At = m.Store.RosterAt(rs[i].Version)
 		}
 		if by.ByCode {
@@ -528,6 +532,41 @@ func (m *Member) pastOf(held []network.SignedRoster, rs []*network.Roster) past 
 	}
 	slices.SortStableFunc(out.off, func(a, b SheetRow) int { return since[a.ID] - since[b.ID] })
 	return out
+}
+
+// joinedAt is the index in rs of the first version with this kakel in it, 0 for
+// none.
+func (m *Member) joinedAt(rs []*network.Roster, same map[string]string) int {
+	return max(0, slices.IndexFunc(rs, func(r *network.Roster) bool {
+		return slices.ContainsFunc(r.Devices, func(d network.Device) bool { return nowCalled(same, d.ID) == m.Info.Device })
+	}))
+}
+
+// heardOf notes, in a recovery, that a kakel says it heard at at of the version
+// with hash. Of several the latest counts, as what came lately is what its user
+// has to look at. None is in the time to come.
+func (m *Member) heardOf(hash string, at time.Time) {
+	if hash == "" {
+		return
+	}
+	if now := Now(); at.After(now) {
+		at = now
+	}
+	m.heardMu.Lock()
+	defer m.heardMu.Unlock()
+	if m.heard == nil {
+		m.heard = map[string]time.Time{}
+	}
+	if at.After(m.heard[hash]) {
+		m.heard[hash] = at
+	}
+}
+
+// heardAt is when the others heard of r, the zero time when none says so.
+func (m *Member) heardAt(r *network.Roster) time.Time {
+	m.heardMu.Lock()
+	defer m.heardMu.Unlock()
+	return m.heard[string(r.Hash())]
 }
 
 // signerLine is who holds the key signer in was: a kakel, with who let it in

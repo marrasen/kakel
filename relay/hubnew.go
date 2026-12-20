@@ -12,6 +12,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
+	"maps"
 	"net"
 	"net/http"
 	"path/filepath"
@@ -94,16 +96,23 @@ type Gathering struct {
 	Copy func(ctx context.Context, key ed25519.PublicKey, part HubCopy) (HubCopyTook, error)
 }
 
-// HubCopy is a part of a kakel's copy of the network: first all but the
-// records, then those, some at a time.
+// HubCopy is a part of a kakel's copy of the network. The first has roster
+// versions alone, from the one the recovery code vouched for on: they say who
+// the kakel is. More of those follow until Chain, and then the rest, some at a
+// time.
 type HubCopy struct {
 	network.Copy
+	// Chain says that Rosters ends with the newest version, and Earlier are
+	// versions before the vouched one, the newest first.
+	Chain   bool                   `json:"chain,omitzero"`
+	Earlier []network.SignedRoster `json:"earlier,omitempty"`
 	// Sum names the whole copy (network.Copy.Sum), and Last says that this is
 	// the last part of it.
 	Sum  []byte `json:"sum,omitempty"`
 	Last bool   `json:"last,omitzero"`
 	// Replaced is sent in place of a copy by a kakel that knows a newer
-	// recovery code than the one whose key the hub shows.
+	// recovery code than the one whose key the hub shows. Rosters is then the
+	// one version in which that code replaced itself.
 	Replaced bool `json:"replaced,omitzero"`
 }
 
@@ -112,16 +121,111 @@ type HubCopyTook struct {
 	Have bool `json:"have,omitzero"`
 }
 
-// mostCopying is how many parts of copies a hub recovering reads at once: it
-// can't know who hands them before it has read them.
-const mostCopying = 4
+// What a hub recovering takes at once. Anybody with the door key may send it a
+// first part, and is let send more only once that showed that they are, or
+// were, in the network.
+const (
+	// copyPart is how large a part of a copy is, about. Over a line of
+	// 1 Mbit/s one takes ten seconds. copyParts is how many entries it has.
+	copyPart  = 1 << 20
+	copyParts = 1000
+	// mostFirstCopy is how large the body of a first part may be, with one
+	// roster version of the largest size, and mostCopyBody any other.
+	mostFirstCopy = 3 << 19
+	mostCopyBody  = 4 << 20
+	// mostFirstCopies and mostCopying are how many of each are read at once.
+	mostFirstCopies = 16
+	mostCopying     = 8
+	// mostKnown is how many keys are remembered as the network's.
+	mostKnown = 256
+	// firstCopyWithin is how long a first part has to come.
+	firstCopyWithin = 10 * time.Second
+)
 
 // gathering is a Gathering under way.
 type gathering struct {
 	Gathering
 	cert relayCert
-	// copying holds a place for each part being read.
-	copying chan struct{}
+	// copies are the parts of copies being read.
+	copies copying
+}
+
+// copying are the parts of copies that a hub recovering reads now, the oldest
+// first. known are the keys whose first part was taken.
+type copying struct {
+	mu    sync.Mutex
+	reads []*copyRead
+	known map[string]bool
+}
+
+// copyRead is one of them: whose it is, and what ends it.
+type copyRead struct {
+	key   string
+	known bool
+	cut   func()
+}
+
+// start gives the part that key sends a place, and reports how much it may
+// hold, 0 for no place. One key has one: a new one ends the one before. Those
+// nobody knows yet never keep others out, however slow they are: when all their
+// places are taken, the oldest goes. The body has to come within a time.
+func (c *copying) start(key string, ctl *http.ResponseController) (rd *copyRead, most int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	rd = &copyRead{key: key, known: c.known[key], cut: func() { _ = ctl.SetReadDeadline(time.Unix(1, 0)) }}
+	end := func(i int) {
+		c.reads[i].cut()
+		c.reads = slices.Delete(c.reads, i, i+1)
+	}
+	if i := slices.IndexFunc(c.reads, func(x *copyRead) bool { return x.key == key }); i >= 0 {
+		end(i)
+	}
+	same := func(x *copyRead) bool { return x.known == rd.known }
+	n := 0
+	for _, x := range c.reads {
+		if same(x) {
+			n++
+		}
+	}
+	most, within := int64(mostFirstCopy), firstCopyWithin
+	if rd.known {
+		if n >= mostCopying {
+			return nil, 0
+		}
+		most, within = mostCopyBody, pushBodyWithin
+	} else if n >= mostFirstCopies {
+		end(slices.IndexFunc(c.reads, same))
+	}
+	_ = ctl.SetReadDeadline(time.Now().Add(within))
+	c.reads = append(c.reads, rd)
+	return rd, most
+}
+
+// read gives the place of rd back, as its body is here, or won't come.
+func (c *copying) read(rd *copyRead) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if i := slices.Index(c.reads, rd); i >= 0 {
+		c.reads = slices.Delete(c.reads, i, i+1)
+	}
+}
+
+// took notes that key is, or was, one of the network's.
+func (c *copying) took(key string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.known == nil {
+		c.known = map[string]bool{}
+	}
+	for k := range c.known {
+		if len(c.known) < mostKnown {
+			break
+		}
+		// It is told again with its next part of roster versions, and those that
+		// HandCopy makes fit a stranger's place too.
+		delete(c.known, k)
+	}
+	c.known[key] = true
 }
 
 // HubHooks are what a hub tells the kakel that runs it. Each may be nil.
@@ -160,7 +264,7 @@ func (s *NetworkServer) Gather(g Gathering) error {
 	sum := sha256.Sum256(cert.Certificate[0])
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.gather = &gathering{Gathering: g, cert: newRelayCert(cert, sum[:]), copying: make(chan struct{}, mostCopying)}
+	s.gather = &gathering{Gathering: g, cert: newRelayCert(cert, sum[:])}
 	return nil
 }
 
@@ -197,15 +301,20 @@ func (s *NetworkServer) serveCopy(w http.ResponseWriter, r *http.Request, g *gat
 		http.Error(w, "this hub is being recovered, and only takes copies of the network yet", http.StatusServiceUnavailable)
 		return
 	}
-	select {
-	case g.copying <- struct{}{}:
-		defer func() { <-g.copying }()
-	default:
+	rd, most := g.copies.start(string(c.key), http.NewResponseController(w))
+	if rd == nil {
 		http.Error(w, "this hub takes other copies now; try again in a moment", http.StatusServiceUnavailable)
 		return
 	}
+	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, most))
+	g.copies.read(rd)
+	if err != nil {
+		http.Error(w, "the part is too large, or was cut short", http.StatusRequestEntityTooLarge)
+		return
+	}
 	var p HubCopy
-	if !readBody(w, r, mostRosterPush, &p) {
+	if err := network.UnmarshalCopy(b, &p, copyParts); err != nil {
+		http.Error(w, "that is no part of a copy: "+err.Error(), http.StatusBadRequest)
 		return
 	}
 	took, err := g.Copy(r.Context(), c.key, p)
@@ -213,6 +322,9 @@ func (s *NetworkServer) serveCopy(w http.ResponseWriter, r *http.Request, g *gat
 		// Who isn't one of the network's learns no more than that.
 		answerJSON(w, http.StatusForbidden, NetRefused{Why: err.Error()})
 		return
+	}
+	if len(p.Rosters) > 0 && !p.Replaced {
+		g.copies.took(string(c.key))
 	}
 	answerJSON(w, http.StatusOK, took)
 }
@@ -676,38 +788,92 @@ func (c *NetworkClient) SwapRosters(ctx context.Context, rosters []network.Signe
 	return err
 }
 
-// copyPart is how large the records in one part of a copy are together, about.
-// Over a line of 1 Mbit/s one takes ten seconds.
-const copyPart = 1 << 20
+// CopyInParts is whole as HandCopy sends it. Its vouch is for one of its
+// versions.
+func CopyInParts(whole network.Copy) []HubCopy {
+	out := []HubCopy{{}}
+	size, n := 0, 0
+	// room makes room for one entry more, of so many bytes.
+	room := func(bytes int) *HubCopy {
+		if n > 0 && (n >= copyParts/2 || size+bytes > copyPart) {
+			out, size, n = append(out, HubCopy{}), 0, 0
+		}
+		size, n = size+bytes, n+1
+		return &out[len(out)-1]
+	}
+	next := func() {
+		if n > 0 {
+			out, size, n = append(out, HubCopy{}), 0, 0
+		}
+	}
+	at := max(0, slices.IndexFunc(whole.Rosters, func(sr network.SignedRoster) bool {
+		v, err := sr.Version()
+		return err == nil && v == whole.Vouch.Version
+	}))
+	for _, sr := range whole.Rosters[at:] {
+		p := room(len(sr.Data) + len(sr.Signer) + len(sr.Sig))
+		p.Rosters = append(p.Rosters, sr)
+	}
+	out[0].Vouch, out[len(out)-1].Chain = whole.Vouch, true
+	next()
+	for _, sr := range slices.Backward(whole.Rosters[:at]) {
+		p := room(len(sr.Data) + len(sr.Signer) + len(sr.Sig))
+		p.Earlier = append(p.Earlier, sr)
+	}
+	next()
+	for _, e := range slices.Sorted(maps.Keys(whole.Keys)) {
+		p := room(len(whole.Keys[e]))
+		if p.Keys == nil {
+			p.Keys = map[uint64][]byte{}
+		}
+		p.Keys[e] = whole.Keys[e]
+	}
+	for _, v := range slices.Sorted(maps.Keys(whole.Heard)) {
+		p := room(32)
+		if p.Heard == nil {
+			p.Heard = map[uint64]int64{}
+		}
+		p.Heard[v] = whole.Heard[v]
+	}
+	for _, sh := range whole.Heads {
+		p := room(len(sh.Data) + len(sh.Sig))
+		p.Heads = append(p.Heads, sh)
+	}
+	for _, sl := range whole.Records {
+		p := room(len(sl.Box))
+		p.Records = append(p.Records, sl)
+	}
+	if n == 0 && len(out) > 1 {
+		out = out[:len(out)-1]
+	}
+	sum := whole.Sum()
+	for i := range out {
+		out[i].Sum = sum
+	}
+	out[len(out)-1].Last = true
+	return out
+}
 
 // HandCopy hands a hub that recovers the network this kakel's whole copy of
 // it. One that it has already is not sent again.
 func (c *NetworkClient) HandCopy(ctx context.Context, whole network.Copy) error {
-	recs := whole.Records
-	part := HubCopy{Copy: whole, Sum: whole.Sum(), Last: len(recs) == 0}
-	part.Records = nil
-	for {
+	for _, part := range CopyInParts(whole) {
 		var took HubCopyTook
 		if _, err := c.do(ctx, http.MethodPost, netCopy, part, &took); err != nil {
 			return err
 		}
-		if part.Last || took.Have {
+		if took.Have {
 			return nil
 		}
-		n, size := 0, 0
-		for n < len(recs) && (n == 0 || size+len(recs[n].Box) <= copyPart) {
-			size += len(recs[n].Box)
-			n++
-		}
-		part = HubCopy{Copy: network.Copy{Records: recs[:n]}, Sum: part.Sum, Last: n == len(recs)}
-		recs = recs[n:]
 	}
+	return nil
 }
 
 // SayReplaced tells a hub that recovers the network with an old recovery
-// sheet that there is a newer one.
-func (c *NetworkClient) SayReplaced(ctx context.Context) error {
-	_, err := c.do(ctx, http.MethodPost, netCopy, HubCopy{Replaced: true}, nil)
+// sheet that there is a newer one: by is the version that the old one signed to
+// replace itself.
+func (c *NetworkClient) SayReplaced(ctx context.Context, by network.SignedRoster) error {
+	_, err := c.do(ctx, http.MethodPost, netCopy, HubCopy{Copy: network.Copy{Rosters: []network.SignedRoster{by}}, Replaced: true}, nil)
 	return err
 }
 

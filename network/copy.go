@@ -3,10 +3,12 @@ package network
 import (
 	"bytes"
 	"crypto/ecdh"
+	"crypto/ed25519"
 	"crypto/hpke"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"maps"
@@ -28,6 +30,10 @@ type Copy struct {
 	Keys    map[uint64][]byte `json:"keys"`
 	Heads   []SignedHead      `json:"heads,omitempty"`
 	Records []Sealed          `json:"records,omitempty"`
+	// Heard is when the kakel that holds the copy heard of each version, in
+	// Unix seconds, where it did as that was handed on. Only its word stands
+	// behind that, and it is only shown.
+	Heard map[uint64]int64 `json:"heard,omitempty"`
 }
 
 // ErrNotThisCode says that the copy is of a network, or of a time, whose
@@ -51,6 +57,68 @@ func (c Copy) Open(code RecoveryCode) (*Roster, []SignedRoster, error) {
 		err = ErrNotThisCode
 	}
 	return r, c.Rosters[at:], err
+}
+
+// Replaces reports whether sr is a roster version that c itself signed, and that
+// names another recovery code: the proof that c was replaced. Nobody can make
+// one without c, whatever other keys they have (Verify).
+func (c RecoveryCode) Replaces(sr SignedRoster) bool {
+	pub := c.AdminKey().Public().(ed25519.PublicKey)
+	if !bytes.Equal(sr.Signer, pub) {
+		return false
+	}
+	r, err := sr.open()
+	return err == nil && !r.IsRecoveryKey(pub)
+}
+
+// ErrTooMany says that what was sent has more in it than any network has.
+var ErrTooMany = errors.New("network: there is more in it than any network has")
+
+// UnmarshalCopy reads b, a copy of the network as JSON or something with one in
+// it, into v. The lists in it may have most entries together, counted before
+// any is read: an empty record is three bytes there, and a hundred in memory.
+func UnmarshalCopy(b []byte, v any, most int) error {
+	d := jsontext.NewDecoder(bytes.NewReader(b))
+	if t, err := d.ReadToken(); err != nil || t.Kind() != jsontext.KindBeginObject {
+		return ErrMalformed
+	}
+	n := 0
+	for d.PeekKind() != jsontext.KindEndObject {
+		if _, err := d.ReadToken(); err != nil {
+			return ErrMalformed
+		}
+		k := d.PeekKind()
+		if k != jsontext.KindBeginArray && k != jsontext.KindBeginObject {
+			if err := d.SkipValue(); err != nil {
+				return ErrMalformed
+			}
+			continue
+		}
+		if _, err := d.ReadToken(); err != nil {
+			return ErrMalformed
+		}
+		for d.PeekKind() != jsontext.KindEndArray && d.PeekKind() != jsontext.KindEndObject {
+			if k == jsontext.KindBeginObject {
+				// Its name.
+				if _, err := d.ReadToken(); err != nil {
+					return ErrMalformed
+				}
+			}
+			if err := d.SkipValue(); err != nil {
+				return ErrMalformed
+			}
+			if n++; n > most {
+				return ErrTooMany
+			}
+		}
+		if _, err := d.ReadToken(); err != nil {
+			return ErrMalformed
+		}
+	}
+	if err := json.Unmarshal(b, v); err != nil {
+		return fmt.Errorf("%w: %w", ErrMalformed, err)
+	}
+	return nil
 }
 
 // Sum names what the copy holds, but for its keys, which are wrapped anew
@@ -94,8 +162,13 @@ type Backup struct {
 // nothing of the network, not even who is in it.
 const backupMark = "kakel backup 1 "
 
-// MostBackup is how large a backup file may be.
-const MostBackup = 256 << 20
+// MostBackup is how large a backup file may be, and MostInBackup how many
+// roster versions, keys, heads and records it may hold together: well over what
+// a hub lets a network have.
+const (
+	MostBackup   = 256 << 20
+	MostInBackup = 100_000
+)
 
 // What is wrong with a backup file.
 var (
@@ -177,8 +250,8 @@ func OpenBackup(file []byte, code RecoveryCode) (Backup, error) {
 	if err != nil {
 		return b, ErrNoBackup
 	}
-	if err := json.Unmarshal(plain, &b); err != nil {
-		return b, ErrNoBackup
+	if err := UnmarshalCopy(plain, &b, MostInBackup); err != nil {
+		return Backup{}, ErrNoBackup
 	}
 	return b, nil
 }

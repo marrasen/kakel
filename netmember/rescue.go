@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -49,6 +50,18 @@ var (
 	errOtherNetwork = errors.New("that copy is of another network than the one found first")
 	// errNoKakelOf says that who hands a copy over isn't in it.
 	errNoKakelOf = errors.New("this kakel isn't in the network it hands over")
+	// errNoHubOf says that a hub shows a certificate that its own roster
+	// doesn't name: it may be run by somebody who was removed.
+	errNoHubOf = errors.New("the network it gives doesn't name it as a hub")
+	// ErrRescueKept says that a recovery was signed here before, and that a hub
+	// may have taken it: a new one would throw its new recovery code away.
+	ErrRescueKept = errors.New("a recovery was signed on this computer before, and it isn't known yet whether your hub took it")
+	// ErrNotKept says that a recovery stands, and couldn't be written here. What
+	// was signed is kept for another try.
+	ErrNotKept = errors.New("the recovery is signed, but this computer couldn't keep the network")
+	// ErrNobodyTook says that a hub's answer to what was signed was lost, and
+	// that none has it.
+	ErrNobodyTook = errors.New("the hub was asked again, and didn't take what was signed, so nothing changed")
 )
 
 // Rescue is a recovery under way.
@@ -65,6 +78,13 @@ type Rescue struct {
 	// copies taken in full.
 	from  []*rescuedFrom
 	whole map[string]bool
+	// coming are the copies whose roster versions aren't all here, by the key
+	// of who hands them over, the oldest first.
+	coming []*comingCopy
+	// lives are the pins of the hubs and relays that gave the network, and
+	// nameless are where those are that didn't give the records.
+	lives    []livingHub
+	nameless []string
 	// again are the records to write again once this kakel is in the network,
 	// as copies of them were made apart.
 	again map[string]uint64
@@ -76,6 +96,31 @@ type rescuedFrom struct {
 	RescueFrom
 	key string
 	sum []byte
+	// hashes are those of its roster versions, which name them.
+	hashes map[uint64]string
+}
+
+// comingCopy is the checked part of a copy's roster versions, while more come.
+type comingCopy struct {
+	key     string
+	sum     []byte
+	vouch   network.RecoveryVouch
+	rosters []network.SignedRoster
+	top     *network.Roster
+	size    int
+}
+
+// How much of copies that aren't taken yet is held: whoever was in the network
+// once may begin one.
+const (
+	mostComing      = 8
+	mostComingBytes = 32 << 20
+)
+
+// livingHub is a hub or relay that gave the network, and at answered.
+type livingHub struct {
+	pin []byte
+	at  string
 }
 
 // RescueFrom is who a copy came from.
@@ -95,10 +140,12 @@ type RescueFrom struct {
 
 // RescueSaid is what was heard beside copies.
 type RescueSaid struct {
-	// Replaced says that a kakel that called knows a newer sheet.
+	// Replaced says that a kakel that called proved that there is a newer sheet.
 	Replaced bool
 	// Refused says why the last copy that came wasn't taken, "" for none.
 	Refused string
+	// Hub says which hub answered and can't help, and why, "" for none.
+	Hub string
 }
 
 // RescueState is how far a recovery is.
@@ -112,6 +159,17 @@ type RescueState struct {
 	// Records is how many entries were put together, and Closed how many of
 	// them don't open.
 	Records, Closed int
+	// Through is the hub or relay that still runs, to sign through, and At where
+	// it answered: the newest roster names it. Without a pin there is none, and
+	// this computer becomes the hub.
+	Through network.Relay
+	At      string
+	// Nameless are the hubs and relays that gave the network without its
+	// records, so without names.
+	Nameless []string
+	// Hubless says that the network has no hub, only a relay, so no kakel of it
+	// looks for a new one.
+	Hubless bool
 }
 
 // NewRescue starts a recovery with code on a kakel that is in no network, to
@@ -123,6 +181,9 @@ func NewRescue(root, deviceName string, code network.RecoveryCode, changed func(
 			err = ErrInNetwork
 		}
 		return nil, err
+	}
+	if signedIn(rescueDir(root)) {
+		return nil, ErrRescueKept
 	}
 	if changed == nil {
 		changed = func() {}
@@ -139,6 +200,16 @@ func (r *Rescue) State() RescueState {
 		return out
 	}
 	out.Found, out.Name = true, r.m.networkName()
+	out.Nameless = slices.Clone(r.nameless)
+	if now, err := r.m.Roster(); err == nil {
+		out.Hubless = !slices.ContainsFunc(now.Relays, func(rl network.Relay) bool { return rl.Hub != nil })
+		for _, l := range r.lives {
+			if rl := now.RelayByPin(l.pin); rl != nil {
+				out.Through, out.At = *rl, l.at
+				break
+			}
+		}
+	}
 	names := r.m.Names()
 	for _, f := range r.from {
 		x := f.RescueFrom
@@ -168,7 +239,9 @@ func (r *Rescue) Gathering() relay.Gathering {
 	return relay.Gathering{Key: r.code.AdminKey(), Copy: r.takePart}
 }
 
-// takePart takes a part of the copy that the kakel with key hands over.
+// takePart takes a part of the copy that the kakel with key hands over. First
+// come the roster versions, which say who it is: nothing else is kept of it
+// before that is known.
 func (r *Rescue) takePart(_ context.Context, key ed25519.PublicKey, p relay.HubCopy) (took relay.HubCopyTook, err error) {
 	defer r.changed()
 	r.mu.Lock()
@@ -176,47 +249,57 @@ func (r *Rescue) takePart(_ context.Context, key ed25519.PublicKey, p relay.HubC
 	if r.ended {
 		return took, errors.New("the recovery is done: call again")
 	}
+	who := shortID(network.DeviceID(key))
 	if p.Replaced {
+		if len(p.Rosters) == 0 || !r.code.Replaces(p.Rosters[0]) {
+			log.Printf("network: recover: %s says that this recovery sheet was replaced, and doesn't prove it", who)
+			return took, errors.New("that doesn't prove it")
+		}
 		if !r.said.Replaced {
-			log.Printf("network: recover: a kakel that called (%s) says that this recovery sheet was replaced", shortID(network.DeviceID(key)))
+			log.Printf("network: recover: %s proved that this recovery sheet was replaced", who)
 		}
 		r.said.Replaced = true
 		return took, nil
 	}
+	if len(p.Rosters) == 0 {
+		// More of one that began.
+		at := slices.IndexFunc(r.from, func(f *rescuedFrom) bool { return f.key == string(key) && bytes.Equal(f.sum, p.Sum) })
+		if at < 0 {
+			return took, errors.New("begin with the roster")
+		}
+		return took, r.put(r.from[at], p.Earlier, p.Copy, p.Last)
+	}
 	refuse := func(err error) (relay.HubCopyTook, error) {
-		log.Printf("network: recover: didn't take the copy of the kakel %s: %v", shortID(network.DeviceID(key)), err)
+		log.Printf("network: recover: didn't take the copy of the kakel %s: %v", who, err)
+		r.coming = slices.DeleteFunc(r.coming, func(c *comingCopy) bool { return c.key == string(key) })
 		r.said.Refused = err.Error()
 		return relay.HubCopyTook{}, err
 	}
-	at := slices.IndexFunc(r.from, func(f *rescuedFrom) bool { return f.key == string(key) })
-	if len(p.Rosters) == 0 {
-		// More of one that began.
-		if at < 0 || !bytes.Equal(r.from[at].sum, p.Sum) {
-			return took, errors.New("begin with the roster")
-		}
-		r.put(r.from[at], p.Copy, p.Last)
-		return took, nil
-	}
-	newest, _, err := r.open(p.Copy)
+	c, err := r.comes(string(key), p)
 	if err != nil {
 		return refuse(err)
 	}
-	d, in := newest.DeviceByKey(key)
+	at := slices.IndexFunc(r.from, func(f *rescuedFrom) bool { return f.key == string(key) })
+	if at >= 0 && r.whole[string(p.Sum)] {
+		r.from[at].Whole = true
+		return relay.HubCopyTook{Have: true}, nil
+	}
+	if !p.Chain {
+		return took, nil
+	}
+	r.coming = slices.DeleteFunc(r.coming, func(x *comingCopy) bool { return x == c })
+	d, in := c.top.DeviceByKey(key)
 	if !in || !network.ReadsData(d) {
 		return refuse(errNoKakelOf)
 	}
 	if r.m != nil {
-		if now, err := r.m.Roster(); err == nil && now.Version > newest.Version {
+		if now, err := r.m.Roster(); err == nil && now.Version > c.top.Version {
 			if _, in := now.DeviceByKey(key); !in {
 				return refuse(errors.New("this kakel was removed from the network"))
 			}
 		}
 	}
-	if r.whole[string(p.Sum)] && at >= 0 {
-		r.from[at].Whole = true
-		return relay.HubCopyTook{Have: true}, nil
-	}
-	if err := r.begin(p.Copy); err != nil {
+	if err := r.begin(c.top, c.rosters, c.vouch); err != nil {
 		return refuse(err)
 	}
 	f := &rescuedFrom{RescueFrom: RescueFrom{Device: d.ID}, key: string(key)}
@@ -227,8 +310,60 @@ func (r *Rescue) takePart(_ context.Context, key ed25519.PublicKey, p relay.HubC
 		r.from = append(r.from, f)
 	}
 	f.sum = bytes.Clone(p.Sum)
-	r.put(f, p.Copy, p.Last)
-	return took, nil
+	f.names(c.rosters)
+	return took, r.put(f, p.Earlier, p.Copy, p.Last)
+}
+
+// comes checks the roster versions of p, a part that key sends, and puts them
+// to those that came before it.
+func (r *Rescue) comes(key string, p relay.HubCopy) (*comingCopy, error) {
+	i := slices.IndexFunc(r.coming, func(c *comingCopy) bool { return c.key == key })
+	rest := p.Rosters
+	var c *comingCopy
+	if i >= 0 && len(p.Vouch.Sig) == 0 && bytes.Equal(r.coming[i].sum, p.Sum) {
+		c = r.coming[i]
+	} else {
+		first, err := network.Recover(p.Rosters[:1], p.Vouch.Sig, r.code)
+		if errors.Is(err, network.ErrUntrusted) {
+			err = ErrNotMySheet
+		}
+		if err != nil {
+			return nil, err
+		}
+		c = &comingCopy{key: key, sum: bytes.Clone(p.Sum), vouch: p.Vouch, top: first, rosters: slices.Clone(p.Rosters[:1]), size: len(p.Rosters[0].Data)}
+		r.coming = slices.DeleteFunc(r.coming, func(x *comingCopy) bool { return x.key == key })
+		if len(r.coming) >= mostComing {
+			r.coming = slices.Delete(r.coming, 0, 1)
+		}
+		r.coming, rest = append(r.coming, c), rest[1:]
+	}
+	for _, sr := range rest {
+		if c.size += len(sr.Data); c.size > mostComingBytes {
+			return nil, network.ErrTooMany
+		}
+		next, err := network.Verify(c.top, sr)
+		if err != nil {
+			return nil, fmt.Errorf("its list of the network doesn't hold together: %w", err)
+		}
+		if !next.IsRecoveryKey(r.code.AdminKey().Public().(ed25519.PublicKey)) {
+			r.said.Replaced = true
+			return nil, ErrSheetReplaced
+		}
+		c.top, c.rosters = next, append(c.rosters, sr)
+	}
+	return c, nil
+}
+
+// names notes which versions rs are.
+func (f *rescuedFrom) names(rs []network.SignedRoster) {
+	if f.hashes == nil {
+		f.hashes = map[uint64]string{}
+	}
+	for _, sr := range rs {
+		if o, err := openSigned(sr); err == nil {
+			f.hashes[o.Version] = string(o.Hash())
+		}
+	}
 }
 
 // open checks a copy's roster versions with the code.
@@ -244,12 +379,9 @@ func (r *Rescue) open(c network.Copy) (*network.Roster, []network.SignedRoster, 
 	return newest, from, err
 }
 
-// begin takes the roster versions and the data keys of c, which is checked.
-func (r *Rescue) begin(c network.Copy) error {
-	newest, from, err := r.open(c)
-	if err != nil {
-		return err
-	}
+// begin takes the roster versions from, which are checked: newest is the last,
+// and vouch is for the first.
+func (r *Rescue) begin(newest *network.Roster, from []network.SignedRoster, vouch network.RecoveryVouch) error {
 	m := r.m
 	if m == nil {
 		keys, err := NewKeys()
@@ -260,12 +392,12 @@ func (r *Rescue) begin(c network.Copy) error {
 			Role: network.RoleAdmin, Recovering: true}, keys); err != nil {
 			return err
 		}
-		first, err := network.Recover(from[:1], c.Vouch.Sig, r.code)
+		first, err := network.Recover(from[:1], vouch.Sig, r.code)
 		if err == nil {
 			err = m.Store.StartRoster(from[0], first)
 		}
 		if err == nil {
-			err = m.Store.PutVouch(c.Vouch.Version, c.Vouch.Sig)
+			err = m.Store.PutVouch(vouch.Version, vouch.Sig)
 		}
 		if err == nil {
 			// So that the next start finds it, when kakel stops here.
@@ -288,14 +420,24 @@ func (r *Rescue) begin(c network.Copy) error {
 		}
 		m.sawOther(from, err)
 	}
-	for _, sr := range slices.Backward(c.Rosters[:len(c.Rosters)-len(from)]) {
-		_ = m.Store.PutEarlier(sr)
-	}
-	return r.putKeys(c.Keys)
+	return nil
 }
 
-// put takes the heads and records of c, from f, the last of them when last.
-func (r *Rescue) put(f *rescuedFrom, c network.Copy, last bool) {
+// put takes the rest of f's copy, some at a time: the versions before the
+// vouched one, the newest first, the data keys, the heads and the records. It
+// is the last of them when last.
+func (r *Rescue) put(f *rescuedFrom, earlier []network.SignedRoster, c network.Copy, last bool) error {
+	for _, sr := range earlier {
+		_ = r.m.Store.PutEarlier(sr)
+	}
+	f.names(earlier)
+	if err := r.putKeys(c.Keys); err != nil {
+		log.Printf("network: recover: keep the data keys of a copy: %v", err)
+		return err
+	}
+	for v, at := range c.Heard {
+		r.m.heardOf(f.hashes[v], time.Unix(at, 0))
+	}
 	for _, s := range r.m.mergeCopy(c, r.again) {
 		log.Printf("network: recover: %s", s)
 	}
@@ -304,6 +446,7 @@ func (r *Rescue) put(f *rescuedFrom, c network.Copy, last bool) {
 		r.whole[string(f.sum)] = true
 		r.said.Refused = ""
 	}
+	return nil
 }
 
 // mergeCopy puts the heads and records of c to what is held, as a sync does
@@ -338,13 +481,19 @@ func (r *Rescue) takeWhole(c network.Copy, from RescueFrom, key string) error {
 	if r.ended {
 		return errors.New("the recovery is done")
 	}
-	if err := r.begin(c); err != nil {
+	newest, rosters, err := r.open(c)
+	if err != nil {
+		return err
+	}
+	if err := r.begin(newest, rosters, c.Vouch); err != nil {
 		return err
 	}
 	f := &rescuedFrom{RescueFrom: from, key: key, sum: c.Sum()}
+	f.names(rosters)
 	r.from = append(slices.DeleteFunc(r.from, func(x *rescuedFrom) bool { return x.key == key }), f)
-	r.put(f, c, true)
-	return nil
+	earlier := slices.Clone(c.Rosters[:len(c.Rosters)-len(rosters)])
+	slices.Reverse(earlier)
+	return r.put(f, earlier, c, true)
 }
 
 // TakeFile takes a backup file.
@@ -359,10 +508,18 @@ func (r *Rescue) TakeFile(file []byte) error {
 	return r.takeWhole(b.Copy, RescueFrom{File: true, Made: b.Made}, "file")
 }
 
-// TakeHub looks for a hub that still runs where the sheet says, or on this
-// computer's own network, and takes the network from it when it lets the code
+// TakeHub looks for hubs that still run where the sheet says, or on this
+// computer's own network, and takes the network from each that lets the code
 // in. It reports whether one did. So a network whose hub is on a server comes
-// back through that, and this computer needs no hub.
+// back through that (RescueState.Through).
+//
+// Whoever was in the network once knows the door key, and may answer too. So
+// every hub that answers is asked, as the newest list counts, and not the first
+// to come. One counts only when the list it gives names the certificate that
+// it showed. Its list may be an old one that did, from when it was a hub: the
+// newest, whoever gives it, says whether it still is. One that can't help stops
+// nothing, and is told of in RescueSaid.Hub. Only ErrSheetReplaced ends it, as
+// the list a hub gave proves that.
 func (r *Rescue) TakeHub(ctx context.Context, sheet network.SheetFacts) (bool, error) {
 	if len(sheet.Door) != network.DoorKeySize || sheet.Port == 0 {
 		return false, nil
@@ -384,21 +541,58 @@ func (r *Rescue) TakeHub(ctx context.Context, sheet network.SheetFacts) (bool, e
 		}
 		return found
 	})
-	var errs []error
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	var replaced error
+	found := false
+	// said is by where each is, as they answer in any order.
+	said := map[string]string{}
+	asked := map[string]bool{}
 	for h := range shown {
-		if bytes.Equal(h.Key, pub) {
+		if bytes.Equal(h.Key, pub) || asked[string(h.Pin)] || len(asked) == mostHubsAsked {
 			// A hub being recovered: this one, or another of the user's.
 			continue
 		}
-		rl := network.Relay{Address: h.At, Pin: h.Pin, Hub: &network.Hub{Port: sheet.Port}}
-		err := r.takeFrom(ctx, rl, sheet.Door, false)
-		if err == nil {
-			return true, nil
-		}
-		errs = append(errs, fmt.Errorf("a hub answers at %s, but the network can't be recovered through it: %w", h.At, err))
+		asked[string(h.Pin)] = true
+		wg.Go(func() {
+			rl := network.Relay{Address: h.At, Pin: h.Pin, Hub: &network.Hub{Port: sheet.Port}}
+			err := r.takeFrom(ctx, rl, sheet.Door, false)
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case err == nil:
+				found = true
+			case errors.Is(err, ErrSheetReplaced):
+				replaced = fmt.Errorf("the hub at %s: %w", h.At, err)
+			case ctx.Err() != nil:
+			default:
+				said[h.At] = fmt.Sprintf("A hub answers at %s, but it can't help: %v.", h.At, err)
+			}
+		})
 	}
-	return false, errors.Join(errs...)
+	wg.Wait()
+	var words []string
+	for _, at := range slices.Sorted(maps.Keys(said)) {
+		words = append(words, said[at])
+	}
+	r.mu.Lock()
+	if hub := strings.Join(words, " "); hub != r.said.Hub {
+		// Once, and not each time it is looked for again.
+		if r.said.Hub = hub; hub != "" {
+			log.Printf("network: recover: %s", hub)
+		}
+	}
+	r.mu.Unlock()
+	r.changed()
+	if replaced != nil {
+		return false, replaced
+	}
+	return found, nil
 }
+
+// mostHubsAsked is how many hubs TakeHub asks: whoever knows the door key may
+// start any number.
+const mostHubsAsked = 16
 
 // TakeRelay takes the network from the hub or relay rl, at its address and
 // with its pin, as typed, with the door key when there is one.
@@ -428,7 +622,7 @@ func (r *Rescue) takeFrom(ctx context.Context, typed network.Relay, door []byte,
 		pull, err = rc.Rosters(each, 0)
 		cancel()
 		if relay.KeyRefused(err) {
-			err = errors.New("it doesn't know this recovery sheet. Is there a newer one?")
+			err = errors.New("it doesn't know this recovery sheet. There may be a newer one")
 		}
 	}
 	if err != nil {
@@ -438,9 +632,15 @@ func (r *Rescue) takeFrom(ctx context.Context, typed network.Relay, door []byte,
 	if err != nil {
 		return err
 	}
+	if rl := newest.RelayByPin(typed.Pin); !waits && (rl == nil || rl.Hub == nil) {
+		return errNoHubOf
+	}
 	if len(newest.DoorKey) > 0 {
 		ways.door = newest.DoorKey
 	}
+	// lives are those that gave the network: the one asked, and the others.
+	lives := []livingHub{{pin: typed.Pin, at: typed.Address}}
+	var nameless []string
 	keys := map[uint64][]byte{}
 	var held []network.Copy
 	addKeys := func(rl network.Relay) error {
@@ -459,6 +659,7 @@ func (r *Rescue) takeFrom(ctx context.Context, typed network.Relay, door []byte,
 		}
 		if rs, err := readRecords(ctx, c); err != nil {
 			log.Printf("network: recover: %s didn't hand over the records, which come once this computer is in: %v", rl.Where(), err)
+			nameless = append(nameless, rl.Where())
 		} else {
 			held = append(held, rs)
 		}
@@ -480,6 +681,11 @@ func (r *Rescue) takeFrom(ctx context.Context, typed network.Relay, door []byte,
 		case errors.Is(err, ErrSheetReplaced):
 			log.Printf("network: recover: the relay at %s holds a version that replaced the recovery code", rl.Where())
 			return err
+		case relay.KeyRefused(err) && !waits:
+			// Nobody typed this one: whoever has an admin key may have added it,
+			// and it stops nothing. The list says that it refuses (Look).
+			log.Printf("network: recover: %s doesn't take this recovery sheet: %v", rl.Where(), err)
+			continue
 		case relay.KeyRefused(err):
 			// A relay the roster lists lets the code in no more once it holds
 			// a version with a newer code: what is signed with the old one
@@ -492,6 +698,7 @@ func (r *Rescue) takeFrom(ctx context.Context, typed network.Relay, door []byte,
 			log.Printf("network: recover: the relay at %s holds another network's roster", rl.Where())
 			continue
 		}
+		lives = append(lives, livingHub{pin: rl.Pin, at: rl.Where()})
 		keyErrs = append(keyErrs, addKeys(rl))
 		if theirs.Version > newest.Version {
 			newest, pull = theirs, tp
@@ -513,6 +720,16 @@ func (r *Rescue) takeFrom(ctx context.Context, typed network.Relay, door []byte,
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	for _, l := range lives {
+		if !slices.ContainsFunc(r.lives, func(x livingHub) bool { return bytes.Equal(x.pin, l.pin) }) {
+			r.lives = append(r.lives, l)
+		}
+	}
+	for _, w := range nameless {
+		if !slices.Contains(r.nameless, w) {
+			r.nameless = append(r.nameless, w)
+		}
+	}
 	if r.m != nil && len(held) > 1 {
 		for _, more := range held[1:] {
 			for _, s := range r.m.mergeCopy(more, r.again) {
@@ -527,8 +744,10 @@ func (r *Rescue) takeFrom(ctx context.Context, typed network.Relay, door []byte,
 	return nil
 }
 
-// readRecords reads every record and head that the relay c reaches holds.
+// readRecords reads every record and head that the relay c reaches holds, up to
+// what a backup file may have.
 func readRecords(ctx context.Context, c *relay.NetworkClient) (out network.Copy, err error) {
+	size := 0
 	for since := uint64(0); ; {
 		each, cancel := context.WithTimeout(ctx, answerWithin)
 		p, err := c.Records(each, since)
@@ -536,7 +755,13 @@ func readRecords(ctx context.Context, c *relay.NetworkClient) (out network.Copy,
 		if err != nil {
 			return out, err
 		}
+		for _, sl := range p.Records {
+			size += len(sl.Box)
+		}
 		out.Records, out.Heads = append(out.Records, p.Records...), append(out.Heads, p.Heads...)
+		if size > network.MostBackup || len(out.Records)+len(out.Heads) > network.MostInBackup {
+			return out, network.ErrTooMany
+		}
 		if !p.More || p.Revision <= since {
 			return out, nil
 		}
@@ -677,8 +902,10 @@ type RescueSign struct {
 
 // Sign signs the list with the recovery code, which is replaced: this kakel is
 // in the network then, and the new code is left to show (Member.NewCode). When
-// it fails with ErrUnsure, the hub may have taken it: called again, it goes on
-// from there. With any other error nothing changed.
+// it fails with ErrUnsure, the hub may have taken it, and with ErrNotKept it
+// stands, and couldn't be written here: called again, it goes on from
+// there, with ErrRescueWaits while the hub is silent, and ErrNobodyTook when it
+// has nothing. With any other error nothing changed.
 func (r *Rescue) Sign(ctx context.Context, req RescueSign) (*Member, Removal, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -692,9 +919,10 @@ func (r *Rescue) Sign(ctx context.Context, req RescueSign) (*Member, Removal, er
 		if err != nil {
 			return nil, none, err
 		}
-		if took {
-			return r.done(ctx, none)
+		if !took {
+			return nil, none, ErrNobodyTook
 		}
+		return r.done(ctx, none)
 	}
 	me := m.Keys.Line(network.RoleAdmin)
 	me.Admin = req.Admin.Public().(ed25519.PublicKey)
@@ -714,7 +942,26 @@ func (r *Rescue) Sign(ctx context.Context, req RescueSign) (*Member, Removal, er
 
 // done puts the network in its place, as this kakel is in it.
 func (r *Rescue) done(ctx context.Context, out Removal) (*Member, Removal, error) {
-	if now, err := r.m.Roster(); err == nil && !isHubIn(now, r.m.Info.Device) {
+	for _, p := range out.Problems {
+		log.Printf("network: recover: %s", p)
+	}
+	now, err := r.m.Roster()
+	if err == nil && !inRoster(now, r.m.Info.Device) {
+		// It wasn't kept. What was signed was, so it is put there again.
+		if _, err = r.m.resumeRescue(ctx); err == nil {
+			now, err = r.m.Roster()
+		}
+		if err == nil && !inRoster(now, r.m.Info.Device) {
+			err = errors.New("the network it holds doesn't name it")
+		}
+	}
+	if err != nil {
+		if !errors.Is(err, ErrNotKept) {
+			err = fmt.Errorf("%w: %w", ErrNotKept, err)
+		}
+		return nil, out, err
+	}
+	if !isHubIn(now, r.m.Info.Device) {
 		// What the hub or relay has is for its kakels alone, so it comes now.
 		// The network is this kakel's also when it doesn't.
 		if err := r.m.SyncAll(ctx); err != nil {
@@ -732,10 +979,14 @@ func (r *Rescue) done(ctx context.Context, out Removal) (*Member, Removal, error
 // rescued ends a recovery: the folder goes in its place, and the network's name
 // comes back from the other kakels' records.
 func (m *Member) rescued(ctx context.Context) error {
-	m.Change(func(i *Info) { i.Recovering = false })
+	// In its place first: stopped in between, it is a network there (Open), and
+	// here it would be nothing that anybody goes on with.
 	if err := m.settle(); err != nil {
-		m.Change(func(i *Info) { i.Recovering = true })
-		return fmt.Errorf("the network is recovered, but this computer couldn't keep it: %w. Try again", err)
+		return fmt.Errorf("%w: %w", ErrNotKept, err)
+	}
+	m.Change(func(i *Info) { i.Recovering = false })
+	if err := m.Save(); err != nil {
+		log.Printf("network: recovered, but that couldn't be noted: %v", err)
 	}
 	if _, err := m.LearnName(); err != nil {
 		log.Printf("network: recovered, but the network's name couldn't be read: %v", err)
@@ -744,6 +995,12 @@ func (m *Member) rescued(ctx context.Context) error {
 		_ = m.PushName(ctx)
 	}
 	return nil
+}
+
+// inRoster reports whether the kakel device is in r.
+func inRoster(r *network.Roster, device string) bool {
+	_, in := r.Device(device)
+	return in
 }
 
 // isHubIn reports whether the kakel device runs a hub of r.
@@ -796,7 +1053,7 @@ func (r *Rescue) Stop() bool {
 
 // ErrRescueWaits says that a recovery was signed, and that it isn't known
 // whether the hub took it.
-var ErrRescueWaits = errors.New("the recovery was signed, but the hub doesn't answer, so it isn't known whether it took it. kakel asks it again")
+var ErrRescueWaits = errors.New("the recovery was signed, and it isn't known whether it was taken")
 
 // Rescuing reports whether a recovery was cut short under root.
 func Rescuing(root string) bool { return rescueDir(root) != "" }
@@ -821,11 +1078,43 @@ func rescueDir(root string) string {
 	return ""
 }
 
+// signedIn reports whether a recovery cut short in dir was signed.
+func signedIn(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(dir, rotationFile))
+	return err == nil
+}
+
+// RescueSigned reports whether a recovery cut short under root was signed.
+func RescueSigned(root string) bool { return signedIn(rescueDir(root)) }
+
+// DropRescue throws a recovery away that was signed, with its new recovery
+// code, though a hub may have taken it (ErrRescueKept). It returns the vault's
+// item of its admin key, for the caller to remove.
+func DropRescue(root string) (adminItem string, err error) {
+	dir := rescueDir(root)
+	if dir == "" {
+		return "", nil
+	}
+	var info Info
+	b, err := os.ReadFile(filepath.Join(dir, memberFile))
+	if err == nil {
+		err = json.Unmarshal(b, &info)
+	}
+	if err != nil {
+		return "", err
+	}
+	return info.AdminItem, drop(dir, info.Network)
+}
+
 // ResumeRescue goes on with a recovery that kakel stopped in the middle of. It
 // returns the kakel when the recovery stands, and nil when nothing was signed,
 // or no hub took it: then nothing changed, and its folder is gone. AdminItem is
 // the vault's item of its admin key, for the caller to remove then. It fails
-// with ErrRescueWaits when that isn't known yet.
+// with ErrRescueWaits when that isn't known yet, and ErrNotKept when it stands
+// and couldn't be written here.
 func ResumeRescue(ctx context.Context, root string) (m *Member, adminItem string, err error) {
 	dir := rescueDir(root)
 	if dir == "" {
@@ -843,12 +1132,16 @@ func ResumeRescue(ctx context.Context, root string) (m *Member, adminItem string
 		m.abandon()
 		return nil, adminItem, nil
 	}
-	return m, adminItem, m.rescued(ctx)
+	if err := m.rescued(ctx); err != nil {
+		return nil, adminItem, err
+	}
+	return m, adminItem, nil
 }
 
 // resumeRescue finds out whether what a recovery signed stands, and keeps it
 // when it does: always when this kakel is the hub now, as nobody else has to
-// take it, and otherwise when a hub or relay of the network says so.
+// take it, and otherwise when a hub or relay of the network says so. It is
+// thrown away only once each that was given it says that it hasn't got it.
 func (m *Member) resumeRescue(ctx context.Context) (bool, error) {
 	now, err := m.Roster()
 	if err != nil {
@@ -866,30 +1159,21 @@ func (m *Member) resumeRescue(ctx context.Context) (bool, error) {
 	}
 	var from *relay.NetworkClient
 	if !in && !isHubIn(next, m.Info.Device) {
-		answered := false
-		for _, rl := range next.Relays {
-			c := m.clientAs(rl, m.Keys.Device)
-			defer c.Close()
-			each, cancel := context.WithTimeout(ctx, answerWithin)
-			p, err := c.Rosters(each, 0)
-			cancel()
-			answered = answered || err == nil || relay.KeyRefused(err)
-			if err == nil && slices.ContainsFunc(p.Rosters, func(sr network.SignedRoster) bool { return bytes.Equal(sr.Data, rot.Roster.Data) }) {
-				from = c
-				break
-			}
-		}
-		if from == nil {
-			if !answered {
-				return false, ErrRescueWaits
-			}
+		rl, silent := m.whoTook(ctx, now, next, rot)
+		switch {
+		case rl != nil:
+			from = m.clientAs(*rl, m.Keys.Device)
+			defer from.Close()
+		case len(silent) > 0:
+			return false, fmt.Errorf("%w: %s doesn't answer", ErrRescueWaits, strings.Join(silent, ", and "))
+		default:
 			m.dropRotation()
 			return false, nil
 		}
 	}
 	if !in {
 		if _, err := m.Store.PutRun(append(slices.Clone(rot.Run), rot.Roster), nil); err != nil {
-			return false, fmt.Errorf("go on with the recovery: %w", err)
+			return false, fmt.Errorf("%w: %w", ErrNotKept, err)
 		}
 	}
 	if rot.Vouch != nil {
@@ -915,4 +1199,49 @@ func (m *Member) resumeRescue(ctx context.Context) (bool, error) {
 		log.Printf("network: recovered, but %s didn't take the new data key yet: it is sent again", m.relayAt(from.Addr, from.Pin).Where())
 	}
 	return true, nil
+}
+
+// whoTook asks the hubs and relays that were given what rot signed, the version
+// next after now, whether they hold it: it returns one that does, or else those
+// that don't answer.
+func (m *Member) whoTook(ctx context.Context, now, next *network.Roster, rot rotation) (took *network.Relay, silent []string) {
+	rls := slices.Clone(next.Relays)
+	for _, rl := range now.Relays {
+		// One that the list drops was given it too.
+		if next.RelayByPin(rl.Pin) == nil {
+			rls = append(rls, rl)
+		}
+	}
+	if len(rot.Given) > 0 {
+		rls = slices.DeleteFunc(rls, func(rl network.Relay) bool {
+			return !slices.ContainsFunc(rot.Given, func(pin []byte) bool { return bytes.Equal(pin, rl.Pin) })
+		})
+	}
+	ctx, cancel := context.WithTimeout(ctx, answerWithin)
+	defer cancel()
+	has, said := make([]bool, len(rls)), make([]error, len(rls))
+	var wg sync.WaitGroup
+	for i, rl := range rls {
+		wg.Go(func() {
+			c := m.clientAs(rl, m.Keys.Device)
+			defer c.Close()
+			p, err := c.Rosters(ctx, 0)
+			if err != nil && !relay.KeyRefused(err) {
+				said[i] = err
+			}
+			has[i] = err == nil && slices.ContainsFunc(p.Rosters, func(sr network.SignedRoster) bool { return bytes.Equal(sr.Data, rot.Roster.Data) })
+		})
+	}
+	wg.Wait()
+	// One that stays first.
+	if i := slices.Index(has, true); i >= 0 {
+		return &rls[i], nil
+	}
+	for i, err := range said {
+		if err != nil {
+			log.Printf("network: recover: whether %s took what was signed isn't known: %v", rls[i].Where(), err)
+			silent = append(silent, rls[i].Where())
+		}
+	}
+	return nil, silent
 }
