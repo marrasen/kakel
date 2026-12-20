@@ -47,7 +47,7 @@ func (h *secretsHome) thiefPush(m *Member, steps ...func(r *network.Roster) ed25
 	}
 	c := m.clientAs(cur.Relays[0], m.Keys.Device)
 	defer c.Close()
-	if _, err := c.PushRosters(ctxOf(h.t), p); (err == nil) != good {
+	if err := paced(func() error { _, err := c.PushRosters(ctxOf(h.t), p); return err }); (err == nil) != good {
 		h.t.Fatalf("the rules take %d of %d, and the hub says %v", took, len(steps), err)
 	}
 	return took
@@ -157,7 +157,7 @@ func TestNobodySealsWithTheKeyOfAThiefWhoPutThemBack(t *testing.T) {
 	if err := h.laptop.GiveSecrets(ctxOf(t), h.u(h.laptop), h.desktop.Info.Device, deskVK); !errors.Is(err, ErrSecretsNew) {
 		t.Errorf("it lets another in to the thief's key: %v", err)
 	}
-	if err := h.laptop.TurnOnSecrets(ctxOf(t), h.u(h.laptop)); !errors.Is(err, ErrSecretsNew) {
+	if err := h.laptop.TurnOnSecrets(ctxOf(t), h.u(h.laptop), h.laptop.SecretsNow()); !errors.Is(err, ErrSecretsNew) {
 		t.Errorf("turned on again it says %v", err)
 	}
 	// With the thief gone the laptop goes on by itself.
@@ -182,7 +182,7 @@ func TestTheSheetOnAServerWinsOverAThiefWhoTurnsSyncingOn(t *testing.T) {
 		h.sync()
 		syncOK(t, box)
 		look := shownTo(t, box)
-		h.must(h.third.TurnOnSecrets(ctxOf(t), h.u(h.third)))
+		h.must(h.third.TurnOnSecrets(ctxOf(t), h.u(h.third), h.third.SecretsNow()))
 		if shown {
 			look = shownTo(t, box)
 		}
@@ -224,6 +224,11 @@ func TestTheSheetWinsOverAThiefsAdminKeyInItsLine(t *testing.T) {
 		req := RemoveRequest{Device: h.third.Info.Device, Code: &h.code, Look: shownTo(t, h.laptop)}
 		if open {
 			req.Admin, req.Vault = h.admin, h.has[h.laptop][0]
+		} else {
+			if _, err := h.laptop.Remove(ctxOf(t), req); !errors.Is(err, ErrSecretsNobody) {
+				t.Fatalf("with nobody who opens the synced secrets left the sheet says %v", err)
+			}
+			req.Nobody = true
 		}
 		out, err := h.laptop.Remove(ctxOf(t), req)
 		if err != nil {
@@ -276,7 +281,7 @@ func TestTurningItOnAgainMakesAKeyThatOpens(t *testing.T) {
 	h := newSecretsHome(t)
 	h.on()
 	h.has[h.laptop] = []*ecdh.PrivateKey{newVault(t)}
-	h.must(h.laptop.TurnOnSecrets(ctxOf(t), h.u(h.laptop)))
+	h.must(h.laptop.TurnOnSecrets(ctxOf(t), h.u(h.laptop), h.laptop.SecretsNow()))
 	if _, err := h.laptop.SecretsKeys(h.u(h.laptop)); err != nil {
 		t.Errorf("turned on with no error, and: %v", err)
 	}
@@ -284,10 +289,10 @@ func TestTurningItOnAgainMakesAKeyThatOpens(t *testing.T) {
 	h = newSecretsHome(t)
 	h.on(h.desktop)
 	h.has[h.laptop] = []*ecdh.PrivateKey{newVault(t)}
-	if err := h.laptop.TurnOnSecrets(ctxOf(t), h.u(h.laptop)); !errors.Is(err, ErrSecretsClosed) {
+	if err := h.laptop.TurnOnSecrets(ctxOf(t), h.u(h.laptop), h.laptop.SecretsNow()); !errors.Is(err, ErrSecretsClosed) {
 		t.Errorf("turned on where another is let in: %v", err)
 	}
-	_, err := h.laptop.AskSecrets(ctxOf(t), h.u(h.laptop))
+	_, err := h.laptop.AskSecrets(ctxOf(t), h.u(h.laptop), h.laptop.SecretsNow())
 	h.must(err)
 	h.sync()
 	asks := h.desktop.SecretsAsks()
@@ -312,7 +317,7 @@ func TestNobodySealsForAThiefWhoTurnsSyncingOn(t *testing.T) {
 	h.must(h.laptop.TurnOffSecrets(ctxOf(t), h.u(h.laptop)))
 	h.sync()
 	thief := h.third
-	h.must(thief.TurnOnSecrets(ctxOf(t), h.u(thief)))
+	h.must(thief.TurnOnSecrets(ctxOf(t), h.u(thief), thief.SecretsNow()))
 	h.must(thief.GiveSecrets(ctxOf(t), h.u(thief), h.laptop.Info.Device, line.Vault))
 	h.sync()
 	ring, err := h.laptop.SecretsKeys(h.u(h.laptop))
@@ -320,7 +325,7 @@ func TestNobodySealsForAThiefWhoTurnsSyncingOn(t *testing.T) {
 		t.Errorf("turned off at the laptop, it stands %+v, and is given %d keys: %v", h.laptop.SecretsNow(), len(ring), err)
 	}
 	theirs := h.seals(thief)
-	h.must(h.laptop.AgreeSecrets(ctxOf(t), h.u(h.laptop)))
+	h.must(h.laptop.AgreeSecrets(ctxOf(t), h.u(h.laptop), h.laptop.SecretsNow()))
 	h.sync()
 	if now := h.seals(h.laptop); now != h.seals(thief) || now == theirs {
 		t.Error("its user said yes, and the two don't seal with one new key")
@@ -370,12 +375,12 @@ func TestOneYesOnEachGetsAllGoingAfterAThief(t *testing.T) {
 			t.Errorf("%s goes on with nobody asked: %v", m.Info.DeviceName, err)
 		}
 	}
-	h.must(h.desktop.AgreeSecrets(ctxOf(t), h.u(h.desktop)))
+	h.must(h.desktop.AgreeSecrets(ctxOf(t), h.u(h.desktop), h.desktop.SecretsNow()))
 	h.sync()
 	if ring, err := h.laptop.SecretsKeys(h.u(h.laptop)); !errors.Is(err, ErrSecretsNew) || !slices.Contains(ring, first) {
 		t.Errorf("after a yes on the desktop alone the laptop has %d keys: %v", len(ring), err)
 	}
-	h.must(h.laptop.AgreeSecrets(ctxOf(t), h.u(h.laptop)))
+	h.must(h.laptop.AgreeSecrets(ctxOf(t), h.u(h.laptop), h.laptop.SecretsNow()))
 	h.sync()
 	if seal := h.seals(h.desktop); seal != h.seals(h.laptop) || seal.Key == key || seal == first {
 		t.Error("after a yes on both the two don't seal with one new key")
@@ -460,7 +465,7 @@ func TestTurnedOffAndOnAfterJunk(t *testing.T) {
 	h.must(h.desktop.TurnOffSecrets(ctxOf(t), h.u(h.desktop)))
 	h.sync()
 	h.must(h.laptop.TurnOffSecrets(ctxOf(t), h.u(h.laptop)))
-	h.must(h.laptop.TurnOnSecrets(ctxOf(t), h.u(h.laptop)))
+	h.must(h.laptop.TurnOnSecrets(ctxOf(t), h.u(h.laptop), h.laptop.SecretsNow()))
 	ring, err := h.laptop.SecretsKeys(h.u(h.laptop))
 	if err != nil || !slices.Contains(ring, first) {
 		t.Errorf("it opens %d keys: %v", len(ring), err)

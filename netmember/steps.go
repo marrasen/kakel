@@ -826,13 +826,12 @@ func (m *Member) Approved(ctx context.Context) (bool, error) {
 	if err := m.Store.PutWrappedKey(r, kp.Keys[i].Devices[m.Info.Device], m.Keys.Box); err != nil {
 		return false, fmt.Errorf("the data key on the relay doesn't open: %w", err)
 	}
-	agreed := m.joinedWith()
-	m.Change(func(i *Info) {
-		i.Joining = nil
-		if agreed != nil {
-			i.SecretsAgreed = []SecretsSeal{*agreed}
+	if r := m.joinedWith(); r != nil {
+		if err := m.agree(r); err != nil {
+			return false, err
 		}
-	})
+	}
+	m.Change(func(i *Info) { i.Joining = nil })
 	if err := m.Save(); err != nil {
 		return false, err
 	}

@@ -3,6 +3,7 @@ package netmember
 import (
 	"bytes"
 	"context"
+	"crypto/ecdh"
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
@@ -326,8 +327,17 @@ type TakeOverHub struct {
 	// when the user has no sheet: then each other kakel waits for a yes.
 	Admin ed25519.PrivateKey
 	Code  *network.RecoveryCode
-	// Lost, when set, is told what others did since the list was shown.
-	Lost *Lost
+	// Vault is, for the code, this kakel's vault key, and OldVaults those it had
+	// before, when its secrets are open: it is let in to the synced secrets where
+	// none of those who may open them stays. Without it that is ErrSecretsNobody,
+	// unless Nobody says that its user goes on all the same (SheetUse).
+	Vault     *ecdh.PrivateKey
+	OldVaults []*ecdh.PrivateKey
+	Nobody    bool
+	// Lost, when set, is told what others did since the list was shown, and
+	// Problems what went wrong after the change stood, a sentence each.
+	Lost     *Lost
+	Problems *[]string
 }
 
 // errNeedsCode says HealSplit, or taking a hub off, was given no code.
@@ -375,9 +385,14 @@ func (m *Member) TakeOverHub(ctx context.Context, req TakeOverHub) error {
 			}
 			look.Drop(req.Old)
 		}
-		out, err := m.UseSheet(ctx, SheetUse{Look: look, Code: *req.Code, Old: req.Old, Hub: req.Hub, Leaves: true})
+		u := Unlocked{Admin: req.Admin, Vault: req.Vault, Old: req.OldVaults}
+		out, err := m.UseSheet(ctx, SheetUse{Look: look, Code: *req.Code, Old: req.Old, Hub: req.Hub, Leaves: true,
+			Admin: m.ownAdmin(req.Admin), IfNobody: m.ownVault(u), Vaults: u.vaults(), Nobody: req.Nobody})
 		if err == nil && req.Lost != nil {
 			*req.Lost = out.Lost
+		}
+		if err == nil && req.Problems != nil {
+			*req.Problems = out.Problems
 		}
 		return err
 	}

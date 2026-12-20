@@ -122,6 +122,10 @@ type AskRow struct {
 	// Warn is what its user has to look at, in the colour of a warning under
 	// Detail, "" for nothing.
 	Warn string
+	// Note is under Detail, for what may change while the question is open, as other
+	// rows are ticked: the new words fade in, and the rows stay as they are. A row
+	// that has one always has one.
+	Note string
 	// Head is a heading over it, "" for none.
 	Head   string
 	Ticked bool

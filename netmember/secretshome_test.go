@@ -20,60 +20,100 @@ var errStopped = errors.New("this computer stopped")
 
 // stopper stops the computer with its files in dir before one of its writes or
 // sends: that one and all after it don't happen. Every request but those with
-// a key of others counts as its own.
+// a key of others counts as its own, or, with a key given, only those with that.
 type stopper struct {
 	dir    string
 	others []ed25519.PrivateKey
+	key    ed25519.PrivateKey
+
+	// how is what comes after left steps. With another than stopsDead only requests
+	// are steps, lasts is how many fail, and the computer goes on.
+	how   stopHow
+	lasts int
 
 	mu   sync.Mutex
 	left int
 	dead bool
 }
 
+// stopHow is a way that a computer runs into trouble.
+type stopHow int
+
+const (
+	// stopsDead has the computer stop.
+	stopsDead stopHow = iota
+	// hubSilent has a request not reach the hub.
+	hubSilent
+	// hubLate has the hub do what it is asked, and the answer come too late.
+	hubLate
+)
+
+func (h stopHow) String() string {
+	return [...]string{"it stops", "the hub isn't reached", "the hub answers too late"}[h]
+}
+
+// stopped are the stoppers at work. Plays that run side by side each have their own,
+// with a key.
 var (
 	stopNow sync.Mutex
-	stopped *stopper
+	stopped = map[*stopper]bool{}
 )
 
 func init() {
 	newfile.Step = func(path string) error {
-		return stepOf(func(s *stopper) bool { return strings.HasPrefix(path, s.dir) })
+		return stepOf(func(s *stopper) bool { return s.how == stopsDead && strings.HasPrefix(path, s.dir) })
 	}
 	relay.Sending = func(key ed25519.PrivateKey, _ string) error {
-		return stepOf(func(s *stopper) bool {
-			return !slices.ContainsFunc(s.others, func(k ed25519.PrivateKey) bool { return k.Equal(key) })
-		})
+		return stepOf(func(s *stopper) bool { return s.how != hubLate && s.asked(key) })
 	}
+	relay.Answered = func(key ed25519.PrivateKey, _ string) error {
+		return stepOf(func(s *stopper) bool { return s.how == hubLate && s.asked(key) })
+	}
+}
+
+// asked reports whether a request with key counts.
+func (s *stopper) asked(key ed25519.PrivateKey) bool {
+	if s.key != nil {
+		return s.key.Equal(key)
+	}
+	return !slices.ContainsFunc(s.others, func(k ed25519.PrivateKey) bool { return k.Equal(key) })
 }
 
 func stepOf(its func(s *stopper) bool) error {
 	stopNow.Lock()
-	s := stopped
-	stopNow.Unlock()
-	if s == nil || !its(s) {
-		return nil
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.left--; s.left < 0 {
-		s.dead = true
-		return errStopped
+	defer stopNow.Unlock()
+	for s := range stopped {
+		if its(s) && s.step() {
+			return errStopped
+		}
 	}
 	return nil
+}
+
+// step counts one, and reports whether it is one that fails.
+func (s *stopper) step() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.left--
+	fails := s.left < 0 && (s.how == stopsDead || s.left >= -s.lasts)
+	s.dead = s.dead || fails
+	return fails
 }
 
 // stopAfter runs do, with the computer whose files are in dir stopped after n
 // steps, and reports whether it was.
 func stopAfter(dir string, n int, others []ed25519.PrivateKey, do func() error) (bool, error) {
-	s := &stopper{dir: dir, others: others, left: n}
-	set := func(to *stopper) {
-		stopNow.Lock()
-		defer stopNow.Unlock()
-		stopped = to
-	}
-	set(s)
+	return (&stopper{dir: dir, others: others, left: n}).run(do)
+}
+
+func (s *stopper) run(do func() error) (bool, error) {
+	stopNow.Lock()
+	stopped[s] = true
+	stopNow.Unlock()
 	err := do()
-	set(nil)
+	stopNow.Lock()
+	delete(stopped, s)
+	stopNow.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.dead, err
@@ -142,7 +182,7 @@ func (h *secretsHome) u(m *Member) Unlocked {
 // on turns syncing on at the laptop, and lets in those of who.
 func (h *secretsHome) on(who ...*Member) {
 	h.t.Helper()
-	if err := h.laptop.TurnOnSecrets(ctxOf(h.t), h.u(h.laptop)); err != nil {
+	if err := h.laptop.TurnOnSecrets(ctxOf(h.t), h.u(h.laptop), h.laptop.SecretsNow()); err != nil {
 		h.t.Fatal(err)
 	}
 	for _, m := range who {
@@ -155,7 +195,9 @@ func (h *secretsHome) on(who ...*Member) {
 // letIn has m ask, and by say yes.
 func (h *secretsHome) letIn(by, m *Member) {
 	h.t.Helper()
-	_, err := m.AskSecrets(ctxOf(h.t), h.u(m))
+	// The page names who is let in, so this computer knows it.
+	syncOK(h.t, m)
+	_, err := m.AskSecrets(ctxOf(h.t), h.u(m), m.SecretsNow())
 	h.must(err)
 	vk, err := m.VaultKeyOf(h.u(m))
 	h.must(err)
@@ -252,15 +294,18 @@ func (h *secretsHome) noLockout(when string) {
 }
 
 // reopen is the laptop started again.
-func (h *secretsHome) reopen() {
+func (h *secretsHome) reopen() { h.reopenOf(&h.laptop) }
+
+// reopenOf is *of, the laptop, the desktop or the third, started again.
+func (h *secretsHome) reopenOf(of **Member) {
 	h.t.Helper()
-	m, err := Open(h.laptop.Dir)
+	m, err := Open((*of).Dir)
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	h.has[m] = h.has[h.laptop]
-	delete(h.has, h.laptop)
-	h.laptop = m
+	h.has[m] = h.has[*of]
+	delete(h.has, *of)
+	*of = m
 }
 
 // oldSheet uses the recovery sheet as an older kakel does, on the laptop. One of
@@ -268,9 +313,15 @@ func (h *secretsHome) reopen() {
 // them out.
 func (h *secretsHome) oldSheet(carries bool) {
 	h.t.Helper()
+	h.sheetAfter(roster(h.t, h.laptop), carries)
+}
+
+// sheetAfter is oldSheet, on a computer that holds cur: where the network went on
+// since, that is another side, and the sheet's wins.
+func (h *secretsHome) sheetAfter(cur *network.Roster, carries bool) {
+	h.t.Helper()
 	fresh, err := network.NewRecoveryCode()
 	h.must(err)
-	cur := roster(h.t, h.laptop)
 	sr := signedBy(h.t, cur, h.code.AdminKey(), func(r *network.Roster) {
 		r.RecoveryKey, r.RecoveryBoxKey = pubOfKey(fresh.AdminKey()), fresh.BoxKey().PublicKey().Bytes()
 		if !carries {
@@ -279,7 +330,12 @@ func (h *secretsHome) oldSheet(carries bool) {
 	})
 	sig, err := fresh.Vouch(opened(h.t, sr))
 	h.must(err)
-	c := h.laptop.clientAs(cur.Relays[0], h.laptop.Keys.Device)
+	// Whoever is in the network can hand it to the hub.
+	m := h.all()[max(0, slices.IndexFunc(h.all(), func(m *Member) bool {
+		d, in := cur.Device(m.Info.Device)
+		return in && slices.Equal(d.DeviceKey, pubOfKey(m.Keys.Device))
+	}))]
+	c := m.clientAs(cur.Relays[0], m.Keys.Device)
 	defer c.Close()
 	h.must(paced(func() error {
 		_, err := c.PushRosters(ctxOf(h.t), relay.RosterPush{Base: cur.Version, Rosters: []network.SignedRoster{sr},
@@ -288,4 +344,50 @@ func (h *secretsHome) oldSheet(carries bool) {
 	}))
 	h.code = fresh
 	h.codes = append(h.codes, fresh)
+}
+
+// cutOff has the thief, who has the third laptop's admin key and isn't let in,
+// take off all of who, start the synced secrets anew, and put them back, let in
+// with lets. It returns the thief's key.
+func (h *secretsHome) cutOff(who []*Member, lets bool) (key network.SecretsKey) {
+	h.t.Helper()
+	thief := h.third
+	syncOK(h.t, thief)
+	was := roster(h.t, thief)
+	vk, err := thief.VaultKeyOf(h.u(thief))
+	h.must(err)
+	steps := []func(r *network.Roster) ed25519.PrivateKey{func(r *network.Roster) ed25519.PrivateKey {
+		for _, m := range who {
+			d, _ := was.Device(m.Info.Device)
+			r.Drop(d.ID)
+			dropAdmin(r, d.Admin)
+		}
+		r.DropSecretsReaders()
+		return h.admin3
+	}, func(r *network.Roster) ed25519.PrivateKey {
+		key, err = network.NewSecrets(r, []network.SecretsReader{{Device: thief.Info.Device, Vault: vk}}, nil, 0)
+		h.must(err)
+		return h.admin3
+	}}
+	for _, m := range who {
+		steps = append(steps, func(r *network.Roster) ed25519.PrivateKey {
+			d, _ := was.Device(m.Info.Device)
+			r.Devices, r.Admins = append(r.Devices, d), append(r.Admins, d.Admin)
+			if line, in := was.Secrets.Reader(d.ID); in && lets {
+				h.must(network.LetInSecrets(r, key, d.ID, line.Vault))
+			}
+			return h.admin3
+		})
+	}
+	if took := h.thiefPush(thief, steps...); took != len(steps) {
+		h.t.Fatalf("the rules take %d of the thief's %d versions", took, len(steps))
+	}
+	return key
+}
+
+// forget takes what m keeps of its user's yes to the synced secrets, as when its
+// folder was put back from before.
+func forget(m *Member) error {
+	_, err := m.disagree()
+	return err
 }

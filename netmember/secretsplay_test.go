@@ -246,12 +246,14 @@ func (th *secretsThief) next(cur *network.Roster) (sr network.SignedRoster, now 
 // paced runs do again for as long as the hub says that too much is asked of it at
 // once, as the play asks much more than a thief has to.
 func paced(do func() error) error {
-	for range 240 {
+	// Each wait is longer than the last: do may take many requests, and one that
+	// starts over too early uses up what the hub gives in the meantime.
+	for wait := 250 * time.Millisecond; wait < 20*time.Second; wait = wait * 3 / 2 {
 		err := do()
 		if err == nil || !strings.Contains(err.Error(), "too much asked") {
 			return err
 		}
-		time.Sleep(250 * time.Millisecond)
+		time.Sleep(wait)
 	}
 	return errors.New("the hub had too much asked of it for a minute")
 }
@@ -445,19 +447,22 @@ func playSecretsThief(t *testing.T, rnd *mrand.Rand, kind int) {
 	if rnd.Intn(2) == 0 {
 		use.Admin = pubOfKey(h.admin)
 	}
+	// And then its vault key lets it in to nothing, where a thief put another admin
+	// key in its line: its user goes on without the secrets.
+	use.Nobody = use.Admin == nil
 	if err := paced(func() error { _, err := h.laptop.UseSheet(ctxOf(t), use); return err }); err != nil {
 		fail("the sheet doesn't win: %v", err)
 	}
 	line, _ := roster(t, h.laptop).Device(h.laptop.Info.Device)
 	if !slices.Equal(line.Admin, pubOfKey(h.admin)) {
 		// Its user removes it and invites it again.
-		if _, err := h.laptop.AskSecrets(ctxOf(t), h.u(h.laptop)); err == nil || errors.Is(err, ErrSecretsNew) {
+		if _, err := h.laptop.AskSecrets(ctxOf(t), h.u(h.laptop), h.laptop.SecretsNow()); err == nil || errors.Is(err, ErrSecretsNew) {
 			fail("with another admin key in its line the laptop isn't told: %v", err)
 		}
 		return
 	}
 	th.sync()
-	h.must(paced(func() error { return h.laptop.TurnOnSecrets(ctxOf(t), h.u(h.laptop)) }))
+	h.must(paced(func() error { return h.laptop.TurnOnSecrets(ctxOf(t), h.u(h.laptop), h.laptop.SecretsNow()) }))
 	ring, err := h.laptop.SecretsKeys(h.u(h.laptop))
 	if err != nil {
 		fail("after the sheet the laptop can't seal: %v", err)

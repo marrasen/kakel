@@ -101,9 +101,6 @@ type Info struct {
 	// SecretsAsk is this kakel's question to be let in to the synced secrets,
 	// which its device record carries, nil for none.
 	SecretsAsk *VaultAsk `json:"secretsAsk,omitempty"`
-	// SecretsAgreed are the keys to the synced secrets that its user agreed to
-	// here (secretstrust.go): the newest that counted, and those made here since.
-	SecretsAgreed []SecretsSeal `json:"secretsAgreed,omitempty"`
 	// OldKeysFor are the relays not yet known to let in the keys a
 	// key replacement put in place: the old device key is kept for them
 	// (catchUpWithOld) until none is left.

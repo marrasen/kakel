@@ -75,10 +75,11 @@ func TestTheVaultKeyFromJoiningToLeaving(t *testing.T) {
 	if again := unlockedOf(t, desk, true); !again.Vault.Equal(du.Vault) {
 		t.Error("asked again it makes another")
 	}
-	if err := desk.net.m.TurnOnSecrets(t.Context(), du); err != nil {
+	if err := desk.net.m.TurnOnSecrets(t.Context(), du, desk.net.m.SecretsNow()); err != nil {
 		t.Fatal(err)
 	}
-	words, err := lap.net.m.AskSecrets(t.Context(), lu)
+	waitAll(t, "the laptop to hear that syncing is on", func() bool { return lap.net.m.SecretsNow().On }, desk, lap)
+	words, err := lap.net.m.AskSecrets(t.Context(), lu, lap.net.m.SecretsNow())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +115,7 @@ func TestTheVaultKeyFromJoiningToLeaving(t *testing.T) {
 func TestReplacingKeysReplacesTheVaultKey(t *testing.T) {
 	desk, lap, _ := hubAndLaptop(t)
 	lu := unlockedOf(t, lap, false)
-	if err := lap.net.m.TurnOnSecrets(t.Context(), lu); err != nil {
+	if err := lap.net.m.TurnOnSecrets(t.Context(), lu, lap.net.m.SecretsNow()); err != nil {
 		t.Fatal(err)
 	}
 	before, err := lap.net.m.SecretsKeys(lu)
@@ -152,7 +153,7 @@ func TestReplacingKeysReplacesTheVaultKey(t *testing.T) {
 // the syncs after that, and they work.
 func TestKeysReplacedAtTheSecondTryStayInTheSecrets(t *testing.T) {
 	desk, lap, _ := hubAndLaptop(t)
-	if err := lap.net.m.TurnOnSecrets(t.Context(), unlockedOf(t, lap, false)); err != nil {
+	if err := lap.net.m.TurnOnSecrets(t.Context(), unlockedOf(t, lap, false), lap.net.m.SecretsNow()); err != nil {
 		t.Fatal(err)
 	}
 	waitAll(t, "the desktop to hear", func() bool { return desk.net.roster.Secrets != nil }, desk, lap)
@@ -220,7 +221,7 @@ func TestTheSheetOnAServerAsksToEndSyncing(t *testing.T) {
 	netLaptop{of: desk, m: desk.net.m, admin: adminOf(t, desk)}.joined(t, box, network.RoleServer, desk, lap)
 	all := []*app{desk, lap, box}
 	waitAll(t, "all", func() bool { return sameAll(all...) && len(box.net.names) >= 3 }, all...)
-	if err := lap.net.m.TurnOnSecrets(t.Context(), unlockedOf(t, lap, false)); err != nil {
+	if err := lap.net.m.TurnOnSecrets(t.Context(), unlockedOf(t, lap, false), lap.net.m.SecretsNow()); err != nil {
 		t.Fatal(err)
 	}
 	waitAll(t, "the server to hear", func() bool { return box.net.roster.Secrets != nil }, all...)
@@ -260,7 +261,7 @@ func TestTheSheetOnAServerSaysWhatIsLost(t *testing.T) {
 	by.joined(t, nas, network.RoleServer, desk, lap, box)
 	all := []*app{desk, lap, box, nas}
 	waitAll(t, "all", func() bool { return sameAll(all...) && len(box.net.names) >= 4 }, all...)
-	if err := lap.net.m.TurnOnSecrets(t.Context(), unlockedOf(t, lap, false)); err != nil {
+	if err := lap.net.m.TurnOnSecrets(t.Context(), unlockedOf(t, lap, false), lap.net.m.SecretsNow()); err != nil {
 		t.Fatal(err)
 	}
 	thief := lap.net.info.Device
@@ -287,10 +288,15 @@ func inRosterOf(a *app, id string) bool { _, in := a.net.roster.Device(id); retu
 func TestTheSheetsListSaysWhoLosesTheSecrets(t *testing.T) {
 	desk, lap, _ := hubAndLaptop(t)
 	lu, du := unlockedOf(t, lap, false), unlockedOf(t, desk, true)
-	if err := errors.Join(lap.net.m.TurnOnSecrets(t.Context(), lu), lap.net.m.TurnOffSecrets(t.Context(), lu)); err != nil {
+	if err := errors.Join(lap.net.m.TurnOnSecrets(t.Context(), lu, lap.net.m.SecretsNow()), lap.net.m.TurnOffSecrets(t.Context(), lu)); err != nil {
 		t.Fatal(err)
 	}
-	if err := desk.net.m.TurnOnSecrets(t.Context(), du); err != nil {
+	waitAll(t, "the desktop to hear", func() bool {
+		a, aerr := lap.net.m.Roster()
+		b, berr := desk.net.m.Roster()
+		return aerr == nil && berr == nil && a.Version == b.Version
+	}, desk, lap)
+	if err := desk.net.m.TurnOnSecrets(t.Context(), du, desk.net.m.SecretsNow()); err != nil {
 		t.Fatal(err)
 	}
 	waitAll(t, "the laptop to hear", func() bool { return lap.net.roster.Secrets != nil }, desk, lap)
@@ -320,7 +326,7 @@ func TestTheSheetLetsItsOwnComputerIn(t *testing.T) {
 	for _, unlocks := range []bool{true, false} {
 		desk, lap, _ := hubAndLaptop(t)
 		u := unlockedOf(t, lap, false)
-		if err := lap.net.m.TurnOnSecrets(t.Context(), u); err != nil {
+		if err := lap.net.m.TurnOnSecrets(t.Context(), u, lap.net.m.SecretsNow()); err != nil {
 			t.Fatal(err)
 		}
 		before, err := lap.net.m.SecretsKeys(u)
@@ -397,5 +403,35 @@ func TestADamagedVaultKey(t *testing.T) {
 		if _, err := decodeVaultKey(bad); err == nil {
 			t.Errorf("%q is taken", bad)
 		}
+	}
+}
+
+// The laptop, the only one let in to the synced secrets, is removed with the
+// recovery sheet on the desktop. The desktop's secrets are open, and lack its admin
+// key, as after a restored backup. The question must not say that they aren't open,
+// nor to try again and unlock them: that leads to the same question each time.
+func TestTheSheetSaysTrulyWhyNobodyIsLetIn(t *testing.T) {
+	desk, lap, _ := hubAndLaptop(t)
+	if err := lap.net.m.TurnOnSecrets(t.Context(), unlockedOf(t, lap, false), lap.net.m.SecretsNow()); err != nil {
+		t.Fatal(err)
+	}
+	waitAll(t, "the desktop to hear", func() bool { return desk.net.roster.Secrets != nil }, desk, lap)
+	d, _ := desk.net.roster.Device(lap.net.info.Device)
+	rm := &removal{m: desk.net.m, d: d, name: desk.netKakelName(d), opened: desk.net.roster}
+	desk.removalAsk(rm)
+	desk.removalSheet(rm, "Why.")
+	q := sheetListed(t, desk, lap)
+	v, err := desk.vault()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := v.Remove(desk.net.info.AdminItem); err != nil {
+		t.Fatal(err)
+	}
+	desk.handle(asIs(q, desk.st.Network.Code, nil, nil))
+	const title = "Go on without your synced passwords and notes?"
+	waitAll(t, "the question whether to go on", func() bool { return askedTo(desk, title).ID != 0 }, desk, lap)
+	if a := askedTo(desk, title); !v.Locked() && strings.Contains(a.Text, "its own secrets aren't open") {
+		t.Errorf("the secrets are open, and it says: %s", a.Text)
 	}
 }

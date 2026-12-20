@@ -2,7 +2,6 @@ package network
 
 import (
 	"bytes"
-	"cmp"
 	"crypto/ecdh"
 	"crypto/ed25519"
 	"crypto/hkdf"
@@ -99,7 +98,7 @@ var (
 const (
 	// mostPastKeys is how many earlier secrets keys go with the newest. There is
 	// a new one for each computer that leaves, so no network comes near. Of more
-	// the oldest and the newest stay: whoever fills it makes those between.
+	// the first of the ring stay (SecretsRing).
 	mostPastKeys = 2048
 	pastKeySize  = 8 + 32
 	mostPast     = mostPastKeys*pastKeySize + 64
@@ -257,8 +256,13 @@ type NumberedKey struct {
 	Key   SecretsKey
 }
 
-// SecretsRing are secrets keys, those with the highest number first. Two may have
-// one number, when the network went two ways, or a thief chose it: try each.
+// SecretsRing are secrets keys, in the order of what they are worth, as only the
+// first ones go along with a new key when there are too many. Anybody let in may
+// seal made-up keys in theirs, at no cost, with whatever numbers. So first come
+// those that a version of the roster names, the newest first, and then the others
+// in the order in which they were first seen: what somebody made up came after
+// what there was. Two may have one number, when the network went two ways, or a
+// thief chose it: try each.
 type SecretsRing []NumberedKey
 
 // Of are the keys with the number epoch.
@@ -272,13 +276,15 @@ func (g SecretsRing) Of(epoch uint64) []SecretsKey {
 	return out
 }
 
-// Join is g with the keys of more.
+// Join is g with the keys of more after its own, each once.
 func (g SecretsRing) Join(more SecretsRing) SecretsRing {
-	out := slices.Concat(g, more)
-	slices.SortFunc(out, func(a, b NumberedKey) int {
-		return cmp.Or(cmp.Compare(b.Epoch, a.Epoch), bytes.Compare(a.Key[:], b.Key[:]))
-	})
-	return slices.Compact(out)
+	out, had := make(SecretsRing, 0, len(g)+len(more)), map[NumberedKey]bool{}
+	for _, k := range slices.Concat(g, more) {
+		if !had[k] {
+			had[k], out = true, append(out, k)
+		}
+	}
+	return out
 }
 
 // SecretsKeyOf opens r's secrets key with a vault key, or with a recovery
@@ -296,21 +302,25 @@ func SecretsKeyOf(r *Roster, with *ecdh.PrivateKey) (SecretsKey, error) {
 // keys before its own too. What doesn't open is passed over: whoever has an
 // admin key may have written it.
 func SecretsKeysOf(rs []*Roster, with ...*ecdh.PrivateKey) SecretsRing {
-	var out SecretsRing
-	// have are the keys opened, by number and check, and tried what was tried
-	// to open, as most versions say the same as the one before.
-	have, tried := map[string]bool{}, map[string]bool{}
 	name := func(epoch uint64, check []byte) string {
 		return string(binary.BigEndian.AppendUint64(nil, epoch)) + string(check)
 	}
-	for _, r := range slices.Backward(rs) {
+	// seen are the keys as they came, from the oldest version on, and names those
+	// keys by number and check. opened are the versions' own keys that were opened,
+	// and tried what was tried to open, as most versions say the same as the one
+	// before.
+	var seen SecretsRing
+	had, names := map[NumberedKey]bool{}, map[string]NumberedKey{}
+	opened, tried := map[string]bool{}, map[string]bool{}
+	for _, r := range rs {
 		s := r.Secrets
-		if s == nil || have[name(s.Epoch, s.KeyCheck)] {
+		if s == nil || opened[name(s.Epoch, s.KeyCheck)] {
 			continue
 		}
 		for _, w := range with {
 			sum := sha256.New()
 			sum.Write(w.PublicKey().Bytes())
+			sum.Write(binary.BigEndian.AppendUint64(nil, s.Epoch))
 			sum.Write(s.KeyCheck)
 			sum.Write(s.Recovery)
 			for _, rd := range s.Readers {
@@ -325,15 +335,34 @@ func SecretsKeysOf(rs []*Roster, with ...*ecdh.PrivateKey) SecretsRing {
 			if err != nil {
 				continue
 			}
-			more := append(s.past(r.Network, k), NumberedKey{s.Epoch, k})
-			for _, x := range more {
-				have[name(x.Epoch, x.Key.Check())] = true
+			opened[name(s.Epoch, s.KeyCheck)] = true
+			for _, x := range append(s.past(r.Network, k), NumberedKey{s.Epoch, k}) {
+				if !had[x] {
+					had[x], names[name(x.Epoch, x.Key.Check())] = true, x
+					seen = append(seen, x)
+				}
 			}
-			out = append(out, more...)
 			break
 		}
 	}
-	return out.Join(nil)
+	// Those that a version names first, also one whose own box didn't open: each
+	// took a version of the roster, which a made-up key didn't.
+	var named SecretsRing
+	for _, r := range slices.Backward(rs) {
+		if s := r.Secrets; s != nil {
+			if k, ok := names[name(s.Epoch, s.KeyCheck)]; ok && had[k] {
+				named, had[k] = append(named, k), false
+			}
+		}
+	}
+	if len(named) > mostPastKeys {
+		// The newest half, and then from the oldest on: whoever fills it makes those
+		// between.
+		old := slices.Clone(named[mostPastKeys/2:])
+		slices.Reverse(old)
+		named = append(named[:mostPastKeys/2:mostPastKeys/2], old...)
+	}
+	return named.Join(seen)
 }
 
 // past are the keys before s's, which is key.
@@ -360,7 +389,7 @@ func (s *Secrets) past(network string, key SecretsKey) SecretsRing {
 // NewSecrets starts a new secrets epoch on n, a roster being edited, with a
 // fresh key: wrapped for readers, those of them that are good, and for the
 // recovery code that n names, so call it once that is in place. before are the
-// keys up to now, which go along, and above is a number that the new one is
+// keys up to now, which go along, the first ones where there are too many, and above is a number that the new one is
 // higher than, beside that of n's key now (SecretsAbove). A reader's Box is made
 // here.
 //
@@ -394,9 +423,8 @@ func NewSecrets(n *Roster, readers []SecretsReader, before SecretsRing, above ui
 	if s.Recovery, err = wrapSecret(s.RecoveryFor, info, key[:]); err != nil {
 		return key, err
 	}
-	if before = before.Join(nil); len(before) > mostPastKeys {
-		before = slices.Concat(before[:mostPastKeys/2], before[len(before)-mostPastKeys/2:])
-	}
+	before = before.Join(nil)
+	before = before[:min(len(before), mostPastKeys)]
 	if len(before) > 0 {
 		var b []byte
 		for _, k := range before {

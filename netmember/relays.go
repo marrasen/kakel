@@ -208,6 +208,14 @@ func MayStand(err error) bool {
 // edit changed nothing.
 func (m *Member) changeRoster(ctx context.Context, admin ed25519.PrivateKey, through []network.Relay,
 	edit func(next *network.Roster) (bool, error)) (*network.Roster, error) {
+	return m.changeRosterSaying(ctx, admin, through, edit, nil)
+}
+
+// changeRosterSaying is changeRoster, with each version that is signed told to
+// signed, unless that is nil, before any relay is given it. An error of signed's is
+// the end of it, with nothing changed.
+func (m *Member) changeRosterSaying(ctx context.Context, admin ed25519.PrivateKey, through []network.Relay,
+	edit func(next *network.Roster) (bool, error), signed func(after *network.Roster) error) (*network.Roster, error) {
 	if len(through) == 0 {
 		var err error
 		if through, err = m.Relays(); err != nil {
@@ -219,7 +227,7 @@ func (m *Member) changeRoster(ctx context.Context, admin ed25519.PrivateKey, thr
 		return nil, err
 	}
 	defer func() { c.Close() }()
-	var signed *network.Roster
+	var stands *network.Roster
 	for try := 1; ; try++ {
 		if try > 1 {
 			// What the relay said it holds instead.
@@ -244,6 +252,11 @@ func (m *Member) changeRoster(ctx context.Context, admin ed25519.PrivateKey, thr
 		sr, after, err := network.Sign(next, admin)
 		if err != nil {
 			return nil, err
+		}
+		if signed != nil {
+			if err := signed(after); err != nil {
+				return nil, err
+			}
 		}
 		if gone := network.DroppedHubs(r, after); len(gone) == 1 {
 			// The hub it takes off says yes first, if it is alive, so that
@@ -273,7 +286,7 @@ func (m *Member) changeRoster(ctx context.Context, admin ed25519.PrivateKey, thr
 			if err := m.Store.PutRoster(sr); err != nil {
 				return nil, unsureError{fmt.Errorf("the relay took the change, but this kakel couldn't keep it: %w", err)}
 			}
-			signed = after
+			stands = after
 			break
 		}
 		var ref *relay.NetRefusedError
@@ -287,7 +300,7 @@ func (m *Member) changeRoster(ctx context.Context, admin ed25519.PrivateKey, thr
 		}
 	}
 	m.spread(ctx, c.Addr, false)
-	return signed, nil
+	return stands, nil
 }
 
 // yesOf gives the hub rl the version push ends with, which changes it or

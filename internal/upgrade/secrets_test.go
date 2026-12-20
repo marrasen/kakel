@@ -102,10 +102,11 @@ func TestAnOlderKakelBesideSyncedSecrets(t *testing.T) {
 				}
 			}
 			sync()
-			if err := a.TurnOnSecrets(ctx(t), a.u); err != nil {
+			if err := a.TurnOnSecrets(ctx(t), a.u, a.SecretsNow()); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := b.AskSecrets(ctx(t), b.u); err != nil {
+			sync()
+			if _, err := b.AskSecrets(ctx(t), b.u, b.SecretsNow()); err != nil {
 				t.Fatal(err)
 			}
 			vk, err := b.VaultKeyOf(b.u)
@@ -204,7 +205,7 @@ func TestAnOlderKakelBesideSyncedSecrets(t *testing.T) {
 				if did, err := a.MendSecrets(ctx(t), a.u); !did || err != nil {
 					t.Fatalf("the new key: %v, %v", did, err)
 				}
-			} else if err := a.TurnOnSecrets(ctx(t), a.u); err != nil {
+			} else if err := a.TurnOnSecrets(ctx(t), a.u, a.SecretsNow()); err != nil {
 				t.Fatal(err)
 			}
 			ring, err := a.SecretsKeys(a.u)

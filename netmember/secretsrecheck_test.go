@@ -28,7 +28,7 @@ func TestSyncingIsTurnedOnAgainAfterAThiefsLowNumber(t *testing.T) {
 	for _, on := range []string{"laptop", "desktop"} {
 		h := newSecretsHome(t)
 		for range 2 {
-			h.must(h.laptop.TurnOnSecrets(ctxOf(t), h.u(h.laptop)))
+			h.must(h.laptop.TurnOnSecrets(ctxOf(t), h.u(h.laptop), h.laptop.SecretsNow()))
 			h.use()
 			h.must(h.laptop.TurnOffSecrets(ctxOf(t), h.u(h.laptop)))
 		}
@@ -48,7 +48,7 @@ func TestSyncingIsTurnedOnAgainAfterAThiefsLowNumber(t *testing.T) {
 		if on == "desktop" {
 			m, other = other, m
 		}
-		if err := m.TurnOnSecrets(ctxOf(t), h.u(m)); err != nil {
+		if err := m.TurnOnSecrets(ctxOf(t), h.u(m), m.SecretsNow()); err != nil {
 			t.Fatalf("with the thief gone, %s can't turn syncing on: %v (it stands %+v)", on, err, m.SecretsNow())
 		}
 		h.sync()
@@ -119,11 +119,11 @@ func TestNobodySealsForAComputerThatTurnedSyncingOff(t *testing.T) {
 func TestAskedBeforeSyncingWasTurnedOffAndOn(t *testing.T) {
 	h := newSecretsHome(t)
 	h.on()
-	_, err := h.desktop.AskSecrets(ctxOf(t), h.u(h.desktop))
+	_, err := h.desktop.AskSecrets(ctxOf(t), h.u(h.desktop), h.desktop.SecretsNow())
 	h.must(err)
 	h.sync()
 	h.must(h.laptop.TurnOffSecrets(ctxOf(t), h.u(h.laptop)))
-	h.must(h.laptop.TurnOnSecrets(ctxOf(t), h.u(h.laptop)))
+	h.must(h.laptop.TurnOnSecrets(ctxOf(t), h.u(h.laptop), h.laptop.SecretsNow()))
 	h.sync()
 	asks := h.laptop.SecretsAsks()
 	if len(asks) != 1 {
@@ -134,7 +134,7 @@ func TestAskedBeforeSyncingWasTurnedOffAndOn(t *testing.T) {
 	if _, err := h.desktop.SecretsKeys(h.u(h.desktop)); err != nil {
 		t.Errorf("the desktop, which asked: %v", err)
 	}
-	h.must(h.desktop.AgreeSecrets(ctxOf(t), h.u(h.desktop)))
+	h.must(h.desktop.AgreeSecrets(ctxOf(t), h.u(h.desktop), h.desktop.SecretsNow()))
 	h.sync()
 	if h.seals(h.desktop) != h.seals(h.laptop) {
 		t.Error("after a yes the two seal with two keys")
@@ -147,13 +147,12 @@ func TestTheKeysAgreedToAreForgotten(t *testing.T) {
 	h := newSecretsHome(t)
 	h.on(h.desktop)
 	first := h.seals(h.laptop)
-	h.laptop.Change(func(i *Info) { i.SecretsAgreed = nil })
-	h.must(h.laptop.Save())
+	h.must(forget(h.laptop))
 	_, err := h.laptop.SecretsKeys(h.u(h.laptop))
 	if !errors.Is(err, ErrSecretsNew) || !strings.Contains(err.Error(), "put back from an older copy") {
 		t.Errorf("it says: %v", err)
 	}
-	h.must(h.laptop.AgreeSecrets(ctxOf(t), h.u(h.laptop)))
+	h.must(h.laptop.AgreeSecrets(ctxOf(t), h.u(h.laptop), h.laptop.SecretsNow()))
 	h.sync()
 	if h.seals(h.laptop) != h.seals(h.desktop) {
 		t.Error("the two seal with two keys")
@@ -171,7 +170,7 @@ func TestTheSheetAfterSyncingWasTurnedOffAndOnKeepsWhoReads(t *testing.T) {
 	for _, again := range []bool{false, true} {
 		h := newSecretsHome(t)
 		if again {
-			h.must(h.laptop.TurnOnSecrets(ctxOf(t), h.u(h.laptop)))
+			h.must(h.laptop.TurnOnSecrets(ctxOf(t), h.u(h.laptop), h.laptop.SecretsNow()))
 			h.must(h.laptop.TurnOffSecrets(ctxOf(t), h.u(h.laptop)))
 		}
 		h.on(h.desktop)
@@ -187,7 +186,7 @@ func TestTheSheetAfterSyncingWasTurnedOffAndOnKeepsWhoReads(t *testing.T) {
 				t.Errorf("off and on %v: after the sheet %s isn't let in: %+v", again, m.Info.DeviceName, now)
 			}
 		}
-		if err := h.laptop.TurnOnSecrets(ctxOf(t), h.u(h.laptop)); err != nil {
+		if err := h.laptop.TurnOnSecrets(ctxOf(t), h.u(h.laptop), h.laptop.SecretsNow()); err != nil {
 			t.Errorf("off and on %v: turned on again: %v", again, err)
 		}
 	}
@@ -205,11 +204,11 @@ func TestARecoveryKeepsWhoReads(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	must(h.laptop.TurnOnSecrets(ctxOf(t), lap))
+	must(h.laptop.TurnOnSecrets(ctxOf(t), lap, h.laptop.SecretsNow()))
 	must(h.laptop.TurnOffSecrets(ctxOf(t), lap))
-	must(h.laptop.TurnOnSecrets(ctxOf(t), lap))
+	must(h.laptop.TurnOnSecrets(ctxOf(t), lap, h.laptop.SecretsNow()))
 	syncOK(t, h.desktop)
-	_, err := h.desktop.AskSecrets(ctxOf(t), desk)
+	_, err := h.desktop.AskSecrets(ctxOf(t), desk, h.desktop.SecretsNow())
 	must(err)
 	vk, err := h.desktop.VaultKeyOf(desk)
 	must(err)
@@ -242,9 +241,10 @@ func TestARecoveryKeepsWhoReads(t *testing.T) {
 }
 
 // The sheet is used on an older kakel, which leaves the secrets out, or carries
-// them on. The laptop turns syncing on again, where it is off, and lets the desktop
-// in as it was. Nobody else had a part in it, so neither is asked anything, and
-// the sheet used after that on a computer that doesn't sync keeps both.
+// them on. Where they are carried on, neither computer is asked anything. Where they
+// are left out, syncing ended. The laptop turns it on again, and lets the desktop in
+// as it was: that could be a thief's doing too, so the desktop asks its user, once.
+// The sheet used after that on a computer that doesn't sync keeps both.
 func TestAnOlderSheetAndOnAgain(t *testing.T) {
 	for _, carries := range []bool{false, true} {
 		h := newSecretsHome(t)
@@ -253,10 +253,15 @@ func TestAnOlderSheetAndOnAgain(t *testing.T) {
 		h.oldSheet(carries)
 		h.sync()
 		if !carries {
-			h.must(h.laptop.TurnOnSecrets(ctxOf(t), h.u(h.laptop)))
+			h.must(h.laptop.TurnOnSecrets(ctxOf(t), h.u(h.laptop), h.laptop.SecretsNow()))
 			vk, err := h.desktop.VaultKeyOf(h.u(h.desktop))
 			h.must(err)
 			h.must(h.laptop.GiveSecrets(ctxOf(t), h.u(h.laptop), h.desktop.Info.Device, vk))
+			h.sync()
+			if _, err := h.desktop.MendSecrets(ctxOf(t), h.u(h.desktop)); !errors.Is(err, ErrSecretsNew) {
+				t.Errorf("the desktop, where syncing had ended, says %v", err)
+			}
+			h.must(h.desktop.AgreeSecrets(ctxOf(t), h.u(h.desktop), h.desktop.SecretsNow()))
 			h.sync()
 		}
 		both := func(when string) {
@@ -286,11 +291,13 @@ func TestTheListSaysWhoLosesTheSecrets(t *testing.T) {
 	h := newSecretsHome(t)
 	h.on()
 	h.must(h.laptop.TurnOffSecrets(ctxOf(t), h.u(h.laptop)))
-	h.must(h.desktop.TurnOnSecrets(ctxOf(t), h.u(h.desktop)))
+	h.sync()
+	h.must(h.desktop.TurnOnSecrets(ctxOf(t), h.u(h.desktop), h.desktop.SecretsNow()))
 	h.sync()
 	look := shownTo(t, h.third)
 	for _, w := range look.Rows {
-		if w.Secrets || w.SecretsEnd != (w.ID == h.desktop.Info.Device) {
+		// The third itself is let in, as nobody else stays so.
+		if own := w.ID == h.third.Info.Device; w.Secrets != own || w.SecretsCome != own || w.SecretsEnd != (w.ID == h.desktop.Info.Device) {
 			t.Errorf("the row of %s says that it may open them %v, and loses them %v", w.ID, w.Secrets, w.SecretsEnd)
 		}
 	}
@@ -298,7 +305,7 @@ func TestTheListSaysWhoLosesTheSecrets(t *testing.T) {
 	if w := shownTo(t, h.desktop).Row(h.desktop.Info.Device); !w.Secrets || w.SecretsEnd {
 		t.Errorf("on the desktop itself its row is %+v", w)
 	}
-	_, err := h.third.UseSheet(ctxOf(t), SheetUse{Look: *look, Code: h.code})
+	_, err := h.third.UseSheet(ctxOf(t), SheetUse{Look: *look, Code: h.code, IfNobody: h.third.ownVault(h.u(h.third))})
 	h.must(err)
 	h.sync()
 	if now := h.desktop.SecretsNow(); now.Here {
@@ -362,7 +369,7 @@ func TestOnAgainCountsByOneThatWasThereAllTheTime(t *testing.T) {
 	for _, between := range []string{"nothing", "the laptop is removed and put back", "the third turns it on"} {
 		h := newSecretsHome(t)
 		h.on()
-		_, err := h.desktop.AskSecrets(ctxOf(t), h.u(h.desktop))
+		_, err := h.desktop.AskSecrets(ctxOf(t), h.u(h.desktop), h.desktop.SecretsNow())
 		h.must(err)
 		vk, err := h.desktop.VaultKeyOf(h.u(h.desktop))
 		h.must(err)
@@ -385,7 +392,7 @@ func TestOnAgainCountsByOneThatWasThereAllTheTime(t *testing.T) {
 		case "the third turns it on":
 			on = h.third
 		}
-		h.must(on.TurnOnSecrets(ctxOf(t), h.u(on)))
+		h.must(on.TurnOnSecrets(ctxOf(t), h.u(on), on.SecretsNow()))
 		h.sync()
 		h.must(on.GiveSecrets(ctxOf(t), h.u(on), h.desktop.Info.Device, vk))
 		h.sync()

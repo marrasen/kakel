@@ -5,6 +5,7 @@ import (
 	"crypto/ecdh"
 	"crypto/ed25519"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -65,7 +66,7 @@ func TestSyncingTurnedOnAndOff(t *testing.T) {
 		t.Errorf("the third is told %v", err)
 	}
 	version := roster(t, h.laptop).Version
-	h.must(h.laptop.TurnOnSecrets(ctxOf(t), h.u(h.laptop)))
+	h.must(h.laptop.TurnOnSecrets(ctxOf(t), h.u(h.laptop), h.laptop.SecretsNow()))
 	h.must(h.third.TurnOffSecrets(ctxOf(t), h.u(h.third)))
 	if v := roster(t, h.laptop).Version; v != version {
 		t.Errorf("turned on twice, and off where it was off, signs %d versions", v-version)
@@ -91,7 +92,7 @@ func TestSyncingTurnedOnAndOff(t *testing.T) {
 	if roster(t, h.desktop).Secrets != nil {
 		t.Error("the last one turned it off, and the roster names the secrets still")
 	}
-	h.must(h.desktop.TurnOnSecrets(ctxOf(t), h.u(h.desktop)))
+	h.must(h.desktop.TurnOnSecrets(ctxOf(t), h.u(h.desktop), h.desktop.SecretsNow()))
 	again := h.seals(h.desktop)
 	if again.Epoch <= second.Epoch {
 		t.Errorf("turned on again it has key %d, after %d", again.Epoch, second.Epoch)
@@ -117,7 +118,7 @@ func TestTwoTurnSyncingOnAtOnce(t *testing.T) {
 	who := []*Member{h.laptop, h.desktop}
 	for i, m := range who {
 		u := h.u(m)
-		wg.Go(func() { errs[i] = m.TurnOnSecrets(ctxOf(t), u) })
+		wg.Go(func() { errs[i] = m.TurnOnSecrets(ctxOf(t), u, m.SecretsNow()) })
 	}
 	wg.Wait()
 	if errs[0] != nil {
@@ -193,16 +194,17 @@ func TestTwoKeysWithOneNumber(t *testing.T) {
 // four words, and a yes lets it in. It needs a yes from one that is let in.
 func TestAskedWithFourWords(t *testing.T) {
 	h := newSecretsHome(t)
-	if _, err := h.desktop.AskSecrets(ctxOf(t), h.u(h.desktop)); !errors.Is(err, ErrSecretsOff) {
+	if _, err := h.desktop.AskSecrets(ctxOf(t), h.u(h.desktop), h.desktop.SecretsNow()); !errors.Is(err, ErrSecretsOff) {
 		t.Errorf("asked with syncing off: %v", err)
 	}
 	h.on()
-	words, err := h.desktop.AskSecrets(ctxOf(t), h.u(h.desktop))
+	h.sync()
+	words, err := h.desktop.AskSecrets(ctxOf(t), h.u(h.desktop), h.desktop.SecretsNow())
 	h.must(err)
 	if len(strings.Fields(words)) != 4 {
 		t.Fatalf("the words are %q", words)
 	}
-	if again, err := h.desktop.AskSecrets(ctxOf(t), h.u(h.desktop)); again != words || err != nil {
+	if again, err := h.desktop.AskSecrets(ctxOf(t), h.u(h.desktop), h.desktop.SecretsNow()); again != words || err != nil {
 		t.Errorf("asked again the words are %q, %v", again, err)
 	}
 	h.sync()
@@ -228,7 +230,7 @@ func TestAskedWithFourWords(t *testing.T) {
 		t.Errorf("the desktop asks still: %v", err)
 	}
 	// Taken back, it is gone.
-	_, err = h.third.AskSecrets(ctxOf(t), h.u(h.third))
+	_, err = h.third.AskSecrets(ctxOf(t), h.u(h.third), h.third.SecretsNow())
 	h.must(err)
 	h.sync()
 	if len(h.laptop.SecretsAsks()) != 1 {
@@ -285,13 +287,13 @@ func TestAJoinBringsItsVaultKey(t *testing.T) {
 	if _, err := m.SecretsKeys(Unlocked{Vault: second}); !errors.Is(err, ErrNotReader) {
 		t.Errorf("let in to the network alone it is told %v", err)
 	}
-	_, err := m.AskSecrets(ctxOf(t), Unlocked{Admin: admins[m], Vault: second})
+	_, err := m.AskSecrets(ctxOf(t), Unlocked{Admin: admins[m], Vault: second}, m.SecretsNow())
 	h.must(err)
 	h.sync()
 	if a := h.laptop.SecretsAsks(); len(a) != 1 || !a[0].Known || a[0].Another {
 		t.Fatalf("its question is %+v", a)
 	}
-	_, err = m.AskSecrets(ctxOf(t), Unlocked{Admin: admins[m], Vault: newVault(t)})
+	_, err = m.AskSecrets(ctxOf(t), Unlocked{Admin: admins[m], Vault: newVault(t)}, m.SecretsNow())
 	h.must(err)
 	h.sync()
 	if a := h.laptop.SecretsAsks(); len(a) != 1 || a[0].Known || !a[0].Another {
@@ -383,12 +385,12 @@ func TestNoServerOpensTheSecrets(t *testing.T) {
 	syncOK(t, box)
 	// A server can turn nothing on, ask nothing, and be let in by nobody.
 	vault := newVault(t)
-	if err := box.TurnOnSecrets(ctxOf(t), Unlocked{Admin: adminKey(t), Vault: vault}); !errors.Is(err, errSecretsRole) {
+	if err := box.TurnOnSecrets(ctxOf(t), Unlocked{Admin: adminKey(t), Vault: vault}, box.SecretsNow()); !errors.Is(err, errSecretsRole) {
 		t.Errorf("a server turns it on: %v", err)
 	}
 	h.on()
 	syncOK(t, box)
-	if _, err := box.AskSecrets(ctxOf(t), Unlocked{Admin: adminKey(t), Vault: vault}); !errors.Is(err, errSecretsRole) {
+	if _, err := box.AskSecrets(ctxOf(t), Unlocked{Admin: adminKey(t), Vault: vault}, box.SecretsNow()); !errors.Is(err, errSecretsRole) {
 		t.Errorf("a server asks: %v", err)
 	}
 	vk, err := box.VaultKeyOf(Unlocked{Admin: adminKey(t), Vault: vault})
@@ -441,6 +443,13 @@ func TestTheLastReaderIsStolen(t *testing.T) {
 			vk, err := h.desktop.VaultKeyOf(h.u(h.desktop))
 			h.must(err)
 			use.LetIn = &vk
+		} else {
+			// Its user is told first that nobody could open them.
+			was := roster(t, h.desktop).Version
+			if _, err := h.desktop.UseSheet(ctxOf(t), use); !errors.Is(err, ErrSecretsNobody) || roster(t, h.desktop).Version != was {
+				t.Fatalf("with nobody left who opens them the sheet says %v", err)
+			}
+			use.Nobody = true
 		}
 		out, err := h.desktop.UseSheet(ctxOf(t), use)
 		h.must(err)
@@ -459,7 +468,7 @@ func TestTheLastReaderIsStolen(t *testing.T) {
 			t.Error("the new sheet doesn't open what is left")
 		}
 		// Whoever turns it on then starts anew.
-		h.must(h.desktop.TurnOnSecrets(ctxOf(t), h.u(h.desktop)))
+		h.must(h.desktop.TurnOnSecrets(ctxOf(t), h.u(h.desktop), h.desktop.SecretsNow()))
 		if ring, err := h.ringOf(h.desktop); err != nil || len(ring) != 1 || ring[0].Key == before.Key {
 			t.Errorf("turned on anew it opens %d keys, %v", len(ring), err)
 		}
@@ -484,7 +493,7 @@ func TestNewKeysWithoutAVaultKey(t *testing.T) {
 		t.Fatal(did, err)
 	}
 	h.sync()
-	_, err := h.laptop.AskSecrets(ctxOf(t), h.u(h.laptop))
+	_, err := h.laptop.AskSecrets(ctxOf(t), h.u(h.laptop), h.laptop.SecretsNow())
 	h.must(err)
 	h.sync()
 	asks := h.desktop.SecretsAsks()
@@ -588,7 +597,7 @@ func TestNothingSecretIsLogged(t *testing.T) {
 	h := newSecretsHome(t)
 	h.on(h.desktop)
 	h.must(h.laptop.SetVaultItem("item-of-the-vault-key"))
-	words, err := h.third.AskSecrets(ctxOf(t), h.u(h.third))
+	words, err := h.third.AskSecrets(ctxOf(t), h.u(h.third), h.third.SecretsNow())
 	h.must(err)
 	h.sync()
 	// A vault key that opens nothing, a removal while locked, the key made
@@ -693,7 +702,7 @@ func TestARecoveryOpensTheSecrets(t *testing.T) {
 		h := newLostHome(t)
 		vault := newVault(t)
 		u := Unlocked{Admin: h.admin, Vault: vault}
-		if err := h.laptop.TurnOnSecrets(ctxOf(t), u); err != nil {
+		if err := h.laptop.TurnOnSecrets(ctxOf(t), u, h.laptop.SecretsNow()); err != nil {
 			t.Fatal(err)
 		}
 		was, err := h.laptop.SecretsKeys(u)
@@ -722,6 +731,11 @@ func TestARecoveryOpensTheSecrets(t *testing.T) {
 		req := RescueSign{Look: look, Admin: adminKey(t), Old: old.Address, Hub: o.entry(h.sheet.Port), Door: h.sheet.Door}
 		if in {
 			req.Vault, req.VaultItem = fresh.PublicKey(), "vault"
+		} else {
+			if _, _, err := r.Sign(ctxOf(t), req); !errors.Is(err, ErrSecretsNobody) {
+				t.Fatalf("with nobody left who opens them the recovery says %v", err)
+			}
+			req.Nobody = true
 		}
 		m, out, err := r.Sign(ctxOf(t), req)
 		if err != nil {
@@ -761,5 +775,56 @@ func TestTheSecretsAreReadAsWritten(t *testing.T) {
 	h.must(err)
 	if !bytes.Equal(back, data) {
 		t.Errorf("read and written again the roster differs:\n%s\n%s", data, back)
+	}
+}
+
+// A thief had a computer that was let in. Before it was removed they made one key,
+// with made-up keys from before in it, half of them with the lowest number and half
+// with high ones. The next honest key has to have all that the user's computers
+// sealed with: who is let in later, and the new recovery sheet, have nothing else.
+func TestMadeUpKeysPushOutNoRealOnes(t *testing.T) {
+	h := newSecretsHome(t)
+	h.must(h.laptop.TurnOnSecrets(ctxOf(t), h.u(h.laptop), h.laptop.SecretsNow()))
+	h.must(h.laptop.TurnOffSecrets(ctxOf(t), h.u(h.laptop)))
+	h.on(h.third)
+	first := h.seals(h.laptop)
+	fake := func(n int) (out network.SecretsRing) {
+		for i := range n {
+			var k network.SecretsKey
+			binary.BigEndian.PutUint64(k[8:], uint64(i+1))
+			epoch := uint64(1)
+			if i%2 == 0 {
+				epoch = 1 << 30
+			}
+			out = append(out, network.NumberedKey{Epoch: epoch, Key: k})
+		}
+		return out
+	}
+	if took := h.thiefPush(h.third, func(r *network.Roster) ed25519.PrivateKey {
+		_, err := network.NewSecrets(r, r.SecretsReaders(), fake(2048), 0)
+		h.must(err)
+		return h.admin3
+	}); took != 1 {
+		t.Fatal("the rules refuse it")
+	}
+	h.sync()
+	h.removedByKey(h.third)
+	_, err := h.laptop.MendSecrets(ctxOf(t), h.u(h.laptop))
+	h.must(err)
+	if ring, err := h.laptop.SecretsKeys(h.u(h.laptop)); err != nil || !slices.Contains(ring, first) {
+		t.Fatalf("the laptop itself: %v", err)
+	}
+	// The desktop is let in now, and has nothing but the newest version.
+	h.letIn(h.laptop, h.desktop)
+	if ring, err := h.desktop.SecretsKeys(h.u(h.desktop)); err != nil || !slices.Contains(ring, first) {
+		t.Errorf("with the thief gone, who is let in opens %d keys, and not the key %d that the laptop sealed with: %v", len(ring), first.Epoch, err)
+	}
+	// The sheet, and then the next sheet on a computer that has no vault key.
+	look := shownTo(t, h.laptop)
+	u := h.u(h.laptop)
+	out, err := h.laptop.UseSheet(ctxOf(t), SheetUse{Look: *look, Code: h.code, Vaults: u.vaults(), Admin: h.laptop.ownAdmin(u.Admin)})
+	h.must(err)
+	if ring := network.SecretsKeysOf([]*network.Roster{roster(t, h.laptop)}, out.Code.BoxKey()); !slices.Contains(ring, first) {
+		t.Errorf("the new sheet opens %d keys, and not the key %d", len(ring), first.Epoch)
 	}
 }

@@ -453,6 +453,10 @@ type SheetUse struct {
 	// secrets (ErrSecretsServer): syncing is off then, each computer keeps the
 	// items it has, and what only those removed had is lost.
 	EndSecrets bool
+	// Nobody is its user's word to go on where nobody who may open the synced
+	// secrets is left in the list, and neither LetIn nor IfNobody is given
+	// (ErrSecretsNobody): only the new recovery sheet opens them then.
+	Nobody bool
 	// Leaves has the new code left to show (NewCode), as Hub and Heals do,
 	// beside Removal.Code.
 	Leaves bool
@@ -475,6 +479,10 @@ func (m *Member) UseSheet(ctx context.Context, use SheetUse) (out Removal, err e
 		return out, ErrHubNotAdmin
 	}
 	use.me = m.Info.Device
+	// What is signed goes by the list as it is ticked, and not by what was said of
+	// this computer before the last tick.
+	use.Look.Rows = slices.Clone(use.Look.Rows)
+	use.Look.Ticked()
 	code := use.Code.AdminKey()
 	m.settleRotation()
 	// Read before the versions under which they counted go.
@@ -495,6 +503,9 @@ func (m *Member) UseSheet(ctx context.Context, use SheetUse) (out Removal, err e
 	// left are those that were told of their removal, so dropped their keys:
 	// their lines would be nobody's.
 	var left []string
+	// comes says that the list its user saw lets this computer in to the secrets,
+	// and nobody that it leaves nobody who opens them.
+	comes, nobody := use.Look.ownComes(), false
 	start := func() *removing {
 		return &removing{req: RemoveRequest{Device: use.Device, Code: &use.Code, PhoneKeys: use.PhoneKeys}, before: top, old: old, leaves: use.Leaves}
 	}
@@ -505,6 +516,9 @@ func (m *Member) UseSheet(ctx context.Context, use SheetUse) (out Removal, err e
 			return out, err
 		}
 		if try == 1 {
+			if nobody = edited.Secrets != nil && len(edited.SecretsReaders()) == 0; nobody && !use.Nobody {
+				return out, ErrSecretsNobody
+			}
 			held, _, err := m.chain()
 			if err != nil {
 				return out, err
@@ -528,6 +542,11 @@ func (m *Member) UseSheet(ctx context.Context, use SheetUse) (out Removal, err e
 			edited, t = top.Next(), start()
 			if err := use.edit(&edited, t); err != nil {
 				return out, err
+			}
+			if edited.Secrets != nil && len(edited.SecretsReaders()) == 0 && !nobody {
+				t.problem("Those who could open your synced passwords and notes were told of their removal before. This computer's secrets are locked, so only the new recovery sheet opens them now.")
+			} else if use.Look.ownComes() && !comes {
+				t.problem("Those who could open your synced passwords and notes were told of their removal before, so the recovery sheet let this computer in to them.")
 			}
 		}
 		if use.Heals && g.apart != nil {
@@ -803,7 +822,28 @@ func (use SheetUse) edit(next *network.Roster, t *removing) error {
 		next.Secrets.Readers = append(slices.DeleteFunc(next.Secrets.Readers, func(r network.SecretsReader) bool { return r.Device == id }),
 			network.SecretsReader{Device: id, Vault: *letIn})
 	}
+	t.named = use.named(next)
 	return giveKeys(next, t)
+}
+
+// named are those that the list says may open the secrets of next: what its user
+// agreed to, whatever next says.
+func (use SheetUse) named(next *network.Roster) (out []network.SecretsReader) {
+	for _, w := range use.Look.Rows {
+		if rd, in := use.Look.Top.Secrets.Reader(w.ID); in && w.Kind == SheetKakel && w.Keep && w.Secrets {
+			out = append(out, rd)
+		}
+	}
+	me := use.me
+	if use.Join != nil {
+		me = use.Join.ID
+	}
+	for _, vk := range []*network.VaultKey{use.LetIn, use.IfNobody} {
+		if vk != nil {
+			out = append(out, network.SecretsReader{Device: me, Vault: *vk})
+		}
+	}
+	return out
 }
 
 // ownAdmins puts right the admin keys in the lines of those who stay. Somebody

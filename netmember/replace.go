@@ -234,13 +234,13 @@ func (m *Member) replaceVault(before, next *network.Roster, req KeyReplacement, 
 			if err != nil {
 				return err
 			}
-			readers := append(next.SecretsReaders(), network.SecretsReader{Device: keys.Line(network.RoleAdmin).ID, Vault: vk})
+			me := network.SecretsReader{Device: keys.Line(network.RoleAdmin).ID, Vault: vk}
 			_, rs, err := m.chain()
 			if err != nil {
 				return err
 			}
-			_, err = network.NewSecrets(next, readers, ring, network.SecretsAbove(next.Secrets, rs))
-			return err
+			return t.makeKey(next, keyMade{readers: append(next.SecretsReaders(), me), named: []network.SecretsReader{me},
+				before: ring, above: network.SecretsAbove(next.Secrets, rs)})
 		}
 		log.Printf("network: the new vault key isn't let in to the synced secrets until another computer says yes: %v", err)
 	}

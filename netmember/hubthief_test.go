@@ -314,7 +314,7 @@ func TestAStolenLaptopHidesNoRemoval(t *testing.T) {
 		t.Errorf("%d sides kept, and the one that removed isn't one of them", len(kept.Sides))
 	}
 	// Settled, every side but this one is undone, also the desktop's.
-	if err := h.laptop.HealSplit(ctxOf(t), h.code, nil); err != nil {
+	if _, err := h.laptop.HealSplit(ctxOf(t), h.code, nil, Unlocked{}, false); err != nil {
 		t.Fatal(err)
 	}
 	if sp, ok := h.laptop.Split(); ok {
@@ -377,7 +377,7 @@ func TestASplitHandedOverInTurnIsSettled(t *testing.T) {
 			}
 		}
 	}
-	if err := h.laptop.HealSplit(ctxOf(t), h.code, nil); err != nil {
+	if _, err := h.laptop.HealSplit(ctxOf(t), h.code, nil, Unlocked{}, false); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -420,7 +420,7 @@ func TestAnOldSideKeepsNoOtherFromBeingSettled(t *testing.T) {
 	if !ok || !sp.Heals {
 		t.Fatalf("the new side can't be settled: %+v, %v", sp, ok)
 	}
-	if err := h.laptop.HealSplit(ctxOf(t), out.Code, nil); err != nil {
+	if _, err := h.laptop.HealSplit(ctxOf(t), out.Code, nil, Unlocked{}, false); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -677,7 +677,7 @@ func playThief(t *testing.T, rnd *mrand.Rand, which int) {
 	mine := Unlocked{Admin: h.admin, Vault: newVault(t)}
 	syncs := rnd.Intn(3) > 0
 	if syncs {
-		if err := h.laptop.TurnOnSecrets(ctxOf(t), mine); err != nil {
+		if err := h.laptop.TurnOnSecrets(ctxOf(t), mine, h.laptop.SecretsNow()); err != nil {
 			t.Fatal(err)
 		}
 		h.syncAll()
@@ -874,7 +874,8 @@ func playThief(t *testing.T, rnd *mrand.Rand, which int) {
 	if len(slices.DeleteFunc(slices.Clone(look.Rows), func(w SheetRow) bool { return w.Kind != SheetHub || !w.Keep })) == 0 {
 		t.Fatal("the list keeps no hub")
 	}
-	req := RemoveRequest{Device: h.desktop.Info.Device, Code: &h.code, Look: &look}
+	// Its secrets are locked, and a thief may have had all let in go: its user goes on.
+	req := RemoveRequest{Device: h.desktop.Info.Device, Code: &h.code, Look: &look, Nobody: true}
 	if _, err := h.laptop.Remove(ctx, req); err != nil {
 		t.Fatalf("the sheet doesn't remove the stolen laptop: %v", err)
 	}

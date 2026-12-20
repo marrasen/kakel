@@ -852,14 +852,21 @@ let in, by taking those off. A roster can't say whether the user of a computer
 agreed. So each computer keeps that itself:
 
 - Its user agrees by turning syncing on there, asking to be let in, joining with
-  a vault key, or using the recovery sheet there. So the page that asks names
-  who may open the secrets then.
+  a vault key, or using the recovery sheet there. A yes is to one version of the
+  roster, by its hash: to who signed it, and to all who may open the secrets in it.
+  It is kept once the version is signed, and before anybody is given it. So the page
+  that asks names who may open the secrets then, and hands in what it showed. Where
+  that isn't so any more, nothing is done, and it says to look again.
 - From there on the computer follows each version. A new key counts when one
   that was let in made it, or the recovery code did as it was used. So a removal,
   replaced keys, a new sheet and a recovery ask nobody anything.
-- Where all was turned off in one step, by the last one let in or by the sheet
-  on a server, a key counts when one of those that were let in until then turns
-  it on again. It has to have been in the network all the time between.
+- Where the last one let in turned all of it off, a key counts when that one turns
+  it on again. It has to have been in the network all the time between. Where a
+  sheet ended it, on a server or on an older kakel, its user was told that syncing
+  is off, and any key after that is asked about: on each computer, also one that
+  wasn't let in just then.
+- Turning syncing off on a computer takes its yes back, before the hub is asked. So
+  does a sheet whose list says that it loses the secrets.
 - With any other key the computer seals nothing, lets nobody in and makes no new
   key. It says that syncing was stopped and started again, in words that are true
   whoever did it, and asks its user to look at who may open the secrets. Each
@@ -869,10 +876,14 @@ agreed. So each computer keeps that itself:
 
 That the newest key has the one before sealed in it proves nothing. Whoever turned
 syncing off on their computer, or was removed, had that one too, and their
-computer may be stolen since. The table at the top of `secretstrust.go` has each
-way that a key comes to be.
+computer may be stolen since. Just before a key is wrapped, one check in one place
+says that each who gets it was let in by the last version that counts, or was named
+in the question that was just answered. The tables at the top of `secretstrust.go`
+have each question, what it named and what may have changed since, and each way that
+a key comes to be.
 
-What a user agreed to is in the network's folder, and the vault key in the secrets
+What a user agreed to is in a file of its own in the network's folder
+(`secretsyes.json`), and the vault key in the secrets
 store. So a network that is set aside and put back opens its secrets as before.
 
 The recovery sheet may change all of it, as it may all else. Where somebody
@@ -887,15 +898,16 @@ its new keys or its sheet leave undone is due. Between the use of the sheet on
 one of v0.12.2-beta.31 and the next unlock of one let in, the new sheet opens
 no secrets yet. The sheet on one of v0.12.2-beta.32 leaves out what that one
 doesn't know, so syncing is off after it, and its user turns it on again. The
-computers that were let in keep what they have, and their keys to it. Nobody is
-asked anything when one of those turns it on.
+computers that were let in keep what they have, and their keys to it. When one of
+them turns it on, each other one asks its user once.
 `TestAnOlderKakelBesideSyncedSecrets` plays both with the released programs.
 
 **When nobody is left** who could open them, as the only laptop let in was
 stolen, the sheet still can. Used on a laptop or desktop, or in a recovery, it
-lets that computer in. To remove a computer with the sheet, kakel asks to unlock
-the secrets for that. When they stay locked it asks: *Go on without your synced
-passwords and notes?* With a yes the removal goes on, and the old records wait
+lets that computer in, and the list says so on its row. That goes for each use of the
+sheet: a removal, a split that is settled and a hub that is taken over. Kakel asks to
+unlock the secrets for that. When they stay locked, or lack what it takes, it says
+which and asks: *Go on without your synced passwords and notes?* With a yes it goes on, and the old records wait
 for the sheet. Without the sheet, syncing starts anew with a new key, and they
 wait too.
 

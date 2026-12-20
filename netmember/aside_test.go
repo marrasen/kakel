@@ -320,7 +320,9 @@ func TestTheSecretsGoAlongWithANetworkSetAside(t *testing.T) {
 	h.on(h.desktop)
 	h.must(h.desktop.SetVaultItem("vault-item"))
 	first, was, u := h.seals(h.desktop), h.desktop.Told(), h.u(h.desktop)
-	if len(was.SecretsAgreed) == 0 {
+	yes, err := h.desktop.secretsYeses()
+	h.must(err)
+	if len(yes) == 0 {
 		t.Fatal("the desktop's user agreed to no key")
 	}
 	root := filepath.Dir(filepath.Dir(h.desktop.Dir))
@@ -343,8 +345,10 @@ func TestTheSecretsGoAlongWithANetworkSetAside(t *testing.T) {
 	if err != nil || m == nil {
 		t.Fatalf("put back, it isn't there: %v", err)
 	}
-	if now := m.Told(); now.VaultItem != was.VaultItem || !reflect.DeepEqual(now.SecretsAgreed, was.SecretsAgreed) {
-		t.Errorf("put back, its vault key is %q, and it agreed to %v", now.VaultItem, now.SecretsAgreed)
+	yesNow, err := m.secretsYeses()
+	h.must(err)
+	if now := m.Told(); now.VaultItem != was.VaultItem || !reflect.DeepEqual(yesNow, yes) {
+		t.Errorf("put back, its vault key is %q, and it agreed to %v", now.VaultItem, yesNow)
 	}
 	if ring, err := m.SecretsKeys(u); err != nil || ring[0] != first {
 		t.Errorf("put back, it opens %d keys: %v", len(ring), err)

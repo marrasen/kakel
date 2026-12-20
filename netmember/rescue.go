@@ -1180,9 +1180,12 @@ type RescueSign struct {
 	AdminItem string
 	// Vault is the public half of the vault key it will have, and VaultItem
 	// where the vault keeps it, so that this computer may open the synced
-	// secrets, as the sheet does. Nil for none: it asks later (AskSecrets).
+	// secrets, as the sheet does. Nil for none: it asks later (AskSecrets), and
+	// where nobody who may open them stays, that takes Nobody, its user's word
+	// (ErrSecretsNobody).
 	Vault     *ecdh.PublicKey
 	VaultItem string
+	Nobody    bool
 	// Hub is the hub on this computer, which takes the place of the one at
 	// Old, or goes beside the others when that is "". Without a pin this
 	// computer is no hub, as another one lives. Door is the door key, for a
@@ -1275,7 +1278,7 @@ func (r *Rescue) Sign(ctx context.Context, req RescueSign) (*Member, Removal, er
 	if err := m.Save(); err != nil {
 		return nil, none, fmt.Errorf("couldn't keep the recovery, so nothing changed: %w", err)
 	}
-	out, err := m.UseSheet(ctx, SheetUse{Look: req.Look, Code: r.code, Old: req.Old, Hub: req.Hub, Door: req.Door, Join: &me, LetIn: letIn, Leaves: true})
+	out, err := m.UseSheet(ctx, SheetUse{Look: req.Look, Code: r.code, Old: req.Old, Hub: req.Hub, Door: req.Door, Join: &me, LetIn: letIn, Nobody: req.Nobody, Leaves: true})
 	if err != nil {
 		if !errors.Is(err, ErrUnsure) {
 			m.dropRotation()

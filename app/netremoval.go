@@ -228,6 +228,10 @@ func (a *app) removalTicked(rm *removal, rows []string) bool {
 		}
 	}
 	sheetTicks(rm.look, rows)
+	if was := rm.q.Later.Rows; len(was) > 0 {
+		noted := a.secretsNoted(was, *rm.look, rm.id())
+		a.removalChanges(rm, func(q *Ask) { q.Later.Rows = noted })
+	}
 	if !rm.forHub {
 		return false
 	}
@@ -414,7 +418,7 @@ func (a *app) removalGo(rm *removal, code *network.RecoveryCode, rekey bool) {
 		}
 		a.netRemove(rm, req)
 		return
-	case a.sheetLetsIn(*req.Look):
+	case sheetLetsIn(*req.Look):
 		a.removalLetsIn(rm, req, rekey, phones, names)
 		return
 	case !rekey:
@@ -470,12 +474,9 @@ func (a *app) removalAlso(rm *removal, q Ask, then func()) {
 
 // sheetLetsIn reports whether the recovery sheet, with look signed, has to let
 // this computer in to the synced secrets, as none that is let in stays.
-func (a *app) sheetLetsIn(look netmember.SheetLook) bool {
-	if look.Top.Secrets == nil || a.net.info.AdminItem == "" {
-		return false
-	}
-	return !slices.ContainsFunc(look.Rows, func(w netmember.SheetRow) bool {
-		return w.Kind == netmember.SheetKakel && w.Secrets && w.Keep
+func sheetLetsIn(look netmember.SheetLook) bool {
+	return look.Top.Secrets != nil && !slices.ContainsFunc(look.Rows, func(w netmember.SheetRow) bool {
+		return w.Kind == netmember.SheetKakel && w.Secrets && !w.SecretsCome && w.Keep
 	})
 }
 
@@ -484,30 +485,128 @@ func (a *app) sheetLetsIn(look netmember.SheetLook) bool {
 // ones after it. So it asks then whether to go on: the sheet has to win for
 // somebody who can't unlock them too.
 func (a *app) removalLetsIn(rm *removal, req netmember.RemoveRequest, rekey bool, phones, names []string) {
-	without := func() { a.removalLeavesNobody(rm, req) }
-	if rekey {
-		// The phones' new keys go into the secrets, so it needs them open.
-		without = func() { a.removalSays(rm, "") }
-	} else if v, err := a.vault(); err != nil || !v.Exists() {
-		without()
-		return
+	nobody := func(why error) {
+		a.removalAlso(rm, nobodyAsk(why), func() {
+			nobodySaid(why)
+			req.Nobody = true
+			a.netRemove(rm, req)
+		})
 	}
-	a.removalUnlocks(rm, req, rekey, phones, names, without)
+	if !rekey {
+		if why := a.noSecretsKeys(); why != nil {
+			nobody(why)
+			return
+		}
+	}
+	a.removalUnlocks(rm, req, rekey, phones, names, func() {
+		if rekey {
+			// The phones' new keys go into the secrets, so it needs them open.
+			a.removalSays(rm, "")
+			return
+		}
+		nobody(errSecretsLocked)
+	})
 }
 
-// removalLeavesNobody asks whether the sheet does what req says though nobody is
-// left then who may open the synced secrets, and does it after a yes.
-func (a *app) removalLeavesNobody(rm *removal, req netmember.RemoveRequest) {
-	a.removalAlso(rm, Ask{
+// errSecretsLocked says that the secrets stayed locked as the sheet was used, and
+// errSecretsGone that there are none.
+var (
+	errSecretsLocked = errors.New("its own secrets aren't open")
+	errSecretsGone   = errors.New("it has no secrets any more")
+	errAdminKeyGone  = errors.New("its admin key for the network isn't in its secrets")
+)
+
+// noSecretsKeys is why this computer can't be let in to the synced secrets, as far
+// as that is known before its own secrets are unlocked: nil for nothing.
+func (a *app) noSecretsKeys() error {
+	if a.net.info.AdminItem == "" {
+		return errAdminKeyGone
+	}
+	if v, err := a.vault(); err != nil {
+		return fmt.Errorf("its own secrets can't be read: %w", err)
+	} else if !v.Exists() {
+		return errSecretsGone
+	}
+	return nil
+}
+
+// noKeysWhy is err, which netUnlocked gave, as noSecretsKeys says it.
+func noKeysWhy(err error) error {
+	if errors.Is(err, secrets.ErrNoSuchItem) {
+		return errAdminKeyGone
+	}
+	return err
+}
+
+// nobodyAsk asks whether the sheet is used though nobody is left then who may open
+// the synced secrets. why is why this computer can't be let in.
+func nobodyAsk(why error) Ask {
+	todo := "To have a computer open them, cancel, and use the recovery sheet on another laptop or desktop."
+	if errors.Is(why, errSecretsLocked) {
+		todo = "To have this computer open them, cancel, try again, and unlock your secrets."
+	}
+	return Ask{
 		Title: "Go on without your synced passwords and notes?",
-		Text: "No computer that stays may open them, and this one can't be let in, as its own secrets aren't open. " +
-			"Each computer keeps the copies it has, and the rest waits for your new recovery sheet, which still opens it. " +
-			"To have this computer open them, cancel, try again, and unlock your secrets.",
+		Text: "No computer that stays may open them, and this one can't be let in, as " + strings.TrimSuffix(why.Error(), ".") + ". " +
+			"Each computer keeps the copies it has, and the rest waits for your new recovery sheet, which still opens it. " + todo,
 		Yes: "Go On Without", No: "Cancel", Danger: true, Wide: true,
-	}, func() {
-		log.Printf("network: the recovery sheet is used with this computer's secrets locked, as its user says, so nobody is let in to the synced secrets")
-		a.netRemove(rm, req)
-	})
+	}
+}
+
+func nobodySaid(why error) {
+	log.Printf("network: the recovery sheet is used, and nobody is let in to the synced secrets, as its user says: this computer can't be, as %v", why)
+}
+
+// sheetKeys are what the sheet takes to let this computer in to the synced secrets,
+// nothing where that isn't needed, and whether its user goes on without.
+type sheetKeys struct {
+	netmember.Unlocked
+	nobody bool
+}
+
+// sheetWithKeys runs then with what look, about to be signed, takes: where none of
+// those who may open the synced secrets stays, it has the secrets unlocked, or asks
+// whether to go on without (as removalLetsIn). what is the trouble to tell of. no is
+// run when they turn that down.
+func (a *app) sheetWithKeys(what string, look netmember.SheetLook, then func(k sheetKeys), no func()) {
+	if !sheetLetsIn(look) {
+		then(sheetKeys{})
+		return
+	}
+	m := a.net.m
+	nobody := func(why error) {
+		go func() {
+			ans, err := a.ask(a.ctx, nobodyAsk(why))
+			a.toLoop(func() {
+				if err != nil || !ans.Yes || a.net.m != m {
+					no()
+					return
+				}
+				nobodySaid(why)
+				then(sheetKeys{nobody: true})
+				a.showNetwork()
+			})
+		}()
+	}
+	if why := a.noSecretsKeys(); why != nil {
+		nobody(why)
+		return
+	}
+	a.withSecretsOr(what, func(v *secrets.Vault) error {
+		if a.net.m != m {
+			no()
+			return nil
+		}
+		u, err := a.netUnlocked(v, true)
+		if err != nil {
+			log.Printf("network: the recovery sheet is used without this computer's keys: %v", err)
+			nobody(noKeysWhy(err))
+			return nil
+		}
+		then(sheetKeys{Unlocked: u})
+		a.showNetwork()
+		return nil
+	}, func() { nobody(errSecretsLocked) })
 }
 
 // removalUnlocks carries out req for rm with what is in the secrets, unlocked,
@@ -519,31 +618,44 @@ func (a *app) removalUnlocks(rm *removal, req netmember.RemoveRequest, rekey boo
 			if a.net.m != rm.m {
 				return errors.New("this kakel left the network")
 			}
+			goes := func() error {
+				var fresh []phoneNew
+				if rekey {
+					if fresh, err = a.phonesFreshFor(v, phones, names); err != nil {
+						return err
+					}
+					req.PhoneKeys = map[string][]byte{}
+					for _, n := range fresh {
+						req.PhoneKeys[n.id] = n.public
+					}
+				}
+				a.netRemove(rm, req, fresh...)
+				return nil
+			}
 			if req.Code == nil {
 				if req.Admin, err = a.netAdminKey(v); err != nil {
 					return err
 				}
 				req.Vault, req.OldVaults = a.netVaultKeys(v)
-			} else if u, err := a.netUnlocked(v, a.sheetLetsIn(*req.Look)); err != nil {
-				log.Printf("network: the recovery sheet is used without this computer's keys: %v", err)
-				if a.sheetLetsIn(*req.Look) && !rekey {
-					a.removalLeavesNobody(rm, req)
-					return nil
-				}
-			} else {
+				return goes()
+			}
+			u, err := a.netUnlocked(v, sheetLetsIn(*req.Look))
+			if err == nil {
 				req.Admin, req.Vault, req.OldVaults = u.Admin, u.Vault, u.Old
+				return goes()
 			}
-			var fresh []phoneNew
-			if rekey {
-				if fresh, err = a.phonesFreshFor(v, phones, names); err != nil {
-					return err
-				}
-				req.PhoneKeys = map[string][]byte{}
-				for _, n := range fresh {
-					req.PhoneKeys[n.id] = n.public
-				}
+			log.Printf("network: the recovery sheet is used without this computer's keys: %v", err)
+			if !sheetLetsIn(*req.Look) {
+				return goes()
 			}
-			a.netRemove(rm, req, fresh...)
+			why := noKeysWhy(err)
+			a.removalAlso(rm, nobodyAsk(why), func() {
+				nobodySaid(why)
+				req.Nobody = true
+				if err := goes(); err != nil {
+					a.removalSays(rm, capital(err.Error())+".")
+				}
+			})
 			return nil
 		}()
 		if err != nil {
@@ -588,7 +700,7 @@ func (a *app) netRemove(rm *removal, req netmember.RemoveRequest, fresh ...phone
 		case rm.d.ID != "":
 			out, err = m.Remove(ctx, req)
 		case req.Look != nil:
-			use := netmember.SheetUse{Look: *req.Look, Code: *req.Code, Old: rm.addr, EndSecrets: req.EndSecrets}
+			use := netmember.SheetUse{Look: *req.Look, Code: *req.Code, Old: rm.addr, EndSecrets: req.EndSecrets, Nobody: req.Nobody}
 			if req.Admin != nil {
 				use.Admin = req.Admin.Public().(ed25519.PublicKey)
 			}

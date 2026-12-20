@@ -385,7 +385,7 @@ func TestANetworkIsPutBackAfterAnother(t *testing.T) {
 	a, _, pin := atHome(t)
 	port := a.hub.port
 	u := unlockedOf(t, a, true)
-	must(t, a.net.m.TurnOnSecrets(t.Context(), u))
+	must(t, a.net.m.TurnOnSecrets(t.Context(), u, a.net.m.SecretsNow()))
 	ring, err := a.net.m.SecretsKeys(u)
 	must(t, err)
 	unlock := locksKeys(t, a)

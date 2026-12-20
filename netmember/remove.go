@@ -133,6 +133,9 @@ type RemoveRequest struct {
 	// EndSecrets is, with the code on a server, the user's word that the synced
 	// secrets aren't to be kept for the new recovery sheet (SheetUse).
 	EndSecrets bool
+	// Nobody is, with the code and no Vault, the user's word to go on where nobody
+	// who may open the synced secrets stays (SheetUse).
+	Nobody bool
 }
 
 // Removal is what Remove did.
@@ -225,7 +228,7 @@ func (m *Member) Remove(ctx context.Context, req RemoveRequest) (out Removal, er
 		look.Drop(slices.Concat([]string{req.Device}, req.Also, req.Relays)...)
 		return m.UseSheet(ctx, SheetUse{Look: look, Code: *req.Code, Device: req.Device, PhoneKeys: req.PhoneKeys,
 			Admin: m.ownAdmin(req.Admin), IfNobody: m.ownVault(Unlocked{Admin: req.Admin, Vault: req.Vault}),
-			Vaults: Unlocked{Vault: req.Vault, Old: req.OldVaults}.vaults(), EndSecrets: req.EndSecrets})
+			Vaults: Unlocked{Vault: req.Vault, Old: req.OldVaults}.vaults(), EndSecrets: req.EndSecrets, Nobody: req.Nobody})
 	}
 	// The first relay that answers takes the change; the others are
 	// given it once it stands (spread).
@@ -399,6 +402,10 @@ type removing struct {
 	// opened, and secretsAbove the highest number seen of one.
 	secrets      network.SecretsRing
 	secretsAbove uint64
+	// named are those that the sheet's list says may open the secrets, and agrees
+	// says that the version counts here once it is signed (secretstrust.go).
+	named  []network.SecretsReader
+	agrees bool
 	// since is the revision the relay's records were read up to before.
 	since    uint64
 	problems []string
@@ -438,7 +445,7 @@ func (m *Member) takeOff(next *network.Roster, t *removing, pub ed25519.PublicKe
 	if next.AdminDevices() == 0 {
 		return ErrLastAdmin
 	}
-	m.secretsGone(next, Unlocked{Admin: t.req.Admin, Vault: t.req.Vault, Old: t.req.OldVaults})
+	t.agrees = m.secretsGone(next, Unlocked{Admin: t.req.Admin, Vault: t.req.Vault, Old: t.req.OldVaults}) == secretsAgreed
 	return nil
 }
 
@@ -458,14 +465,11 @@ func (m *Member) signOff(next network.Roster, signer ed25519.PrivateKey, base ui
 		next.RecoveryBoxKey = t.fresh.BoxKey().PublicKey().Bytes()
 		if next.Secrets != nil {
 			// In the same version, so there is never a code that opens nothing.
-			if _, err := network.NewSecrets(&next, next.SecretsReaders(), t.secrets, t.secretsAbove); err != nil {
+			// For those that the list named, and nobody else.
+			if err := (secretsTrust{}).makeKey(&next, keyMade{readers: next.SecretsReaders(), named: t.named, before: t.secrets, above: t.secretsAbove}); err != nil {
 				return network.SignedRoster{}, none, err
 			}
-			if _, in := next.Secrets.Reader(m.Info.Device); in {
-				if err := m.agree(sealOf(&next), false); err != nil {
-					return network.SignedRoster{}, none, err
-				}
-			}
+			_, t.agrees = next.Secrets.Reader(m.Info.Device)
 		}
 	}
 	if t.key, err = network.NewEpoch(&next); err != nil {
@@ -475,7 +479,11 @@ func (m *Member) signOff(next network.Roster, signer ed25519.PrivateKey, base ui
 	if err != nil {
 		return sr, none, err
 	}
-	t.after = after
+	if t.after = after; t.agrees {
+		if err := m.agree(after); err != nil {
+			return sr, none, err
+		}
+	}
 	push := relay.RosterPush{Base: base, Rosters: []network.SignedRoster{sr}}
 	if byCode {
 		vouch, err := t.fresh.Vouch(after)

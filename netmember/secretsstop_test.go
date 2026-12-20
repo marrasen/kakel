@@ -34,11 +34,13 @@ func TestStoppedAtEveryStep(t *testing.T) {
 		reads int
 	}{
 		{"turn on", func(*secretsHome) {},
-			func(h *secretsHome) error { return h.laptop.TurnOnSecrets(ctxOf(h.t), h.u(h.laptop)) },
+			func(h *secretsHome) error {
+				return h.laptop.TurnOnSecrets(ctxOf(h.t), h.u(h.laptop), h.laptop.SecretsNow())
+			},
 			func(h *secretsHome) bool { return h.laptop.SecretsNow().Here }, 1},
 		{"let in", func(h *secretsHome) {
 			h.on()
-			_, err := h.desktop.AskSecrets(ctxOf(h.t), h.u(h.desktop))
+			_, err := h.desktop.AskSecrets(ctxOf(h.t), h.u(h.desktop), h.desktop.SecretsNow())
 			h.must(err)
 			h.sync()
 		},
@@ -212,7 +214,7 @@ func TestARecoveryStoppedAtEveryStep(t *testing.T) {
 		h := newLostHome(t)
 		vault, fresh := newVault(t), newVault(t)
 		u := Unlocked{Admin: h.admin, Vault: vault}
-		if err := h.laptop.TurnOnSecrets(ctxOf(t), u); err != nil {
+		if err := h.laptop.TurnOnSecrets(ctxOf(t), u, h.laptop.SecretsNow()); err != nil {
 			t.Fatal(err)
 		}
 		was, err := h.laptop.SecretsKeys(u)
@@ -268,5 +270,38 @@ func TestARecoveryStoppedAtEveryStep(t *testing.T) {
 	log.Printf("a recovery: %d steps, and it stood after %d of them", n, stood)
 	if n < 5 || stood < 2 || stood > n {
 		t.Errorf("of %d steps it stood after %d", n, stood)
+	}
+}
+
+// The laptop's user turns syncing off there, and the laptop stops, or loses its
+// line, at any moment of it. Where the network took it, the yes from before is
+// taken back too, at the latest as the laptop is unlocked again. Else another that
+// is let in, stolen say, puts the laptop's line back, and it seals again with
+// nobody asked.
+func TestTurnedOffAndStoppedItIsOff(t *testing.T) {
+	for n := 0; ; n++ {
+		h := newSecretsHome(t)
+		h.on(h.third)
+		line, _ := roster(t, h.laptop).Secrets.Reader(h.laptop.Info.Device)
+		dead, err := stopAfter(h.laptop.Dir, n, []ed25519.PrivateKey{h.desktop.Keys.Device, h.third.Keys.Device}, func() error {
+			return h.laptop.TurnOffSecrets(ctxOf(t), h.u(h.laptop))
+		})
+		h.reopen()
+		h.sync()
+		if h.laptop.SecretsNow().Here {
+			// The network didn't take it: the user sees that it is on still.
+			continue
+		}
+		_, merr := h.laptop.MendSecrets(ctxOf(t), h.u(h.laptop))
+		h.must(merr)
+		syncOK(t, h.third)
+		h.must(h.third.GiveSecrets(ctxOf(t), h.u(h.third), line.Device, line.Vault))
+		h.sync()
+		if _, err2 := h.laptop.SecretsKeys(h.u(h.laptop)); err2 == nil {
+			t.Errorf("stopped after %d steps (%v), syncing is off here, and as the third puts the laptop back it seals again, with nobody asked", n, err)
+		}
+		if !dead {
+			return
+		}
 	}
 }

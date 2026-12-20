@@ -297,7 +297,7 @@ func TestASplitIsSettledAsShown(t *testing.T) {
 	if w := shownTo(t, h.laptop).Row(server); w == nil || !w.Keep || !w.Off.Known || !w.Off.Through(h.desktop.Info.Device) {
 		t.Fatalf("looked at again, the list says %+v of the server", w)
 	}
-	if err := h.laptop.HealSplit(ctxOf(t), h.code, look); err != nil {
+	if _, err := h.laptop.HealSplit(ctxOf(t), h.code, look, Unlocked{}, false); err != nil {
 		t.Fatal(err)
 	}
 	if _, in := roster(t, h.laptop).Device(server); !in {
@@ -547,7 +547,7 @@ func TestTheSheetHealsASplitWithBothHubsRunning(t *testing.T) {
 	b.start(p)
 	b.found("127.0.0.1:" + strconv.Itoa(p))
 	_ = handOver(t, h.desktop, h.laptop, 0)
-	if err := h.laptop.HealSplit(ctxOf(t), h.code, nil); err != nil {
+	if _, err := h.laptop.HealSplit(ctxOf(t), h.code, nil, Unlocked{}, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := handOver(t, h.laptop, h.desktop, 0); err != nil {

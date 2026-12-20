@@ -419,10 +419,15 @@ func (a *app) newHubGo(in NetworkNewHubGo) {
 				if a.hub.becoming != b || a.net.busy != "" {
 					return
 				}
-				a.newHubSign(b, &look, func(step func(context.Context, *netmember.Member, ed25519.PrivateKey, *network.RecoveryCode) error, done func(error)) {
-					a.net.busy = newHubBusy
-					a.netStep(func(ctx context.Context) error { return step(ctx, m, nil, &code) }, done)
-				})
+				a.sheetWithKeys("Couldn't make this computer the hub", look, func(keys sheetKeys) {
+					if a.hub.becoming != b || a.net.busy != "" {
+						return
+					}
+					a.newHubSign(b, &look, keys, func(step func(context.Context, *netmember.Member, ed25519.PrivateKey, *network.RecoveryCode) error, done func(error)) {
+						a.net.busy = newHubBusy
+						a.netStep(func(ctx context.Context) error { return step(ctx, m, nil, &code) }, done)
+					})
+				}, func() {})
 				a.showNetwork()
 			}, func() {})
 		})
@@ -444,7 +449,7 @@ func (a *app) newHubGo(in NetworkNewHubGo) {
 			if err != nil || !ans.Yes || a.hub.becoming != b || a.net.busy != "" {
 				return
 			}
-			a.newHubSign(b, nil, func(step func(context.Context, *netmember.Member, ed25519.PrivateKey, *network.RecoveryCode) error, done func(error)) {
+			a.newHubSign(b, nil, sheetKeys{}, func(step func(context.Context, *netmember.Member, ed25519.PrivateKey, *network.RecoveryCode) error, done func(error)) {
 				a.netWithAdmin("Couldn't make this computer the hub", newHubBusy,
 					func(ctx context.Context, m *netmember.Member, admin ed25519.PrivateKey) error {
 						return step(ctx, m, admin, nil)
@@ -458,10 +463,12 @@ func (a *app) newHubGo(in NetworkNewHubGo) {
 const newHubBusy = "Making this computer the hub…"
 
 // newHubSign is newHubGo's signing, run by run, off the program's
-// goroutine. look is the list the recovery sheet signs, nil without one.
-func (a *app) newHubSign(b *becoming, look *netmember.SheetLook, run func(step func(context.Context, *netmember.Member, ed25519.PrivateKey, *network.RecoveryCode) error, done func(error))) {
+// goroutine. look is the list the recovery sheet signs, nil without one, and keys
+// what it lets this computer in to the synced secrets with.
+func (a *app) newHubSign(b *becoming, look *netmember.SheetLook, keys sheetKeys, run func(step func(context.Context, *netmember.Member, ed25519.PrivateKey, *network.RecoveryCode) error, done func(error))) {
 	srv, port, me, m0 := a.hub.srv, a.hub.port, a.net.info.Device, a.net.m
 	var lost netmember.Lost
+	var problems []string
 	a.netProblem("newhub", nil)
 	rl := network.Relay{Address: network.HubAddress(), Pin: srv.Pin(),
 		Hub: &network.Hub{Device: me, Port: port, Hosts: slices.Clone(b.old.Hub.Hosts), TCP: b.old.Hub.TCP}}
@@ -481,7 +488,11 @@ func (a *app) newHubSign(b *becoming, look *netmember.SheetLook, run func(step f
 		// On from here: a kakel that stops now goes on as the hub when it
 		// starts, if the roster names it.
 		a.hubKeepQuietly(func(k *hubKept) { k.On = true })
-		if err := m.TakeOverHub(ctx, netmember.TakeOverHub{Old: b.old.Address, Hub: rl, Admin: admin, Code: code, Look: look, Lost: &lost}); err != nil {
+		if code != nil {
+			admin = keys.Admin
+		}
+		if err := m.TakeOverHub(ctx, netmember.TakeOverHub{Old: b.old.Address, Hub: rl, Admin: admin, Code: code, Look: look, Lost: &lost,
+			Vault: keys.Vault, OldVaults: keys.Old, Nobody: keys.nobody, Problems: &problems}); err != nil {
 			a.hubKeepQuietly(func(k *hubKept) { k.On = false })
 			return err
 		}
@@ -518,6 +529,7 @@ func (a *app) newHubSign(b *becoming, look *netmember.SheetLook, run func(step f
 		}
 		a.newHubIs(m0, r, b.old, b.name)
 		a.sheetSaidLost(lost)
+		a.sheetTrouble(problems)
 		if code, ok := m0.NewCode(); ok {
 			sheet := &newSheet{old: b.name, phones: a.phonesRescan()}
 			if d := b.old.Hub.Device; d != "" {
@@ -532,6 +544,13 @@ func (a *app) newHubSign(b *becoming, look *netmember.SheetLook, run func(step f
 			a.notify("Your phones need new codes", "The old hub's key is gone with it: "+phones+". Choose Show the codes again… from each one's menu under Phones.", "")
 		}
 	})
+}
+
+// sheetTrouble tells what went wrong after the recovery sheet was used.
+func (a *app) sheetTrouble(problems []string) {
+	if len(problems) > 0 {
+		a.failed("Your recovery sheet was used, with trouble", strings.Join(problems, "\n"))
+	}
 }
 
 // newHubIs follows the roster r that names this kakel the hub.
@@ -1179,7 +1198,11 @@ func (a *app) networkHeal(sheet string) {
 				a.netProblem("split", errors.New("wait for "+strings.TrimSuffix(a.net.busy, "…")+" to finish, and then try again"))
 				return
 			}
-			a.networkHealAs(m, code, look)
+			a.sheetWithKeys("Couldn't settle the network", look, func(keys sheetKeys) {
+				if a.net.m == m && a.net.busy == "" {
+					a.networkHealAs(m, code, look, keys)
+				}
+			}, func() {})
 			a.showNetwork()
 		}, func() {})
 	})
@@ -1187,17 +1210,19 @@ func (a *app) networkHeal(sheet string) {
 
 const settlingBusy = "Settling the network for this computer's side…"
 
-// networkHealAs signs look, the list its user was shown, with code.
-func (a *app) networkHealAs(m *netmember.Member, code network.RecoveryCode, look netmember.SheetLook) {
+// networkHealAs signs look, the list its user was shown, with code, and lets this
+// computer in to the synced secrets with keys where nobody else is left.
+func (a *app) networkHealAs(m *netmember.Member, code network.RecoveryCode, look netmember.SheetLook, keys sheetKeys) {
 	a.net.busy = settlingBusy
 	srv := a.hub.srv
 	var lost netmember.Lost
+	var problems []string
 	a.netStep(func(ctx context.Context) error {
-		out, err := m.UseSheet(ctx, netmember.SheetUse{Look: look, Code: code, Heals: true})
+		out, err := m.HealSplit(ctx, code, &look, keys.Unlocked, keys.nobody)
 		if err != nil {
 			return err
 		}
-		lost = out.Lost
+		lost, problems = out.Lost, out.Problems
 		if r, err := m.Roster(); err == nil && srv != nil {
 			if _, named := a.hubNamed(r); named {
 				// The hub here takes it from its own kakel.
@@ -1221,6 +1246,7 @@ func (a *app) networkHealAs(m *netmember.Member, code network.RecoveryCode, look
 			a.net.code, a.net.sheet = fresh.String(), &newSheet{}
 		}
 		a.sheetSaidLost(lost)
+		a.sheetTrouble(problems)
 		a.net.split = nil
 		if sp, parted := m.Split(); parted {
 			a.net.split = &sp
