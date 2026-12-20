@@ -482,6 +482,8 @@ func TestRefusedGetsInNowhere(t *testing.T) {
 		t.Fatalf("keep a key: %v", err)
 	}
 	a := r.question(t)
+	// It listens by then, so it can hear the reason.
+	waitFor(t, "the caller to be told it waits", w.Waiting)
 	a.answer <- false
 	if why := ended(t, w); why != GoingRefused {
 		t.Errorf("a caller refused was told %q", why)
