@@ -391,6 +391,11 @@ type Client struct {
 	// under Server.mu.
 	going string
 	told  chan struct{}
+	// listened says the client has listened for what the window says, and
+	// listens is closed once it does, made by what waits for that. Both
+	// are under Server.mu.
+	listened bool
+	listens  chan struct{}
 }
 
 // AllowedBy reports whether the key the client signed with is among a.
