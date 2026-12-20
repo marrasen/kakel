@@ -1,6 +1,7 @@
 package netmember
 
 import (
+	"context"
 	"crypto/ed25519"
 	"encoding/json/jsontext"
 	"errors"
@@ -17,6 +18,14 @@ import (
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/relay"
 )
+
+// longCtx is for what reads or gives all that a full hub holds: with the race
+// detector it takes far longer than ctxOf gives.
+func longCtx(t *testing.T) context.Context {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	t.Cleanup(cancel)
+	return ctx
+}
 
 // largest is the version after cur with as many of one thing as a hub
 // takes, up to most, where add puts the n-th, and how many that is.
@@ -99,7 +108,7 @@ func TestTheSheetFitsWhateverFillsTheHub(t *testing.T) {
 				bare.Phones, bare.PhoneAddrs = nil, nil
 				sr, n := largest(t, &bare, h.admin2, many, way.add(round))
 				many = n
-				_, err := c.PushRosters(ctxOf(t), relay.RosterPush{Base: cur.Version, Rosters: []network.SignedRoster{sr}})
+				_, err := c.PushRosters(longCtx(t), relay.RosterPush{Base: cur.Version, Rosters: []network.SignedRoster{sr}})
 				if refused, ok := errors.AsType[*relay.NetRefusedError](err); ok && round > 40 {
 					t.Logf("version %d: %v", cur.Version+1, refused)
 					break
@@ -114,7 +123,14 @@ func TestTheSheetFitsWhateverFillsTheHub(t *testing.T) {
 			if i, err := os.Stat(filepath.Join(h.old.dir, relay.RosterFile)); err != nil || !way.records && i.Size() < 31<<20 {
 				t.Fatalf("the hub isn't full: %v, %v", i.Size(), err)
 			}
-			syncOK(t, own)
+			oc, err := own.Client()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer oc.Close()
+			if _, _, err := own.Sync(longCtx(t), oc, 0); err != nil {
+				t.Fatal(err)
+			}
 			look, err := h.laptop.Look(t.Context(), "")
 			if err != nil {
 				t.Fatal(err)
@@ -127,7 +143,7 @@ func TestTheSheetFitsWhateverFillsTheHub(t *testing.T) {
 			if way.records {
 				// The laptop offers each record again, and the hub has it slow
 				// down for a minute: only that the thief is out is seen here.
-				if _, err := c.Rosters(ctxOf(t), 0); err == nil {
+				if _, err := c.Rosters(longCtx(t), 0); err == nil {
 					t.Error("removed, the stolen computer is let in by the hub")
 				}
 				return
@@ -135,11 +151,11 @@ func TestTheSheetFitsWhateverFillsTheHub(t *testing.T) {
 			outOf(t, h.old, h.desktop, h.laptop, own)
 			lc := late.ClientOf(late.Current(hub))
 			defer lc.Close()
-			proof, err := lc.Removal(ctxOf(t))
+			proof, err := lc.Removal(longCtx(t))
 			if err != nil || len(proof) == 0 {
 				t.Errorf("the computer that the sheet dropped isn't told why: %d versions, %v", len(proof), err)
 			}
-			if _, err := h.laptop.Invite(ctxOf(t), network.RoleServer, time.Now()); err != nil {
+			if _, err := h.laptop.Invite(longCtx(t), network.RoleServer, time.Now()); err != nil {
 				t.Errorf("nobody can join after it: %v", err)
 			}
 		})
@@ -162,7 +178,7 @@ func TestAHubThatWasOffTakesTheSheetAfterAFullOne(t *testing.T) {
 	for _, rl := range r.Relays {
 		lc := h.laptop.ClientOf(h.laptop.Current(rl))
 		defer lc.Close()
-		if _, err := lc.PushRosters(ctxOf(t), relay.RosterPush{Base: r.Version, Vouch: &network.RecoveryVouch{Version: r.Version, Sig: sig}}); err != nil {
+		if _, err := lc.PushRosters(longCtx(t), relay.RosterPush{Base: r.Version, Vouch: &network.RecoveryVouch{Version: r.Version, Sig: sig}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -180,7 +196,7 @@ func TestAHubThatWasOffTakesTheSheetAfterAFullOne(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = c.PushRosters(ctxOf(t), relay.RosterPush{Base: cur.Version, Rosters: []network.SignedRoster{sr}})
+		_, err = c.PushRosters(longCtx(t), relay.RosterPush{Base: cur.Version, Rosters: []network.SignedRoster{sr}})
 		if _, full := errors.AsType[*relay.NetRefusedError](err); full && cur.Version > 40 {
 			size /= 2
 			continue
@@ -214,8 +230,8 @@ func TestAHubThatWasOffTakesTheSheetAfterAFullOne(t *testing.T) {
 	defer there.Close()
 	// One that didn't answer is asked again after a while.
 	for end := time.Now().Add(time.Minute); ; time.Sleep(time.Second) {
-		said := h.laptop.SyncAll(ctxOf(t))
-		_, err := there.Rosters(ctxOf(t), 0)
+		said := h.laptop.SyncAll(longCtx(t))
+		_, err := there.Rosters(longCtx(t), 0)
 		if relay.KeyRefused(err) {
 			return
 		}
@@ -248,7 +264,7 @@ func fillRecords(t *testing.T, h *hubHome, c *relay.NetworkClient) {
 			}
 			p.Records = append(p.Records, relay.PushedRecord{Sealed: s})
 		}
-		err := c.PushRecords(ctxOf(t), p)
+		err := c.PushRecords(longCtx(t), p)
 		if refused, ok := errors.AsType[*relay.NetRefusedError](err); ok && refused.Status == http.StatusInsufficientStorage {
 			if many > 1 {
 				many = 1

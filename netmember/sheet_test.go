@@ -39,7 +39,7 @@ func byHub(t *testing.T, m *Member, rl network.Relay) error {
 	t.Helper()
 	c := m.ClientOf(m.Current(rl))
 	defer c.Close()
-	_, _, err := m.Sync(ctxOf(t), c, 0)
+	_, _, err := m.Sync(longCtx(t), c, 0)
 	return err
 }
 
