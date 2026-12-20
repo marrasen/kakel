@@ -246,6 +246,27 @@ func main() {
 			fail(err)
 		}
 		say("signed")
+	case "listen":
+		// listen root: stays on the first relay's control socket, as a kakel
+		// does, and says what it heard of once that is "away" twice.
+		m := member(args[1])
+		rls, err := m.Relays()
+		if err != nil {
+			fail(err)
+		}
+		ctl, err := m.ClientOf(rls[0]).Control(ctx)
+		if err != nil {
+			fail(err)
+		}
+		heard := map[string]int{}
+		for heard["away"] < 2 {
+			e, err := ctl.Next(ctx)
+			if err != nil {
+				fail(err)
+			}
+			heard[e.Event]++
+		}
+		say(heard)
 	case "parse":
 		// parse link: what the released kakel says of an invite.
 		_, _, err := netmember.ReadInvite(args[1], time.Now())

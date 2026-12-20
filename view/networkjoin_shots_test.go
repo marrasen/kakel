@@ -91,6 +91,12 @@ func TestShotsNetworkJoin(t *testing.T) {
 	publish(waitingOf(""))
 	settle()
 	moving("12-waiting-older")
+	late := waits
+	late.Network.Join.Until = time.Now().Add(-time.Minute)
+	publish(late)
+	moving("15-ran-out")
+	publish(outside)
+	settle()
 	st.Network.Join.Draft.Invite, st.Network.Join.Fills = "", 2
 	st.Network.Problem, st.Network.Problems = "Home did not let this computer in. Somebody said no there, or closed the invite. If that wasn't meant, make a new invite and try again.", 3
 	publish(st)
@@ -111,7 +117,7 @@ func TestShotsNetworkJoin(t *testing.T) {
 	moving("21-which-words")
 	host.Asks = nil
 	host.Notices = []app.Notice{{ID: 900, Kind: app.NoticeFailed, Title: "Those are not the words that robin-laptop sent",
-		Body: "Nobody was let in. To try again, make a new invite, and send it another way, as by phone: if robin-laptop shows none of the words you could pick from, somebody may be in between the two computers. This invite is closed."}}
+		Body: "To try again, make a new invite, and send it another way, as by phone. Somebody may have changed this one."}}
 	publish(host)
 	moving("22-wrong-words")
 	host.Notices = nil
@@ -121,4 +127,16 @@ func TestShotsNetworkJoin(t *testing.T) {
 		Facts: []app.AskFact{{Label: "Device key", Name: "SHA256:+RtslJ1/QDKa7W648MCaX/ebMkBI8mQtc8PPkx4sWbE"}}}}
 	publish(host)
 	moving("23-older-kakel")
+
+	// A computer that doesn't run the hub, as the hub tells that somebody came in.
+	host.Asks = nil
+	host.Network.Hub = nil
+	host.Network.Relays = []app.NetRelay{{Address: "hub", Where: "home.example.net:51820", Hub: app.NetHubIn, Reached: true}}
+	publish(host)
+	moving("30-hub-elsewhere")
+	host.Network.Relays = []app.NetRelay{host.Network.Relays[0]}
+	rl := &host.Network.Relays[0]
+	rl.Away, rl.AwayBy, rl.AwayAt = true, "cabin", time.Now()
+	publish(host)
+	moving("31-reached-from-outside")
 }

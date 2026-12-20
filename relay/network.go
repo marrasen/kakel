@@ -71,6 +71,9 @@ const (
 	// wgStatusEvery, and at once on a phone's first handshake. Only
 	// admin kakels whose control socket said phones=1 get it.
 	EventPhones = "phones"
+	// EventAway says who came in to the hub from outside last, in NetEvent.Away
+	// (SayAway). An older kakel passes it by, and an older hub never sends it.
+	EventAway = "away"
 )
 
 // NetEvent is one line the relay writes on a control socket: a knock
@@ -106,6 +109,8 @@ type NetEvent struct {
 	HubLAN []string `json:"hublan,omitempty"`
 	// Phones is EventPhones' status, one line per phone.
 	Phones []PhoneStatus `json:"phones,omitempty"`
+	// Away is EventAway's.
+	Away *HubAway `json:"away,omitempty"`
 }
 
 // RosterPull is what GET roster answers: the versions after the one
@@ -313,6 +318,8 @@ type NetworkServer struct {
 	closed bool
 	// bound is where Serve listens, for lanAddrs.
 	bound []net.Addr
+	// awaySaid is who came in from outside last, as the kakels are told (SayAway).
+	awaySaid *HubAway
 	// hubHosts are the relay's public names, -network-host (SetHubHosts).
 	hubHosts []string
 	// homeAddrs are home's own addresses on the internet (SetHomeAddrs).
@@ -1003,6 +1010,9 @@ func (s *NetworkServer) serveControl(w http.ResponseWriter, r *http.Request, c c
 	}
 	if ctl.phones && s.phones != nil && s.adminLocked(id) {
 		s.sendLocked(ctl, NetEvent{Event: EventPhones, Phones: s.phones})
+	}
+	if s.awaySaid != nil {
+		s.sendLocked(ctl, NetEvent{Event: EventAway, Away: s.awayForLocked(id)})
 	}
 	s.presenceLocked()
 	s.mu.Unlock()

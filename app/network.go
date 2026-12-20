@@ -232,6 +232,12 @@ type NetRelay struct {
 	// Lost says why its hub can't be reached now, in words; "" while it
 	// can, or before it was tried.
 	Lost string
+	// Away says that a kakel or a phone came in to its hub from out on the
+	// internet, and Away6 that they did over IPv6 alone, as the hub says: AwayBy
+	// is who did last, "" when that isn't known, and AwayAt when, as NetHubHere's.
+	Away, Away6 bool
+	AwayBy      string
+	AwayAt      time.Time
 	// At is the hub's address given by hand, "" for none; Trying says it
 	// is being tried now.
 	At     string
@@ -2022,6 +2028,9 @@ func (a *app) showNetwork() {
 			if rl.Hub != nil && m != nil {
 				nr.At = strings.Join(m.HubAt(rl.Address), ", ")
 				nr.Trying = a.net.hubTrying == rl.Address
+				if w, ok := m.HubAway(rl.Address); ok {
+					nr.Away, nr.Away6, nr.AwayBy, nr.AwayAt = !w.V6, w.V6, a.awayName(w.By), time.Unix(w.At, 0)
+				}
 			}
 			if h := a.net.relays[rl.Address]; h != nil && n.In {
 				nr.Reached, nr.Waiting = h.reached, h.waiting

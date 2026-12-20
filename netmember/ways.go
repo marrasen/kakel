@@ -41,6 +41,9 @@ type hubWays struct {
 	// Away6 are the same over IPv6, which has a firewall of its own.
 	Away  map[string]int64 `json:"away,omitempty"`
 	Away6 map[string]int64 `json:"away6,omitempty"`
+	// Said are, by relay Address, who came in to the hub from outside last, as it
+	// told this kakel (relay.EventAway).
+	Said map[string]relay.HubAway `json:"said,omitempty"`
 }
 
 // waysBook holds the ways of each network this kakel is in, by its
@@ -173,6 +176,35 @@ func (m *Member) ReachedFromAway(address string, v6 bool) time.Time {
 		return time.Unix(t, 0)
 	}
 	return time.Time{}
+}
+
+// SetHubAway keeps who came in from outside last to the hub of the relay at address, as
+// the hub says. It reports whether that is news.
+func (m *Member) SetHubAway(address string, w relay.HubAway, now time.Time) bool {
+	if w.At <= 0 || time.Unix(w.At, 0).After(now.Add(24*time.Hour)) || w.By != "" && !network.ValidID(w.By) {
+		return false
+	}
+	waysBook.Lock()
+	defer waysBook.Unlock()
+	ways := waysLocked(m.Dir)
+	if ways.Said[address] == w {
+		return false
+	}
+	if ways.Said == nil {
+		ways.Said = map[string]relay.HubAway{}
+	}
+	ways.Said[address] = w
+	saveWaysLocked(m.Dir, ways)
+	return true
+}
+
+// HubAway is who came in from outside last to the hub of the relay at address, and
+// false while it has told of nobody.
+func (m *Member) HubAway(address string) (relay.HubAway, bool) {
+	waysBook.Lock()
+	defer waysBook.Unlock()
+	w, ok := waysLocked(m.Dir).Said[address]
+	return w, ok
 }
 
 // wonBy keeps which way won a connection to the relay at address.

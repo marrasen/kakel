@@ -450,6 +450,10 @@ func (a *app) netStay(ctx context.Context, m *netmember.Member, st *netStayHere)
 				a.netTakeRemoval(ctx, m, e.Rosters)
 			case relay.EventPhones:
 				a.phonesSeen(m, addr, e.Phones)
+			case relay.EventAway:
+				if e.Away != nil && m.SetHubAway(addr, *e.Away, time.Now()) {
+					a.events <- a.showNetwork
+				}
 			case relay.EventLAN:
 				if m.SetHubLAN(addr, e.HubLAN) && len(e.HubLAN) > 0 {
 					log.Printf("network: the hub at %s answers at home on %s", st.rl.Where(), strings.Join(e.HubLAN, ", "))

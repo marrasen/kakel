@@ -779,8 +779,15 @@ func hubStands(h *app.NetHubHere) string {
 }
 
 // showStanding shows on l how n stands: by its hub, when this computer runs the
-// one there is, and by its relays and hubs else.
+// one there is, or that one told of somebody from outside, and by its relays and
+// hubs else.
 func showStanding(l *stateLine, n app.NetworkState) {
+	if n.Hub == nil && len(n.Relays) == 1 {
+		// The hub runs on another computer, and tells who came in there.
+		if rl := n.Relays[0]; rl.Reached && rl.Hub == app.NetHubIn && (rl.Away || rl.Away6) {
+			n.Hub = &app.NetHubHere{Runs: true, Named: true, Away: rl.Away, Away6: rl.Away6, AwayBy: rl.AwayBy, AwayAt: rl.AwayAt}
+		}
+	}
 	if n.Hub == nil || len(n.Relays) > 1 {
 		words, on := relaysWords(n.Relays)
 		ink := look.Faint

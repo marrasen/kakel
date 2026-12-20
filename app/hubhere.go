@@ -1289,6 +1289,10 @@ func (a *app) hubState() *NetHubHere {
 			k = a.hubNotesAway(in)
 			k.AwayAt = in.At
 		}
+		if k.Away || k.Away6 {
+			// The others' pages say it as this one does.
+			a.hub.srv.SayAway(relay.HubAway{By: k.AwayBy, At: k.AwayAt.Unix(), V6: !k.Away})
+		}
 	}
 	problem := a.hub.problem
 	if a.hub.srv != nil && a.hub.tcpProblem != "" {

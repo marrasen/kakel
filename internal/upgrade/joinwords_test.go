@@ -97,6 +97,35 @@ func oldAndNewJoin(t *testing.T, rel *release, oldRelay bool) {
 	}
 }
 
+// A hub of this kakel tells who came in from outside. A kakel of beta.31 or beta.32
+// passes that by, and stays on.
+func TestAnOldKakelPassesByWhoCameFromOutside(t *testing.T) {
+	for name, rel := range map[string]*release{"beta31": beta31, "beta32": beta32} {
+		t.Run(name, func(t *testing.T) {
+			s, at := newRelayOf(t, t.TempDir())
+			root := filepath.Join(t.TempDir(), "a")
+			rel.run(t, nil, "create", root, at["addr"], at["fingerprint"], at["claim"])
+			stop := make(chan struct{})
+			defer close(stop)
+			go func() {
+				for n := int64(1); ; n++ {
+					s.SayAway(relay.HubAway{At: 1_800_000_000 + 60*n})
+					select {
+					case <-stop:
+						return
+					case <-time.After(100 * time.Millisecond):
+					}
+				}
+			}()
+			var heard map[string]int
+			rel.run(t, &heard, "listen", root)
+			if heard["away"] != 2 || heard[relay.EventPresence] == 0 {
+				t.Errorf("it heard %v", heard)
+			}
+		})
+	}
+}
+
 func awaitStand(t *testing.T, m *netmember.Member, want netmember.JoinStand) {
 	t.Helper()
 	var st netmember.JoinStand
@@ -112,6 +141,12 @@ func awaitStand(t *testing.T, m *netmember.Member, want netmember.JoinStand) {
 // newRelay is a relay of this release over TCP, as oldMain's says it.
 func newRelay(t *testing.T, dir string) map[string]string {
 	t.Helper()
+	_, at := newRelayOf(t, dir)
+	return at
+}
+
+func newRelayOf(t *testing.T, dir string) (*relay.NetworkServer, map[string]string) {
+	t.Helper()
 	s, err := relay.NewNetworkServer(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -126,5 +161,5 @@ func newRelay(t *testing.T, dir string) map[string]string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return map[string]string{"addr": ln.Addr().String(), "fingerprint": relay.Fingerprint(s.Pin()), "claim": claim}
+	return s, map[string]string{"addr": ln.Addr().String(), "fingerprint": relay.Fingerprint(s.Pin()), "claim": claim}
 }

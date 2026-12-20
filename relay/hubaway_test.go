@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/quic-go/quic-go"
+
+	"github.com/marrasen/kakel/network"
 )
 
 // onLinks has this computer's interfaces be ifcs for the test.
@@ -246,5 +248,67 @@ func TestAnOlderHubIsNotToldWhichAddress(t *testing.T) {
 	}
 	if _, err := c.OpenStream(); err != nil || c.Context().Err() != nil {
 		t.Errorf("the connection: %v, %v", err, c.Context().Err())
+	}
+}
+
+// Everybody is told who came in from outside last, at once and as they come online,
+// but no more of it than they may know: a phone's ID is for laptops and desktops, and
+// nobody is told of one that was removed.
+func TestTheHubSaysWhoCameFromOutside(t *testing.T) {
+	n := newTestNet(t)
+	n.pushed()
+	s, _ := n.running()
+	control := func(k netMember) *NetControl {
+		ctl, err := n.client(k.key).Control(ctx(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = ctl.Close() })
+		return ctl
+	}
+	said := func(ctl *NetControl) HubAway {
+		t.Helper()
+		e := waitEvent(t, ctl, func(e NetEvent) bool { return e.Event == EventAway })
+		if e.Away == nil {
+			t.Fatalf("%+v says nobody", e)
+		}
+		return *e.Away
+	}
+	server := control(n.server)
+	waitEvent(t, server, func(e NetEvent) bool { return e.Event == EventPresence })
+	first := HubAway{By: n.laptop.dev.ID, At: 1_800_000_000}
+	s.SayAway(first)
+	if got := said(server); got != first {
+		t.Errorf("online, it is told %+v", got)
+	}
+	if got := said(control(n.desktop)); got != first {
+		t.Errorf("as it comes, it is told %+v", got)
+	}
+	// Within the same minute there is nothing new to show: the next it hears is the
+	// minute after, over IPv6 as before.
+	s.SayAway(HubAway{By: first.By, At: first.At + 20})
+	next := HubAway{By: n.desktop.dev.ID, At: first.At + 60, V6: true}
+	s.SayAway(next)
+	if got := said(server); got != next {
+		t.Errorf("then it is told %+v", got)
+	}
+	// One the roster doesn't list is named to nobody.
+	s.SayAway(HubAway{By: network.NewID(), At: first.At + 120})
+	if got := said(server); got != (HubAway{At: first.At + 120}) {
+		t.Errorf("of one not in the network it is told %+v", got)
+	}
+
+	phone := network.Phone{ID: network.NewID()}
+	s.mu.Lock()
+	r := *s.rosters.newest()
+	r.Phones = []network.Phone{phone}
+	s.rosters.opened[len(s.rosters.opened)-1] = &r
+	s.mu.Unlock()
+	s.SayAway(HubAway{By: phone.ID, At: first.At + 180})
+	if got := said(server); got != (HubAway{At: first.At + 180}) {
+		t.Errorf("a server is told %+v of a phone", got)
+	}
+	if got := said(control(n.laptop)); got != (HubAway{By: phone.ID, At: first.At + 180}) {
+		t.Errorf("a laptop is told %+v of a phone", got)
 	}
 }
