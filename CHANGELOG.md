@@ -83,6 +83,8 @@ older kakel lacks the hub's door key.
   off: nobody can know that then. One you are connected to counts as online.
 - All Commands no longer shows, and runs, another command than the one found
   when a machine came or went while it was open.
+- A kakel that connects just as the hub stops hears that it stopped. It could
+  wait 30 seconds before it tried again.
 
 ## v0.12.2-beta.32
 
