@@ -319,10 +319,10 @@ func TestTheSheetHealsASplit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := h.laptop.HealSplit(ctxOf(t), stranger, nil); err == nil {
+	if _, err := h.laptop.HealSplit(ctxOf(t), stranger, nil, Unlocked{}, false); err == nil {
 		t.Fatal("another code settled it")
 	}
-	if err := h.laptop.HealSplit(ctxOf(t), h.code, nil); err != nil {
+	if _, err := h.laptop.HealSplit(ctxOf(t), h.code, nil, Unlocked{}, false); err != nil {
 		t.Fatal(err)
 	}
 	if roster(t, h.laptop).RelayByPin(a.srv.Pin()) == nil {
@@ -341,7 +341,7 @@ func TestTheSheetHealsASplit(t *testing.T) {
 		}
 	}
 	// Used up, the code settles nothing more.
-	if err := h.desktop.HealSplit(ctxOf(t), h.code, nil); err == nil {
+	if _, err := h.desktop.HealSplit(ctxOf(t), h.code, nil, Unlocked{}, false); err == nil {
 		t.Error("the code used up settled something")
 	}
 }
@@ -393,7 +393,7 @@ func TestASplitAfterTheSheetWasUsed(t *testing.T) {
 			}
 		}
 		fresh, _ := h.desktop.NewCode()
-		if err := h.desktop.HealSplit(ctxOf(t), fresh, nil); !errors.Is(err, errCodeUsed) {
+		if _, err := h.desktop.HealSplit(ctxOf(t), fresh, nil, Unlocked{}, false); !errors.Is(err, errCodeUsed) {
 			t.Fatalf("healing said %v", err)
 		}
 		if !bytes.Equal(roster(t, h.desktop).Hash(), before.Hash()) {

@@ -2,7 +2,9 @@ package netmember
 
 import (
 	"bytes"
+	"cmp"
 	"context"
+	"crypto/ecdh"
 	"crypto/ed25519"
 	"errors"
 	"fmt"
@@ -313,6 +315,9 @@ func (m *Member) groundFor(read []wider, code ed25519.PrivateKey, top, next *net
 // follows reports whether next's content can follow cur at all: the rules that
 // hold for the recovery code too (network.Verify).
 func follows(cur, next *network.Roster) bool {
+	if cur.Secrets != nil && cur.Secrets.Epoch >= network.MaxRevision/2 && next.Secrets != nil {
+		return false
+	}
 	if cur.Epoch >= network.MaxRevision/2 || len(cur.DoorKey) > 0 && len(next.DoorKey) > 0 && !bytes.Equal(cur.DoorKey, next.DoorKey) {
 		return false
 	}
@@ -433,9 +438,32 @@ type SheetUse struct {
 	// Heals asks for a network that went two ways to be settled, and does
 	// nothing when it can't be.
 	Heals bool
+	// Vaults are this kakel's vault keys, when its secrets are open: they open
+	// what the code can't, as keys from before it. None is needed.
+	Vaults []*ecdh.PrivateKey
+	// LetIn is this kakel's vault key, to let it in to the synced secrets: who
+	// has the sheet may open them anyway.
+	LetIn *network.VaultKey
+	// Admin is this kakel's own admin key, as its secrets have it, nil when they
+	// are locked. Its line gets that back, when somebody put another in it.
+	Admin ed25519.PublicKey
+	// IfNobody is LetIn for when none of those let in is left in the list, or this
+	// kakel is let in with a vault key that isn't this one.
+	IfNobody *network.VaultKey
+	// EndSecrets is, on a server, its user's word to go on without the synced
+	// secrets (ErrSecretsServer): syncing is off then, each computer keeps the
+	// items it has, and what only those removed had is lost.
+	EndSecrets bool
+	// Nobody is its user's word to go on where nobody who may open the synced
+	// secrets is left in the list, and neither LetIn nor IfNobody is given
+	// (ErrSecretsNobody): only the new recovery sheet opens them then.
+	Nobody bool
 	// Leaves has the new code left to show (NewCode), as Hub and Heals do,
 	// beside Removal.Code.
 	Leaves bool
+
+	// me is the device ID of this kakel.
+	me string
 }
 
 // codeTries is how many times what the sheet signs is made anew, as a hub
@@ -451,12 +479,23 @@ func (m *Member) UseSheet(ctx context.Context, use SheetUse) (out Removal, err e
 	if (use.Heals || len(use.Hub.Pin) > 0) && (m.Info.Role != network.RoleAdmin || !m.Joined()) {
 		return out, ErrHubNotAdmin
 	}
+	use.me = m.Info.Device
+	// What is signed goes by the list as it is ticked, and not by what was said of
+	// this computer before the last tick.
+	use.Look.Rows = slices.Clone(use.Look.Rows)
+	use.Look.Ticked()
 	code := use.Code.AdminKey()
 	m.settleRotation()
 	// Read before the versions under which they counted go.
 	old, err := m.Store.Keyring(m.Keys.Box)
 	if err != nil {
 		return out, err
+	}
+	server := m.Info.Role != network.RoleAdmin
+	// Only what the list shown has counts: what somebody turned on after it was
+	// made isn't in what is signed, so nobody can keep the sheet from winning.
+	if server && top.Secrets != nil && !use.EndSecrets {
+		return out, ErrSecretsServer
 	}
 	puts := len(use.Hub.Pin) > 0
 	rls := slices.DeleteFunc(slices.Clone(top.Relays), func(x network.Relay) bool { return use.Old != "" && x.Address == use.Old })
@@ -465,6 +504,9 @@ func (m *Member) UseSheet(ctx context.Context, use SheetUse) (out Removal, err e
 	// left are those that were told of their removal, so dropped their keys:
 	// their lines would be nobody's.
 	var left []string
+	// comes says that the list its user saw lets this computer in to the secrets,
+	// and nobody that it leaves nobody who opens them.
+	comes, nobody := use.Look.ownComes(), false
 	start := func() *removing {
 		return &removing{req: RemoveRequest{Device: use.Device, Code: &use.Code, PhoneKeys: use.PhoneKeys}, before: top, old: old, leaves: use.Leaves}
 	}
@@ -475,6 +517,9 @@ func (m *Member) UseSheet(ctx context.Context, use SheetUse) (out Removal, err e
 			return out, err
 		}
 		if try == 1 {
+			if nobody = edited.Secrets != nil && len(edited.SecretsReaders()) == 0; nobody && !use.Nobody {
+				return out, ErrSecretsNobody
+			}
 			held, _, err := m.chain()
 			if err != nil {
 				return out, err
@@ -499,6 +544,11 @@ func (m *Member) UseSheet(ctx context.Context, use SheetUse) (out Removal, err e
 			if err := use.edit(&edited, t); err != nil {
 				return out, err
 			}
+			if edited.Secrets != nil && len(edited.SecretsReaders()) == 0 && !nobody {
+				t.problem("Those who could open your synced passwords and notes were told of their removal before. This computer's secrets are locked, so only the new recovery sheet opens them now.")
+			} else if use.Look.ownComes() && !comes {
+				t.problem("Those who could open your synced passwords and notes were told of their removal before, so the recovery sheet let this computer in to them.")
+			}
 		}
 		if use.Heals && g.apart != nil {
 			return out, g.apart
@@ -513,6 +563,11 @@ func (m *Member) UseSheet(ctx context.Context, use SheetUse) (out Removal, err e
 			next.DoorKey = slices.Clone(g.base.DoorKey)
 		}
 		t.run = g.chain[g.held-1:]
+		if !server {
+			if t.secrets, t.secretsAbove, err = m.sheetSecrets(g, read, append(slices.Clone(use.Vaults), use.Code.BoxKey())); err != nil {
+				return out, err
+			}
+		}
 		sr, push, err := m.signOff(next, code, g.base.Version, t)
 		if err != nil {
 			return out, err
@@ -585,6 +640,39 @@ func (m *Member) UseSheet(ctx context.Context, use SheetUse) (out Removal, err e
 	}
 }
 
+// sheetSecrets are the secrets keys that with, the recovery code's box key among
+// them, opens in all that was read and held, so that they go along with the new
+// one: a laptop that doesn't sync opens them for this alone, and keeps none.
+// above is network.SecretsAbove for that.
+func (m *Member) sheetSecrets(g *ground, read []wider, with []*ecdh.PrivateKey) (ring network.SecretsRing, above uint64, err error) {
+	_, rs, err := m.chain()
+	if err != nil {
+		return nil, 0, err
+	}
+	rs = slices.Clone(rs)
+	open := func(srs []network.SignedRoster) {
+		for _, sr := range srs {
+			if r, err := openSigned(sr); err == nil && r.Network == m.Info.Network {
+				rs = append(rs, r)
+			}
+		}
+	}
+	open(g.chain[g.held:])
+	for _, w := range read {
+		if w.err == nil {
+			open(w.pull.Rosters)
+		}
+	}
+	// What can't open the newest, opens those before it.
+	slices.SortStableFunc(rs, func(a, b *network.Roster) int { return cmp.Compare(a.Version, b.Version) })
+	ring = network.SecretsKeysOf(rs, with...)
+	if s := g.base.Secrets; s != nil && !slices.ContainsFunc(ring.Of(s.Epoch), func(k network.SecretsKey) bool { return bytes.Equal(k.Check(), s.KeyCheck) }) {
+		log.Printf("network: the recovery sheet doesn't open the key %d to the synced secrets, as an older kakel replaced the sheet, or somebody wrote a wrong one: "+
+			"the computers that can open it keep what it opens", s.Epoch)
+	}
+	return ring, network.SecretsAbove(g.base.Secrets, rs), nil
+}
+
 // noteGiven keeps who is given what a recovery signed, to ask them after a
 // crash, and nobody else, as one that never answers would hold it up for ever.
 func (m *Member) noteGiven(read []wider) {
@@ -617,6 +705,17 @@ func sent(read []wider) bool {
 // edit makes next, the version after the list's, what its user said: whom
 // they keep, and nothing else. It notes in t who goes.
 func (use SheetUse) edit(next *network.Roster, t *removing) error {
+	if next.Secrets != nil {
+		// First, so that a computer put back isn't let in by the line it had.
+		var not []string
+		for _, r := range next.Secrets.Readers {
+			// Those whose rows say so (SheetRow.SecretsEnd), and who goes.
+			if w := use.Look.Row(r.Device); w == nil || !w.Secrets {
+				not = append(not, r.Device)
+			}
+		}
+		next.DropSecretsReaders(not...)
+	}
 	switch {
 	case len(use.Hub.Pin) == 0:
 	case use.Join != nil && use.Old == "":
@@ -707,7 +806,75 @@ func (use SheetUse) edit(next *network.Roster, t *removing) error {
 	}
 	// Also those of who is put back.
 	next.DropUnknown()
+	use.ownAdmins(next, t)
+	if use.EndSecrets {
+		next.Secrets = nil
+	}
+	letIn := use.LetIn
+	if letIn == nil && len(next.SecretsReaders()) == 0 {
+		letIn = use.IfNobody
+	}
+	if letIn == nil && use.Join == nil && use.IfNobody != nil {
+		// Let in with a vault key that its secrets don't have any more, as a store put
+		// back has it: the list says that it may open them, and so it can.
+		if rd, in := next.Secrets.Reader(use.me); in && !bytes.Equal(rd.Vault.Key, use.IfNobody.Key) {
+			letIn = use.IfNobody
+		}
+	}
+	if letIn != nil && next.Secrets != nil {
+		id := use.me
+		if use.Join != nil {
+			id = use.Join.ID
+		}
+		// The key is made as it is signed.
+		next.Secrets.Readers = append(slices.DeleteFunc(next.Secrets.Readers, func(r network.SecretsReader) bool { return r.Device == id }),
+			network.SecretsReader{Device: id, Vault: *letIn})
+	}
+	t.named = use.named(next)
 	return giveKeys(next, t)
+}
+
+// named are those that the list says may open the secrets of next: what its user
+// agreed to, whatever next says.
+func (use SheetUse) named(next *network.Roster) (out []network.SecretsReader) {
+	for _, w := range use.Look.Rows {
+		if rd, in := use.Look.Top.Secrets.Reader(w.ID); in && w.Kind == SheetKakel && w.Keep && w.Secrets {
+			out = append(out, rd)
+		}
+	}
+	me := use.me
+	if use.Join != nil {
+		me = use.Join.ID
+	}
+	for _, vk := range []*network.VaultKey{use.LetIn, use.IfNobody} {
+		if vk != nil {
+			out = append(out, network.SecretsReader{Device: me, Vault: *vk})
+		}
+	}
+	return out
+}
+
+// ownAdmins puts right the admin keys in the lines of those who stay. Somebody
+// with an admin key may write theirs into another's line, and as it goes with
+// their own computer, that line would name a key that is none: nobody could sign
+// such a list, and the sheet would never remove them.
+func (use SheetUse) ownAdmins(next *network.Roster, t *removing) {
+	for i := range next.Devices {
+		d := &next.Devices[i]
+		if d.ID == use.me && d.Role == network.RoleAdmin && len(use.Admin) > 0 && !bytes.Equal(d.Admin, use.Admin) {
+			was := d.Admin
+			if d.Admin = slices.Clone(use.Admin); !next.IsAdminKey(d.Admin) {
+				next.Admins = append(next.Admins, slices.Clone(d.Admin))
+			}
+			if len(was) > 0 && !slices.ContainsFunc(next.Devices, func(o network.Device) bool { return bytes.Equal(o.Admin, was) }) {
+				next.Admins = slices.DeleteFunc(next.Admins, func(a ed25519.PublicKey) bool { return bytes.Equal(a, was) })
+			}
+		}
+		if len(d.Admin) > 0 && !next.IsAdminKey(d.Admin) {
+			d.Admin = nil
+			t.problem("Kakel %s had the admin key of a computer that was removed, so it has none now. To change the network from it, remove it and invite it again.", network.IDPrefix(d.ID))
+		}
+	}
 }
 
 // backAt is the row that puts the address a back as it was, nil for none. Of
@@ -868,6 +1035,13 @@ func (n News) undone(after *network.Roster, shown map[string]bool) (what string,
 		return fmt.Sprint("names ", n.Kind), after.PhoneNames != (n.Kind == NewsNames)
 	case NewsSheet:
 		return "sheet", false
+	case NewsSecrets:
+		rd, in := after.Secrets.Reader(n.Device.ID)
+		_, stays := after.Device(n.Device.ID)
+		return "secrets " + n.Device.ID + string(n.Vault), stays && (!in || !bytes.Equal(rd.Vault.Key, n.Vault))
+	case NewsSecretsOff:
+		_, in := after.Secrets.Reader(n.Device.ID)
+		return "no secrets " + n.Device.ID, in
 	case NewsOther:
 		return "other", true
 	case NewsPhones, NewsPhonesOff, NewsPhoneKeys:

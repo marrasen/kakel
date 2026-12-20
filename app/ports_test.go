@@ -100,7 +100,8 @@ func readLine(t *testing.T, addr string) (net.Conn, string) {
 }
 
 // offerT3 has srv offer T3 Code at a server of its own, and waits for
-// desk to see it. It returns the address offered.
+// desk to see it, and srv to show it: the record desk reads is written
+// just before. It returns the address offered.
 func offerT3(t *testing.T, srv, desk *app) string {
 	t.Helper()
 	addr := lineServer(t, "t3 code here\n")
@@ -108,7 +109,7 @@ func offerT3(t *testing.T, srv, desk *app) string {
 	waitAll(t, "the desktop to see T3 Code offered", func() bool {
 		desk.showNetwork()
 		p, ok := portOf(desk, "T3 Code")
-		return ok && !p.On
+		return ok && !p.On && len(srv.st.Network.Offers) == 1
 	}, srv, desk)
 	return addr
 }

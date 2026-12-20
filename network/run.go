@@ -4,8 +4,9 @@ import (
 	"bytes"
 	"errors"
 	"io/fs"
-	"os"
 	"slices"
+
+	"github.com/marrasen/kakel/internal/newfile"
 )
 
 // A run is roster versions that follow each other, as a hub hands them over.
@@ -102,7 +103,7 @@ func (s *Store) putRun(rs []SignedRoster, gate HubGate) (took int, err error) {
 		// From the top down, both ways: a kakel that stops half way holds a
 		// chain still, and the new versions count once the lowest is there.
 		for j := len(held); j > 0; j-- {
-			if err := os.Remove(s.path(dirRoster, rosterName(parent.Version+uint64(j)))); err != nil {
+			if err := newfile.Remove(s.path(dirRoster, rosterName(parent.Version+uint64(j)))); err != nil {
 				return 0, errors.New("network: drop a roster version that lost: " + err.Error())
 			}
 		}
@@ -183,7 +184,7 @@ func (s *Store) sweepRosters(top uint64) error {
 		if v <= top+1 {
 			break
 		}
-		if err := os.Remove(s.path(dirRoster, rosterName(v))); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := newfile.Remove(s.path(dirRoster, rosterName(v))); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
 	}

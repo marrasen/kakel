@@ -357,7 +357,8 @@ func Keeps(cur, next *Roster, sr SignedRoster) error {
 // or keep it from removing the one that signed. Each kakel's line, with its
 // admin key, changes only by that key, or goes with the kakel; a new admin
 // key is a kakel's (LooseKeysAdded); a new data key is the next one; an
-// address is one relay's; and no version is larger than MostRoster.
+// address is one relay's; who opens the synced secrets changes only as
+// CheckSecrets says; and no version is larger than MostRoster.
 func CheckOwn(cur, next *Roster, sr SignedRoster) error {
 	if cur.IsRecoveryKey(sr.Signer) {
 		return nil
@@ -367,6 +368,9 @@ func CheckOwn(cur, next *Roster, sr SignedRoster) error {
 	}
 	if next.Epoch > cur.Epoch+1 {
 		return ErrEpochJump
+	}
+	if err := CheckSecrets(cur, next, sr.Signer); err != nil {
+		return err
 	}
 	tied := func(key ed25519.PublicKey) bool {
 		return slices.ContainsFunc(cur.Devices, func(d Device) bool { return bytes.Equal(d.Admin, key) })
@@ -462,7 +466,9 @@ func LooseKeysAdded(cur, next *Roster) []ed25519.PublicKey {
 }
 
 // sameLine compares two kakels' lines in full.
-func sameLine(a, b Device) bool {
+func sameLine(a, b Device) bool { return sameJSON(a, b) }
+
+func sameJSON(a, b any) bool {
 	x, xerr := json.Marshal(a)
 	y, yerr := json.Marshal(b)
 	return xerr == nil && yerr == nil && bytes.Equal(x, y)

@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/marrasen/kakel/internal/newfile"
 )
 
 // The store keeps in memory what is in its folders, so reading or
@@ -543,7 +545,7 @@ func (s *Store) remove(d string, f *folder, key string, seqs []uint64) error {
 	gone := make(map[uint64]bool, len(seqs))
 	for _, seq := range seqs {
 		name := seqName(key, seq)
-		if err := os.Remove(s.path(d, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := newfile.Remove(s.path(d, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			errs = append(errs, err)
 			continue
 		}

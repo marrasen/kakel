@@ -246,6 +246,34 @@ func main() {
 			fail(err)
 		}
 		say("signed")
+	case "remove":
+		// remove root device [code]: with the admin key, or the recovery code.
+		req := netmember.RemoveRequest{Device: args[2], Admin: admin(args[1])}
+		if len(args) > 3 {
+			code, err := network.ParseRecoveryCode(args[3])
+			if err != nil {
+				fail(err)
+			}
+			req.Admin, req.Code = nil, &code
+		}
+		out, err := member(args[1]).Remove(ctx, req)
+		if err != nil {
+			fail(err)
+		}
+		say(map[string]string{"code": out.Code.String()})
+	case "replace":
+		// replace root: new keys for this kakel.
+		k, err := netmember.NewAdminKey()
+		if err != nil {
+			fail(err)
+		}
+		if _, err := member(args[1]).ReplaceKeys(ctx, admin(args[1]), k, "item 2"); err != nil {
+			fail(err)
+		}
+		if err := os.WriteFile(filepath.Join(args[1], "admin_seed"), []byte(base64.StdEncoding.EncodeToString(k.Seed())), 0o600); err != nil {
+			fail(err)
+		}
+		say("replaced")
 	case "parse":
 		// parse link: what the released kakel says of an invite.
 		_, _, err := netmember.ReadInvite(args[1], time.Now())

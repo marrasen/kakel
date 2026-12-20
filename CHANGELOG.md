@@ -65,6 +65,12 @@ older kakel lacks the hub's door key.
 
 ### Fixed
 
+- **Replace keys** no longer deletes this computer's new admin key when
+  another computer changes the network at the same moment. If it happened to
+  you, that computer can't change the network any more: remove it on another
+  laptop or desktop, and invite it again.
+- The recovery sheet now also removes a stolen computer whose admin key was
+  written into the line of one of your own.
 - **Your computers connect again after a restart.** A kakel that was
   connected comes back by itself, also when it starts later than this one.
   Before, kakel tried once as it started, said "Couldn't connect", and

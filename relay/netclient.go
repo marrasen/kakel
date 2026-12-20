@@ -173,9 +173,21 @@ func (c *NetworkClient) to(door string) string {
 	return (&url.URL{Scheme: "https", Host: c.Addr, Path: "/" + path, RawQuery: query}).String()
 }
 
+// Sending is asked before each request of a kakel, with the key it shows, and
+// does nothing. A test sets it as it starts, to have a kakel stop between two
+// requests: whatever it says is the request's error, and nothing is sent.
+var Sending = func(key ed25519.PrivateKey, door string) error { return nil }
+
+// Answered is Sending for the answer: whatever it says is the request's error, as
+// when the relay did what it was asked, and the answer never came.
+var Answered = func(key ed25519.PrivateKey, door string) error { return nil }
+
 // do makes one request to a door, with in as its JSON body when it is
 // not nil, and reads a JSON answer into out when out is not nil.
 func (c *NetworkClient) do(ctx context.Context, method, door string, in, out any) (int, error) {
+	if err := Sending(c.Key, door); err != nil {
+		return 0, err
+	}
 	if err := c.setup(); err != nil {
 		return 0, err
 	}
@@ -227,6 +239,9 @@ func (c *NetworkClient) do(ctx context.Context, method, door string, in, out any
 	}
 	resp.Body = heardReader{resp.Body, further}
 	defer func() { _ = resp.Body.Close() }()
+	if err := Answered(c.Key, door); err != nil {
+		return 0, fmt.Errorf("network relay %s: %w", c.where(), err)
+	}
 	kind, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	if resp.StatusCode >= 300 {
 		if kind == "application/json" {

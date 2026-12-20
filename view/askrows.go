@@ -187,6 +187,8 @@ type askPart struct {
 type askRow struct {
 	app.AskRow
 	box *widget.Checkbox
+	// note says app.AskRow.Note, nil for none: other words fade in.
+	note *widget.Label
 }
 
 func newAskPart(id uint64, p app.AskPart) *askPart {
@@ -236,13 +238,26 @@ func (m *askPart) build(rows []app.AskRow, open bool) bool {
 		}
 		c := widget.NewCheckbox(r.Label)
 		c.Detail, c.Disabled = r.Detail, r.Fixed
+		row := &askRow{AskRow: r, box: c}
+		var below []gunim.Node
+		if r.Note != "" {
+			row.note = fadingLabel(r.Note)
+			row.note.Color = widget.Placeholder
+			below = append(below, row.note)
+		}
 		if r.Warn != "" {
 			w := widget.NewLabel(r.Warn)
 			w.Color = widget.ToastWarningInk
-			c.Below = w
+			below = append(below, w)
+		}
+		switch len(below) {
+		case 0:
+		case 1:
+			c.Below = below[0]
+		default:
+			c.Below = widget.Column(below...)
 		}
 		c.SetChecked(r.Ticked, nil)
-		row := &askRow{AskRow: r, box: c}
 		m.rows = append(m.rows, row)
 		col = append(col, c)
 	}
@@ -366,6 +381,10 @@ func (m *askPart) update(p app.AskPart, u *gunim.UI) (opens, fresh bool) {
 	}
 	if opens || !slices.EqualFunc(p.Rows, m.was, func(a, b app.AskRow) bool {
 		a.Ticked, b.Ticked = false, false
+		if a.Note != "" && b.Note != "" {
+			// The row says the new one in the place of the old.
+			a.Note, b.Note = "", ""
+		}
 		return a == b
 	}) {
 		if old := m.rowsF; old != nil {
@@ -376,6 +395,13 @@ func (m *askPart) update(p app.AskPart, u *gunim.UI) (opens, fresh bool) {
 		if m.build(p.Rows, false) {
 			u.Insert(m.hold, m.rowsF)
 		}
+	} else {
+		for i, r := range p.Rows {
+			if row := m.rows[i]; row.note != nil {
+				row.Note, row.note.Text = r.Note, r.Note
+			}
+		}
+		m.was = p.Rows
 	}
 	m.fold.SetOpen(true, u)
 	return opens, fresh

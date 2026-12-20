@@ -43,6 +43,12 @@ const (
 	// is the phone's ID. It is never typed, edited, copied or offered to
 	// sign in with.
 	PhoneKey Kind = "phone-key"
+	// VaultKey is the private half of this computer's key to the synced
+	// secrets (network.VaultKey). It is in no list, and is never shown, typed,
+	// copied, exported, imported or synced: only PutVaultKey and
+	// VaultKeySecret reach it, and Items, Secret, Put and Everything act as if
+	// it weren't there.
+	VaultKey Kind = "network-vault-key"
 )
 
 // Item is one thing in the vault, without the secret in it.
@@ -161,6 +167,9 @@ var ErrLocked = errors.New("secrets: locked")
 
 // ErrNoSuchItem says nothing in the vault has that id.
 var ErrNoSuchItem = errors.New("secrets: there is no such item")
+
+// errVaultKey says that only PutVaultKey puts one in.
+var errVaultKey = errors.New("secrets: a vault key is kept by kakel alone")
 
 // Vault is a file of secrets and, once unlocked, what is in it.
 //
@@ -472,7 +481,23 @@ func (v *Vault) contentsOf(f *file, data []byte) (contents, error) {
 		return contents{}, fmt.Errorf("secrets: read what is in %s: %w", v.path, err)
 	}
 	wipe(plain)
+	for i, e := range c.Entries {
+		if e.isVaultKey() {
+			c.Entries[i].Kind = VaultKey
+		}
+	}
 	return c, nil
+}
+
+// vaultKeyStart begins the value of each vault key, and of no phone's key.
+const vaultKeyStart = "x25519:"
+
+// isVaultKey reports whether an item read from the file is a vault key. It is
+// written there as a phone's key with no phone. An older kakel doesn't know the
+// vault key's own kind, so it would offer it as a password to sign in with, and
+// take it in again from a file. A phone's key it leaves alone.
+func (e entry) isVaultKey() bool {
+	return e.Kind == PhoneKey && e.Phone == "" && strings.HasPrefix(e.Value, vaultKeyStart)
 }
 
 // refresh takes in whatever another window has written, so this
@@ -602,7 +627,9 @@ func (v *Vault) Items() ([]Item, error) {
 	v.refresh()
 	out := make([]Item, 0, len(v.items))
 	for _, e := range v.items {
-		out = append(out, e.Item)
+		if e.Kind != VaultKey {
+			out = append(out, e.Item)
+		}
 	}
 	slices.SortFunc(out, func(a, b Item) int {
 		if n := strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)); n != 0 {
@@ -639,7 +666,54 @@ func (v *Vault) secret(id string) (string, error) {
 		return "", ErrLocked
 	}
 	for _, e := range v.items {
-		if e.ID == id {
+		if e.ID == id && e.Kind != VaultKey {
+			return e.Value, nil
+		}
+	}
+	return "", ErrNoSuchItem
+}
+
+// PutVaultKey keeps value, the private half of this computer's vault key, which
+// begins with "x25519:", and returns its item's ID, which nothing but
+// VaultKeySecret and Remove take. The item says not which network it is for: an
+// older kakel that shares this store would take it away as it leaves that.
+func (v *Vault) PutVaultKey(value string) (string, error) {
+	if !strings.HasPrefix(value, vaultKeyStart) {
+		return "", errVaultKey
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.data == nil {
+		return "", ErrLocked
+	}
+	v.refresh()
+	id, err := newID()
+	if err != nil {
+		return "", err
+	}
+	now := v.now()
+	was := slices.Clone(v.items)
+	// The name is for an older kakel, which lists it.
+	v.items = append(v.items, entry{Item: Item{ID: id, Name: "Network vault key (leave this here)", Kind: VaultKey,
+		Made: now, Changed: now}, Value: value})
+	if err := v.save(); err != nil {
+		v.items = was
+		return "", err
+	}
+	return id, nil
+}
+
+// VaultKeySecret is the vault key that PutVaultKey kept as id. Reading it
+// doesn't put off the secrets' lock: kakel does it by itself.
+func (v *Vault) VaultKeySecret(id string) (string, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.data == nil {
+		return "", ErrLocked
+	}
+	v.refresh()
+	for _, e := range v.items {
+		if e.ID == id && e.Kind == VaultKey {
 			return e.Value, nil
 		}
 	}
@@ -727,6 +801,9 @@ func (v *Vault) Put(it Item, value string) (Item, error) {
 	if it.Kind == "" {
 		it.Kind = Password
 	}
+	if it.Kind == VaultKey {
+		return Item{}, errVaultKey
+	}
 	if err := v.onlyPassphraseFor(it); err != nil {
 		return Item{}, err
 	}
@@ -740,7 +817,7 @@ func (v *Vault) Put(it Item, value string) (Item, error) {
 		}
 		it.ID, it.Made = id, now
 	} else {
-		at = slices.IndexFunc(v.items, func(e entry) bool { return e.ID == it.ID })
+		at = slices.IndexFunc(v.items, func(e entry) bool { return e.ID == it.ID && e.Kind != VaultKey })
 		if at < 0 {
 			return Item{}, ErrNoSuchItem
 		}
@@ -780,12 +857,15 @@ func (v *Vault) PutDetails(it Item) (Item, error) {
 	if strings.TrimSpace(it.Name) == "" {
 		return Item{}, errors.New("secrets: an item needs a name")
 	}
-	at := slices.IndexFunc(v.items, func(e entry) bool { return e.ID == it.ID })
+	at := slices.IndexFunc(v.items, func(e entry) bool { return e.ID == it.ID && e.Kind != VaultKey })
 	if at < 0 {
 		return Item{}, ErrNoSuchItem
 	}
 	if it.Kind == "" {
 		it.Kind = v.items[at].Kind
+	}
+	if it.Kind == VaultKey {
+		return Item{}, errVaultKey
 	}
 	if err := v.onlyPassphraseFor(it); err != nil {
 		return Item{}, err
@@ -936,7 +1016,13 @@ func (v *Vault) save() error {
 	// Up by one before it is sealed, so the file on disk always says a
 	// higher number than the one it replaced.
 	v.saves++
-	raw, err := json.Marshal(contents{Saves: v.saves, LockAfter: int64(v.lockAfter / time.Second), Entries: v.items})
+	items := slices.Clone(v.items)
+	for i, e := range items {
+		if e.Kind == VaultKey {
+			items[i].Kind = PhoneKey // isVaultKey
+		}
+	}
+	raw, err := json.Marshal(contents{Saves: v.saves, LockAfter: int64(v.lockAfter / time.Second), Entries: items})
 	if err != nil {
 		return fmt.Errorf("secrets: write %s: %w", v.path, err)
 	}

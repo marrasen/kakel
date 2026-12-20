@@ -381,10 +381,15 @@ func putBackAsWritten(t *testing.T, root, aside string) {
 }
 
 // Another network is created after the set-aside, with its hub here, and left. Then
-// the old one is put back as USAGE.md says, word for word.
+// the old one is put back as USAGE.md says, word for word. Its vault key and the keys
+// of the synced secrets are there as before.
 func TestANetworkIsPutBackAfterAnother(t *testing.T) {
 	a, _, pin := atHome(t)
 	port := a.hub.port
+	u := unlockedOf(t, a, true)
+	must(t, a.net.m.TurnOnSecrets(t.Context(), u, a.net.m.SecretsNow()))
+	ring, err := a.net.m.SecretsKeys(u)
+	must(t, err)
 	unlock := locksKeys(t, a)
 	b := stepsAgain(t, a)
 	setsAside(t, b)
@@ -427,6 +432,18 @@ func TestANetworkIsPutBackAfterAnother(t *testing.T) {
 	waitFor(t, c, "the hub", func() bool { return c.hub.srv != nil })
 	if string(c.hub.srv.Pin()) != string(pin) {
 		t.Error("another hub")
+	}
+	// Its vault key stayed in the secrets store, and it still opens the synced
+	// secrets.
+	v, err := b.vaultOpen()
+	must(t, err)
+	now, err := c.netUnlocked(v, false)
+	must(t, err)
+	if now.Vault == nil || !now.Vault.Equal(u.Vault) {
+		t.Fatal("put back, this computer's vault key is gone")
+	}
+	if got, err := c.net.m.SecretsKeys(now); err != nil || !slices.Equal(got, ring) {
+		t.Errorf("put back, it opens %d of the %d secrets keys: %v", len(got), len(ring), err)
 	}
 }
 

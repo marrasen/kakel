@@ -601,18 +601,21 @@ func (sp *splitKept) seen(held []network.SignedRoster) (out splitSeen, parted bo
 // HealSplit settles a split for this kakel's side with the recovery code,
 // which is replaced: look, the list its user was shown, nil for what this
 // kakel holds now, is signed where the two parted. The other side takes it as
-// it hears of it, and what it changed since is gone.
-func (m *Member) HealSplit(ctx context.Context, code network.RecoveryCode, look *SheetLook) error {
+// it hears of it, and what it changed since is gone. u is what this kakel's open
+// secrets give, nothing when they are locked: then it is ErrSecretsNobody where none
+// of those who may open the synced secrets stays, unless nobody says that its user
+// goes on all the same.
+func (m *Member) HealSplit(ctx context.Context, code network.RecoveryCode, look *SheetLook, u Unlocked, nobody bool) (Removal, error) {
 	if m.Info.Role != network.RoleAdmin || !m.Joined() {
-		return ErrHubNotAdmin
+		return Removal{}, ErrHubNotAdmin
 	}
 	if look == nil {
 		l, err := m.lookHeld()
 		if err != nil {
-			return err
+			return Removal{}, err
 		}
 		look = &l
 	}
-	_, err := m.UseSheet(ctx, SheetUse{Look: *look, Code: code, Heals: true})
-	return err
+	return m.UseSheet(ctx, SheetUse{Look: *look, Code: code, Heals: true,
+		Admin: m.ownAdmin(u.Admin), IfNobody: m.ownVault(u), Vaults: u.vaults(), Nobody: nobody})
 }
