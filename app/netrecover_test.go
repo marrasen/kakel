@@ -412,7 +412,8 @@ func TestAReplacedSheetIsSaid(t *testing.T) {
 	a.hubClose()
 	b := w.fresh(t)
 	b.handle(NetworkRecover{Code: w.sheet})
-	waitAll(t, "the server to say so", func() bool { return b.st.Network.Recover.Warn != "" }, b, w.box)
+	// It lost two hubs in a row, so it may be half a minute until it tries again.
+	waitAllFor(t, 2*time.Minute, "the server to say so", func() bool { return b.st.Network.Recover.Warn != "" }, b, w.box)
 	if r := b.st.Network.Recover; !strings.Contains(r.Warn, "replaced by a newer one") || r.Ready || r.Kakels != 0 {
 		t.Errorf("with an old sheet it shows %+v", r)
 	}
