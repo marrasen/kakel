@@ -788,6 +788,55 @@ func TestTheInviteMailbox(t *testing.T) {
 	}
 }
 
+// The kakel that joins takes its enrolment back with the invite's key: the
+// kakel that opened the invite is told so, and nobody else may use it.
+func TestAJoinIsTakenBack(t *testing.T) {
+	n := newTestNet(t)
+	n.pushed()
+	laptop := n.client(n.laptop.key)
+	inv, err := network.NewInvite(n.r1, network.RoleServer, 15*time.Minute, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := inv.EnrolKey()
+	if err := laptop.OpenInvite(ctx(t), key.Public().(ed25519.PublicKey), time.Now().Add(15*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	joining := n.client(key)
+	joiner := newNetMember(t, network.RoleServer)
+	sealed, err := inv.Enrol("nas", joiner.dev, joiner.key, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := joining.SendEnrolment(ctx(t), inv.ID(), sealed); err != nil {
+		t.Fatal(err)
+	}
+	other, err := network.NewInvite(n.r1, network.RoleServer, 15*time.Minute, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := joining.CloseInvite(ctx(t), other.ID()); err == nil {
+		t.Error("an invite's key closed another invite")
+	}
+	if err := joining.CloseInvite(ctx(t), inv.ID()); err != nil {
+		t.Fatal(err)
+	}
+	gone := func(who string, err error) {
+		t.Helper()
+		var ref *NetRefusedError
+		if !errors.As(err, &ref) || ref.Status != http.StatusGone || ref.Why != InviteWithdrawn {
+			t.Errorf("%s is told %v, not that it was taken back", who, err)
+		}
+	}
+	_, err = laptop.Enrolment(ctx(t), inv.ID())
+	gone("the kakel that opened it", err)
+	_, err = n.client(key).Rosters(ctx(t), 0)
+	gone("the kakel that joined", err)
+	if _, err := n.client(n.server.key).Enrolment(ctx(t), inv.ID()); err == nil || errors.Is(err, ErrNetRefused) {
+		t.Errorf("a server is told of it: %v", err)
+	}
+}
+
 func TestMainRunsANetworkRelayAlone(t *testing.T) {
 	dir := t.TempDir()
 	var out lockedBuf

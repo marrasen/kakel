@@ -333,7 +333,9 @@ func (c *NetworkClient) Enrolment(ctx context.Context, id string) ([]byte, error
 	return out, err
 }
 
-// CloseInvite closes the invite id: its key is let in no more.
+// CloseInvite closes the invite id: its key is let in no more. Called with the
+// invite's own key, it takes the enrolment back (InviteWithdrawn). A relay of
+// an older kakel refuses that.
 func (c *NetworkClient) CloseInvite(ctx context.Context, id string) error {
 	_, err := c.do(ctx, http.MethodDelete, netEnrol+"/"+url.PathEscape(id), nil, nil)
 	return err
