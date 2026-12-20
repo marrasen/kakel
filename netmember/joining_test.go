@@ -582,3 +582,25 @@ func TestAnInviteIsKeptUntilItIsAnswered(t *testing.T) {
 		t.Errorf("run out, it is on disk: %+v, %v", open, err)
 	}
 }
+
+// After a restart, the question waits until a relay knows the invite again. Asked
+// before, a cancel on the other computer reached nobody, and the question stayed.
+func TestTheQuestionWaitsForARelayThatKnowsTheInvite(t *testing.T) {
+	r := startRelay(t)
+	laptop, _, _ := create(t, r)
+	k, inv, _ := asks(t, laptop, "cabin")
+	r.stop()
+	if _, ok, _ := laptop.Asked(ctxOf(t), inv.Invite, time.Now()); ok {
+		t.Error("it asks while no relay could say that the join was cancelled")
+	}
+	r.again(t)
+	if _, ok, err := laptop.Asked(ctxOf(t), inv.Invite, time.Now()); err != nil || !ok {
+		t.Fatalf("the relay is back, and it asks nothing: %v, %v", ok, err)
+	}
+	if err := k.Withdraw(ctxOf(t)); err != nil {
+		t.Fatalf("the cancel isn't taken: %v", err)
+	}
+	if !laptop.TakenBack(ctxOf(t), inv.Invite.ID()) {
+		t.Error("cancelled, and the question stays")
+	}
+}

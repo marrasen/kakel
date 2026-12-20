@@ -301,16 +301,18 @@ func (m *Member) Enrolment(ctx context.Context, id string, now time.Time) (netwo
 // enrolment is Enrolment with what was sent, nil while nothing has been.
 func (m *Member) enrolment(ctx context.Context, id string, now time.Time) (network.Enrolment, []byte, error) {
 	sealed, err := m.sealedFor(ctx, id)
-	if errors.Is(err, ErrWithdrawn) {
+	if err != nil {
+		// Also where it is held here: only a relay that knows the invite can say
+		// later that the other computer cancelled.
 		return network.Enrolment{}, nil, err
 	}
 	// Asked about before kakel was closed, it is asked about again, also where the
-	// relay started anew and holds nothing of it.
+	// relay started anew and has only just been told of the invite.
 	if e, was, again := m.Store.EnrolAgain(id, now); again == nil {
 		return e, was, nil
 	}
 	if sealed == nil {
-		return network.Enrolment{}, nil, err
+		return network.Enrolment{}, nil, nil
 	}
 	e, err := m.Store.Enrol(id, sealed, now)
 	if err != nil {
