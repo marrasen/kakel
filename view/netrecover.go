@@ -79,6 +79,11 @@ func (t *networkTab) recoverPage() gunim.Node {
 		t.pick("", u)
 		return app.NetworkRecoverStop{}
 	}
+	// While it looks for the network, Cancel ends that. It comes under what it
+	// says it does.
+	stop := widget.NewButton("Cancel")
+	stop.OnClick = func(*gunim.UI) gunim.Intent { return app.NetworkRecoverStop{} }
+	stopAt := widget.NewFold(under(buttons(stop), linkUnder), false)
 	ready := func(u *gunim.UI) {
 		says, part := app.SheetReads(sheet.Text())
 		if says != "" {
@@ -115,12 +120,14 @@ func (t *networkTab) recoverPage() gunim.Node {
 		pathAt.SetOpen(n.Recover.NoDialog, u)
 		path.Disabled = n.Busy != ""
 		note.show(ntRecover, n, u)
+		stopAt.SetOpen(n.Recover.Stops, u)
+		stop.Disabled = !n.Recover.Stops
 		ready(u)
 	}
 	return ntColumn(ntHead("Recover a network"),
 		widget.NewLabel("For when every laptop and desktop is lost. You need your recovery sheet, and one of these: another computer of the network that still runs, as a server, or a backup file."),
 		sheet, foldsAt(readsAt, rest, fileAt, pathAt), buttons(openB, relayB), old,
-		note.fold, formButtons(next, back))
+		foldsAt(note.fold, stopAt), formButtons(next, back))
 }
 
 // lacks reports whether the sheet typed has its code and not the rest.
@@ -264,6 +271,9 @@ func (t *networkTab) recoveringPage() gunim.Node {
 		note.show(ntRecover, n, u)
 		for _, b := range []*widget.Button{next, openB, cancel} {
 			b.Disabled, b.Why = n.Busy != "", n.Busy
+		}
+		if r.Stops {
+			cancel.Disabled, cancel.Why = false, ""
 		}
 		if !next.Disabled && !r.Ready {
 			next.Disabled, next.Why = true, "Wait until one of your computers has come, or open a backup file."

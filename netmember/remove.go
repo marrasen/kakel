@@ -799,11 +799,9 @@ func (m *Member) saveRotation(r rotation) error {
 	if err != nil {
 		return err
 	}
-	path := filepath.Join(m.Dir, rotationFile)
-	if err := keyseal.Remove(path, rotationID(m.Info.Network)); err != nil {
-		return err
-	}
-	_, err = keyseal.Write(path, rotationID(m.Info.Network), b)
+	// In its place in one step: it may be all there is of a new recovery code
+	// that a hub took, and the disk may be full.
+	_, err = keyseal.Replace(filepath.Join(m.Dir, rotationFile), rotationID(m.Info.Network), b)
 	return err
 }
 
@@ -834,11 +832,7 @@ const codeFile = "recovery_code.new"
 func codeID(network string) string { return keyID(network) + "-code" }
 
 func (m *Member) keepCode(code string) error {
-	path := filepath.Join(m.Dir, codeFile)
-	if err := keyseal.Remove(path, codeID(m.Info.Network)); err != nil {
-		return err
-	}
-	_, err := keyseal.Write(path, codeID(m.Info.Network), []byte(code))
+	_, err := keyseal.Replace(filepath.Join(m.Dir, codeFile), codeID(m.Info.Network), []byte(code))
 	return err
 }
 

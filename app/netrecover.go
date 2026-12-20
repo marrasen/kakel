@@ -69,6 +69,8 @@ type NetRecover struct {
 	// NoDialog says that the system has no dialog to choose a file in, so its
 	// path is typed.
 	NoDialog bool
+	// Stops says that what is under way ends with NetworkRecoverStop.
+	Stops bool
 	// On says that it waits for copies, and the rest is how that stands.
 	On bool
 	// Name is what the network is called, as far as it is known.
@@ -122,6 +124,14 @@ type recoverHere struct {
 	sheet network.Sheet
 	stop  context.CancelFunc
 	waits bool
+	// cancel ends what is under way, where Cancel does: a look for the network, or
+	// for who is in it. Nil for nothing such.
+	cancel context.CancelFunc
+	// gone are the hubs and relays that gave the network, and that its user said
+	// are gone for good. next says to go on to the list once the hub here runs in
+	// the place of one.
+	gone []network.Relay
+	next bool
 	// folder says that the folder of this computer's hub is made, and again
 	// that the hub is tried again in a moment.
 	folder, again bool
@@ -257,6 +267,8 @@ func (a *app) networkRecover(in NetworkRecover) {
 	file, paper := re.file, sheet
 	a.net.busy = "Looking for your network…"
 	ctx, stop := context.WithCancel(a.ctx)
+	re.cancel = stop
+	stand := netmember.RescueNone
 	var r *netmember.Rescue
 	var state netmember.RescueState
 	port, hubErr := 0, error(nil)
@@ -267,6 +279,9 @@ func (a *app) networkRecover(in NetworkRecover) {
 			}
 		}()
 		if r, err = netmember.NewRescue(root, deviceName(), sheet.Code, func() { a.recoverHeard(ctx) }); err != nil {
+			if errors.Is(err, netmember.ErrRescueKept) {
+				stand = netmember.HowRescue(root)
+			}
 			return err
 		}
 		if file != nil {
@@ -285,6 +300,10 @@ func (a *app) networkRecover(in NetworkRecover) {
 			// The sheet was replaced, and a hub's list proves it.
 			return err
 		}
+		if err := ctx.Err(); err != nil {
+			// Cancelled: nothing more is made.
+			return err
+		}
 		state = r.State()
 		if !state.Found && (sheet.Port == 0 || len(sheet.Door) == 0) {
 			return errors.New("the code alone isn't enough to find your other computers. Type the UDP port and the door key that the sheet says too, or open a backup file")
@@ -294,6 +313,11 @@ func (a *app) networkRecover(in NetworkRecover) {
 		}
 		return nil
 	}, func(err error) {
+		re.cancel = nil
+		if ctx.Err() != nil {
+			a.recoverLookStopped(r, err == nil)
+			return
+		}
 		if err != nil || a.net.m != nil {
 			stop()
 			if err == nil {
@@ -302,7 +326,7 @@ func (a *app) networkRecover(in NetworkRecover) {
 			}
 			if errors.Is(err, netmember.ErrRescueKept) {
 				a.net.busy = ""
-				a.recoverKeptAsk(in)
+				a.recoverKeptAsk(in, stand)
 				return
 			}
 			a.netProblem(recoverForm, err)
@@ -316,7 +340,30 @@ func (a *app) networkRecover(in NetworkRecover) {
 		if port != 0 || hubErr != nil {
 			a.recoverHubMade(port, hubErr)
 		}
-		go a.recoverLooks(ctx, r)
+		go a.recoverLooks(ctx, r, recoverLookAgain)
+	})
+}
+
+// recoverLookStopped follows a look for the network that its user cancelled. The
+// form has what was typed still. made says that it was done by then, so that r
+// and a hub's folder are there.
+func (a *app) recoverLookStopped(r *netmember.Rescue, made bool) {
+	done := func() {
+		a.net.busy = ""
+		a.netProblem(recoverForm, nil)
+		log.Printf("network: recover: cancelled while it looked for the network, and nothing changed")
+	}
+	if !made {
+		done()
+		return
+	}
+	a.net.busy = "Stopping…"
+	a.netStep(func(context.Context) error {
+		r.Stop()
+		return nil
+	}, func(error) {
+		done()
+		a.recoverHubGone(nil)
 	})
 }
 
@@ -328,14 +375,19 @@ func wantsHub(st netmember.RescueState, s network.Sheet) bool {
 	return len(st.Through.Pin) == 0 || s.Port != 0 && len(s.Door) > 0
 }
 
-// recoverKeptAsk asks what to do with a recovery signed here before, while a hub
-// may have taken it, as in starts another.
-func (a *app) recoverKeptAsk(in NetworkRecover) {
+// recoverKeptAsk asks what to do with a recovery signed here before, which
+// stands, or may, as stand says, as in starts another.
+func (a *app) recoverKeptAsk(in NetworkRecover, stand netmember.RescueStand) {
+	text := "You recovered a network on this computer before, and it isn't known yet whether your hub took it. kakel asks the hub again by itself.\n\n" +
+		"If the hub did take it, the sheet you have is used up, and the new recovery sheet is only here. Give it up, and nobody has that sheet any more. " +
+		"Wait, if the hub may still come back."
+	if stand == netmember.RescueTaken {
+		text = "You recovered a network on this computer before, and that worked. Only its folder couldn't be put in its place yet. kakel tries that again by itself.\n\n" +
+			"The sheet you have is used up, and the new recovery sheet is only here. Give it up, and nobody has that sheet any more. " +
+			"To keep it, see that the disk has room, and that no other program has kakel's folder open. Then wait a moment."
+	}
 	id := uint64(0)
-	id = a.askStays(Ask{Title: "Give up the recovery that was signed?", Yes: "Give it up", Danger: true,
-		Text: "You recovered a network on this computer before, and it isn't known yet whether your hub took it. kakel asks the hub again by itself.\n\n" +
-			"If the hub did take it, the sheet you have is used up, and the new recovery sheet is only here. Give it up, and nobody has that sheet any more. " +
-			"Wait, if the hub may still come back."}, func(ans AskAnswered) {
+	id = a.askStays(Ask{Title: "Give up the recovery that was signed?", Yes: "Give it up", Danger: true, Text: text}, func(ans AskAnswered) {
 		if ans.Ticking {
 			return
 		}
@@ -485,12 +537,26 @@ func (a *app) recoverHubMade(port int, err error) {
 	re := &a.net.recover
 	a.hub.kept, a.hub.keptRead, a.hub.plan, a.hub.planPort, a.hub.port = hubKept{}, false, nil, 0, port
 	if err != nil {
+		re.next = false
 		a.hub.problem = capital(err.Error())
 		log.Printf("network: recover: %v", err)
 		return
 	}
 	re.folder = true
 	a.recoverHub()
+	a.recoverNext()
+}
+
+// recoverNext goes on to the list, once the hub here runs in the place of one
+// that its user said is gone. When it can't, the page says why.
+func (a *app) recoverNext() {
+	re := &a.net.recover
+	if !re.next || a.net.busy != "" {
+		return
+	}
+	if re.next = false; a.hub.srv != nil {
+		a.recoverGo()
+	}
 }
 
 // recoverHub starts the hub that the computers that are left come to, in the
@@ -585,9 +651,9 @@ func (a *app) recoverHubGone(then func()) {
 
 // recoverLooks looks again for a hub that still runs, while nobody came: it may
 // have been off, or starting.
-func (a *app) recoverLooks(ctx context.Context, r *netmember.Rescue) {
+func (a *app) recoverLooks(ctx context.Context, r *netmember.Rescue, again time.Duration) {
 	sheet := make(chan *network.Sheet, 1)
-	for sleepFor(ctx, recoverLookAgain) {
+	for sleepFor(ctx, again) {
 		a.toLoop(func() {
 			re := &a.net.recover
 			if re.r != r || re.state.Found || a.net.busy != "" || re.sheet.Port == 0 {
@@ -616,7 +682,17 @@ func (a *app) recoverLooks(ctx context.Context, r *netmember.Rescue) {
 // wrong letter in it is often why nobody came.
 func (a *app) recoverStop() {
 	re := &a.net.recover
+	if re.cancel != nil {
+		// What it ends says the rest.
+		re.cancel()
+		re.cancel = nil
+		a.net.busy = "Stopping…"
+		return
+	}
 	if re.r == nil {
+		if a.net.busy != "" {
+			return
+		}
 		// Back from the form.
 		*re = recoverHere{fills: re.fills}
 		if a.net.form == recoverForm {
@@ -748,12 +824,14 @@ func (a *app) recoverGo() {
 	}
 	a.netProblem(recoverForm, nil)
 	a.net.busy = "Reading who is in the network…"
-	paper, port := re.paper, a.hub.port
+	ctx, cancel := context.WithCancel(a.ctx)
+	re.cancel = cancel
+	paper, port, gone := re.paper, a.hub.port, slices.Clone(re.gone)
 	var look netmember.SheetLook
 	var as recoverAs
 	var names map[string]string
-	a.netStep(func(ctx context.Context) (err error) {
-		if look, as, err = recoverLook(ctx, r, paper, port); err != nil {
+	a.netStep(func(context.Context) (err error) {
+		if look, as, err = recoverLook(ctx, r, paper, port, gone); err != nil {
 			return err
 		}
 		m := r.Member()
@@ -765,11 +843,24 @@ func (a *app) recoverGo() {
 		}
 		return nil
 	}, func(err error) {
+		given := ctx.Err() != nil
+		cancel()
 		a.net.busy = ""
 		if a.net.recover.r != r {
 			return
 		}
-		if err != nil {
+		re.cancel = nil
+		var silent *errSilent
+		switch {
+		case given:
+			// Cancel gives the recovery up, also while it reads.
+			a.recoverStop()
+			return
+		case errors.As(err, &silent):
+			a.recoverStands(silent.state)
+			a.recoverSilentAsk(r, silent)
+			return
+		case err != nil:
 			a.netProblem(recoverForm, err)
 			return
 		}
@@ -784,39 +875,188 @@ func (a *app) recoverGo() {
 		if a.net.info.Name = as.state.Name; a.net.info.Name == "" {
 			a.net.info.Name = re.sheet.Name
 		}
-		rows := a.recoverRows(look, as, netmember.Now())
-		text := []string{sheetListSays + " Untick each computer that is lost: whoever has it can't get in then. Untick too what a lost computer let in or added, if you don't know it."}
-		if s := a.recoverListWords(look, as); s != "" {
-			text = append(text, s)
+		a.recoverList(r, look, as)
+	})
+}
+
+// recoverSilentAsk says that the hub or relay that gave the network is silent as
+// its list is made, or refuses the sheet. Whether it stays is its user's to say:
+// the list says what is signed only once that is known.
+func (a *app) recoverSilentAsk(r *netmember.Rescue, e *errSilent) {
+	const again = "Try again"
+	gone, title, says := "It is gone for good", "Your hub doesn't answer", capital(e.Error())
+	it, they := "it", "it"
+	if e.state.Through.Hub == nil {
+		title = "Your relay doesn't answer"
+	}
+	if len(e.state.Living) > 1 {
+		var names []string
+		for _, rl := range e.state.Living {
+			names = append(names, a.livingCalled(rl))
 		}
-		if s := a.sheetListWords(look, ""); s != "" {
-			text = append(text, s)
+		gone, title, says = "They are gone for good", "Nothing answers now", capital(wordsAnd(names))+" don't answer now"
+		it, they = "one of them", "they"
+	}
+	becomes := "Then this computer becomes the hub, and you see who is in the network before anything is signed."
+	text := ""
+	if e.refuses {
+		gone, title, says = "Go on without it", "Your recovery sheet is refused", capital(throughWords(e.state))+" doesn't take your recovery sheet now"
+		text = says + ". It did before. Nothing has changed.\n\nIs there a newer sheet? Cancel, and use that.\n\nIs yours the newest? Go on without what refuses it. " + becomes
+	} else {
+		text = says + ". The network was read there before. Nothing has changed.\n\nOff, or cut off from the network? Turn " + it + " on, and try again.\n\n" +
+			"Lost or broken, so that " + they + " won't run again? " + becomes
+	}
+	if len(e.state.Holding) > 0 {
+		text += " The names of your computers, and all else that only " + they + " kept, are lost then."
+	}
+	log.Printf("network: recover: %s", says)
+	go func() {
+		ans, err := a.ask(a.ctx, Ask{Title: title, Text: text, Choose: []string{again, gone}, FirstIsSafe: true, No: "Cancel", Icon: "network"})
+		if err != nil || len(ans.Answers) == 0 {
+			return
 		}
-		a.sheetListShow(look, rows, "Who stays in "+hubNetName(a.net.info.Name)+"?", "Recover the network", strings.Join(text, "\n\n"), func(look netmember.SheetLook) {
-			if a.net.recover.r == r && a.net.busy == "" {
-				a.recoverWithKey(r, look, as)
-				a.showNetwork()
+		choice := ans.Answers[len(ans.Answers)-1]
+		a.toLoop(func() {
+			if a.net.recover.r != r || a.net.busy != "" {
+				return
 			}
-		}, func() {})
+			if choice == again {
+				a.recoverGo()
+			} else {
+				a.recoverWithout(r, e.state.Living)
+			}
+			a.showNetwork()
+		})
+	}()
+}
+
+// livingCalled is rl, which gave the network, in a sentence.
+func (a *app) livingCalled(rl network.Relay) string {
+	if rl.Hub == nil {
+		return "the relay at " + rl.Where()
+	}
+	return a.hubCalled(rl)
+}
+
+// recoverWithout goes on without the hubs and relays rls, as their user says
+// that they are gone for good: this computer becomes the hub, and then the list
+// says what is signed.
+func (a *app) recoverWithout(r *netmember.Rescue, rls []network.Relay) {
+	re := &a.net.recover
+	var pins [][]byte
+	for _, rl := range rls {
+		pins = append(pins, rl.Pin)
+		log.Printf("network: recover: goes on without %s, as its user says that it is gone for good", a.livingCalled(rl))
+	}
+	re.gone = append(re.gone, rls...)
+	a.netProblem(recoverForm, nil)
+	a.net.busy = "Going on without it…"
+	if len(rls) > 1 {
+		a.net.busy = "Going on without them…"
+	}
+	var st netmember.RescueState
+	a.netStep(func(context.Context) error {
+		r.GoneForGood(pins...)
+		st = r.State()
+		return nil
+	}, func(error) {
+		a.net.busy = ""
+		if a.net.recover.r != r {
+			return
+		}
+		re.next = true
+		a.recoverStands(st)
+		if re.folder || a.hub.srv != nil || a.hub.problem != "" {
+			a.recoverNext()
+		}
+	})
+}
+
+// recoverList shows look, the network as it was found, for its user to say who
+// stays, and what this computer becomes.
+func (a *app) recoverList(r *netmember.Rescue, look netmember.SheetLook, as recoverAs) {
+	rows := a.recoverRows(look, as, netmember.Now())
+	text := []string{sheetListSays + " Untick each computer that is lost: whoever has it can't get in then. Untick too what a lost computer let in or added, if you don't know it."}
+	if s := a.recoverListWords(look, as); s != "" {
+		text = append(text, s)
+	}
+	if s := a.sheetListWords(look, ""); s != "" {
+		text = append(text, s)
+	}
+	a.sheetListShow(look, rows, "Who stays in "+hubNetName(a.net.info.Name)+"?", "Recover the network", strings.Join(text, "\n\n"), func(look netmember.SheetLook) {
+		if a.net.recover.r == r && a.net.busy == "" {
+			a.recoverLeaves(r, look, as)
+			a.showNetwork()
+		}
+	}, func() {})
+}
+
+// recoverLeaves asks once more when look leaves a hub or relay out that has
+// names and records that it didn't hand over, and goes on to sign.
+func (a *app) recoverLeaves(r *netmember.Rescue, look netmember.SheetLook, as recoverAs) {
+	out := look.Leaving(as.state.Holding)
+	if len(out) == 0 {
+		a.recoverWithKey(r, look, as, false)
+		return
+	}
+	var names []string
+	for _, rl := range out {
+		names = append(names, a.livingCalled(rl))
+	}
+	what, has, it := wordsAnd(names), "has", "it"
+	if len(out) > 1 {
+		has, it = "have", "them"
+	}
+	becomes := ""
+	if here, _ := as.signs(look); here {
+		// No row said so, as they said that this one has to stay.
+		becomes = strings.TrimSpace("This computer becomes the hub then, " + as.where() + ". " + sentences(as.notes()))
+		becomes = "\n\n" + becomes
+	}
+	var id uint64
+	id = a.askStays(Ask{Title: "Leave " + it + " out now?", Yes: "Leave " + it + " out", No: "Go back to the list", Danger: true,
+		Text: capital(what) + " " + has + " the names of your computers, and all else that your network keeps. An older kakel hands that over only once this computer is in the network. " +
+			"Leave " + it + " out now, and what only " + it + " had is lost.\n\nGo back, and tick " + it + ", to keep all of it. You can remove " + it + " afterwards. " +
+			"Is " + it + " not yours? Then leave " + it + " out." + becomes}, func(ans AskAnswered) {
+		if ans.Ticking {
+			return
+		}
+		a.dropAsk(id)
+		if a.net.recover.r != r || a.net.busy != "" {
+			return
+		}
+		if !ans.Yes {
+			a.recoverList(r, look, as)
+			return
+		}
+		log.Printf("network: recover: %s left out before the records came, as its user says", what)
+		a.recoverWithKey(r, look, as, true)
+		a.showNetwork()
 	})
 }
 
 // recoverWithKey makes the admin key of this computer, and has look signed, as
-// the list said (recoverAs).
-func (a *app) recoverWithKey(r *netmember.Rescue, look netmember.SheetLook, as recoverAs) {
+// the list said (recoverAs). leavesOut says that its user was told what is lost
+// with a hub or relay that goes.
+func (a *app) recoverWithKey(r *netmember.Rescue, look netmember.SheetLook, as recoverAs, leavesOut bool) {
 	a.withSecrets("Couldn't recover the network", func(v *secrets.Vault) error {
 		re := &a.net.recover
 		if re.r != r || a.net.busy != "" {
 			return nil
 		}
 		here, old := as.signs(look)
-		srv, port, problem := a.hub.srv, a.hub.port, a.hub.problem
+		srv, port := a.hub.srv, a.hub.port
 		if here && srv == nil {
-			return errors.New("the hub here doesn't run: " + problem)
+			msg := "this computer can't be the hub, as " + a.noHubWhy()
+			if len(as.alive) > 0 {
+				msg += ". Nothing was signed. Click Next, and keep one ticked that still runs"
+			}
+			a.netProblem(recoverForm, errors.New(msg))
+			return nil
 		}
 		a.netProblem(recoverForm, nil)
 		a.net.busy = recoverBusy
-		req := netmember.RescueSign{Look: look, Door: re.sheet.Door, Old: old}
+		req := netmember.RescueSign{Look: look, Door: re.sheet.Door, Old: old, LeavesOut: leavesOut}
 		a.netStep(func(context.Context) (err error) {
 			if here {
 				if req.Hub = as.hub(srv, r.Member().Info.Device, port); len(req.Door) == 0 {
@@ -914,6 +1154,9 @@ func (a *app) recoverSign(r *netmember.Rescue, req netmember.RescueSign) {
 			return
 		case err != nil:
 			a.recoverNotSigned()
+			if !errors.Is(err, netmember.ErrSheetReplaced) {
+				err = fmt.Errorf("%w. Nothing changed. Click Next to see who is in the network, and sign again", err)
+			}
 			a.netProblem(recoverForm, err)
 			return
 		}
@@ -946,7 +1189,7 @@ func signedStill(err error) bool {
 func signedWords(err error, try string) string {
 	switch {
 	case errors.Is(err, netmember.ErrNotKept):
-		return err.Error() + ". What was signed is kept. See that its disk has room, and that kakel may write there. " + try + " try again"
+		return err.Error() + ". What was signed is kept. See that its disk has room, that kakel may write there, and that no other program has its folder open. " + try + " try again"
 	case errors.Is(err, netmember.ErrRescueWaits):
 		return err.Error() + ". What was signed is kept, with your new recovery sheet. " + try + " ask again"
 	}
@@ -1006,8 +1249,9 @@ func (a *app) recoverGoOn(root string) {
 	a.net.busy = "Going on with the recovery…"
 	var m *netmember.Member
 	var item string
-	signed := netmember.RescueSigned(root)
+	stand := netmember.RescueNone
 	a.netStep(func(ctx context.Context) (err error) {
+		stand = netmember.HowRescue(root)
 		m, item, err = netmember.ResumeRescue(ctx, root)
 		return err
 	}, func(err error) {
@@ -1041,7 +1285,7 @@ func (a *app) recoverGoOn(root string) {
 			a.recoverHubGone(nil)
 			a.recoverDropKey(item)
 			why := "Nothing was signed, so nothing changed."
-			if signed {
+			if stand == netmember.RescueSigned {
 				why = "It was signed, but your hub was asked, and didn't take it, so nothing changed."
 			}
 			a.failed("The recovery was stopped", why+" Start again in Settings › Network, Recover a network.")
@@ -1052,7 +1296,7 @@ func (a *app) recoverGoOn(root string) {
 // recoverState is Recover a network, as it is shown.
 func (a *app) recoverState() NetRecover {
 	re := &a.net.recover
-	out := NetRecover{Fill: re.typed, Fills: re.fills, File: re.fileName, NoDialog: re.noDialog}
+	out := NetRecover{Fill: re.typed, Fills: re.fills, File: re.fileName, NoDialog: re.noDialog, Stops: re.cancel != nil}
 	if re.r == nil || !re.waits {
 		return out
 	}

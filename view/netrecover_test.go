@@ -202,6 +202,64 @@ func TestTheFormIsFilledAfterCancel(t *testing.T) {
 	}
 }
 
+// While kakel looks for the network, or for who is in it, Cancel is there and
+// works, and all else waits.
+func TestCancelWorksWhileItLooks(t *testing.T) {
+	win, st, publish := networkStage(t, geom.Sz(1000, 900))
+	tab := win.settings.network
+	tab.pick(ntRecover, lastUI)
+	settle()
+	high := func(b *widget.Button) float64 {
+		r, _ := lastUI.Bounds(b)
+		return float64(r.Size().H)
+	}
+	stop := findButton(t, tab.pages, "Cancel")
+	if h := high(stop); h > 1 || !stop.Disabled {
+		t.Errorf("with nothing to cancel, Cancel is %v high", h)
+	}
+	st.Network.Busy, st.Network.Recover.Stops = "Looking for your network…", true
+	publish(st)
+	frames(3)
+	if h := high(stop); h < 1 {
+		t.Error("Cancel isn't on its way in")
+	}
+	settle()
+	if h := high(stop); h < 20 || stop.Disabled || !findButton(t, tab.pages, "Back").Disabled || !findButton(t, tab.pages, "Next").Disabled {
+		t.Errorf("while it looks, Cancel is %v high", h)
+	}
+	if _, ok := stop.OnClick(lastUI).(app.NetworkRecoverStop); !ok {
+		t.Error("Cancel doesn't stop it")
+	}
+	st.Network.Busy, st.Network.Recover = "", app.NetRecover{On: true, Ready: true, Name: "Home"}
+	publish(st)
+	settle()
+	st.Network.Busy, st.Network.Recover.Stops = "Reading who is in the network…", true
+	publish(st)
+	settle()
+	if findButton(t, tab.pages, "Cancel").Disabled || !findButton(t, tab.pages, "Next").Disabled {
+		t.Error("while it reads who is in the network, Cancel doesn't work")
+	}
+	st.Network.Busy, st.Network.Recover.Stops = "Recovering the network…", false
+	publish(st)
+	settle()
+	if !findButton(t, tab.pages, "Cancel").Disabled {
+		t.Error("while it signs, Cancel can be clicked")
+	}
+}
+
+// What has to be looked at in a row stands under its detail, in the colour of a
+// warning, and not faint as that.
+func TestARowsWarningIsSeen(t *testing.T) {
+	p := newAskPart(1, app.AskPart{Open: true, Rows: []app.AskRow{{ID: "a", Label: "This computer", Detail: "It becomes the hub.", Warn: "Check the address."}, {ID: "b", Label: "box"}}})
+	w, ok := p.rows[0].box.Below.(*widget.Label)
+	if !ok || w.Text != "Check the address." || w.Color.Key() != widget.ToastWarningInk.Key() {
+		t.Errorf("the warning is %+v", p.rows[0].box.Below)
+	}
+	if p.rows[1].box.Below != nil {
+		t.Error("a row with no warning has room for one")
+	}
+}
+
 // The page says that the sheet is right only when kakel knows that.
 func TestTheSheetIsRightOnlyWhenKnown(t *testing.T) {
 	win, st, publish := networkStage(t, geom.Sz(1000, 900))
@@ -252,8 +310,17 @@ func TestShotsRecover(t *testing.T) {
 	st.Network.Form, st.Network.Problem, st.Network.Problems = ntRecover, "There is no recovery code in that: check it for typing mistakes, or copy the whole sheet.", 1
 	publish(st)
 	moving("form-problem")
-
 	st.Network.Form, st.Network.Problem = "", ""
+	st.Network.Busy, st.Network.Recover.Stops = "Looking for your network…", true
+	publish(st)
+	moving("form-looks")
+	st.Network.Busy, st.Network.Recover.Stops = "Stopping…", false
+	publish(st)
+	moving("form-stops")
+	st.Network.Busy = ""
+	publish(st)
+	moving("form-stopped")
+
 	r := app.NetRecover{On: true, Name: "Home", Port: 24873, Door: "FKIQ-OXHD-D6EE-BNWS", At: "192.168.1.30"}
 	st.Network.Recover = r
 	publish(st)
@@ -299,12 +366,32 @@ func TestShotsRecover(t *testing.T) {
 		Text: "Your recovery sheet signs this list. Ticked stays in the network, and the rest is removed. Untick each computer that is lost: whoever has it can't get in then. Untick too what a lost computer let in or added, if you don't know it.",
 		Rows: []app.AskRow{
 			{ID: "hub here", Head: "New in the network", Label: "This computer, as the hub", Ticked: true, Fixed: true,
-				Detail: "It takes the place of the hub on robin-laptop, at home.example.net, UDP port 24873. The network says thief.example, which isn't what your sheet says, so it isn't used. Did you move the hub there? Then Cancel, and change the address in the sheet that you typed."},
+				Detail: "It takes the place of the hub on robin-laptop, at home.example.net, UDP port 24873.",
+				Warn:   "The network says thief.example, which isn't what your sheet says, so it isn't used. Did you move the hub there? Then Cancel, and change the address in the sheet that you typed."},
 			{ID: "d1", Head: "In the network", Label: "robin-laptop, laptop or desktop", Detail: "In the network since it was made.", Ticked: true},
 			{ID: "d3", Label: "robin-cabin, server", Detail: "Let in by robin-laptop on 2 December 18:00.", Ticked: true},
 			{ID: "d4", Label: "a kakel with no name (QX7K2M)", Detail: "Let in by robin-laptop on 19 December 23:12.", Ticked: true}}}}}
 	publish(st)
 	moving("list")
+	st.Asks = nil
+	publish(st)
+	settle()
+	st.Asks = []app.Ask{{ID: 10, Title: "Your hub doesn't answer", Icon: "network", Choose: []string{"Try again", "It is gone for good"}, FirstIsSafe: true, No: "Cancel",
+		Text: "The hub at home.example.net doesn't answer now. The network was read there before. Nothing has changed.\n\nOff, or cut off from the network? Turn it on, and try again.\n\n" +
+			"Lost or broken, so that it won't run again? Then this computer becomes the hub, and you see who is in the network before anything is signed."}}
+	publish(st)
+	moving("silent")
+	st.Asks = nil
+	publish(st)
+	settle()
+	st.Asks = []app.Ask{{ID: 11, Title: "Who stays in Home?", Yes: "Recover the network", Icon: "network", Wide: true, Stays: true, Later: app.AskPart{Open: true,
+		Text: "Your recovery sheet signs this list. Ticked stays in the network, and the rest is removed.\n\nHome went two ways, and this list is for both sides. One of them may be the work of a computer that was removed or stolen, so look at who removed whom.",
+		Rows: []app.AskRow{
+			{ID: "d1", Head: "Look at these first", Label: "robin-laptop, laptop or desktop", Detail: "In the network since it was made.", Warn: "On the other side of the network it was removed by robin-desktop on 2 December 18:00. So it isn't ticked: tick it only if you still have it."},
+			{ID: "d3", Head: "Also in the network", Label: "robin-cabin, server", Detail: "Let in by robin-desktop on 2 December 18:00.", Ticked: true},
+			{ID: "h1", Label: "The hub on robin-cabin", Detail: "It still runs, and stays. It has to stay ticked now: it didn't hand over the names and all else it keeps. An older kakel does that only once this computer is in the network. You can move the hub to this computer afterwards, in Settings › Network.", Ticked: true}}}}}
+	publish(st)
+	moving("two-ways")
 	st.Asks = nil
 	publish(st)
 	settle()
