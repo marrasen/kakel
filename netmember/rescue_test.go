@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -937,8 +938,8 @@ func TestAReplacedSheetHasToBeProved(t *testing.T) {
 // isn't said to stand, and what was signed, with the new code, is there for
 // another try.
 func TestNothingKeptIsNotRecovered(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root writes anywhere")
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("a folder that can't be written needs Unix permissions and a user who is not root")
 	}
 	for _, through := range []bool{false, true} {
 		for _, restart := range []bool{false, true} {
@@ -1160,8 +1161,9 @@ func TestARemovedHubGivesWayToTheNewestList(t *testing.T) {
 	}
 }
 
-// Two hubs answer, and the first has a list of before: both are asked, and the
-// newest counts.
+// Two hubs answer with one certificate, as the hub and an old copy of its
+// folder do, and the copy has a list of before: both are asked, and the newest
+// counts, whichever comes first.
 func TestEveryHubThatAnswersIsAsked(t *testing.T) {
 	h := newLostHome(t)
 	stale := h.posesAsHub(h.old.dir, true)

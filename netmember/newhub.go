@@ -66,7 +66,7 @@ func (m *Member) AskNewHubs(ctx context.Context) (took bool, err error) {
 	var errs []error
 	peeking, enough := context.WithCancel(ctx)
 	defer enough()
-	shown := peekAlso(peeking, ats, before.DoorKey, func() (found []string) {
+	shown := peekAlso(peeking, relay.PeekHubs, ats, before.DoorKey, func() (found []string) {
 		for _, port := range ports {
 			at, err := relay.SearchAnyHub(peeking, port, before.DoorKey)
 			if err != nil {
@@ -169,7 +169,7 @@ func atHome(at string) bool {
 }
 
 // peekAlso is relay.PeekHubs of ats, and of what search finds beside it.
-func peekAlso(ctx context.Context, ats []string, door []byte, search func() []string) <-chan relay.HubShown {
+func peekAlso(ctx context.Context, peek func(context.Context, []string, []byte) <-chan relay.HubShown, ats []string, door []byte, search func() []string) <-chan relay.HubShown {
 	out := make(chan relay.HubShown)
 	pass := func(in <-chan relay.HubShown) {
 		for h := range in {
@@ -180,10 +180,10 @@ func peekAlso(ctx context.Context, ats []string, door []byte, search func() []st
 		}
 	}
 	var wg sync.WaitGroup
-	wg.Go(func() { pass(relay.PeekHubs(ctx, ats, door)) })
+	wg.Go(func() { pass(peek(ctx, ats, door)) })
 	wg.Go(func() {
 		if found := search(); len(found) > 0 {
-			pass(relay.PeekHubs(ctx, found, door))
+			pass(peek(ctx, found, door))
 		}
 	})
 	go func() { wg.Wait(); close(out) }()

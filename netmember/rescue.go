@@ -531,7 +531,7 @@ func (r *Rescue) TakeHub(ctx context.Context, sheet network.SheetFacts) (bool, e
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	pub := r.code.AdminKey().Public().(ed25519.PublicKey)
-	shown := peekAlso(ctx, ats, sheet.Door, func() (found []string) {
+	shown := peekAlso(ctx, relay.PeekEveryHub, ats, sheet.Door, func() (found []string) {
 		at, err := relay.SearchAnyHub(ctx, sheet.Port, sheet.Door)
 		if err != nil {
 			return nil
@@ -546,34 +546,50 @@ func (r *Rescue) TakeHub(ctx context.Context, sheet network.SheetFacts) (bool, e
 	var replaced error
 	found := false
 	// said is by where each is, as they answer in any order.
-	said := map[string]string{}
+	said, pinOf := map[string]string{}, map[string]string{}
 	asked := map[string]bool{}
+	// turns has the addresses that show one certificate asked one after
+	// another: mostly it is one hub, reached in several ways. But a copy of a
+	// hub shows its certificate too, with the list of when it was copied, so
+	// each is asked. helped are the certificates of those that gave theirs.
+	turns, helped := map[string]*sync.Mutex{}, map[string]bool{}
 	for h := range shown {
-		if bytes.Equal(h.Key, pub) || asked[string(h.Pin)] || len(asked) == mostHubsAsked {
+		pin := string(h.Pin)
+		if bytes.Equal(h.Key, pub) || asked[pin+h.At] || len(asked) == mostHubsAsked {
 			// A hub being recovered: this one, or another of the user's.
 			continue
 		}
-		asked[string(h.Pin)] = true
+		asked[pin+h.At] = true
+		if turns[pin] == nil {
+			turns[pin] = &sync.Mutex{}
+		}
+		turn := turns[pin]
 		wg.Go(func() {
+			turn.Lock()
+			defer turn.Unlock()
 			rl := network.Relay{Address: h.At, Pin: h.Pin, Hub: &network.Hub{Port: sheet.Port}}
 			err := r.takeFrom(ctx, rl, sheet.Door, false)
 			mu.Lock()
 			defer mu.Unlock()
 			switch {
 			case err == nil:
-				found = true
+				found, helped[pin] = true, true
 			case errors.Is(err, ErrSheetReplaced):
 				replaced = fmt.Errorf("the hub at %s: %w", h.At, err)
 			case ctx.Err() != nil:
 			default:
 				said[h.At] = fmt.Sprintf("A hub answers at %s, but it can't help: %v.", h.At, err)
+				pinOf[h.At] = pin
 			}
 		})
 	}
 	wg.Wait()
 	var words []string
 	for _, at := range slices.Sorted(maps.Keys(said)) {
-		words = append(words, said[at])
+		// The same hub helped at another address.
+		if !helped[pinOf[at]] {
+			words = append(words, said[at])
+		}
 	}
 	r.mu.Lock()
 	if hub := strings.Join(words, " "); hub != r.said.Hub {
