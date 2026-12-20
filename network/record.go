@@ -34,6 +34,9 @@ const (
 	// KindPhoneSettings is the network's one record of the relays new
 	// phone addresses are carried by.
 	KindPhoneSettings = "phoneSettings" // shared
+	// KindSheet is the network's one record of what its newest recovery
+	// sheet says (SheetRecord).
+	KindSheet = "sheet" // shared
 
 	KindDevice        = "device"         // own: the device's name and details
 	KindDeviceMachine = "device-machine" // own: a machine only that device reaches
@@ -43,7 +46,7 @@ const (
 
 func sharedKind(k string) bool {
 	return k == KindMachine || k == KindFolder || k == KindHostKey || k == KindAuthKeys ||
-		k == KindPhone || k == KindPhoneSettings
+		k == KindPhone || k == KindPhoneSettings || k == KindSheet
 }
 
 func ownKind(k string) bool {

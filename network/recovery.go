@@ -10,7 +10,6 @@ import (
 	"encoding/base32"
 	"errors"
 	"fmt"
-	"strings"
 )
 
 // The recovery code is 18 random bytes (144 bits) and 2 check bytes,
@@ -42,17 +41,10 @@ func NewRecoveryCode() (RecoveryCode, error) {
 }
 
 // ParseRecoveryCode reads a code as String writes it. Case, spaces and
-// dashes do not matter.
+// dashes do not matter, nor a 0, 1 or 8 read for an O, I or B.
 func ParseRecoveryCode(s string) (RecoveryCode, error) {
 	var c RecoveryCode
-	s = strings.Map(func(r rune) rune {
-		switch r {
-		case ' ', '-', '\t', '\n', '\r':
-			return -1
-		}
-		return r
-	}, strings.ToUpper(s))
-	raw, err := recoveryEncoding.DecodeString(s)
+	raw, err := recoveryEncoding.DecodeString(plainLetters(s))
 	if err != nil || len(raw) != recoveryRandom+recoveryCheck {
 		return c, ErrBadCode
 	}
@@ -71,15 +63,7 @@ func (c RecoveryCode) check() []byte {
 
 // String writes the code as eight groups of four letters.
 func (c RecoveryCode) String() string {
-	s := recoveryEncoding.EncodeToString(append(c.secret[:], c.check()...))
-	var b strings.Builder
-	for i := 0; i < len(s); i += 4 {
-		if i > 0 {
-			b.WriteByte('-')
-		}
-		b.WriteString(s[i:min(i+4, len(s))])
-	}
-	return b.String()
+	return grouped(recoveryEncoding.EncodeToString(append(c.secret[:], c.check()...)))
 }
 
 func (c RecoveryCode) derive(info string) []byte {
