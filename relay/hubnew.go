@@ -39,10 +39,15 @@ import (
 //     WireGuard key (GET move), until that says it runs (DELETE move).
 //   - POST told hands an old hub that woke up the roster versions it
 //     missed, so it stands down.
+//   - A hub recovering (Gathering.Copy) shows a certificate of the recovery
+//     code's key. It holds nothing, and gives nothing to anybody. It has one
+//     door, POST copy, on which a kakel that is left hands it its copy of the
+//     network, in parts.
 const (
 	netSwap = "swap"
 	netMove = "move"
 	netTold = "told"
+	netCopy = "copy"
 )
 
 // RosterSwap is what POST swap and POST told take: roster versions, in
@@ -83,12 +88,40 @@ type Gathering struct {
 	// hands over, in order.
 	Heard func(device string)
 	Swap  func(ctx context.Context, device string, rosters []network.SignedRoster)
+	// Copy, when set, is for a hub recovering the network, whose Key is the
+	// recovery code's: it is given each part of a copy that whoever has key
+	// hands over, and checks it. The rest above isn't used.
+	Copy func(ctx context.Context, key ed25519.PublicKey, part HubCopy) (HubCopyTook, error)
 }
+
+// HubCopy is a part of a kakel's copy of the network: first all but the
+// records, then those, some at a time.
+type HubCopy struct {
+	network.Copy
+	// Sum names the whole copy (network.Copy.Sum), and Last says that this is
+	// the last part of it.
+	Sum  []byte `json:"sum,omitempty"`
+	Last bool   `json:"last,omitzero"`
+	// Replaced is sent in place of a copy by a kakel that knows a newer
+	// recovery code than the one whose key the hub shows.
+	Replaced bool `json:"replaced,omitzero"`
+}
+
+// HubCopyTook is the answer: Have says the hub has that whole copy already.
+type HubCopyTook struct {
+	Have bool `json:"have,omitzero"`
+}
+
+// mostCopying is how many parts of copies a hub recovering reads at once: it
+// can't know who hands them before it has read them.
+const mostCopying = 4
 
 // gathering is a Gathering under way.
 type gathering struct {
 	Gathering
 	cert relayCert
+	// copying holds a place for each part being read.
+	copying chan struct{}
 }
 
 // HubHooks are what a hub tells the kakel that runs it. Each may be nil.
@@ -127,12 +160,17 @@ func (s *NetworkServer) Gather(g Gathering) error {
 	sum := sha256.Sum256(cert.Certificate[0])
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.gather = &gathering{Gathering: g, cert: newRelayCert(cert, sum[:])}
+	s.gather = &gathering{Gathering: g, cert: newRelayCert(cert, sum[:]), copying: make(chan struct{}, mostCopying)}
 	return nil
 }
 
 // serveGather answers while the hub gathers.
-func (s *NetworkServer) serveGather(w http.ResponseWriter, r *http.Request, g *gathering, device string) {
+func (s *NetworkServer) serveGather(w http.ResponseWriter, r *http.Request, g *gathering, c caller) {
+	if g.Copy != nil {
+		s.serveCopy(w, r, g, c)
+		return
+	}
+	device := c.device.ID
 	switch {
 	case r.URL.Path == "/"+netRoster && r.Method == http.MethodGet:
 		after, _ := strconv.ParseUint(r.URL.Query().Get("after"), 10, 64)
@@ -151,6 +189,32 @@ func (s *NetworkServer) serveGather(w http.ResponseWriter, r *http.Request, g *g
 	default:
 		http.Error(w, "this hub is starting anew, and only swaps rosters yet", http.StatusServiceUnavailable)
 	}
+}
+
+// serveCopy takes a part of a copy of the network, while the hub recovers.
+func (s *NetworkServer) serveCopy(w http.ResponseWriter, r *http.Request, g *gathering, c caller) {
+	if r.URL.Path != "/"+netCopy || r.Method != http.MethodPost {
+		http.Error(w, "this hub is being recovered, and only takes copies of the network yet", http.StatusServiceUnavailable)
+		return
+	}
+	select {
+	case g.copying <- struct{}{}:
+		defer func() { <-g.copying }()
+	default:
+		http.Error(w, "this hub takes other copies now; try again in a moment", http.StatusServiceUnavailable)
+		return
+	}
+	var p HubCopy
+	if !readBody(w, r, mostRosterPush, &p) {
+		return
+	}
+	took, err := g.Copy(r.Context(), c.key, p)
+	if err != nil {
+		// Who isn't one of the network's learns no more than that.
+		answerJSON(w, http.StatusForbidden, NetRefused{Why: err.Error()})
+		return
+	}
+	answerJSON(w, http.StatusOK, took)
 }
 
 // Found gives the hub its network: held, the versions its own kakel
@@ -609,6 +673,41 @@ func (c *NetworkClient) TellHub(ctx context.Context, rosters []network.SignedRos
 // SwapRosters hands a hub that gathers roster versions.
 func (c *NetworkClient) SwapRosters(ctx context.Context, rosters []network.SignedRoster) error {
 	_, err := c.do(ctx, http.MethodPost, netSwap, RosterSwap{Rosters: rosters}, nil)
+	return err
+}
+
+// copyPart is how large the records in one part of a copy are together, about.
+// Over a line of 1 Mbit/s one takes ten seconds.
+const copyPart = 1 << 20
+
+// HandCopy hands a hub that recovers the network this kakel's whole copy of
+// it. One that it has already is not sent again.
+func (c *NetworkClient) HandCopy(ctx context.Context, whole network.Copy) error {
+	recs := whole.Records
+	part := HubCopy{Copy: whole, Sum: whole.Sum(), Last: len(recs) == 0}
+	part.Records = nil
+	for {
+		var took HubCopyTook
+		if _, err := c.do(ctx, http.MethodPost, netCopy, part, &took); err != nil {
+			return err
+		}
+		if part.Last || took.Have {
+			return nil
+		}
+		n, size := 0, 0
+		for n < len(recs) && (n == 0 || size+len(recs[n].Box) <= copyPart) {
+			size += len(recs[n].Box)
+			n++
+		}
+		part = HubCopy{Copy: network.Copy{Records: recs[:n]}, Sum: part.Sum, Last: n == len(recs)}
+		recs = recs[n:]
+	}
+}
+
+// SayReplaced tells a hub that recovers the network with an old recovery
+// sheet that there is a newer one.
+func (c *NetworkClient) SayReplaced(ctx context.Context) error {
+	_, err := c.do(ctx, http.MethodPost, netCopy, HubCopy{Replaced: true}, nil)
 	return err
 }
 

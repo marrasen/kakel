@@ -678,6 +678,10 @@ func (s *NetworkServer) removedLocked(key ed25519.PublicKey) (string, bool) {
 func (s *NetworkServer) whoLocked(key ed25519.PublicKey, now time.Time) (caller, bool) {
 	newest := s.rosters.newest()
 	if g := s.gather; g != nil {
+		if g.Copy != nil {
+			// The copy handed over says who this is.
+			return caller{key: key, stranger: true}, true
+		}
 		if r := g.Roster(); r != nil {
 			if d, ok := r.DeviceByKey(key); ok && network.ReadsData(d) {
 				return caller{key: key, device: d}, true
@@ -809,7 +813,7 @@ func (s *NetworkServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	if gather != nil {
-		s.serveGather(w, r, gather, c.device.ID)
+		s.serveGather(w, r, gather, c)
 		return
 	}
 	// What a caller who is not a device may do: read the roster, and on
