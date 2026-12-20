@@ -1158,7 +1158,13 @@ func TestHubChecksAddressesWhenCrowded(t *testing.T) {
 	// Many at many.
 	start(newUDPWay(t, n.bound), 2*mostShaking)
 	awaitHub(t, 4*time.Second, "32 handshakes half done", func() bool { return shaking() >= mostShaking })
-	if got := shaking(); got > mostShaking {
+	// Of those who haven't shown their address, that is. A caller at the one
+	// address above has, once it was asked to, and its last datagram may
+	// come only now: such callers have a limit of their own.
+	h.mu.Lock()
+	got := h.shaking.others
+	h.mu.Unlock()
+	if got > mostShaking {
 		t.Errorf("%d handshakes are under way, past %d", got, mostShaking)
 	}
 	let = hold(netip.MustParseAddr("192.0.2.1"), mostShaking)
