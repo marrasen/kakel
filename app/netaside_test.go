@@ -3,9 +3,11 @@ package app
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/network"
@@ -74,8 +76,8 @@ func TestANetworkThatCanNeverBeReadIsSetAside(t *testing.T) {
 				must(t, err)
 				// Ended first, as it may write the file.
 				netEnds(a)
-				must(t, os.WriteFile(at, []byte("{"), 0o600))
-				mend = func() { must(t, os.WriteFile(at, good, 0o600)) }
+				must(t, writeAgain(at, []byte("{")))
+				mend = func() { must(t, writeAgain(at, good)) }
 			}
 			b := stepsAgain(t, a)
 			was := b.st.Network.Problems
@@ -135,7 +137,7 @@ func TestANetworkThatCanNeverBeReadIsSetAside(t *testing.T) {
 			b.hubClose()
 			for _, name := range []string{"network", "hub"} {
 				must(t, os.RemoveAll(filepath.Join(root, name)))
-				must(t, os.Rename(filepath.Join(in[0], name), filepath.Join(root, name)))
+				must(t, renameOver(filepath.Join(in[0], name), filepath.Join(root, name)))
 			}
 			mend()
 			c := stepsAgain(t, b)
@@ -204,7 +206,7 @@ func TestASetAsideIsFinishedAtTheNextStart(t *testing.T) {
 	root, id := a.networkAt, a.net.m.Info.Network
 	to := filepath.Join(root, "network-aside-20260102-030405")
 	must(t, os.MkdirAll(filepath.Join(to, "network"), 0o700))
-	must(t, os.Rename(a.net.m.Dir, filepath.Join(to, "network", id)))
+	must(t, renameOver(a.net.m.Dir, filepath.Join(to, "network", id)))
 	must(t, os.WriteFile(filepath.Join(root, "network-aside.json"), []byte(`{"to":"network-aside-20260102-030405","moves":[`+
 		`{"from":"network/`+id+`","to":"network-aside-20260102-030405/network/`+id+`"},`+
 		`{"from":"hub","to":"network-aside-20260102-030405/hub"}]}`), 0o600))
@@ -350,7 +352,7 @@ func TestASignedRecoveryThatWaitsCanBeSetAside(t *testing.T) {
 
 	for _, name := range []string{"network", "hub"} {
 		must(t, os.RemoveAll(filepath.Join(root, name)))
-		must(t, os.Rename(filepath.Join(in[0], name), filepath.Join(root, name)))
+		must(t, renameOver(filepath.Join(in[0], name), filepath.Join(root, name)))
 	}
 	unlock()
 	c := wokenUp(t, b)
@@ -369,12 +371,12 @@ func putBackAsWritten(t *testing.T, root, aside string) {
 	must(t, os.Remove(filepath.Join(root, "network")))
 	if fileThere(filepath.Join(root, "hub")) {
 		t.Error("a hub is in the way still")
-		must(t, os.Rename(filepath.Join(root, "hub"), filepath.Join(root, "hub-away")))
+		must(t, renameOver(filepath.Join(root, "hub"), filepath.Join(root, "hub-away")))
 	}
 	in, err := os.ReadDir(aside)
 	must(t, err)
 	for _, e := range in {
-		must(t, os.Rename(filepath.Join(aside, e.Name()), filepath.Join(root, e.Name())))
+		must(t, renameOver(filepath.Join(aside, e.Name()), filepath.Join(root, e.Name())))
 	}
 }
 
@@ -471,4 +473,15 @@ func TestSetAsideWithASilentHubSaysNothingOfTheKeyring(t *testing.T) {
 	if q := asksAside(t, b); strings.Contains(q.Text, "Try this first: unlock the system keyring") {
 		t.Errorf("the hub is silent, and the question says:\n%s", q.Text)
 	}
+}
+
+// writeAgain writes the file, and on Windows tries again for a moment while
+// another program, as a virus scanner, has it open.
+func writeAgain(at string, b []byte) error {
+	err := os.WriteFile(at, b, 0o600)
+	for end := time.Now().Add(renameOverFor); err != nil && runtime.GOOS == "windows" && time.Now().Before(end); {
+		time.Sleep(20 * time.Millisecond)
+		err = os.WriteFile(at, b, 0o600)
+	}
+	return err
 }
