@@ -453,7 +453,9 @@ The whole list. The [README](README.md) has the short version.
   goes through it, and the button that closes it. Watching is off
   until asked for, because a tunnel carries whatever it carries. A
   tunnel can be kept the way a command can, and each one kept is a
-  line on the palette.
+  line on the palette. One kept with Connect automatically opens
+  whenever its machine connects. When the connection drops, kakel
+  connects to the machine again by itself and opens the tunnel again.
 - **Tunnels.** A port here that stands for a service over there, a port
   over there that stands for one here, or a SOCKS5 proxy that reaches
   whatever it is asked for as the far machine sees it. A tunnel with no

@@ -176,6 +176,10 @@ func (a *app) connect(in ConnectTo) error { return a.connectThen(in, nil) }
 // program's goroutine, with why it could not connect or nil; or opens a
 // shell there when then is nil.
 func (a *app) connectThen(in ConnectTo, then func(error)) error {
+	if in.back != nil && a.rejoins[in.back.name] != in.back {
+		// Given up while it waited on a jump host
+		return context.Canceled
+	}
 	if in.win == 0 {
 		in.win = a.askedIn()
 	}
@@ -301,6 +305,13 @@ func (a *app) connectThen(in ConnectTo, then func(error)) error {
 		}
 		return a.open(name, Placement{Win: in.win})
 	}
+	if r := a.rejoins[name]; r != nil && r.server && r.trying && in.back == nil && !in.Quiet && a.machines.Get(name).Dialing != nil {
+		// One made by itself gives way to the user's, which may ask
+		m := a.machines.At(name)
+		m.Waiters = append(m.Waiters, func(error) { a.connectLate(in, name, then) })
+		m.Dialing()
+		return nil
+	}
 	if a.machines.Get(name).Dialing != nil {
 		if in.Quiet && then != nil {
 			// The one on its way will do: nobody is asked.
@@ -314,17 +325,7 @@ func (a *app) connectThen(in ConnectTo, then func(error)) error {
 		// A jump host on its way already, for another server: waited for,
 		// and then gone through, so it is signed in to once.
 		m := a.machines.At(by)
-		m.Waiters = append(m.Waiters, func(error) {
-			err := a.connectThen(in, then)
-			switch {
-			case err == nil:
-			case then != nil:
-				then(err)
-			case !in.Quiet:
-				a.failed("Couldn't connect to "+a.machines.Name(name), err.Error())
-				a.problem()
-			}
-		})
+		m.Waiters = append(m.Waiters, func(error) { a.connectLate(in, name, then) })
 		return nil
 	}
 	dctx, cancel := context.WithCancel(a.ctx)
@@ -467,9 +468,10 @@ func (a *app) connectThen(in ConnectTo, then func(error)) error {
 					} else {
 						logLine(acct, "", "disconnected")
 					}
+					lived := time.Since(a.machines.Get(name).Since)
 					a.machines.At(name).Conn = nil
 					a.machines.At(name).SavedID = ""
-					a.machines.At(name).Since, a.machines.At(name).RTT = time.Time{}, 0
+					a.machines.At(name).Since, a.machines.At(name).RTT, a.machines.At(name).Silent = time.Time{}, 0, false
 					if err := a.tunnelsDiedOn(name, a.machines.Get(name).LetGo); err != nil {
 						a.failed("Trouble closing the tunnels on "+a.machines.Name(name), err.Error())
 					}
@@ -486,6 +488,7 @@ func (a *app) connectThen(in ConnectTo, then func(error)) error {
 						// is cleared.
 						a.machines.At(name).Dropped = true
 						a.pingsIn(a.cur).Lost++
+						a.reconnectServer(name, lived)
 					}
 					// Why it went is in the toast, and so in the Window
 					// Log, not only in the server's own log.
@@ -493,10 +496,14 @@ func (a *app) connectThen(in ConnectTo, then func(error)) error {
 					if err != nil {
 						why = err.Error()
 					}
+					if a.rejoins[name] != nil {
+						why = strings.TrimSpace(why + "\n\nReconnecting by itself, for its tunnels.")
+					}
 					a.notify("Disconnected from "+a.machines.Name(name), why, "")
 				}
 			}()
 			a.dialed(logPane, name, then == nil && !in.Only, in.win)
+			a.serverBack(name, in.back != nil)
 			a.openAutoTunnels(name)
 			if then != nil {
 				then(nil)
@@ -504,6 +511,19 @@ func (a *app) connectThen(in ConnectTo, then func(error)) error {
 		}
 	}()
 	return nil
+}
+
+// connectLate connects to name as in asks, once the connection it waited on has ended, and says why where it cannot.
+func (a *app) connectLate(in ConnectTo, name machines.ID, then func(error)) {
+	err := a.connectThen(in, then)
+	switch {
+	case err == nil:
+	case then != nil:
+		then(err)
+	case !in.Quiet:
+		a.failed("Couldn't connect to "+a.machines.Name(name), err.Error())
+		a.problem()
+	}
 }
 
 // hopOnItsWay is the machine whose dial is on its way through a jump

@@ -19,10 +19,15 @@ import (
 // drops is made again by itself, with no question: soon at first, then less often, and at once as the computer wakes
 // or its network changes. Its panes here wait, saying so, and each shows the same pane there again once it is back.
 // A connection kept from the last run is made the same way as kakel starts (reconnectAtStart). One to a kakel of the
-// network is also made at once as that kakel is seen at a hub again (rejoinSeen).
+// network is also made at once as that kakel is seen at a hub again (rejoinSeen). So is one to a server with tunnels
+// open that connect automatically (reconnectserver.go).
 
-// rejoin is a dropped connection to a kakel of the user's own being made again.
+// rejoin is a dropped connection being made again: to a kakel of the user's own, or to a server.
 type rejoin struct {
+	// server says it is to a server, over SSH, which has no panes waiting: only tunnels.
+	server bool
+	// name is the machine it is to.
+	name machines.ID
 	// was is what its panes here showed there and still wait to show: the pane here by the ID there. run is the run
 	// of kakel there that showed them.
 	was map[string]string
@@ -149,7 +154,7 @@ func (a *app) comesBack(name machines.ID, w *machines.Window) bool {
 
 // reconnectOwn makes the dropped connection w to name again by itself, its panes here waiting for it.
 func (a *app) reconnectOwn(name machines.ID, w *machines.Window) {
-	r := &rejoin{was: map[string]string{}, run: w.Serve.Run(),
+	r := &rejoin{name: name, was: map[string]string{}, run: w.Serve.Run(),
 		again: ConnectWindow{Addr: w.Addr, KeyFile: w.KeyFile, ID: name, Via: w.Via, ViaSet: true, Only: true, InPlace: true, NoAsk: true}}
 	r.saved, _ = a.savedWay(name)
 	for farID, id := range w.Bound {
@@ -339,29 +344,38 @@ func (a *app) tryRejoin(name machines.ID, r *rejoin) {
 	if a.gone || a.rejoins[name] != r || r.stuck || r.trying || a.machines.Get(name).Window != nil {
 		return
 	}
-	if now, ok := a.savedWay(name); ok && now != r.saved {
-		// Changed in Machines meanwhile
-		r.saved = now
-		r.again.Addr, r.again.KeyFile, r.again.Via = now.addr, now.key, now.via
-	}
 	in := r.again
-	if device, ok := name.NetDevice(); ok {
-		if a.net.roster != nil {
-			if _, listed := a.net.roster.Device(device); !listed {
-				// Removed from the network: it never comes back
-				delete(a.startReconnect, name)
-				a.machines.At(name).Dropped = false
-				a.giveUpRejoin(name)
-				return
-			}
+	if r.server {
+		if a.machines.Get(name).Dialing != nil {
+			// The user connects to it already
+			a.nextRejoin(name, r)
+			return
 		}
-		if a.netNotThere(device) {
-			// Tried once the hub says it is there. Meanwhile only the LAN is, where it may be with no hub in reach.
-			if len(a.netDirects(device)) == 0 {
-				a.nextRejoin(name, r)
-				return
+	} else {
+		if now, ok := a.savedWay(name); ok && now != r.saved {
+			// Changed in Machines meanwhile
+			r.saved = now
+			r.again.Addr, r.again.KeyFile, r.again.Via = now.addr, now.key, now.via
+			in = r.again
+		}
+		if device, ok := name.NetDevice(); ok {
+			if a.net.roster != nil {
+				if _, listed := a.net.roster.Device(device); !listed {
+					// Removed from the network: it never comes back
+					delete(a.startReconnect, name)
+					a.machines.At(name).Dropped = false
+					a.giveUpRejoin(name)
+					return
+				}
 			}
-			in.offHub = true
+			if a.netNotThere(device) {
+				// Tried once the hub says it is there. Meanwhile only the LAN is, where it may be with no hub in reach.
+				if len(a.netDirects(device)) == 0 {
+					a.nextRejoin(name, r)
+					return
+				}
+				in.offHub = true
+			}
 		}
 	}
 	r.trying = true
@@ -401,15 +415,25 @@ func (a *app) tryRejoin(name machines.ID, r *rejoin) {
 			a.rejoinStuck(name, r, err)
 			return
 		}
+		if _, gone := errors.AsType[notListedError](err); gone && r.server {
+			a.stopRejoin(name, r)
+			return
+		}
 		a.nextRejoin(name, r)
 	}
-	err := a.reachWindow(in, true, func(err error) {
+	then := func(err error) {
 		if err != nil {
 			failed(err)
 			return
 		}
 		r.trying = false
-	})
+	}
+	var err error
+	if r.server {
+		err = a.dialServerBack(name, r, then)
+	} else {
+		err = a.reachWindow(in, true, then)
+	}
 	if err != nil {
 		failed(err)
 	}
@@ -443,6 +467,13 @@ func signInWords(err error) string {
 // reconnected from.
 func (a *app) rejoinStuck(name machines.ID, r *rejoin, err error) {
 	r.halt()
+	a.tunnelsNotBack(name)
+	if r.server {
+		delete(a.rejoins, name)
+		log.Printf("stopped reconnecting to %s: %s", oneLine(a.machines.Name(name)), oneLine(err.Error()))
+		a.failed("Couldn't reconnect to "+a.machines.Name(name), signInWords(err)+" Connect to it to open its tunnels again.")
+		return
+	}
 	r.stuck = true
 	log.Printf("stopped reconnecting to the kakel %s: %s", oneLine(a.machines.Name(name)), oneLine(err.Error()))
 	how := " Choose Reconnect in one of its panes to sign in."
@@ -763,6 +794,7 @@ func (a *app) giveUpRejoin(name machines.ID) {
 func (a *app) stopRejoin(name machines.ID, r *rejoin) {
 	r.halt()
 	delete(a.rejoins, name)
+	a.tunnelsNotBack(name)
 	if done := r.restDone; done != nil {
 		r.rest, r.restDone = nil, nil
 		done()
