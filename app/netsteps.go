@@ -85,8 +85,8 @@ type NetDraft struct {
 	Relay string `json:"-"`
 	Print string `json:"-"`
 	Claim string `json:"-"`
-	// Use lets the other computers use this one, and Unshared are the
-	// machines not to share, by ID.
+	// Use lets the other computers use this one, as picked while Everything is
+	// off, and Unshared are the machines not to share, by ID.
 	Use      bool     `json:"use"`
 	Unshared []string `json:"unshared,omitempty"`
 }
@@ -136,6 +136,9 @@ type NetSteps struct {
 	NameOf string
 	// PortTaken says that another program has the hub's port now.
 	PortTaken bool
+	// Everything says that Everything is on already, so that the network's
+	// computers can use this one whatever the draft's Use says.
+	Everything bool
 }
 
 // NetStep is one step: its ID, what it is called, and whether it is done.
@@ -722,7 +725,8 @@ func (a *app) stepsCreate(in NetworkStepsCreate) {
 	mk.Passphrase = in.Passphrase
 	// Noted before it is made, so that a kakel closed right after goes on.
 	s.Creating = true
-	s.Use, s.Share, s.SignIn = d.Use, nil, nil
+	// With Everything on already there is nothing left to turn on.
+	s.Use, s.Share, s.SignIn = d.Use && a.serving.server == nil, nil, nil
 	for _, o := range a.stepMachines() {
 		if !slices.Contains(d.Unshared, o.ID) {
 			s.Share = append(s.Share, o.ID)
@@ -1045,7 +1049,7 @@ func (a *app) stepsState() *NetSteps {
 	plan := a.hubPlan()
 	out := &NetSteps{Seq: s.seq, Away: s.away, At: s.At, Draft: s.Draft, Port: plan.Port, To: plan.At, ToThis: true, HubPort: plan.Port,
 		Router: s.router, Here: plan.At, Laptop: plan.Laptop, Windows: onWindows, Installed: a.st.Update.Installed, Locked: s.locked,
-		Name: s.name, NameOf: s.nameOf, PortTaken: s.portTaken}
+		Name: s.name, NameOf: s.nameOf, PortTaken: s.portTaken, Everything: a.serving.server != nil}
 	out.Draft.Unshared = slices.Clone(s.Draft.Unshared)
 	if s.Draft.Hub == HubElse {
 		to, port := elseForward(s.Draft.Line)

@@ -926,8 +926,9 @@ func (a *app) showServing() {
 	}
 	a.st.Serving = s
 	a.showSharing()
-	if a.st.Network.In && a.st.Network.Serving != s.On {
-		// The ports this kakel offers are reached only while it serves.
+	if a.st.Network.In && a.st.Network.Serving != s.On || a.st.Network.Steps != nil && a.st.Network.Steps.Everything != s.On {
+		// The ports this kakel offers are reached only while it serves, and the
+		// step Share says whether it does.
 		a.showNetwork()
 	}
 }

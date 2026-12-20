@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"net"
 	"net/netip"
 	"os"
@@ -599,4 +600,105 @@ func TestTheFirstOneAddedMayConnect(t *testing.T) {
 	waitAll(t, "it to be in the network", func() bool { return b.st.Network.In && len(a.net.roster.Devices) == 2 }, a, b)
 	b.handle(OpenKakel{Device: a.net.info.Device})
 	waitAll(t, "its window here", func() bool { return len(a.serving.clients) == 1 }, a, b)
+}
+
+// The sheet just put on paper is right, as the Network page says.
+func TestTheSheetOnPaperIsRightAtOnce(t *testing.T) {
+	a := stepsApp(t)
+	toShare(t, a)
+	madeBySteps(t, a)
+	onPaperNow(t, a)
+	waitFor(t, a, "the sheet to be right", func() bool { return a.st.Network.SheetAge.Right })
+	if a.st.Network.SheetAge.Old != "" {
+		t.Errorf("%+v", a.st.Network.SheetAge)
+	}
+	b := stepsAgain(t, a)
+	waitFor(t, b, "the sheet to be right after a restart", func() bool { return b.st.Network.SheetAge.Right })
+}
+
+// Nothing secret is on disk in the clear: neither the passphrase nor, where the
+// keys are sealed, the code; and a hub's line typed isn't there either.
+func TestNothingSecretIsInTheStepsFile(t *testing.T) {
+	a := stepsApp(t)
+	toShare(t, a)
+	a.handle(NetworkStepsNote{Draft: stepDraft(a, func(d *NetDraft) {
+		d.Line, d.Relay, d.Print, d.Claim = "kakelhub1.SECRETLINE", "relay.example.com:7443", "SHA256:SECRETPRINT", "SECRETCLAIM"
+	})})
+	found := func(words ...string) {
+		t.Helper()
+		_ = filepath.WalkDir(a.networkAt, func(p string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return nil
+			}
+			b, _ := os.ReadFile(p)
+			for _, w := range words {
+				if strings.Contains(string(b), w) {
+					t.Errorf("%s holds %s", p, w)
+				}
+			}
+			if i, err := d.Info(); err == nil && i.Mode().Perm()&0o077 != 0 && strings.Contains(p, "steps") {
+				t.Errorf("%s can be read by others: %v", p, i.Mode())
+			}
+			return nil
+		})
+	}
+	found("SECRET")
+	madeBySteps(t, a)
+	at, _ := a.stepsPath()
+	b, err := os.ReadFile(at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), a.net.code) || strings.Contains(string(b), "four small boats") {
+		t.Errorf("the draft holds a secret: %s", b)
+	}
+	found("four small boats")
+}
+
+// Left unticked with Everything off, the others can't use this computer.
+func TestUntickedLetsNobodyIn(t *testing.T) {
+	a := stepsApp(t)
+	toShare(t, a)
+	if a.st.Network.Steps.Everything {
+		t.Error("the step says that Everything is on")
+	}
+	a.handle(NetworkStepsNote{Draft: stepDraft(a, func(d *NetDraft) { d.Use = false })})
+	madeBySteps(t, a)
+	onPaperNow(t, a)
+	if a.serving.server != nil || a.net.way != nil {
+		t.Error("unticked, the others are let in")
+	}
+}
+
+// With Everything on already the network's computers can use this one, and the
+// step Share says so, also as Everything is turned on or off while it shows.
+// What was picked for Everything off is kept beside it.
+func TestTheStepShareSaysThatEverythingIsOn(t *testing.T) {
+	a := stepsApp(t)
+	_, at, err := a.servingAllowed()
+	must(t, err)
+	must(t, os.MkdirAll(filepath.Dir(at), 0o700))
+	must(t, os.WriteFile(at, []byte("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ3rFYbVyjuUu7nAyyzVKTuqFQ8jV5mUZxV5kuWX5u4w phone\n"), 0o600))
+	must(t, a.startServing(StartServing{Port: "0"}))
+	toShare(t, a)
+	if !a.st.Network.Steps.Everything {
+		t.Fatal("Everything is on as the steps open, and the step doesn't say so")
+	}
+	a.handle(NetworkStepsNote{Draft: stepDraft(a, func(d *NetDraft) { d.Use = false })})
+	must(t, a.stopServing())
+	waitFor(t, a, "the step to say that Everything is off", func() bool { return !a.st.Network.Steps.Everything })
+	if a.st.Network.Steps.Draft.Use {
+		t.Error("what was picked is lost")
+	}
+	must(t, a.startServing(StartServing{Port: "0"}))
+	waitFor(t, a, "the step to say that Everything is on again", func() bool { return a.st.Network.Steps.Everything })
+	madeBySteps(t, a)
+	onPaperNow(t, a)
+	if a.net.way == nil {
+		t.Error("the step says that the others can use this computer, and they can't")
+	}
+	// The steps turned nothing on, so they have nothing left to do.
+	if a.steps.Use {
+		t.Error("Everything is still to be turned on")
+	}
 }

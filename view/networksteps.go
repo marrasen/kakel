@@ -712,6 +712,7 @@ func (s *networkSteps) sharePage() stepPage {
 	}
 	use := s.tick("Let my other computers use this one", &s.draft.Use)
 	use.Detail = "They open terminals and files here, as you. A stolen laptop of yours could too, until you remove it from the network."
+	already := newPhoneLineIn(stepUnder)
 	var ticks []gunim.Node
 	for _, m := range s.st.Machines {
 		c := widget.NewCheckbox(m.Name)
@@ -731,7 +732,7 @@ func (s *networkSteps) sharePage() stepPage {
 	another.OnClick = func(*gunim.UI) gunim.Intent { return app.NetworkStepsPort{} }
 	taken := widget.NewFold(under(buttons(another), stepBelow), false)
 	v.node = folded(v.note.fold, taken, v.row)
-	parts := []gunim.Node{stepAsk("What does this computer share?"), use}
+	parts := []gunim.Node{stepAsk("What does this computer share?"), folded(use, already.fold)}
 	if len(ticks) > 0 {
 		parts = append(parts, stepPart("Share these machines",
 			"Your other computers get their names, addresses and folders. Passwords and key files stay here.", stepCard(ntColumn(ticks...))))
@@ -743,13 +744,28 @@ func (s *networkSteps) sharePage() stepPage {
 		later += " When the hub starts, Windows may ask whether kakel may use the network: choose Allow."
 	}
 	p := stepPage{first: use}
+	if s.st.Everything {
+		p.first = v.next
+	}
 	p.node = ntColumn(append(parts, faintLabel(later), v.node)...)
 	p.show = func(st *app.NetSteps, n app.NetworkState, u *gunim.UI) {
+		// With Everything on, the tick says so, and what was picked comes back
+		// once it is off.
+		use.SetChecked(s.draft.Use || st.Everything, u)
+		use.Disabled, use.Why = st.Everything, everythingOn
+		said := app.NetPhoneLine{}
+		if st.Everything {
+			said.Text = everythingOn
+		}
+		already.show(said, u)
 		taken.SetOpen(st.PortTaken, u)
 		v.show("", n, u)
 	}
 	return p
 }
+
+// everythingOn is what the step Share says while Everything is on.
+const everythingOn = "Everything is on already, so your network's computers can use this one. Turn it off in the Sharing pane."
 
 // recoveryPage is the recovery sheet. There is no Back: the network is made.
 func (s *networkSteps) recoveryPage() stepPage {

@@ -407,3 +407,65 @@ func pressSpace() {
 	lastWindow.Input(gi.KeyRelease{Key: gi.KeySpace})
 	settle()
 }
+
+// With Everything on, the tick in the step Share is on and can't be changed, and
+// a line says why. Off again, what was picked is there, and Create hands it over.
+func TestTheStepShareWithEverythingOn(t *testing.T) {
+	st := stepsOf(app.StepShare)
+	st.Network.Steps.Draft.Use = false
+	st.Network.Steps.Everything = true
+	tab, publish := stepsWindow(t, st)
+	var use *widget.Checkbox
+	walkNodes(tab.steps.page.node, func(n gunim.Node) {
+		if c, ok := n.(*widget.Checkbox); ok && c.Label == "Let my other computers use this one" {
+			use = c
+		}
+	})
+	settle()
+	says := func() bool { return strings.Contains(openTexts(tab.steps.page.node), "Everything is on already") }
+	if !use.Checked() || !use.Disabled || !says() {
+		t.Errorf("checked %v, disabled %v: %s", use.Checked(), use.Disabled, openTexts(tab.steps.page.node))
+	}
+	high := func() float32 { r, _ := lastUI.Bounds(tab.steps.page.node); return r.Max.Y - r.Min.Y }
+	was := high()
+	off := *st.Network.Steps
+	off.Everything = false
+	st.Network.Steps = &off
+	publish(st)
+	frames(4)
+	half := high()
+	settle()
+	if use.Checked() || use.Disabled || says() {
+		t.Errorf("off: checked %v, disabled %v: %s", use.Checked(), use.Disabled, openTexts(tab.steps.page.node))
+	}
+	if all := high(); half >= was || half <= all {
+		t.Errorf("the line doesn't fold away: the page was %g high, then %g, and %g at rest", was, half, all)
+	}
+	if d := tab.steps.sent(); d.Use {
+		t.Error("what was picked is lost")
+	}
+}
+
+// openTexts are the words of the labels under n that are in no closed fold.
+func openTexts(n gunim.Node) string {
+	if f, ok := n.(*widget.Fold); ok && !f.Open() {
+		return ""
+	}
+	if l, ok := n.(*widget.Label); ok {
+		return l.Text + "\n"
+	}
+	if r, ok := n.(*widget.RichText); ok {
+		var b strings.Builder
+		for _, s := range r.Spans {
+			b.WriteString(s.Text)
+		}
+		return b.String() + "\n"
+	}
+	var b strings.Builder
+	if c, ok := n.(gunim.Composite); ok {
+		for _, k := range c.Children() {
+			b.WriteString(openTexts(k))
+		}
+	}
+	return b.String()
+}
