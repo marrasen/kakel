@@ -55,20 +55,16 @@ type (
 	// and asks whether to join: a web page can hand kakel a link, so it
 	// never joins without the user's yes.
 	NetworkJoinAsk struct{ Invite string }
-	// NetworkRecover takes the network back with its recovery code, on
-	// the relay at Relay with Fingerprint. Door is the network's door
-	// key, which a relay on UDP alone needs: it may be left empty.
-	NetworkRecover struct{ Relay, Fingerprint, Door, Code string }
 	// NetworkInvite makes a one-use invite for a kakel of Role, "admin"
 	// or "server", in place of the one open.
 	NetworkInvite struct{ Role string }
 	// NetworkInviteClose closes the invite open.
 	NetworkInviteClose struct{}
-	// NetworkCopy copies the recovery code shown ("code") or the invite
+	// NetworkCopy copies the recovery sheet shown ("sheet") or the invite
 	// open ("invite").
 	NetworkCopy struct{ What string }
-	// NetworkCodeSaved says the user saved the recovery code: it is
-	// shown no more.
+	// NetworkCodeSaved says the user has the recovery sheet on paper: it
+	// is shown no more.
 	NetworkCodeSaved struct{}
 	// NetworkCancelJoin stops waiting for approval, and forgets the
 	// keys made for the join.
@@ -111,7 +107,7 @@ type NetworkState struct {
 	Hub     *NetHubHere
 	HubPlan *NetHubPlan
 	// HubElse is the hub another computer runs, NewHub this one becoming
-	// it, Sheet the new recovery sheet after that, shown with Code, HubAsk
+	// it, Sheet the recovery sheet to put on paper, shown with Code, HubAsk
 	// the new hub that waits for a yes here, and HubNo the one last turned
 	// down.
 	HubElse       *NetHubElse
@@ -127,8 +123,12 @@ type NetworkState struct {
 	// Roster is the roster's version, which the end-to-end tests read.
 	Roster  uint64
 	Devices []NetDevice
-	// Code is a recovery code to show once, until NetworkCodeSaved.
+	// Code is a recovery code to show once, until NetworkCodeSaved: on Sheet.
 	Code string
+	// SheetAge is how the sheet on paper and the last backup file stand.
+	SheetAge NetSheetAge
+	// Recover is Recover one, out of a network.
+	Recover NetRecover
 	// Invite is the invite open, while one is.
 	Invite NetInvite
 	// Busy says what is being done now, as "Creating the network…".
@@ -375,11 +375,15 @@ type netHere struct {
 	// hubAsk is the new hub that waits for a yes, hubNo the one last
 	// turned down, and hubAsked the questions asked in a dialog already
 	// (netmember.HubAsk.Key), and when they were answered, zero until then.
-	// sheet is shown with code after a new hub, and tell has the old hubs
-	// told at once.
+	// sheet is what is shown with code besides, sheetAge how the sheet on paper
+	// stands, sheetUnknown since when kakel hasn't known what it says, zero when
+	// it does, recover Recover one, and tell has the old hubs told at once.
 	hubAsk, hubNo *netmember.HubAsk
 	hubAsked      map[string]time.Time
 	sheet         *newSheet
+	sheetAge      NetSheetAge
+	sheetUnknown  time.Time
+	recover       recoverHere
 	tell          chan struct{}
 	// split is the other side of a network that went two ways, and
 	// splitSaid the Key of the one last said in a notice.
@@ -477,7 +481,7 @@ func (a *app) handleNetwork(in any) bool {
 		a.showNetwork()
 		return true
 	}
-	if a.handleNetworkPhones(in) || a.handleNetworkAddrs(in) || a.handleNetworkHub(in) || a.handleNewHub(in) {
+	if a.handleNetworkPhones(in) || a.handleNetworkAddrs(in) || a.handleNetworkHub(in) || a.handleNewHub(in) || a.handleNetSheet(in) || a.handleRecover(in) {
 		a.showNetwork()
 		return true
 	}
@@ -488,8 +492,6 @@ func (a *app) handleNetwork(in any) bool {
 		a.networkJoin(in.Invite)
 	case NetworkJoinAsk:
 		a.networkJoinAsk(in.Invite)
-	case NetworkRecover:
-		a.networkRecover(in)
 	case NetworkInvite:
 		a.networkInvite(network.Role(in.Role))
 	case NetworkInviteClose:
@@ -499,16 +501,7 @@ func (a *app) handleNetwork(in any) bool {
 	case NetworkCopy:
 		a.networkCopy(in.What)
 	case NetworkCodeSaved:
-		a.net.code, a.net.sheet = "", nil
-		if m := a.net.m; m != nil {
-			a.netStep(func(context.Context) error { return m.ForgetNewCode() }, func(err error) {
-				if err != nil {
-					a.failed("Couldn't forget the recovery code kept for you", err.Error())
-				}
-			})
-		}
-		// The offer to share this kakel's machines waits for it.
-		a.netReadShared()
+		a.sheetKept()
 	case NetworkCancelJoin:
 		a.networkCancelJoin()
 	case NetworkTakeFork:
@@ -584,6 +577,8 @@ func (a *app) loadNetwork() {
 	}
 	if m != nil {
 		a.netTake(m)
+	} else if !a.opts.serve.on && netmember.Rescuing(root) {
+		a.recoverGoOn(root)
 	}
 	a.showNetwork()
 }
@@ -693,6 +688,7 @@ func (a *app) netDrop() {
 	wasHub = wasHub || a.hub.srv != nil
 	a.hub.becoming, a.hub.handing, a.hub.starting = nil, false, false
 	a.net.hubAsk, a.net.hubNo, a.net.hubAsked, a.net.sheet, a.net.tell = nil, nil, nil, nil, nil
+	a.net.sheetAge, a.net.sheetUnknown = NetSheetAge{}, time.Time{}
 	a.net.split, a.net.splitSaid = nil, ""
 	a.net.m, a.net.roster, a.net.invite, a.net.stop, a.net.inviteMu = nil, nil, nil, nil, nil
 	a.net.ctx, a.net.stays, a.net.relays = nil, nil, nil
@@ -1466,6 +1462,7 @@ func (a *app) networkCreateOn(in NetworkCreate, rl network.Relay, kakel *network
 				// The relay took the network: the admin key stays, and
 				// the code is shown even when this kakel lost its copy.
 				a.net.code = code.String()
+				a.net.sheet = &newSheet{first: true, facts: network.FactsOf(&network.Roster{Relays: []network.Relay{rl}, DoorKey: door}, name)}
 			}
 			if err != nil {
 				if code == (network.RecoveryCode{}) {
@@ -1726,95 +1723,6 @@ func (a *app) dropAdminItem(id string) {
 		return
 	}
 	a.showVault()
-}
-
-// networkRecover takes the network back with the recovery code: a new
-// admin key goes in the vault, and a new code is shown at once.
-func (a *app) networkRecover(in NetworkRecover) {
-	if a.whenOut(func() { a.networkRecover(in) }) {
-		return
-	}
-	if a.net.m != nil {
-		a.netProblem("recover", netmember.ErrInNetwork)
-		return
-	}
-	rl, err := relayFrom(in.Relay, in.Fingerprint)
-	if err != nil {
-		a.netProblem("recover", err)
-		return
-	}
-	var door []byte
-	if strings.TrimSpace(in.Door) != "" {
-		if door, err = relay.ParseDoorKey(in.Door); err != nil {
-			a.netProblem("recover", err)
-			return
-		}
-	}
-	code, err := network.ParseRecoveryCode(in.Code)
-	if err != nil {
-		a.netProblem("recover", errors.New("that is not a recovery code: check it for typing mistakes"))
-		return
-	}
-	root, err := a.networkRoot()
-	if err != nil {
-		a.netProblem("recover", err)
-		return
-	}
-	a.netProblem("recover", nil)
-	a.withSecrets("Couldn't recover the network", func(v *secrets.Vault) error {
-		admin, err := netmember.NewAdminKey()
-		if err != nil {
-			return err
-		}
-		it, err := v.Put(secrets.Item{Name: "Network admin key", Kind: secrets.NetworkAdminKey,
-			Notes: "Signs which kakels are in your network."}, encodeAdmin(admin))
-		if err != nil {
-			return err
-		}
-		a.net.busy = "Recovering the network…"
-		var m *netmember.Member
-		var out netmember.Recovered
-		a.netStep(func(ctx context.Context) error {
-			var err error
-			m, out, err = netmember.Recover(ctx, root, netmember.RecoverRequest{Relay: rl, Door: door, Code: code,
-				DeviceName: deviceName(), Admin: admin})
-			if err == nil {
-				m.Change(func(i *netmember.Info) { i.AdminItem = it.ID })
-				err = m.Save()
-			}
-			return err
-		}, func(err error) {
-			a.netProblem("recover", err)
-			if err != nil {
-				_ = v.Remove(it.ID)
-				a.showVault()
-				return
-			}
-			a.netTake(m)
-			a.net.code = out.Code.String()
-			if len(out.Unreached) > 0 {
-				// Given nothing: what was changed only there may be
-				// undone once the kakels settle the fork.
-				a.notify("Network recovered", recoveredUnreached(out.Unreached), "")
-			}
-			if s := a.unknownLost(out.Unknown); s != "" {
-				log.Printf("network: recover: %s", s)
-				a.notify("Not all of "+netName(a.net.info)+"'s settings were kept", s, "")
-			}
-		})
-		return nil
-	})
-}
-
-// recoveredUnreached is what the user is told after a recovery that
-// couldn't reach the relays at addrs.
-func recoveredUnreached(addrs []string) string {
-	which, it, was, that, answers := "the relay at "+addrs[0], "it", "wasn't", "that relay", "it answers"
-	if len(addrs) > 1 {
-		which, it, was, that, answers = "the relays at "+strings.Join(addrs, ", "), "they", "weren't", "those relays", "they answer"
-	}
-	return "Couldn't reach " + which + ", so " + it + " " + was + " updated. A kakel removed while only " + that +
-		" could be reached may be back in your network. Check your kakels once " + answers + " again."
 }
 
 // networkInvite makes an invite for a kakel of role, in place of the one
@@ -2164,15 +2072,12 @@ func (a *app) relayAt(addr string) (network.Relay, bool) {
 	return network.Relay{}, false
 }
 
-// networkCopy copies the recovery code or the invite.
+// networkCopy copies the recovery sheet or the invite.
 func (a *app) networkCopy(what string) {
 	switch {
-	case what == "sheet" && a.net.code != "":
+	case what == "sheet" && a.sheetState() != nil:
 		a.post(Notice{Title: "Recovery sheet copied", Body: "Print it, or write it down. It leaves the clipboard in half a minute.",
-			Kind: NoticeWorked, Clipboard: a.sheetText(), Forget: true})
-	case what == "code" && a.net.code != "":
-		a.post(Notice{Title: "Recovery code copied", Body: "Keep it somewhere safe. It leaves the clipboard in half a minute.",
-			Kind: NoticeWorked, Clipboard: a.net.code, Forget: true})
+			Kind: NoticeWorked, Clipboard: a.sheetState().Text, Forget: true})
 	case what == "invite" && a.net.invite != nil:
 		a.post(Notice{Title: "Invite copied", Body: "Paste it on the other kakel, in Settings › Network › Join a network.",
 			Kind: NoticeWorked, Clipboard: a.net.invite.Link})
@@ -2182,13 +2087,14 @@ func (a *app) networkCopy(what string) {
 // showNetwork publishes the network as it stands.
 func (a *app) showNetwork() {
 	n := NetworkState{Code: a.net.code, Busy: a.net.busy, Problem: a.net.problem, Form: a.net.form, Problems: a.net.problems,
-		JoinInvite: a.net.joinInvite, JoinFills: a.net.joinFills, RelaysAdded: a.net.relaysAdded}
+		JoinInvite: a.net.joinInvite, JoinFills: a.net.joinFills, RelaysAdded: a.net.relaysAdded, Sheet: a.sheetState()}
 	m := a.net.m
 	if m == nil {
 		if a.net.leaving {
 			n.Busy = "Leaving the network…"
 		}
 		n.HubPlan = a.hubPlan()
+		n.Recover = a.recoverState()
 		a.st.Network = n
 		return
 	}

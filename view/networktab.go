@@ -30,12 +30,13 @@ const (
 	ntCreate  = "create"
 	ntJoin    = "join"
 	ntRecover = "recover"
-	ntCode    = "code"
-	ntWaiting = "waiting"
-	ntMember  = "member"
-	ntInvite  = "invite"
-	ntNewHub  = "newhub"
-	ntSheet   = "sheet"
+	// ntRecovering waits for copies of the network that is recovered.
+	ntRecovering = "recovering"
+	ntWaiting    = "waiting"
+	ntMember     = "member"
+	ntInvite     = "invite"
+	ntNewHub     = "newhub"
+	ntSheet      = "sheet"
 )
 
 // networkTab is Settings › Network.
@@ -97,10 +98,8 @@ func (t *networkTab) send(in gunim.Intent, u *gunim.UI) { u.Send(t.pages, in) }
 // want is the page the state asks for.
 func (t *networkTab) want(n app.NetworkState) string {
 	switch {
-	case n.Code != "" && n.Sheet != nil:
+	case n.Sheet != nil:
 		return ntSheet
-	case n.Code != "":
-		return ntCode
 	case n.Joining:
 		return ntWaiting
 	case n.In && n.NewHub != nil:
@@ -111,6 +110,8 @@ func (t *networkTab) want(n app.NetworkState) string {
 		return ntPhone
 	case n.In:
 		return ntMember
+	case n.Recover.On:
+		return ntRecovering
 	case t.mode != "":
 		return t.mode
 	}
@@ -133,6 +134,9 @@ func (t *networkTab) show(n app.NetworkState, u *gunim.UI) {
 	}
 	if n.In || n.Joining {
 		t.mode = ""
+	} else if n.Recover.On {
+		// Given up, the form is there again.
+		t.mode = ntRecover
 	}
 	t.refresh(u)
 }
@@ -197,8 +201,8 @@ func (t *networkTab) build(k string) gunim.Node {
 		return t.joinPage()
 	case ntRecover:
 		return t.recoverPage()
-	case ntCode:
-		return t.codePage()
+	case ntRecovering:
+		return t.recoveringPage()
 	case ntNewHub:
 		return t.newHubPage()
 	case ntSheet:
@@ -310,7 +314,7 @@ func (t *networkTab) outsidePage() gunim.Node {
 	join := widget.NewButton("Join a network")
 	join.Icon = icon.UserPlus
 	join.OnClick = func(u *gunim.UI) gunim.Intent { t.pick(ntJoin, u); return nil }
-	recover := widget.NewButton("Recover with a code")
+	recover := widget.NewButton("Recover a network")
 	recover.Icon = icon.LifeBuoy
 	recover.OnClick = func(u *gunim.UI) gunim.Intent { t.pick(ntRecover, u); return nil }
 	about := widget.NewLabel("Your kakels can form a network of their own: each sees the others through a relay you run, " +
@@ -437,7 +441,7 @@ func (t *networkTab) createPage() gunim.Node {
 	}
 	return ntColumn(ntHead("Create a network"), name,
 		sectionHeading("Where do your computers meet?"), where, foldsAt(here, elsewhere),
-		faintLabel("The network's admin key goes in your secrets, which kakel starts if you have none. You get a recovery code to write down."),
+		faintLabel("The network's admin key goes in your secrets, which kakel starts if you have none. You get a recovery sheet to put on paper."),
 		note.fold, formButtons(create, t.back()))
 }
 
@@ -475,62 +479,6 @@ func (t *networkTab) joinPage() gunim.Node {
 	return ntColumn(ntHead("Join a network"),
 		faintLabel("On a kakel already in the network, open Settings › Network › Add a kakel…, copy the invite, and paste it here."),
 		invite, note.fold, formButtons(join, t.back()))
-}
-
-// recoverPage takes the network back with the recovery code.
-func (t *networkTab) recoverPage() gunim.Node {
-	addr := ntField("Relay address, as home.example.net:7443")
-	print := ntField("Fingerprint the relay printed, SHA256:…")
-	door := ntField("Door key the relay printed, for a relay on UDP alone")
-	code := ntField("Recovery code")
-	rec := widget.NewButton("Recover")
-	rec.Kind = widget.ButtonPrimary
-	commit := func(u *gunim.UI) {
-		t.send(app.NetworkRecover{Relay: addr.Text(), Fingerprint: print.Text(), Door: door.Text(), Code: code.Text()}, u)
-	}
-	rec.OnClick = func(u *gunim.UI) gunim.Intent { commit(u); return nil }
-	for _, f := range []*widget.TextField{addr, print, door, code} {
-		f.Keys = enterKeys(commit)
-	}
-	note := newFormNote()
-	t.sync = func(n app.NetworkState, u *gunim.UI) {
-		note.show(ntRecover, n, u)
-		rec.Disabled = n.Busy != ""
-	}
-	return ntColumn(ntHead("Recover with a code"),
-		faintLabel("Every laptop and desktop of yours lost? The recovery code makes this kakel an admin of the network, "+
-			"and opens its config. A new code is made at once, and the old one stops working."),
-		addr, print, door,
-		faintLabel("A relay your kakels reach over UDP alone: give its UDP port in the address, as home.example.net:51820, "+
-			"and its door key, kept in the file door_key in the relay's -dir."),
-		code, note.fold, formButtons(rec, t.back()))
-}
-
-// codePage shows the recovery code, once.
-func (t *networkTab) codePage() gunim.Node {
-	code := ntMono(t.st.Code)
-	code.Size, code.Fades = widget.HeadingSize, true
-	copyB := widget.NewButton("Copy")
-	copyB.Icon = icon.Copy
-	copyB.OnClick = func(u *gunim.UI) gunim.Intent { return app.NetworkCopy{What: "code"} }
-	saved := widget.NewButton("I've saved it")
-	saved.Kind, saved.Icon = widget.ButtonPrimary, icon.Check
-	saved.OnClick = func(u *gunim.UI) gunim.Intent { return app.NetworkCodeSaved{} }
-	note := newFormNote()
-	t.sync = func(n app.NetworkState, u *gunim.UI) {
-		if n.Code != "" {
-			code.Text = n.Code
-		}
-		// What went wrong making the network, as when this kakel
-		// couldn't keep its copy: the code is how to get it back.
-		note.show("create", n, u)
-	}
-	return ntColumn(ntHead("Your recovery code"),
-		widget.NewLabel("Write it down and keep it somewhere safe, away from your computers. kakel shows it only this once."),
-		code,
-		faintLabel("With it, a new kakel takes the network back and reads its config if every laptop and desktop of yours is lost."),
-		note.fold,
-		buttons(copyB, saved))
 }
 
 // waitingPage waits for the kakel that made the invite to approve this
@@ -626,12 +574,14 @@ func (t *networkTab) memberPage() gunim.Node {
 	hubElse := newHubElseSection()
 	asks := newHubAskNote()
 	split := newSplitNote()
+	paper := newSheetSection(t.w)
 	t.sync = func(n app.NetworkState, u *gunim.UI) {
 		title.Text = netTitle(n)
 		hub.show(n, u)
 		hubElse.show(n, u)
 		asks.show(n, u)
 		split.show(n, u)
+		paper.show(n, u)
 		lanSays.Text = lanWords(n.LAN)
 		home.SetChecked(n.LAN.Home, u)
 		home.Disabled = !n.LAN.Private || n.LAN.Unknown || n.LAN.Unsupported
@@ -674,7 +624,7 @@ func (t *networkTab) memberPage() gunim.Node {
 	// once follows: keys, lending, the relays, and this kakel's keys.
 	parts := []gunim.Node{pageHead(title, nil), state.node, foldsAt(fork.fold, split.fold), asks.node,
 		section("Your kakels", "Each kakel in the network, by the name it gave.", buttons(add), note.fold, list),
-		phones.node, foldsAt(hub.node, hubElse.fold)}
+		phones.node, foldsAt(hub.node, hubElse.fold, paper.fold)}
 	parts = append(parts, ports.sections()...)
 	parts = append(parts, addrs.node,
 		section("Direct at home", "On a home network, your kakels reach each other without the relay.", lanSays, home))

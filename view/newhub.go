@@ -15,7 +15,7 @@ import (
 // section while another computer is the hub, the question about a hub
 // nobody vouched for, the page that makes this computer the hub, and the
 // new recovery sheet after it. Every line fades to its new words, and what
-// comes and goes folds in and out.
+// comes and goes folds in and out. The sheet itself is in netsheet.go.
 
 // hubElseSection is the Hub section while another computer is the hub:
 // how it stands, and Move the hub here… while it answers, or Make this
@@ -232,47 +232,4 @@ func missingWords(h *app.NetNewHub) string {
 		return "Not heard from: " + h.Missing[0] + ". If it removed a computer since " + h.Since + ", that computer could get back in."
 	}
 	return "Not heard from: " + wordList(h.Missing) + ". If one of them removed a computer since " + h.Since + ", that computer could get back in."
-}
-
-// sheetPage shows the new recovery sheet, once, after a new hub used the
-// old one up.
-func (t *networkTab) sheetPage() gunim.Node {
-	s := t.st.Sheet
-	if s == nil {
-		s = &app.NetSheet{}
-	}
-	sheet := ntMono(s.Text)
-	sheet.Fades = true
-	copyB := widget.NewButton("Copy")
-	copyB.Icon = icon.Copy
-	copyB.OnClick = func(*gunim.UI) gunim.Intent { return app.NetworkCopy{What: "sheet"} }
-	next := widget.NewButton("Next")
-	next.Kind = widget.ButtonPrimary
-	next.OnClick = func(*gunim.UI) gunim.Intent { return app.NetworkCodeSaved{} }
-	paper := widget.NewCheckbox("I have it on paper")
-	next.Disabled, next.Why = true, "Print it or write it down first, and say so."
-	paper.OnChange = func(on bool, u *gunim.UI) gunim.Intent {
-		next.Disabled = !on
-		u.Invalidate()
-		return nil
-	}
-	parts := []gunim.Node{ntHead("Your new recovery sheet"),
-		widget.NewLabel("Print it or write it down, and keep it away from your computers. kakel shows it only this once. Destroy the old sheet: its code is used up."),
-		sheet, buttons(copyB)}
-	if s.Phones != "" {
-		parts = append(parts, widget.NewLabel("Your phones need new codes: "+s.Phones+". Choose Show the codes again… from each one's menu under Phones."))
-	}
-	if s.OldDevice != "" {
-		remove := widget.NewButton("Remove " + s.Old + " from the network…")
-		remove.Kind, remove.Icon = widget.ButtonQuietDanger, icon.Trash2
-		remove.OnClick = func(*gunim.UI) gunim.Intent { return app.NetworkRemove{Device: s.OldDevice} }
-		parts = append(parts, faintLabel("Was "+s.Old+" stolen, or is it gone for good? Remove it, and what it knows opens nothing. Later, do it from its card."),
-			buttons(remove))
-	}
-	t.sync = func(n app.NetworkState, _ *gunim.UI) {
-		if n.Sheet != nil {
-			sheet.Text = n.Sheet.Text
-		}
-	}
-	return ntColumn(append(parts, paper, buttons(next))...)
 }

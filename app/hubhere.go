@@ -159,6 +159,9 @@ type hubKept struct {
 	// Away says a kakel or a phone came in from out on the internet
 	// once: the router forwards the port.
 	Away bool `json:"away,omitzero"`
+	// Recover says the folder was made for a recovery, and goes with it when
+	// that is given up.
+	Recover bool `json:"recover,omitzero"`
 	// Hosts are the public names kakel -serve -hub was started with
 	// (-hub-name), for kakel -hub-claim to print the same line.
 	Hosts []string `json:"hosts,omitempty"`
@@ -407,7 +410,13 @@ func (a *app) hubOpening() error {
 		srv.SetHubHosts(a.hubHosts(r))
 	}
 	srv.SetHubHooks(a.hubHooks())
-	if b := a.hub.becoming; b != nil {
+	if re := &a.net.recover; re.r != nil {
+		srv.SetHubHosts(re.sheet.Hosts)
+		if err := srv.Gather(re.r.Gathering()); err != nil {
+			_ = srv.Close()
+			return fail(err)
+		}
+	} else if b := a.hub.becoming; b != nil {
 		srv.SetHubHosts(b.old.Hub.Hosts)
 		if err := srv.Gather(a.gathering(a.net.m, b)); err != nil {
 			_ = srv.Close()
@@ -437,6 +446,9 @@ func (a *app) hubOpening() error {
 		_ = srv.Close()
 		if relay.PortTaken(err) {
 			again := "turn the hub on again"
+			if a.net.recover.r != nil {
+				again = "kakel tries again by itself"
+			}
 			if a.opts.serve.on {
 				again = "start kakel -serve again, or give -hub another port"
 			}
@@ -1241,6 +1253,9 @@ func (a *app) hubLastWindowGone() {
 func (a *app) hubLeaving() string {
 	if a.hub.srv == nil {
 		return ""
+	}
+	if a.net.recover.r != nil {
+		return "Your network is being recovered here. Exit, and nothing changes: start again then with the recovery sheet."
 	}
 	return "This computer is " + hubNetName(a.net.info.Name) + "'s hub. While kakel is closed, your computers can't reach each other from different places."
 }

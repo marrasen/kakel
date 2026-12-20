@@ -269,6 +269,7 @@ func (a *app) netKnows(r *network.Roster, names map[string]string) {
 	a.netNames()
 	a.net.roster, a.net.names = r, names
 	if a.net.m != nil {
+		a.sheetLooked(a.net.m)
 		a.net.phones.follow(a.net.m.Info.Device, a.net.m.Roster)
 		a.phoneRecords(a.net.m)
 		if changed {

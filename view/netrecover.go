@@ -1,0 +1,258 @@
+package view
+
+import (
+	"strconv"
+	"strings"
+
+	"github.com/marrasen/gunim"
+	"github.com/marrasen/gunim/icon"
+	"github.com/marrasen/gunim/widget"
+
+	"github.com/marrasen/kakel/app"
+	"github.com/marrasen/kakel/look"
+)
+
+// Recover a network, on Settings › Network (app/netrecover.go): the form that
+// takes the recovery sheet, or a backup file with its code, and the page that
+// waits for the computers that are left.
+
+// recoverPage takes the recovery sheet. What the sheet doesn't say folds in,
+// and so does the relay of an older network.
+func (t *networkTab) recoverPage() gunim.Node {
+	sheet := widget.NewTextArea()
+	sheet.Placeholder, sheet.Rows, sheet.MaxRows = "Your recovery sheet, or its code", 3, 9
+	reads := faintLabel("")
+	reads.Fades = true
+	readsAt := widget.NewFold(under(reads, linkUnder), false)
+	host := ntField("Hub address on the sheet, as home.example.net")
+	port := ntField("UDP port on the sheet, as 24873")
+	door := ntField("Door key on the sheet, 16 letters and digits")
+	rest := widget.NewFold(under(ntColumn(host, port, door), linkUnder), false)
+
+	openB := widget.NewButton("Open a file…")
+	openB.Icon = icon.FolderOpen
+	openB.Tooltip = "The recovery sheet saved as a file, or a backup file"
+	openB.OnClick = func(*gunim.UI) gunim.Intent { return app.NetworkRecoverOpen{Window: t.w.winID} }
+	file := widget.NewLabel("")
+	file.Fades = true
+	noFile := widget.NewButton("Don't use it")
+	noFile.OnClick = func(*gunim.UI) gunim.Intent { return app.NetworkRecoverNoFile{} }
+	fileAt := widget.NewFold(under(ntColumn(file, buttons(noFile)), linkUnder), false)
+	path, pathAt := t.pathField()
+
+	addr := ntField("Relay or hub address, as home.example.net:7443")
+	print := ntField("Its fingerprint, SHA256:…")
+	old := widget.NewFold(under(ntColumn(
+		faintLabel("For a sheet from an older kakel, when the relay or hub still runs. For a hub on UDP alone, give its UDP port here, and its door key above."),
+		addr, print), linkUnder), false)
+	relayB := widget.NewButton("My relay still runs…")
+	relayB.Icon = icon.Server
+	relayB.OnClick = func(u *gunim.UI) gunim.Intent {
+		old.SetOpen(!old.Open(), u)
+		rest.SetOpen(old.Open() || lacks(sheet.Text()), u)
+		if old.Open() {
+			u.Focus(addr)
+		}
+		return nil
+	}
+
+	next := widget.NewButton("Next")
+	next.Kind = widget.ButtonPrimary
+	commit := func(u *gunim.UI) {
+		in := app.NetworkRecover{Code: sheet.Text()}
+		if rest.Open() {
+			in.Host, in.Port, in.Door = host.Text(), port.Text(), door.Text()
+		}
+		if old.Open() {
+			in.Relay, in.Fingerprint = addr.Text(), print.Text()
+		}
+		t.send(in, u)
+	}
+	next.OnClick = func(u *gunim.UI) gunim.Intent { commit(u); return nil }
+	for _, f := range []*widget.TextField{host, port, door, addr, print} {
+		f.Keys = enterKeys(commit)
+	}
+	back := widget.NewButton("Back")
+	back.Icon = icon.ArrowLeft
+	back.OnClick = func(u *gunim.UI) gunim.Intent {
+		t.pick("", u)
+		return app.NetworkRecoverStop{}
+	}
+	ready := func(u *gunim.UI) {
+		says, part := app.SheetReads(sheet.Text())
+		if says != "" {
+			reads.Text = says
+		}
+		readsAt.SetOpen(says != "", u)
+		rest.SetOpen(part && t.st.Recover.File == "" || old.Open(), u)
+		for _, b := range []*widget.Button{next, openB, noFile, back} {
+			b.Disabled, b.Why = t.st.Busy != "", t.st.Busy
+		}
+		if !next.Disabled && strings.TrimSpace(sheet.Text()) == "" {
+			next.Disabled, next.Why = true, "Paste or type your recovery sheet first. A backup file needs its code too."
+		}
+		if u != nil {
+			u.Invalidate()
+		}
+	}
+	sheet.OnChange = func(_ string, u *gunim.UI) gunim.Intent { ready(u); return nil }
+	note := newFormNote()
+	var fills uint64
+	t.sync = func(n app.NetworkState, u *gunim.UI) {
+		if r := n.Recover; r.Fills != fills {
+			fills = r.Fills
+			sheet.SetText(r.Sheet, u)
+		}
+		if n.Recover.File != "" {
+			file.Text = "Backup file: " + n.Recover.File
+		}
+		fileAt.SetOpen(n.Recover.File != "", u)
+		pathAt.SetOpen(n.Recover.NoDialog, u)
+		path.Disabled = n.Busy != ""
+		note.show(ntRecover, n, u)
+		ready(u)
+	}
+	return ntColumn(ntHead("Recover a network"),
+		widget.NewLabel("For when every laptop and desktop is lost. You need your recovery sheet, and one of these: another computer of the network that still runs, as a server, or a backup file."),
+		sheet, foldsAt(readsAt, rest, fileAt, pathAt), buttons(openB, relayB), old,
+		note.fold, formButtons(next, back))
+}
+
+// lacks reports whether the sheet typed has its code and not the rest.
+func lacks(text string) bool {
+	_, part := app.SheetReads(text)
+	return part
+}
+
+// pathField is where the path of a file is typed, for a system with no dialog
+// to choose one in, and the fold it comes in.
+func (t *networkTab) pathField() (*widget.TextField, *widget.Fold) {
+	path := ntField("Where the file is, as /home/robin/kakel backup Home.kakelbackup")
+	open := func(*gunim.UI) gunim.Intent {
+		if p := strings.TrimSpace(path.Text()); p != "" {
+			return app.NetworkRecoverOpen{Path: p}
+		}
+		return nil
+	}
+	b := widget.NewButton("Open")
+	b.OnClick = open
+	path.Keys = enterKeys(func(u *gunim.UI) { u.Send(b, open(u)) })
+	return path, widget.NewFold(under(ntColumn(faintLabel("This system has no dialog to choose a file in."), path, buttons(b)), linkUnder), false)
+}
+
+// recoverFrom is one line of what came: from whom.
+type recoverFrom struct {
+	held
+	line *stateLine
+}
+
+func newRecoverFrom(f app.NetRecoverFrom) *recoverFrom {
+	r := &recoverFrom{line: newStateLine()}
+	r.show(f, nil)
+	r.node = r.line.node
+	return r
+}
+
+func (r *recoverFrom) show(f app.NetRecoverFrom, u *gunim.UI) {
+	if f.Done {
+		r.line.show(f.Says, widget.ToastSuccessInk, true)
+	} else {
+		r.line.show(f.Says, look.Guest, true)
+	}
+	if u != nil {
+		u.Invalidate()
+	}
+}
+
+// recoveringPage waits for the computers that are left: what came, what to do
+// on the router and against the firewall, and what else may help.
+func (t *networkTab) recoveringPage() gunim.Node {
+	title := ntHead("Recover a network")
+	title.Fades = true
+	about := widget.NewLabel("")
+	about.Fades = true
+	wait := newStateLine()
+	waitAt := widget.NewFold(wait.node, true)
+	from := widget.NewList()
+	hub := newStateLine()
+	router := widget.NewLabel("")
+	router.Fades = true
+	problem := widget.NewLabel("")
+	problem.Fades, problem.Color = true, widget.ToastWarningInk
+	problemAt := widget.NewFold(problem, false)
+	hubAt := widget.NewFold(folded(hub.node, router), false)
+	warn := widget.NewLabel("")
+	warn.Fades, warn.Color = true, widget.ToastWarningInk
+	warnAt := widget.NewFold(warn, false)
+	nobody := widget.NewFold(ntColumn(
+		faintLabel("Each computer that is left comes by itself, within a minute. It must be on, and have this version of kakel or a newer one: update it first if it doesn't come."),
+		faintLabel("None is left? Open a backup file. With neither, nobody can recover the network, as the sheet holds only the key: Cancel, and create a new one.")), false)
+	more := widget.NewFold(faintLabel("Are more of your computers left? Wait until they are here too: each may know something the others don't."), false)
+
+	openB := widget.NewButton("Open a backup file…")
+	openB.Icon = icon.FolderOpen
+	openB.OnClick = func(*gunim.UI) gunim.Intent { return app.NetworkRecoverOpen{Window: t.w.winID} }
+	path, pathAt := t.pathField()
+	next := widget.NewButton("Next")
+	next.Kind = widget.ButtonPrimary
+	next.OnClick = func(*gunim.UI) gunim.Intent { return app.NetworkRecoverGo{} }
+	cancel := widget.NewButton("Cancel")
+	cancel.OnClick = func(*gunim.UI) gunim.Intent { return app.NetworkRecoverStop{} }
+	note := newFormNote()
+	t.sync = func(n app.NetworkState, u *gunim.UI) {
+		r := n.Recover
+		if !r.On {
+			// Over: the page goes as it stands.
+			return
+		}
+		title.Text = "Recover a network"
+		if r.Name != "" {
+			title.Text = "Recover " + r.Name
+		}
+		if r.Through != "" {
+			about.Text = "Good news: " + r.Through + " still runs, and takes your recovery sheet. This computer needs no hub of its own."
+		} else {
+			about.Text = "This computer takes the place of the hub that is lost, and the computers that are left come to it. Nothing changes until you have seen who is in the network, and said who stays."
+		}
+		wait.show("Nobody has come yet.", look.Faint, false)
+		waitAt.SetOpen(len(r.From) == 0, u)
+		widget.Sync(from, u, r.From, func(f app.NetRecoverFrom) widget.Key { return widget.Key(f.ID) }, newRecoverFrom,
+			func(l *recoverFrom, f app.NetRecoverFrom, u *gunim.UI) { l.show(f, u) })
+		hub.show("The hub here runs", widget.ToastSuccessInk, true)
+		if r.Problem != "" {
+			hub.show("The hub here doesn't run", widget.ToastWarningInk, false)
+		}
+		if r.Port != 0 {
+			to := "this computer"
+			if r.At != "" {
+				to += ", " + r.At
+			}
+			router.Text = "On your router, forward UDP port " + strconv.Itoa(r.Port) + " to " + to + ". Computers at home come without it."
+		}
+		hubAt.SetOpen(r.Through == "", u)
+		if words := strings.TrimSpace(r.Problem + " " + strings.Join(r.Firewall, " ")); words != "" {
+			problem.Text = words
+		}
+		problemAt.SetOpen(r.Through == "" && (r.Problem != "" || len(r.Firewall) > 0), u)
+		if r.Warn != "" {
+			warn.Text = r.Warn
+		}
+		warnAt.SetOpen(r.Warn != "", u)
+		nobody.SetOpen(r.Through == "" && r.Kakels == 0, u)
+		more.SetOpen(r.Through == "" && r.Kakels > 0, u)
+		pathAt.SetOpen(n.Recover.NoDialog, u)
+		path.Disabled = n.Busy != ""
+		note.show(ntRecover, n, u)
+		for _, b := range []*widget.Button{next, openB, cancel} {
+			b.Disabled, b.Why = n.Busy != "", n.Busy
+		}
+		if !next.Disabled && !r.Ready {
+			next.Disabled, next.Why = true, "Wait until one of your computers has come, or open a backup file."
+		}
+		if u != nil {
+			u.Invalidate()
+		}
+	}
+	return ntColumn(title, about, foldsAt(waitAt, from), foldsAt(warnAt, problemAt), hubAt,
+		foldsAt(nobody, more), buttons(openB), pathAt, note.fold, formButtons(next, cancel))
+}

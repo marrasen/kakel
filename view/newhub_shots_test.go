@@ -71,12 +71,11 @@ func TestShotsNewHub(t *testing.T) {
 	publish(st)
 	moving("busy")
 
-	code := "K7QF-2MXA-9PDR-TT3C-HW4N-6JBE-Z5YS-V8GU"
+	code := testCode
 	st.Network.Busy, st.Network.NewHub, st.Network.HubElse = "", nil, nil
 	st.Network.Code = code
 	st.Network.Hub = &app.NetHubHere{Runs: true, Port: 24873, At: "192.168.1.30", Awake: true, Held: true, Named: true}
-	st.Network.Sheet = &app.NetSheet{Text: "Recovery sheet for Home\nYour home: home.example.net, UDP port 24873\nRecovery code: " + code +
-		"\nKeep it on paper, away from your computers. With it, another computer of yours becomes the hub.\n",
+	st.Network.Sheet = &app.NetSheet{Lines: paperOf(code).Lines(), Text: paperOf(code).Text(),
 		Old: "robin-desktop", OldDevice: "d2", Phones: "pixel (codes on this kakel)"}
 	publish(st)
 	moving("sheet")

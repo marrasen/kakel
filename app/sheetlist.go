@@ -236,6 +236,9 @@ func (a *app) sheetListWords(look netmember.SheetLook, gone string) string {
 	if len(names) > 0 {
 		out = append(out, startSentence(wordsAnd(names))+" can't be reached now, so changes made only there aren't listed.")
 	}
+	for _, rl := range look.Refuse {
+		out = append(out, a.hubCalledFirst(rl)+" doesn't take this recovery sheet. It may know of a newer one: use the newest you have.")
+	}
 	return strings.Join(out, " ")
 }
 
@@ -277,6 +280,9 @@ func (a *app) sheetListAsk(look netmember.SheetLook, title, yes string, always b
 		return
 	}
 	text := "Your recovery sheet signs this list. Ticked stays in the network, and the rest is removed."
+	if a.net.recover.r != nil {
+		text += " Untick each computer that is lost: whoever has it can't get in then."
+	}
 	if s := a.sheetListWords(look, ""); s != "" {
 		text += "\n\n" + s
 	}
