@@ -526,7 +526,9 @@ func (a *app) netKeysOff(info netmember.Info, r *network.Roster) error {
 // recovery code is shown, admin keys the roster doesn't name leave the
 // vault, and new keys are served and reached with.
 func (a *app) netLeftovers(m *netmember.Member, left netmember.Leftovers) {
-	if left.HasCode && a.net.code != left.Code.String() {
+	if code := left.Code.String(); left.HasCode && a.net.code != code && a.net.codeKept != code && a.steps.Made != "" && a.steps.At == StepRecovery {
+		a.stepsSheet(left.Code)
+	} else if left.HasCode && a.net.code != code && a.net.codeKept != code {
 		log.Printf("network: a change signed with the recovery code was cut short, and went through; the new recovery code is shown in Settings › Network")
 		a.net.code = left.Code.String()
 		a.post(Notice{Title: "Save the new recovery code",

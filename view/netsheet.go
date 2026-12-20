@@ -132,7 +132,7 @@ func (t *networkTab) sheetPage() gunim.Node {
 	panel.show(s, nil)
 	t.sync = func(n app.NetworkState, u *gunim.UI) {
 		panel.show(n.Sheet, u)
-		note.show(ntCreate, n, u)
+		note.show("create", n, u)
 	}
 	return ntColumn(append(parts, note.fold, buttons(go1...))...)
 }

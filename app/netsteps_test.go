@@ -1,0 +1,546 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/marrasen/gunim/install"
+
+	"github.com/marrasen/kakel/internal/keyseal"
+	"github.com/marrasen/kakel/network"
+	"github.com/marrasen/kakel/remote"
+)
+
+// stepsApp is a kakel in no network, with no secrets, and the name
+// home.example.com leading to 8.8.4.4.
+func stepsApp(t *testing.T) *app {
+	t.Helper()
+	withFakeAwake(t)
+	was, look := keyseal.Off, network.LookupHost
+	keyseal.Off = true
+	network.LookupHost = func(_ context.Context, host string) ([]netip.Addr, error) {
+		if host == "home.example.com" {
+			return []netip.Addr{netip.MustParseAddr("8.8.4.4")}, nil
+		}
+		return nil, &net.DNSError{IsNotFound: true}
+	}
+	t.Cleanup(func() { keyseal.Off, network.LookupHost = was, look })
+	a, _ := freshApp(t)
+	a.settings = mustSettings(t)
+	a.traySet = (&fakeTray{}).tray()
+	t.Cleanup(a.hubClose)
+	t.Cleanup(func() { _ = a.stopServing() })
+	a.showNetwork()
+	return a
+}
+
+// stepsAgain is a closed and started again, with what it keeps on disk.
+func stepsAgain(t *testing.T, a *app) *app {
+	t.Helper()
+	_ = a.stopServing()
+	a.hubClose()
+	b, _ := freshApp(t)
+	b.networkAt, b.secretsAt, b.settings = a.networkAt, a.secretsAt, a.settings
+	b.traySet = (&fakeTray{}).tray()
+	t.Cleanup(b.hubClose)
+	t.Cleanup(func() { _ = b.stopServing() })
+	b.loadNetwork()
+	b.showNetwork()
+	return b
+}
+
+// stepDraft changes the draft shown, as typing and clicking does.
+func stepDraft(a *app, change func(d *NetDraft)) NetDraft {
+	d := a.st.Network.Steps.Draft
+	change(&d)
+	return d
+}
+
+func next(a *app, change func(d *NetDraft)) {
+	a.handle(NetworkStepsGo{Draft: stepDraft(a, change)})
+}
+
+func same(*NetDraft) {}
+
+func wantStep(t *testing.T, a *app, at string) {
+	t.Helper()
+	s := a.st.Network.Steps
+	if s == nil {
+		t.Fatalf("the steps are closed, not at %s: %q", at, a.st.Network.Problem)
+	}
+	if s.At != at {
+		t.Fatalf("the steps are at %s, not %s: %q", s.At, at, a.st.Network.Problem)
+	}
+}
+
+func stepNames(s *NetSteps) string {
+	var out []string
+	for _, p := range s.Steps {
+		out = append(out, p.Label)
+	}
+	return strings.Join(out, " ")
+}
+
+// toShare goes through the steps to Share, with the hub here and its router's
+// port forwarded.
+func toShare(t *testing.T, a *app) {
+	t.Helper()
+	a.handle(NetworkStepsOpen{})
+	next(a, same)
+	next(a, same)
+	wantStep(t, a, StepRouter)
+	next(a, func(d *NetDraft) { d.WAN = "8.8.4.4" })
+	wantStep(t, a, StepAddress)
+	next(a, func(d *NetDraft) { d.Host = "home.example.com" })
+	wantStep(t, a, StepPassphrase)
+	next(a, same)
+	wantStep(t, a, StepShare)
+}
+
+// madeBySteps makes the network from Share, up to its recovery sheet.
+func madeBySteps(t *testing.T, a *app) {
+	t.Helper()
+	a.handle(NetworkStepsCreate{Draft: a.st.Network.Steps.Draft, Passphrase: "four small boats"})
+	waitFor(t, a, "the sheet", func() bool { return a.st.Network.Sheet != nil })
+	wantStep(t, a, StepRecovery)
+}
+
+// The whole way: each step in its place, nothing made before Create, no question
+// asked, the sheet, and then what is next. This computer can be used by the
+// others, and nothing is left of the steps.
+func TestTheStepsMakeANetwork(t *testing.T) {
+	a := stepsApp(t)
+	toShare(t, a)
+	if got := stepNames(a.st.Network.Steps); got != "Name Hub Router Address Passphrase Share Recovery" {
+		t.Errorf("the steps are %s", got)
+	}
+	dir, _ := a.hubDir()
+	if _, err := os.Stat(dir); err == nil || a.net.m != nil || a.hub.srv != nil {
+		t.Error("something is made before Create")
+	}
+	port := a.st.Network.Steps.Port
+	madeBySteps(t, a)
+	if len(a.st.Asks) != 0 {
+		t.Errorf("it asks %+v", a.st.Asks[0])
+	}
+	// There is no way back from here.
+	a.handle(NetworkStepsGo{Draft: NetDraft{Name: "Other"}, Back: true})
+	a.handle(NetworkStepsClose{})
+	wantStep(t, a, StepRecovery)
+	waitFor(t, a, "the others to be let in", func() bool { return a.serving.server != nil })
+	a.handle(NetworkCodeSaved{})
+	waitFor(t, a, "the last page", func() bool { s := a.st.Network.Steps; return s != nil && s.At == StepReady })
+	rl := roster0(t, a).Relays[0]
+	if !slices.Equal(rl.Hub.Hosts, []string{"home.example.com"}) || rl.Hub.Port != port || a.hub.port != port {
+		t.Errorf("the hub is at %v, port %d, and the steps said %d", rl.Hub.Hosts, rl.Hub.Port, port)
+	}
+	if k := a.hubKept(); k.WAN != "8.8.4.4" || k.Asleep {
+		t.Errorf("kept of the hub: %+v", k)
+	}
+	a.handle(NetworkStepsClose{})
+	if a.st.Network.Steps != nil {
+		t.Error("Close leaves the last page")
+	}
+	if at, _ := a.stepsPath(); fileThere(at) {
+		t.Error("the steps are kept after they are done")
+	}
+}
+
+func roster0(t *testing.T, a *app) *network.Roster {
+	t.Helper()
+	r, err := a.net.m.Roster()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func fileThere(at string) bool {
+	_, err := os.Stat(at)
+	return err == nil
+}
+
+// Back keeps what was typed, at every step, and so does closing kakel there. A
+// passphrase is typed again.
+func TestBackAndARestartKeepWhatWasTyped(t *testing.T) {
+	a := stepsApp(t)
+	toShare(t, a)
+	typed := func(d *NetDraft) { d.Name, d.Awake = "Cabin", false }
+	a.handle(NetworkStepsNote{Draft: stepDraft(a, typed)})
+	want := a.st.Network.Steps.Draft
+	if want.Name != "Cabin" {
+		t.Fatal("what is typed isn't taken")
+	}
+	for _, at := range []string{StepShare, StepPassphrase, StepAddress, StepRouter, StepHub, StepName} {
+		wantStep(t, a, at)
+		b := stepsAgain(t, a)
+		if n := b.st.Network; n.Steps != nil || n.StepsWait != "Cabin" {
+			t.Fatalf("at %s, started again the page says %+v, %q", at, n.Steps, n.StepsWait)
+		}
+		b.handle(NetworkStepsOpen{})
+		there := at
+		if at == StepShare {
+			there = StepPassphrase
+		}
+		wantStep(t, b, there)
+		if got := b.st.Network.Steps.Draft; !sameDraft(got, want) {
+			t.Errorf("at %s, started again: %+v, want %+v", at, got, want)
+		}
+		if b.st.Network.Steps.Port != a.st.Network.Steps.Port {
+			t.Errorf("at %s, started again the port is another", at)
+		}
+		a.handle(NetworkStepsGo{Draft: a.st.Network.Steps.Draft, Back: true})
+		if got := a.st.Network.Steps.Draft; !sameDraft(got, want) {
+			t.Errorf("back from %s: %+v, want %+v", at, got, want)
+		}
+	}
+	wantStep(t, a, StepName)
+	// Cancel forgets it, on disk too.
+	a.handle(NetworkStepsClose{})
+	if at, _ := a.stepsPath(); a.st.Network.Steps != nil || a.st.Network.StepsWait != "" || fileThere(at) {
+		t.Error("Cancel leaves something of the steps")
+	}
+	a.handle(NetworkStepsOpen{})
+	if got := a.st.Network.Steps.Draft; got.Name != "Home" || got.WAN != "" {
+		t.Errorf("after Cancel the steps start with %+v", got)
+	}
+}
+
+func sameDraft(a, b NetDraft) bool {
+	x, _ := json.Marshal(a)
+	y, _ := json.Marshal(b)
+	return string(x) == string(y)
+}
+
+// Each step says what is missing, and stays.
+func TestAStepWithSomethingMissingStays(t *testing.T) {
+	a := stepsApp(t)
+	a.handle(NetworkStepsOpen{})
+	stays := func(at, says string, change func(d *NetDraft)) {
+		t.Helper()
+		next(a, change)
+		wantStep(t, a, at)
+		if n := a.st.Network; !strings.Contains(n.Problem, says) || n.Form != "create" {
+			t.Errorf("at %s it says %q", at, n.Problem)
+		}
+	}
+	stays(StepName, "name", func(d *NetDraft) { d.Name = " " })
+	next(a, func(d *NetDraft) { d.Name = "Home" })
+	stays(StepHub, "aste the line", func(d *NetDraft) { d.Hub = HubElse })
+	stays(StepHub, "kakelhub1", func(d *NetDraft) { d.Line = "hello" })
+	next(a, func(d *NetDraft) { d.Hub = HubThis })
+	stays(StepRouter, "address your router shows", same)
+	stays(StepRouter, "address your router shows", func(d *NetDraft) { d.WAN = "home.example.com" })
+	next(a, func(d *NetDraft) { d.WAN = "100.72.14.9" })
+	stays(StepAddress, "name on the internet", same)
+	stays(StepAddress, "home.example.com", func(d *NetDraft) { d.Host = "nas" })
+	// A name that leads nowhere is gone on with.
+	next(a, func(d *NetDraft) { d.Host = "hoem.example.com" })
+	wantStep(t, a, StepPassphrase)
+}
+
+// The name is looked up as it is typed, and said to lead where the router is.
+func TestTheNameIsLookedUpInTheSteps(t *testing.T) {
+	a := stepsApp(t)
+	a.handle(NetworkStepsOpen{})
+	next(a, same)
+	next(a, same)
+	next(a, func(d *NetDraft) { d.WAN = "8.8.4.4" })
+	for host, tone := range map[string]string{"home.example.com": "good", "hoem.example.com": "bad", "nas": "bad"} {
+		a.handle(NetworkStepsNote{Draft: stepDraft(a, func(d *NetDraft) { d.Host = host })})
+		waitFor(t, a, host+" looked up", func() bool {
+			s := a.st.Network.Steps
+			return s.NameOf == host && s.Name.Tone == tone
+		})
+	}
+}
+
+// Skipping the router makes a network for home. Choices made after that don't
+// undo it, the Network page offers to do it later, and that opens the router's
+// steps alone and gives the hub its name.
+func TestTheRouterCanWait(t *testing.T) {
+	a := stepsApp(t)
+	a.handle(NetworkStepsOpen{})
+	next(a, same)
+	next(a, same)
+	a.handle(NetworkStepsGo{Draft: a.st.Network.Steps.Draft, Skip: true})
+	wantStep(t, a, StepPassphrase)
+	// What the page holds doesn't know of Skip.
+	a.handle(NetworkStepsNote{Draft: stepDraft(a, func(d *NetDraft) { d.Skipped = false })})
+	a.handle(NetworkStepsGo{Draft: a.st.Network.Steps.Draft, Back: true})
+	wantStep(t, a, StepRouter)
+	a.handle(NetworkStepsGo{Draft: a.st.Network.Steps.Draft, Skip: true})
+	next(a, func(d *NetDraft) { d.Skipped = false })
+	wantStep(t, a, StepShare)
+	madeBySteps(t, a)
+	a.handle(NetworkCodeSaved{})
+	waitFor(t, a, "the last page", func() bool { s := a.st.Network.Steps; return s != nil && s.At == StepReady })
+	if h := a.st.Network.Hub; h == nil || h.Named || !h.Runs {
+		t.Fatalf("the hub: %+v", h)
+	}
+	waitFor(t, a, "nothing going on", func() bool { return a.net.busy == "" })
+	a.handle(NetworkStepsOpen{Away: true})
+	wantStep(t, a, StepRouter)
+	if s := a.st.Network.Steps; !s.Away || stepNames(s) != "Router Address" {
+		t.Fatalf("Set up away from home: %+v", s)
+	}
+	next(a, func(d *NetDraft) { d.WAN = "8.8.4.4" })
+	wantStep(t, a, StepAddress)
+	next(a, func(d *NetDraft) { d.Host = "home.example.com" })
+	waitFor(t, a, "the name written", func() bool { return a.st.Network.Steps == nil })
+	if hosts := roster0(t, a).Relays[0].Hub.Hosts; !slices.Equal(hosts, []string{"home.example.com"}) || a.hubKept().WAN != "8.8.4.4" {
+		t.Errorf("the hub's names: %v", hosts)
+	}
+	// Once more, for another name: it goes first.
+	a.handle(NetworkStepsOpen{Away: true})
+	if d := a.st.Network.Steps.Draft; d.Host != "home.example.com" || d.WAN != "8.8.4.4" {
+		t.Errorf("again, the steps start with %+v", d)
+	}
+	next(a, same)
+	next(a, func(d *NetDraft) { d.NoName = true })
+	waitFor(t, a, "the address written", func() bool { return a.st.Network.Steps == nil })
+	if hosts := roster0(t, a).Relays[0].Hub.Hosts; hosts[0] != "8.8.4.4" {
+		t.Errorf("the hub's names: %v", hosts)
+	}
+}
+
+// Later leaves the router's steps out, and the hub here keeps nothing awake.
+func TestTheHubCanWait(t *testing.T) {
+	a := stepsApp(t)
+	a.handle(NetworkStepsOpen{})
+	next(a, same)
+	next(a, func(d *NetDraft) { d.Hub = HubLater })
+	wantStep(t, a, StepPassphrase)
+	if got := stepNames(a.st.Network.Steps); got != "Name Hub Passphrase Share Recovery" {
+		t.Errorf("the steps are %s", got)
+	}
+	next(a, same)
+	madeBySteps(t, a)
+	if h := a.st.Network.Hub; h == nil || h.Named || h.Awake {
+		t.Errorf("the hub: %+v", h)
+	}
+}
+
+// Another program on the port stops Create, before anything is made. Another
+// port may be used, and the router's step shows it.
+func TestThePortIsTakenInTheSteps(t *testing.T) {
+	a := stepsApp(t)
+	toShare(t, a)
+	port := a.st.Network.Steps.Port
+	c, err := net.ListenPacket("udp", ":"+strconv.Itoa(port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	a.handle(NetworkStepsCreate{Draft: a.st.Network.Steps.Draft, Passphrase: "four small boats"})
+	wantStep(t, a, StepShare)
+	if n := a.st.Network; !n.Steps.PortTaken || !strings.Contains(n.Problem, strconv.Itoa(port)) || n.Busy != "" {
+		t.Fatalf("the port taken: %+v %q", n.Steps, n.Problem)
+	}
+	if v, err := a.vault(); err != nil || v.Exists() {
+		t.Error("secrets are made for a network that isn't")
+	}
+	a.handle(NetworkStepsPort{})
+	wantStep(t, a, StepRouter)
+	if got := a.st.Network.Steps.Port; got == port || got == 0 {
+		t.Fatalf("the other port is %d", got)
+	}
+	next(a, same)
+	next(a, same)
+	next(a, same)
+	madeBySteps(t, a)
+	if a.hub.port == port {
+		t.Error("the hub runs on the port taken")
+	}
+}
+
+// A passphrase not handed over, as after a restart, is asked for again, and
+// nothing is made.
+func TestThePassphraseIsAskedAgain(t *testing.T) {
+	a := stepsApp(t)
+	toShare(t, a)
+	a.handle(NetworkStepsCreate{Draft: a.st.Network.Steps.Draft})
+	wantStep(t, a, StepPassphrase)
+	if a.net.m != nil || a.hub.srv != nil || !strings.Contains(a.st.Network.Problem, "passphrase again") {
+		t.Errorf("with no passphrase: %q", a.st.Network.Problem)
+	}
+}
+
+// With secrets already there, their passphrase is no step. Left locked, nothing
+// is made, and Create tries again.
+func TestWithSecretsThereIsNoPassphraseStep(t *testing.T) {
+	a := stepsApp(t)
+	a.handle(ShowSecrets{})
+	answerNewKey(t, a, "a pass")
+	waitFor(t, a, "the secrets", func() bool { v, err := a.vault(); return err == nil && v.Exists() })
+	a.handle(NetworkStepsOpen{})
+	if got := stepNames(a.st.Network.Steps); strings.Contains(got, "Passphrase") {
+		t.Errorf("the steps are %s", got)
+	}
+	// Started again, no key is unlocked.
+	a = stepsAgain(t, a)
+	a.handle(NetworkStepsOpen{})
+	next(a, same)
+	next(a, func(d *NetDraft) { d.Hub = HubLater })
+	a.handle(NetworkStepsCreate{Draft: a.st.Network.Steps.Draft})
+	waitFor(t, a, "the question", func() bool { return len(a.st.Asks) > 0 })
+	a.handle(AskAnswered{ID: a.st.Asks[0].ID})
+	waitFor(t, a, "Create given up", func() bool { return a.st.Network.Problem != "" })
+	wantStep(t, a, StepShare)
+	if n := a.st.Network; !strings.Contains(n.Problem, "stayed locked") || n.Busy != "" || a.net.m != nil || a.hub.srv != nil {
+		t.Errorf("left locked: %q, busy %q", n.Problem, n.Busy)
+	}
+}
+
+// Closed before the sheet was on paper, kakel shows it again as it starts, and
+// the steps go on from there.
+func TestTheSheetNotSeenComesBack(t *testing.T) {
+	a := stepsApp(t)
+	toShare(t, a)
+	madeBySteps(t, a)
+	code := a.net.code
+	waitFor(t, a, "what is left done", func() bool { return a.serving.server != nil && !a.steps.Use })
+	b := stepsAgain(t, a)
+	waitFor(t, b, "the sheet again", func() bool { return b.st.Network.Sheet != nil })
+	wantStep(t, b, StepRecovery)
+	if b.net.code != code || len(b.st.Asks) != 0 {
+		t.Errorf("the sheet shown again has another code, or something is asked: %+v", b.st.Asks)
+	}
+	b.handle(NetworkCodeSaved{})
+	waitFor(t, b, "the last page", func() bool { s := b.st.Network.Steps; return s != nil && s.At == StepReady })
+	c := stepsAgain(t, b)
+	for range 30 {
+		waitFor(t, c, "a moment", func() bool { return true })
+	}
+	if c.st.Network.Sheet != nil {
+		t.Error("on paper, the sheet comes back all the same")
+	}
+}
+
+// Closed as the network was made, before the steps noted it, what is left to do
+// is done at the next start.
+func TestClosedAsTheNetworkWasMade(t *testing.T) {
+	a := stepsApp(t)
+	toShare(t, a)
+	at, err := a.stepsPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	madeBySteps(t, a)
+	k := stepsKept{At: StepShare, Draft: a.steps.Draft, Port: a.hub.port, Creating: true, Use: true}
+	b, err := json.Marshal(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = a.stopServing()
+	a.hubClose()
+	if err := os.WriteFile(at, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := stepsAgain(t, a)
+	waitFor(t, c, "the others to be let in, and the sheet", func() bool {
+		return c.serving.server != nil && c.st.Network.Sheet != nil
+	})
+	wantStep(t, c, StepRecovery)
+}
+
+// Closed before there was a network, with a hub's folder that already took it,
+// Create makes another, and the old folder is set aside, not removed.
+func TestAHubLeftBehindIsSetAside(t *testing.T) {
+	a := stepsApp(t)
+	toShare(t, a)
+	madeBySteps(t, a)
+	a.handle(NetworkCodeSaved{})
+	waitFor(t, a, "the last page", func() bool { s := a.st.Network.Steps; return s != nil && s.At == StepReady })
+	port := a.hub.port
+	_ = a.stopServing()
+	a.hubClose()
+	// The hub keeps its folder, and the kakel's own is gone.
+	if err := os.RemoveAll(a.net.m.Dir); err != nil {
+		t.Fatal(err)
+	}
+	b := stepsAgain(t, a)
+	if b.net.m != nil {
+		t.Skip("the network is found elsewhere")
+	}
+	b.handle(NetworkStepsOpen{})
+	next(b, same)
+	next(b, func(d *NetDraft) { d.Hub = HubLater })
+	b.handle(NetworkStepsCreate{Draft: b.st.Network.Steps.Draft, Passphrase: "x"})
+	waitFor(t, b, "the keys asked for, or the sheet", func() bool {
+		if len(b.st.Asks) > 0 {
+			q := b.st.Asks[0]
+			b.handle(AskAnswered{ID: q.ID, Yes: true, Answers: []string{"four small boats"}})
+		}
+		return b.st.Network.Sheet != nil || b.st.Network.Problem != ""
+	})
+	if b.st.Network.Problem != "" || b.hub.port != port {
+		t.Errorf("on a hub left behind: %q, port %d, was %d", b.st.Network.Problem, b.hub.port, port)
+	}
+}
+
+// Sign-in is changed only where kakel is installed, and what the tick says.
+func TestTheStepsSetStartingAtSignIn(t *testing.T) {
+	a := stepsApp(t)
+	was := changeInstalled
+	t.Cleanup(func() { changeInstalled = was })
+	got := make(chan map[string]bool, 1)
+	changeInstalled = func(pick map[string]bool) error { got <- pick; return errors.New("no room") }
+	a.st.Update.Installed = true
+	toShare(t, a)
+	madeBySteps(t, a)
+	waitFor(t, a, "the change", func() bool { return len(got) > 0 })
+	if pick := <-got; !pick[install.PickAutostart] {
+		t.Errorf("changed: %v", pick)
+	}
+	waitFor(t, a, "it said", func() bool {
+		return slices.ContainsFunc(a.st.Notices, func(n Notice) bool { return strings.Contains(n.Title, "when you sign in") })
+	})
+}
+
+// The machines ticked are shared, once the network is there, and the others
+// stay.
+func TestTheStepsShareTheMachinesTicked(t *testing.T) {
+	a := stepsApp(t)
+	book, err := remote.LoadBook(filepath.Join(a.networkAt, "servers.json"))
+	must(t, err)
+	a.book = book
+	for _, name := range []string{"web", "media-server"} {
+		must(t, book.Put(remote.Host{Name: name, Address: name + ".example.com", User: "robin"}, ""))
+	}
+	toShare(t, a)
+	ms := a.st.Network.Steps.Machines
+	if len(ms) != 2 {
+		t.Fatalf("to share: %+v", ms)
+	}
+	a.handle(NetworkStepsNote{Draft: stepDraft(a, func(d *NetDraft) { d.Unshared = []string{ms[0].ID} })})
+	madeBySteps(t, a)
+	waitFor(t, a, "the machine shared", func() bool { return len(a.steps.Share) == 0 })
+	waitFor(t, a, "it in the network", func() bool { _, ok := sharedNamed(a, ms[1].Name); return ok })
+	if _, ok := sharedNamed(a, ms[0].Name); ok {
+		t.Errorf("%s, not ticked, is shared", ms[0].Name)
+	}
+}
+
+// The line a step waits for is closed by what is next: an invite, and a phone.
+func TestWhatIsNextClosesTheLastPage(t *testing.T) {
+	a := stepsApp(t)
+	toShare(t, a)
+	madeBySteps(t, a)
+	a.handle(NetworkCodeSaved{})
+	waitFor(t, a, "the last page", func() bool { s := a.st.Network.Steps; return s != nil && s.At == StepReady })
+	waitFor(t, a, "nothing going on", func() bool { return a.net.busy == "" })
+	a.handle(NetworkPhoneAdd{})
+	if n := a.st.Network; n.Steps != nil || n.PhoneAdd == nil {
+		t.Errorf("Add a phone… leaves the last page: %+v", n.Steps)
+	}
+}

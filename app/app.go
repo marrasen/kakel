@@ -909,7 +909,9 @@ type app struct {
 	net   netHere
 	netsh netSharedHere
 	// hub is the hub this kakel runs, for its network.
-	hub       hubHere
+	hub hubHere
+	// steps are Create a network, step by step.
+	steps     stepsHere
 	networkAt string
 	// moving is the program's hold on moving saved kakels to their cards
 	// in the network (#360), and knownWindowsAt where the windows'
@@ -1273,7 +1275,7 @@ func (a *app) run(ctx context.Context) error {
 			}
 			return fmt.Errorf("kakel -serve: %w", err)
 		}
-	case a.settings != nil && a.settings.ServeOn():
+	case a.settings != nil && a.settings.ServeOn() && a.serving.server == nil:
 		// Served as it last closed: again as the user said to, or asked.
 		switch a.settings.ServeAtStart() {
 		case settings.ServeAlways:
@@ -1282,6 +1284,14 @@ func (a *app) run(ctx context.Context) error {
 			}
 		case settings.ServeNever:
 		default:
+			if last := a.servedLast(); last.NoPort && !last.Relay && a.netServes() {
+				// Only the network's own computers come in, as its user
+				// chose: there is nothing to ask.
+				if err := a.startServing(last); err != nil {
+					a.failed("Couldn't turn on "+settings.EverythingShare, err.Error())
+				}
+				break
+			}
 			go a.offerToServeAgain()
 		}
 	}

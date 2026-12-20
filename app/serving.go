@@ -462,7 +462,10 @@ func (a *app) startServing(in StartServing) error {
 	// The kakels of the network are let in by the roster: none to add
 	// first.
 	allowed = allowed.Plus(a.netAllowed())
-	if allowed.Len() == 0 && claim == "" {
+	// Served to the network alone, it waits for the first of them: the roster
+	// lets each in as it joins.
+	toNet := in.NoPort && !in.Relay
+	if allowed.Len() == 0 && claim == "" && !toNet {
 		return fmt.Errorf("no key may connect yet. Put the public key of the machine you will connect from in %s", allowedAt)
 	}
 	host := "127.0.0.1"

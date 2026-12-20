@@ -10,10 +10,6 @@ import (
 	"strings"
 )
 
-// hubFirewallAhead is said just before the hub first starts: nothing
-// here, where the firewall asks nobody.
-func hubFirewallAhead() string { return "" }
-
 // ufwConf is where ufw says whether it is on, readable by anybody.
 var ufwConf = "/etc/ufw/ufw.conf"
 

@@ -305,29 +305,95 @@ func (a *app) vaultOnANewKey(then func()) {
 			pass = ans.Answers[0]
 		}
 	}
-	key, err := remote.MakeKey(at, "kakel secrets", pass)
-	var signer ssh.Signer
-	if err == nil {
-		signer, err = a.ring.Unlock(a.ctx, key.Path, knownPassphrase{pass: pass})
-	}
+	key, signer, err := a.vaultKey(at, pass)
 	a.events <- func() {
 		if err == nil {
-			if a.settings != nil {
-				if kerr := a.settings.KeepKey(key.Path, mostKeptKeys); kerr != nil {
-					a.failed("Key created, but not added to the list", kerr.Error())
-				}
-				a.st.KeyFiles = a.settings.Keys()
-			}
-			a.worked("SSH key created for your secrets", "Private key: "+key.Path+"\nPublic key: "+key.Pub, "")
-			err = a.makeVault(signer, key.Path)
+			err = a.vaultKeyed(key, signer)
 		}
 		if err != nil {
 			a.failed("Couldn't create the secrets", err.Error())
 			return
 		}
-		a.worked("Secrets created", key.Path+" unlocks them.", "")
 		then()
 	}
+}
+
+// vaultKey makes the key at at for the secrets, which pass unlocks. It runs off
+// the program's goroutine.
+func (a *app) vaultKey(at, pass string) (remote.NewKey, ssh.Signer, error) {
+	key, err := remote.MakeKey(at, "kakel secrets", pass)
+	if err != nil {
+		return key, nil, err
+	}
+	signer, err := a.ring.Unlock(a.ctx, key.Path, knownPassphrase{pass: pass})
+	return key, signer, err
+}
+
+// vaultKeyed starts the secrets on the key made for them, on the program's
+// goroutine.
+func (a *app) vaultKeyed(key remote.NewKey, signer ssh.Signer) error {
+	if a.settings != nil {
+		if err := a.settings.KeepKey(key.Path, mostKeptKeys); err != nil {
+			a.failed("Key created, but not added to the list", err.Error())
+		}
+		a.st.KeyFiles = a.settings.Keys()
+	}
+	a.worked("SSH key created for your secrets", "Private key: "+key.Path+"\nPublic key: "+key.Pub, "")
+	if err := a.makeVault(signer, key.Path); err != nil {
+		return err
+	}
+	a.worked("Secrets created", key.Path+" unlocks them.", "")
+	return nil
+}
+
+// createSecrets runs then on the open secrets, for a network about to be made.
+// Where there are none yet they are made with the passphrase pass, and nothing
+// is asked; with no pass, they are offered as anywhere else. failed takes why
+// then won't run.
+func (a *app) createSecrets(pass string, failed func(error), then func(*secrets.Vault) error) {
+	const what = "Couldn't create the network"
+	v, err := a.vault()
+	if err != nil {
+		failed(err)
+		return
+	}
+	if !v.Exists() && pass == "" {
+		a.withSecrets(what, then)
+		return
+	}
+	open := func() {
+		if a.secrets.Locked() {
+			a.net.busy = "Waiting for you to unlock your secrets…"
+		}
+		a.withSecretsOr(what, then, func() {
+			failed(errors.New("your secrets stayed locked, so nothing was created. Choose Create to try again"))
+		})
+	}
+	if v.Exists() {
+		open()
+		return
+	}
+	a.net.busy = "Creating your secrets…"
+	go func() {
+		at, err := newVaultKeyPath()
+		var key remote.NewKey
+		var signer ssh.Signer
+		if err == nil {
+			key, signer, err = a.vaultKey(at, pass)
+		}
+		a.toLoop(func() {
+			if err == nil {
+				err = a.vaultKeyed(key, signer)
+			}
+			if err != nil {
+				failed(fmt.Errorf("couldn't create your secrets: %w", err))
+			} else {
+				a.steps.locked = a.steps.Creating
+				open()
+			}
+			a.showNetwork()
+		})
+	}()
 }
 
 // knownPassphrase answers a key's passphrase with the one it was just

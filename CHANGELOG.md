@@ -256,7 +256,7 @@ nothing needs to change.
   Settings › Network › Relays adds a second relay (Add a relay…),
   replaces a relay's certificate (Replace certificate…) and removes one.
   Your kakels try the relays in order.
-- **Invites.** Settings › Network › Add a kakel… makes a one-use
+- **Invites.** Settings › Network › Add a computer… makes a one-use
   invite that lasts 15 minutes: a `kakel://network` link, a QR code and
   one line of text. Join with Settings › Network › Join a network, by
   pasting the invite into the launcher (*Join Home*), with `kakel

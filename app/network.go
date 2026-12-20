@@ -45,9 +45,12 @@ type (
 	// Here makes this kakel the hub, in place of a relay: Host is then
 	// the home's public name, which may be empty.
 	// Awake keeps the computer awake while the hub runs here.
+	// Passphrase is for the secrets, when there are none yet: without it,
+	// they are asked for.
 	NetworkCreate struct {
 		Name, Relay, Fingerprint, Claim, Host string
 		Here, Awake                           bool
+		Passphrase                            string
 	}
 	// NetworkJoin joins the network an invite is to.
 	NetworkJoin struct{ Invite string }
@@ -127,6 +130,10 @@ type NetworkState struct {
 	Code string
 	// SheetAge is how the sheet on paper and the last backup file stand.
 	SheetAge NetSheetAge
+	// Steps is Create a network, step by step, while it is open, and StepsWait
+	// the name of a network that was being created when kakel closed.
+	Steps     *NetSteps
+	StepsWait string
 	// Recover is Recover a network, out of a network.
 	Recover NetRecover
 	// Invite is the invite open, while one is.
@@ -287,6 +294,9 @@ type netHere struct {
 	invite   *netmember.Invited
 	inviteMu context.CancelFunc
 	code     string
+	// codeKept is the last code its user said is on paper: a sync that ran
+	// meanwhile may hand it over once more.
+	codeKept string
 	busy     string
 	// leaving says that what this kakel kept of a network it let go of is
 	// being removed, and whenOut is what the user asked for since (netForget).
@@ -481,7 +491,7 @@ func (a *app) handleNetwork(in any) bool {
 		a.showNetwork()
 		return true
 	}
-	if a.handleNetworkPhones(in) || a.handleNetworkAddrs(in) || a.handleNetworkHub(in) || a.handleNewHub(in) || a.handleNetSheet(in) || a.handleRecover(in) {
+	if a.handleNetworkPhones(in) || a.handleNetworkAddrs(in) || a.handleNetworkHub(in) || a.handleNewHub(in) || a.handleNetSheet(in) || a.handleRecover(in) || a.handleNetworkSteps(in) {
 		a.showNetwork()
 		return true
 	}
@@ -493,6 +503,7 @@ func (a *app) handleNetwork(in any) bool {
 	case NetworkJoinAsk:
 		a.networkJoinAsk(in.Invite)
 	case NetworkInvite:
+		a.stepsPast()
 		a.networkInvite(network.Role(in.Role))
 	case NetworkInviteClose:
 		a.networkCloseInvite()
@@ -575,6 +586,7 @@ func (a *app) loadNetwork() {
 		a.failed("Couldn't read this kakel's network", err.Error())
 		return
 	}
+	a.stepsLoad(m)
 	if m != nil {
 		a.netTake(m)
 	} else if !a.opts.serve.on && netmember.Rescuing(root) {
@@ -586,6 +598,10 @@ func (a *app) loadNetwork() {
 // netTake takes m as this kakel's network, and starts keeping in touch:
 // waiting for approval, or holding the control socket.
 func (a *app) netTake(m *netmember.Member) {
+	if a.steps.Made == "" && (a.steps.kept || a.steps.open) {
+		// In a network by another way than the steps.
+		a.stepsShut()
+	}
 	if a.net.stop != nil {
 		a.net.stop()
 	}
@@ -684,6 +700,8 @@ func (a *app) netDrop() {
 	a.net.phoneNames, a.net.phonesStarted, a.net.phoneMap = nil, nil, phoneMapHere{}
 	a.net.phoneFor = phoneForHere{}
 	a.net.phoneList = phoneListHere{}
+	a.steps = stepsHere{seq: a.steps.seq}
+	a.stepsKeep()
 	_, wasHub := a.hubNamed(a.net.roster)
 	wasHub = wasHub || a.hub.srv != nil
 	a.hub.becoming, a.hub.handing, a.hub.starting = nil, false, false
@@ -1353,7 +1371,7 @@ func (a *app) networkCreate(in NetworkCreate) {
 				return
 			}
 			a.networkCreateOn(in, rl, kakel, door, lan, at, nil)
-		})
+		}, func() { a.stepsCreated(nil, false) })
 		return
 	}
 	a.networkCreateOn(in, rl, kakel, door, lan, at, nil)
@@ -1362,8 +1380,9 @@ func (a *app) networkCreate(in NetworkCreate) {
 // askHubLine asks whether the hub at rl, from a line pasted, is the
 // user's, showing the device key of the kakel that runs it, kakel, which
 // the server printed with its line: a line changed on its way, with
-// another kakel's keys in it, shows another. Then runs on a yes.
-func (a *app) askHubLine(title, yes string, kakel network.Device, rl network.Relay, then func()) {
+// another kakel's keys in it, shows another. Then runs on a yes, and not on
+// anything else.
+func (a *app) askHubLine(title, yes string, kakel network.Device, rl network.Relay, then, not func()) {
 	if a.net.busy != "" {
 		return
 	}
@@ -1380,6 +1399,8 @@ func (a *app) askHubLine(title, yes string, kakel network.Device, rl network.Rel
 			a.net.busy = ""
 			if err == nil && ans.Yes {
 				then()
+			} else {
+				not()
 			}
 			a.showNetwork()
 		})
@@ -1424,23 +1445,38 @@ func (a *app) networkCreateOn(in NetworkCreate, rl network.Relay, kakel *network
 	}
 	name := strings.TrimSpace(in.Name)
 	a.netProblem("create", nil)
-	a.withSecrets("Couldn't create the network", func(v *secrets.Vault) error {
+	// failed is the end of one that was not made.
+	failed := func(err error) {
+		a.netProblem("create", err)
+		a.stepsCreated(nil, false)
+		a.showNetwork()
+	}
+	a.createSecrets(in.Passphrase, failed, func(v *secrets.Vault) error {
+		a.net.busy = ""
 		if here != nil {
 			var err error
 			if rl, door, lan, at, in.Claim, err = here(); err != nil {
-				a.netProblem("create", err)
+				failed(err)
 				a.hubCreated(false)
 				return nil
 			}
 		}
 		admin, err := netmember.NewAdminKey()
 		if err != nil {
-			return err
+			failed(err)
+			if here != nil {
+				a.hubCreated(false)
+			}
+			return nil
 		}
 		it, err := v.Put(secrets.Item{Name: "Network admin key: " + name, Kind: secrets.NetworkAdminKey,
 			Notes: "Signs which kakels are in the network " + name + "."}, encodeAdmin(admin))
 		if err != nil {
-			return err
+			failed(err)
+			if here != nil {
+				a.hubCreated(false)
+			}
+			return nil
 		}
 		a.net.busy = "Creating the network " + name + "…"
 		var m *netmember.Member
@@ -1458,6 +1494,8 @@ func (a *app) networkCreateOn(in NetworkCreate, rl network.Relay, kakel *network
 				// kakel lost its answer: it is the network's now.
 				a.hubCreated(code != (network.RecoveryCode{}))
 			}
+			steps := a.steps.Creating
+			a.stepsCreated(m, code != (network.RecoveryCode{}))
 			if code != (network.RecoveryCode{}) {
 				// The relay took the network: the admin key stays, and
 				// the code is shown even when this kakel lost its copy.
@@ -1475,7 +1513,10 @@ func (a *app) networkCreateOn(in NetworkCreate, rl network.Relay, kakel *network
 				// Kept, though the relay's answer was lost: this kakel
 				// is in the network unless the relay never took it.
 			}
-			a.netsh.offer = "create"
+			if !steps {
+				// The steps have asked.
+				a.netsh.offer = "create"
+			}
 			a.netTake(m)
 		})
 		return nil
@@ -1520,6 +1561,7 @@ func (a *app) networkJoin(invite string) {
 		a.netProblem("join", netmember.ErrInNetwork)
 		return
 	}
+	a.stepsAside()
 	invite = strings.TrimSpace(invite)
 	if invite == "" {
 		a.netProblem("join", errors.New("paste the invite: the kakel://network link the other kakel copied"))
@@ -1977,7 +2019,7 @@ func (a *app) networkHubAdd(line string) {
 	}
 	a.netProblem("relay", nil)
 	rl := network.Relay{Address: network.HubAddress(), Hub: &network.Hub{Port: l.Port, Hosts: l.Hosts}}
-	a.askHubLine("Add this hub?", "Add", l.Kakel(), rl, func() { a.networkHubLet(l, rl.Where()) })
+	a.askHubLine("Add this hub?", "Add", l.Kakel(), rl, func() { a.networkHubLet(l, rl.Where()) }, func() {})
 }
 
 // networkHubLet adds the hub the line l names, at where, once the user
@@ -2086,7 +2128,10 @@ func (a *app) networkCopy(what string) {
 
 // showNetwork publishes the network as it stands.
 func (a *app) showNetwork() {
-	n := NetworkState{Code: a.net.code, Busy: a.net.busy, Problem: a.net.problem, Form: a.net.form, Problems: a.net.problems,
+	if s := &a.steps; s.kept && !s.open && a.net.m == nil {
+		defer func() { a.st.Network.StepsWait = strings.TrimSpace(s.Draft.Name) }()
+	}
+	n := NetworkState{Steps: a.stepsState(), Code: a.net.code, Busy: a.net.busy, Problem: a.net.problem, Form: a.net.form, Problems: a.net.problems,
 		JoinInvite: a.net.joinInvite, JoinFills: a.net.joinFills, RelaysAdded: a.net.relaysAdded, Sheet: a.sheetState()}
 	m := a.net.m
 	if m == nil {

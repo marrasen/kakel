@@ -1,0 +1,409 @@
+package view
+
+import (
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/marrasen/gunim"
+	"github.com/marrasen/gunim/geom"
+	gi "github.com/marrasen/gunim/input"
+	"github.com/marrasen/gunim/widget"
+
+	"github.com/marrasen/kakel/app"
+)
+
+// stepField is the field of the step shown with placeholder.
+func stepField(tab *networkTab, placeholder string) *widget.TextField {
+	var found *widget.TextField
+	walkNodes(tab.steps.page.node, func(n gunim.Node) {
+		if f, ok := n.(*widget.TextField); ok && f.Placeholder == placeholder {
+			found = f
+		}
+	})
+	return found
+}
+
+// typeStep types text in the field placeholder of the step shown.
+func typeStep(tab *networkTab, placeholder, text string) {
+	f := stepField(tab, placeholder)
+	f.SetText(text, lastUI)
+	f.OnChange(text, lastUI)
+}
+
+// pickHub picks where the computers meet, as a click there does.
+func pickHub(tab *networkTab, hub string) {
+	walkNodes(tab.steps.page.node, func(n gunim.Node) {
+		if g, ok := n.(*widget.RadioGroup); ok {
+			for i, h := range stepHubs {
+				if h == hub {
+					g.SetSelected(i, lastUI)
+					g.OnChange(i, lastUI)
+				}
+			}
+		}
+	})
+}
+
+// openSection opens the section title on the page shown.
+func openSection(t *testing.T, tab *networkTab, title string) {
+	t.Helper()
+	found := false
+	walkNodes(tab.pages, func(n gunim.Node) {
+		if s, ok := n.(*widget.Section); ok && s.Title == title {
+			s.SetOpen(true, lastUI)
+			found = true
+		}
+	})
+	if !found {
+		t.Fatalf("there is no section %q", title)
+	}
+}
+
+// stepsWindow shows st, and returns the Network tab.
+func stepsWindow(t *testing.T, st app.State) (*networkTab, func(app.State)) {
+	t.Helper()
+	win, _, publish := windowStageOf(t, geom.Sz(1000, 1080))
+	publish(st)
+	settle()
+	drain()
+	return win.settings.network, publish
+}
+
+// stepIntents are the intents sent since they were last taken.
+func stepIntents() (out []any) {
+	for len(lastWindow.Client().Intents()) > 0 {
+		out = append(out, (<-lastWindow.Client().Intents()).Intent)
+	}
+	return out
+}
+
+// focusedName is what a screen reader calls what the keyboard is at.
+func focusedName() string {
+	if f := lastWindow.Access().Focus; f != nil {
+		return f.Name
+	}
+	return ""
+}
+
+// tabTo goes with Tab to the control called name, and fails when it isn't come
+// to.
+func tabTo(t *testing.T, name string) {
+	t.Helper()
+	var by []string
+	for range 60 {
+		at := focusedName()
+		if at == name {
+			return
+		}
+		by = append(by, at)
+		pressKey(gi.KeyTab, 0)
+	}
+	t.Fatalf("Tab doesn't come to %q: %q", name, by)
+}
+
+// The keyboard alone does all the steps: each has the keyboard in its first
+// control as it comes, Tab comes to every one, by a name of its own, and Enter
+// goes on.
+func TestTheStepsByKeyboard(t *testing.T) {
+	st := stepsOf(app.StepName)
+	tab, publish := stepsWindow(t, st)
+	ids := []string{app.StepName, app.StepHub, app.StepRouter, app.StepAddress, app.StepPassphrase, app.StepShare, app.StepRecovery}
+	// sent is the one intent that goes on, and at the step it leads to.
+	sent := func(at string) any {
+		t.Helper()
+		settle()
+		var out any
+		for _, in := range stepIntents() {
+			switch in.(type) {
+			case app.NetworkStepsGo, app.NetworkStepsCreate, app.NetworkCodeSaved, app.NetworkRouterOpen, app.NetworkNameGuide:
+				out = in
+			}
+		}
+		if out == nil {
+			t.Fatalf("nothing is sent before %s", at)
+		}
+		if at != "" {
+			n := *st.Network.Steps
+			if d, ok := out.(app.NetworkStepsGo); ok {
+				n.Draft = d.Draft
+			}
+			stepsAt(&n, at, ids...)
+			st.Network.Steps = &n
+			publish(st)
+			settle()
+		}
+		return out
+	}
+	focused := func(name string) {
+		t.Helper()
+		if got := focusedName(); got != name {
+			t.Fatalf("at %s the keyboard is at %q, not %q", st.Network.Steps.At, got, name)
+		}
+	}
+
+	focused("Name, as Home")
+	typeKeys("Cabin")
+	pressKey(gi.KeyEnter, 0)
+	if in := sent(app.StepHub).(app.NetworkStepsGo); in.Draft.Name != "Cabin" {
+		t.Errorf("the name sent is %q", in.Draft.Name)
+	}
+
+	focused("This computer")
+	for _, name := range []string{"Start kakel when I sign in", "Keep this computer awake", "Back", "Next"} {
+		tabTo(t, name)
+	}
+	pressKey(gi.KeyEnter, 0)
+	sent(app.StepRouter)
+
+	focused("Address, as 192.0.2.44")
+	// Enter does nothing before there is an address.
+	pressKey(gi.KeyEnter, 0)
+	if in := stepIntents(); len(in) != 0 {
+		t.Errorf("with no address, Enter sends %+v", in)
+	}
+	typeKeys("192.0.2.44")
+	for _, name := range []string{"Copy", "What is a port forward?", "Back", "Next", "Skip", "Open the router's page"} {
+		tabTo(t, name)
+	}
+	pressKey(gi.KeyEnter, 0)
+	sent("")
+	tabTo(t, "Next")
+	pressKey(gi.KeyEnter, 0)
+	if in := sent(app.StepAddress).(app.NetworkStepsGo); in.Draft.WAN != "192.0.2.44" || in.Skip || in.Back {
+		t.Errorf("Next sends %+v", in)
+	}
+
+	focused("Name, as home.example.com")
+	tabTo(t, "How to get a name")
+	pressKey(gi.KeyEnter, 0)
+	sent("")
+	tabTo(t, "I have no name, use the address 192.0.2.44")
+	pressSpace()
+	tabTo(t, "Next")
+	pressKey(gi.KeyEnter, 0)
+	if in := sent(app.StepPassphrase).(app.NetworkStepsGo); !in.Draft.NoName {
+		t.Errorf("with no name, Next sends %+v", in)
+	}
+
+	focused("Passphrase")
+	typeKeys("four small boats")
+	tabTo(t, "Passphrase again")
+	typeKeys("four small boots")
+	pressKey(gi.KeyEnter, 0)
+	if in := stepIntents(); len(in) != 0 {
+		t.Errorf("with two that aren't the same, Enter sends %+v", in)
+	}
+	for range len("oots") {
+		pressKey(gi.KeyBackspace, 0)
+	}
+	typeKeys("oats")
+	pressKey(gi.KeyEnter, 0)
+	sent(app.StepShare)
+
+	focused("Let my other computers use this one")
+	tabTo(t, "web")
+	pressSpace()
+	tabTo(t, "Create")
+	pressKey(gi.KeyEnter, 0)
+	in := sent("").(app.NetworkStepsCreate)
+	if in.Passphrase != "four small boats" || !in.Draft.Use || !slices.Equal(in.Draft.Unshared, []string{"m1"}) || in.Draft.Name != "Cabin" {
+		t.Errorf("Create sends %+v", in.Draft)
+	}
+
+	st.Network.In, st.Network.Name = true, "Cabin"
+	st.Network.Sheet = &app.NetSheet{Lines: paperOf(testCode).Lines(), Text: paperOf(testCode).Text(), First: true}
+	n := *st.Network.Steps
+	stepsAt(&n, app.StepRecovery, ids...)
+	st.Network.Steps = &n
+	publish(st)
+	settle()
+	if tab.steps.pass != "" || tab.steps.again != "" {
+		t.Error("the passphrase is kept in the page after it was used")
+	}
+	tabTo(t, "I have it on paper")
+	pressSpace()
+	tabTo(t, "Next")
+	pressKey(gi.KeyEnter, 0)
+	if _, ok := sent("").(app.NetworkCodeSaved); !ok {
+		t.Error("Next after the sheet doesn't say that it is on paper")
+	}
+
+	st.Network.Sheet = nil
+	n = *st.Network.Steps
+	stepsAt(&n, app.StepReady, ids...)
+	st.Network.Steps = &n
+	publish(st)
+	settle()
+	focused("Add a computer…")
+	for _, name := range []string{"Add a phone…", "Close"} {
+		tabTo(t, name)
+	}
+}
+
+// What is typed is kept once typing rests, and at once for a choice; Back hands
+// it over too.
+func TestTheStepsNoteWhatIsTyped(t *testing.T) {
+	tab, _ := stepsWindow(t, stepsOf(app.StepName))
+	typeStep(tab, "Name, as Home", "Cabin")
+	frames(5)
+	if in := stepIntents(); len(in) != 0 {
+		t.Errorf("noted as it is typed: %+v", in)
+	}
+	settle()
+	in := stepIntents()
+	if len(in) != 1 || in[0].(app.NetworkStepsNote).Draft.Name != "Cabin" {
+		t.Errorf("typing rested, it sends %+v", in)
+	}
+}
+
+// The next step slides in from the right as the one before leaves, and Back
+// brings that one in from the left: nothing pops.
+func TestTheStepsSlide(t *testing.T) {
+	st := stepsOf(app.StepName)
+	tab, publish := stepsWindow(t, st)
+	at := func() float32 {
+		r, ok := lastUI.Bounds(tab.steps.page.node)
+		if !ok {
+			return 0
+		}
+		return r.Min.X
+	}
+	rest := at()
+	move := func(to string) {
+		n := *st.Network.Steps
+		stepsAt(&n, to, app.StepName, app.StepHub, app.StepRouter, app.StepAddress, app.StepPassphrase, app.StepShare, app.StepRecovery)
+		st.Network.Steps = &n
+		publish(st)
+	}
+	// seen is the furthest from its place the page coming in was drawn.
+	seen := func() (right, left float32) {
+		for range 60 {
+			frames(1)
+			if x := at(); x != 0 {
+				right, left = max(right, x-rest), max(left, rest-x)
+			}
+		}
+		return right, left
+	}
+	move(app.StepHub)
+	if right, left := seen(); right < 5 || left > 5 {
+		t.Errorf("Next brings its page in from %g right, %g left", right, left)
+	}
+	move(app.StepName)
+	if right, left := seen(); left < 5 || right > 5 {
+		t.Errorf("Back brings its page in from %g right, %g left", right, left)
+	}
+	if x := at(); x != rest {
+		t.Errorf("the page rests at %g, was at %g", x, rest)
+	}
+}
+
+// What a choice brings folds in and out over several frames.
+func TestWhatAHubBringsFoldsIn(t *testing.T) {
+	tab, _ := stepsWindow(t, stepsOf(app.StepHub))
+	high := func() float32 { r, _ := lastUI.Bounds(tab.steps.page.node); return r.Max.Y - r.Min.Y }
+	was := high()
+	pickHub(tab, app.HubElse)
+	frames(4)
+	half := high()
+	settle()
+	if all := high(); half <= was-120 || half >= all || all <= was {
+		t.Errorf("the page was %g high, then %g, and %g at rest", was, half, all)
+	}
+}
+
+// The words that only a Windows computer says aren't said on another one, and
+// nothing promises to sync passwords.
+func TestTheStepsSayNothingOfWindowsElsewhere(t *testing.T) {
+	for _, windows := range []bool{false, true} {
+		for _, at := range []string{app.StepHub, app.StepShare} {
+			st := stepsOf(at)
+			st.Network.Steps.Windows = windows
+			tab, _ := stepsWindow(t, st)
+			says := textsIn(tab.steps.page.node)
+			if at == app.StepShare && windows != strings.Contains(says, "Windows") {
+				t.Errorf("on Windows %v, at %s: %s", windows, at, says)
+			}
+			if !windows && strings.Contains(says, "Windows") {
+				t.Errorf("at %s on another computer: %s", at, says)
+			}
+			if strings.Contains(says, "sync") || strings.Contains(says, "same on all") {
+				t.Errorf("at %s a sync is promised: %s", at, says)
+			}
+		}
+	}
+}
+
+// The command for another computer has its name once that is whole, and Next
+// waits for the line it prints.
+func TestAHubOnAnotherComputer(t *testing.T) {
+	st := stepsOf(app.StepHub)
+	st.Network.Steps.Draft.Hub = app.HubElse
+	tab, _ := stepsWindow(t, st)
+	next := func() *widget.Button { return buttonIn(t, tab.steps.page.node, "Next") }
+	if !next().Disabled {
+		t.Error("with no line, Next goes on")
+	}
+	for _, c := range [][2]string{{"nas", "kakel -serve -hub 24873 -install"},
+		{"nas.example.com", "kakel -serve -hub 24873 -hub-name nas.example.com -install"}} {
+		host, want := c[0], c[1]
+		typeStep(tab, "Name, as home.example.com", host)
+		settle()
+		if says := textsIn(tab.steps.page.node); !strings.Contains(says, want) {
+			t.Errorf("for %s the command isn't %q", host, want)
+		}
+	}
+	typeStep(tab, "The line, kakelhub1.…", "kakelhub1.x")
+	settle()
+	if next().Disabled {
+		t.Error("with a line, Next waits")
+	}
+	typeStep(tab, "The line, kakelhub1.…", "")
+	typeStep(tab, "The relay's address, as home.example.com:7443", "nas.example.com:7443")
+	settle()
+	if next().Disabled {
+		t.Error("with an older relay, Next waits")
+	}
+}
+
+// How the hub stands for those outside home, worst first.
+func TestHowTheHubStands(t *testing.T) {
+	now := time.Date(2026, 12, 20, 16, 0, 0, 0, time.Local)
+	for _, c := range []struct {
+		h    app.NetHubHere
+		want string
+	}{
+		{app.NetHubHere{Away: true, Named: true}, hubOff},
+		{app.NetHubHere{Runs: true, Blocked: true, Away: true, Named: true}, hubBlocked},
+		{app.NetHubHere{Runs: true, Away: true, Named: true}, hubReached},
+		{app.NetHubHere{Runs: true}, hubHome},
+		{app.NetHubHere{Runs: true, Named: true}, hubNobody},
+	} {
+		if got := hubStands(&c.h); got != c.want {
+			t.Errorf("%+v stands %s, want %s", c.h, got, c.want)
+		}
+	}
+	for _, c := range []struct {
+		at   time.Time
+		by   string
+		want string
+	}{
+		{time.Date(2026, 12, 20, 14, 2, 0, 0, time.Local), "robin-laptop", "Reached from outside: robin-laptop, today at 14:02"},
+		{time.Date(2026, 12, 19, 14, 2, 0, 0, time.Local), "robin-laptop", "Reached from outside: robin-laptop, yesterday at 14:02"},
+		{time.Date(2026, 11, 3, 9, 5, 0, 0, time.Local), "", "Reached from outside, 3 November 2026 at 09:05"},
+		{time.Time{}, "", "Reached from outside"},
+	} {
+		if got := reachedWords(&app.NetHubHere{AwayAt: c.at, AwayBy: c.by}, now); got != c.want {
+			t.Errorf("it says %q, want %q", got, c.want)
+		}
+	}
+}
+
+// pressSpace presses Space and lets it go: a box is ticked as it is let go.
+func pressSpace() {
+	pressKey(gi.KeySpace, 0)
+	lastWindow.Input(gi.KeyRelease{Key: gi.KeySpace})
+	settle()
+}
