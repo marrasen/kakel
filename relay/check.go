@@ -143,8 +143,9 @@ func CheckNetworkRelay(ctx context.Context, addr string, pin []byte) CheckResult
 	defer cancel2()
 	var pull RosterPull
 	status, err := c.do(rctx, http.MethodGet, netRoster+"?after=0", nil, &pull)
+	var cut *cutAtSignIn
 	switch {
-	case turnedAway(status, err):
+	case turnedAway(status, err) || errors.As(err, &cut) && refusesKey(ctx, addr, pin, key):
 		return CheckResult{State: CheckClaimed, Seen: Fingerprint(pin)}
 	case err != nil:
 		return CheckResult{State: CheckFailed, Seen: Fingerprint(pin), Err: err}
@@ -172,6 +173,30 @@ func CheckNetworkRelay(ctx context.Context, addr string, pin []byte) CheckResult
 			Err: errors.New("it took a roster with no claim token")}
 	}
 	return CheckResult{State: CheckFailed, Seen: Fingerprint(pin), Err: err}
+}
+
+// refusesKey reports whether the relay turns key away at the handshake, when
+// nothing more is sent. It does so with a TLS alert, and closes. With a request
+// still unread it closes with a reset, and Windows then throws the alert away
+// before it is read. With nothing unread the alert arrives.
+func refusesKey(ctx context.Context, addr string, pin []byte, key ed25519.PrivateKey) bool {
+	cfg, err := clientTLS(pin, key)
+	if err != nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, checkWithin/2)
+	defer cancel()
+	conn, err := (&tls.Dialer{Config: cfg}).DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return turnedAway(0, err)
+	}
+	defer func() { _ = conn.Close() }()
+	// A relay that takes the key waits for a request, and says nothing.
+	if end, ok := ctx.Deadline(); ok {
+		_ = conn.SetReadDeadline(end)
+	}
+	_, err = conn.Read(make([]byte, 1))
+	return turnedAway(0, err)
 }
 
 // turnedAway reports whether a request to a relay was turned away for

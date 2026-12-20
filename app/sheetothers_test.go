@@ -192,6 +192,7 @@ func TestAnAddressForPhonesIsShownAndTold(t *testing.T) {
 	if !names.Ticked || !strings.Contains(names.Detail, "Turned on by") {
 		t.Errorf("the names have the row %+v", names)
 	}
+	waitAll(t, "the good one to hear of the thief's", func() bool { return sameAll(all...) }, all...)
 	thiefPushes(t, good, adminOf(t, good), func(r *network.Roster) { r.PhoneAddrs = append(r.PhoneAddrs, addr(server, "10.98.99.3:22")) })
 	waitAll(t, "the good one's", func() bool { return sameAll(all...) }, all...)
 	desk.handle(asIs(q, desk.st.Network.Code, []string{is.ID, names.ID}, []string{was.ID}))
