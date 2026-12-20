@@ -26,8 +26,8 @@ older kakel lacks the hub's door key.
 - **Recover a network** takes the sheet, typed or from a file, and makes the
   new computer the hub in the lost one's place. The computers that are left
   come by themselves and hand over what they know. You see who is in the
-  network, and say who stays, before anything changes. It goes on after
-  kakel was closed halfway.
+  network, and say who stays, before anything changes. Once you have
+  said so, it goes on also after kakel was closed.
 - **Save a backup…** saves a file that brings the network back when no
   computer is left. Only the recovery code opens it. Settings › Network says
   how old the last one is.

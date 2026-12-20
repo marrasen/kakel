@@ -2541,40 +2541,58 @@ only with the old sheet: save a new one.
 2. This computer takes the place of the lost hub, on the same port. On your
    router, forward that UDP port to this computer. The page says to which
    address. Computers at home come without it.
+   A hub that still runs is found too, and stays your hub.
 3. The computers that are left come by themselves, within a minute or so,
    and hand over their copies. Each must be on, and have this version of
    kakel or a newer one. Wait for all that are left: each may know something
    the others don't. A backup file can be opened here too, and the newest of
    everything counts.
 4. Click **Next**. kakel lists every computer, hub and phone in the network.
-   Untick what is lost or stolen, and click **Recover the network**. Until
-   then nothing has changed.
+   Each says who let it in and when, as far as the copies tell: untick also
+   what a stolen computer let in, if you don't know it. The list says where
+   this computer becomes the hub: at the address on your sheet, also when the
+   network says another. Untick what is lost or stolen, and click **Recover the
+   network**. Until then nothing has changed.
 5. The old code is used up. Put the new recovery sheet on paper, and destroy
    the old one. The computers that are left follow by themselves, with no
    question. Your phones need new codes: choose **Show the codes again…**
    from each phone's menu.
 
 If a hub or relay of the network still runs, kakel finds it with the sheet
-and recovers through it, so this computer needs no hub. A sheet of an older
+and recovers through it, and it stays your hub. Only a hub that your network
+names counts, and the newest list that anybody has. Untick that hub in the list,
+and this computer takes its place. A sheet of an older
 kakel doesn't say where the relay is: click **My relay still runs…** and type
 its address and fingerprint. For one on UDP alone, give its UDP port in the
 address, as `home.example.net:51820`, and its door key: `kakel -relay` keeps
-it in `door_key` in its `-dir`.
+it in `door_key` in its `-dir`. An older relay gives the computers' names only
+once this computer is in the network. Then the list says so, and you can leave
+all ticked, and remove the lost ones afterwards.
+
+**A network with only a relay** comes back through that relay, or from a backup
+file. If the relay is gone, the computers that are left don't find the new one
+by themselves. On each, leave the network, and invite it again.
 
 What can go wrong:
 
 - **The code isn't right.** kakel says so at once: check what you typed. A
   mistake elsewhere on the sheet can't be found that way. If nobody comes,
-  check the port and the door key.
-- **The sheet was replaced by a newer one.** A computer that calls says so,
+  check the port and the door key that the page shows against your sheet.
+  **Cancel** to correct them: what you typed is still there.
+- **The sheet was replaced by a newer one.** A computer that calls proves so,
   and hands over nothing. Look for the newer sheet.
 - **The UDP port is in use** on this computer. Close what uses it, and kakel
   tries again.
 - **A computer doesn't come.** Update kakel on it, and see that it is on. A
   computer elsewhere needs the port forward. If your home has no name and its
   address changed, it can't find you: bring it home, or add it again later with an invite.
-- **You close kakel halfway.** It goes on where it was at the next start. Before
-  you have said who stays, **Cancel** gives it all up, and nothing changed.
+- **You close kakel halfway.** Before you click **Recover the network**, nothing
+  has changed, and you start again. After it, kakel goes on at the next start.
+- **The hub doesn't say whether it took the recovery.** kakel keeps what you
+  signed, with the new sheet, and asks until every hub that was given it has
+  answered.
+- **The computer's disk is full** just as the network is kept. kakel says so,
+  and keeps what you signed for another try.
 - **You opened an old backup.** What changed after it is lost, unless a
   computer that is left knows it. Computers that joined later must join again.
 
