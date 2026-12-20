@@ -69,6 +69,10 @@ type SheetRow struct {
 	// took it off. With
 	// In, Off is somebody on another side.
 	LetIn, Changed, Off SheetBy
+	// Doubt is, in a recovery, why it is in the network and isn't ticked: the
+	// kakel that another side took off, this one or the one that it came
+	// through, "" for no doubt.
+	Doubt string
 }
 
 // SheetBy is who did something, as far as the versions held tell.
@@ -180,6 +184,73 @@ func (m *Member) lookAs(ctx context.Context, but string, code ed25519.PrivateKey
 	list.Answered, list.Silent, list.Refuse = out.Answered, silent, out.Refuse
 	list.told(seen)
 	return list, nil
+}
+
+// doubt unticks, in the list of a recovery, each kakel that another side of the
+// network took off, and what came in or was changed through it since the two
+// parted. A computer that was removed goes on alone, and signs as long a list as
+// it likes, so whose side the list goes by says nothing: its user has to say
+// that one of them stays. It may be a thief who took a good one off. Then the
+// row says who did.
+func (m *Member) doubt(l *SheetLook) {
+	sp := m.readHubs().Split
+	if sp == nil || !l.Parted {
+		return
+	}
+	held, _, err := m.chain()
+	if err != nil {
+		return
+	}
+	var was *network.Roster
+	for _, sd := range sp.Sides {
+		if at, _, open := sd.against(held); open && (was == nil || at.Version < was.Version) {
+			was = at
+		}
+	}
+	if was == nil {
+		return
+	}
+	off := func(w SheetRow) bool { return w.Kind == SheetKakel && w.In && !w.Fixed && w.Off.Known }
+	for i := range l.Rows {
+		w := &l.Rows[i]
+		if !w.In || w.Fixed {
+			continue
+		}
+		if off(*w) {
+			w.Keep, w.Doubt = false, w.ID
+			continue
+		}
+		if w.sameIn(was) {
+			continue
+		}
+		for _, x := range l.Rows {
+			if off(x) && (w.LetIn.Through(x.ID) || w.Changed.Through(x.ID)) {
+				w.Keep, w.Doubt = false, x.ID
+				break
+			}
+		}
+	}
+}
+
+// sameIn reports whether what w is of was in r, as it is now.
+func (w *SheetRow) sameIn(r *network.Roster) bool {
+	switch w.Kind {
+	case SheetKakel:
+		_, in := r.Device(w.ID)
+		return in
+	case SheetPhone:
+		p, in := r.Phone(w.ID)
+		return in && bytes.Equal(p.WireGuard, w.Phone.WireGuard)
+	case SheetHub:
+		rl := r.RelayByPin(w.Hub.Pin)
+		return rl != nil && rl.Address == w.Hub.Address
+	case SheetKey:
+		return r.IsAdminKey(w.Key)
+	case SheetAddr:
+		was, in := addrOf(r, addrKey(w.Addr))
+		return in && samePhoneAddr(was, w.Addr)
+	}
+	return r.PhoneNames
 }
 
 // told marks the rows of the kakels that the hubs in read told of their

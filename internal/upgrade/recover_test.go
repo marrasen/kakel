@@ -2,6 +2,8 @@ package upgrade_test
 
 import (
 	"bufio"
+	"bytes"
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -274,5 +276,57 @@ func beta32Hub(t *testing.T) (*exec.Cmd, string) {
 	case <-time.After(20 * time.Second):
 		t.Fatal("the hub of beta.32 printed no claim line")
 		return nil, ""
+	}
+}
+
+// The hub that still runs is beta.32's, and gives no records before this computer
+// is in. A list that leaves it out isn't signed, as the names and all else that
+// the network keeps would go with it, unless its user was told. With it ticked
+// all of that comes.
+func TestAnOldHubIsKeptUntilItHandedOver(t *testing.T) {
+	oldNetworks(t)
+	rootA, rootB := t.TempDir(), t.TempDir()
+	_, line := beta32Hub(t)
+	var made struct{ Code string }
+	beta32.run(t, &made, "createhub", rootA, line)
+	joinOld(t, beta32, rootA, rootB)
+	beta32.run(t, nil, "sync", rootB)
+	said, err := relay.ParseClaimLine(line)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := rescueOf(t, made.Code)
+	found, err := r.TakeHub(ctx(t), network.SheetFacts{Name: "Home", Hosts: []string{"127.0.0.1"}, Port: said.Port, Door: said.Door})
+	if !found {
+		t.Fatal(err)
+	}
+	st := r.State()
+	if len(st.Holding) != 1 || !bytes.Equal(st.Holding[0], st.Through.Pin) {
+		t.Fatalf("the hub didn't hand its records over, and these are said to hold some: %d", len(st.Holding))
+	}
+	_, rl := rescueHub(t, r, "127.0.0.1:0", said.Door)
+	rl.Hub.Device = r.Member().Info.Device
+	look, err := r.Look(ctx(t), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin, err := netmember.NewAdminKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	look.Row(st.Through.Address).Keep = false
+	if out := look.Leaving(st.Holding); len(out) != 1 {
+		t.Errorf("unticked, %d that hold records leave", len(out))
+	}
+	if _, _, err := r.Sign(ctx(t), netmember.RescueSign{Look: look, Admin: admin, Old: st.Through.Address, Hub: rl, Door: said.Door}); !errors.Is(err, netmember.ErrHoldsRecords) {
+		t.Fatalf("the hub goes with all it holds: %v", err)
+	}
+	look.Row(st.Through.Address).Keep = true
+	m, _, err := r.Sign(ctx(t), netmember.RescueSign{Look: look, Admin: admin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if names := m.Names(); len(names) < 3 || m.Info.Name != "Home" {
+		t.Errorf("recovered as %q, with the names %v", m.Info.Name, names)
 	}
 }
