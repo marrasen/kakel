@@ -71,6 +71,8 @@ older kakel lacks the hub's door key.
   laptop or desktop, and invite it again.
 - The recovery sheet now also removes a stolen computer whose admin key was
   written into the line of one of your own.
+- Somebody you refused the moment they connected sometimes saw only a lost
+  connection. Now they are told that they were refused.
 
 ## v0.12.2-beta.32
 
