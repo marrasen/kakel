@@ -71,6 +71,12 @@ older kakel lacks the hub's door key.
 
 ### Fixed
 
+- **Open Window on one of your kakels always answers.** Clicked while kakel
+  was quietly connecting to it again, as after a laptop moved to another
+  network, the click could be lost: nothing opened, and nothing said why. That
+  try is now yours. It opens the window in front, or says why it couldn't. A
+  kakel kept from the last run that needs your key's passphrase asks for it
+  once the network comes, also when the computer started before its Wi-Fi.
 - A tunnel to a machine reached through another kakel, with **Connect
   automatically** ticked, opens over that machine when the kakel connects. It
   opened over the kakel's own machine instead.
