@@ -48,13 +48,13 @@ type serviceSetup struct {
 	settles time.Duration
 }
 
-// InstallService lets in the keys -allow names, starts the join
-// -network-join names, makes the hub -hub names and prints its line,
+// InstallService lets in the keys -allow names, joins the network
+// -network-join names and waits to be let in, makes the hub -hub names and prints its line,
 // writes the systemd user unit that runs kakel -serve with args, the
 // command line less -install, -allow and -network-join, and starts it.
 // It says on out what it did, and prints one sudo line when the service
 // would stop as the user logs out.
-func InstallService(out io.Writer, opts Options, args []string) error {
+func InstallService(ctx context.Context, out io.Writer, opts Options, args []string) error {
 	if runtime.GOOS != "linux" {
 		return errors.New("kakel -serve -install makes a systemd service, which is for Linux. On Windows, " +
 			"turn the hub on in Settings › Network of the desktop's kakel, which stays in the tray")
@@ -78,11 +78,11 @@ func InstallService(out io.Writer, opts Options, args []string) error {
 	if err != nil {
 		return err
 	}
-	return installService(out, opts, args, serviceSetup{exe: exe, unitDir: dir, root: root, allowedAt: allowedAt,
+	return installService(ctx, out, opts, args, serviceSetup{exe: exe, unitDir: dir, root: root, allowedAt: allowedAt,
 		systemctl: runSystemctl, lingers: userLingers, journal: serviceJournal, settles: 4 * time.Second})
 }
 
-func installService(out io.Writer, opts Options, args []string, s serviceSetup) error {
+func installService(ctx context.Context, out io.Writer, opts Options, args []string, s serviceSetup) error {
 	if err := os.MkdirAll(s.unitDir, 0o755); err != nil {
 		return err
 	}
@@ -98,8 +98,7 @@ func installService(out io.Writer, opts Options, args []string, s serviceSetup) 
 		return err
 	}
 	if opts.networkJoin != "" {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-		defer cancel()
+		// It waits until somebody lets this computer in.
 		if err := joinAtInstall(ctx, out, s.root, opts.networkJoin); err != nil {
 			return err
 		}
@@ -133,7 +132,7 @@ func installService(out io.Writer, opts Options, args []string, s serviceSetup) 
 	_, _ = fmt.Fprintf(out, "Started it, and it starts with the computer.\n\n")
 	sayLinger(out, s)
 	if opts.serve.hub != 0 {
-		for _, say := range firewallCheck(context.Background(), opts.serve.hub, opts.serve.hubTCP) {
+		for _, say := range firewallCheck(ctx, opts.serve.hub, opts.serve.hubTCP) {
 			_, _ = fmt.Fprintf(out, "%s\n\n", say)
 		}
 	}

@@ -290,9 +290,9 @@ func TestNoNetworkIsMadeWhileASignedRecoveryWaits(t *testing.T) {
 		}
 	}
 	b.handle(NetworkStepsOpen{})
-	fills := b.st.Network.JoinFills
-	b.handle(NetworkJoinAsk{Invite: "kakel://network?invite=x"})
-	if b.st.Network.Steps != nil || b.st.Network.JoinFills != fills {
+	fills := b.st.Network.Join.Fills
+	b.handle(NetworkJoinOpen{Invite: "kakel://network?invite=x"})
+	if b.st.Network.Steps != nil || b.st.Network.Join.Fills != fills {
 		t.Error("the steps or Join open")
 	}
 	if _, _, _, _, _, err := b.hubForCreate(""); err == nil {

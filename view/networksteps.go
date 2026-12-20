@@ -655,51 +655,14 @@ func (s *networkSteps) addressPage() stepPage {
 func (s *networkSteps) passPage() stepPage {
 	v := s.nav(false)
 	p := stepPage{}
-	again := func(u *gunim.UI) { p.show(s.st, s.t.st, u) }
-	field := func(label string, to *string) *widget.TextField {
-		f := ntField(label)
-		f.Secret, f.EyeLabel, f.EyeHideLabel = true, "Show passphrase", "Hide passphrase"
-		f.SetText(*to, nil)
-		f.OnChange = func(text string, u *gunim.UI) gunim.Intent {
-			*to = text
-			again(u)
-			return nil
-		}
-		return f
-	}
-	one, two := field("Passphrase", &s.pass), field("Passphrase again", &s.again)
-	v.enter(one, two)
-	both := widget.Column(one, two)
-	both.Cross, both.Gap = widget.CrossStretch, settingsButtons
-	nobody, made := newPhoneLine(), newPhoneLine()
-	nobody.show(app.NetPhoneLine{Text: "Nobody can reset it. If you forget it, the passwords saved on this computer are lost.", Tone: "unsure"}, nil)
-	ask := widget.NewFold(ntColumn(both, faintLabel("You type it when kakel needs your secrets. Four or more words are easy to remember and hard to guess."), nobody.fold), !s.st.Locked)
-	p.first = one
+	part := newPassPart(&s.pass, &s.again, s.st.Locked, func(u *gunim.UI) { p.show(s.st, s.t.st, u) })
+	v.enter(part.one, part.two)
+	p.first = part.one
 	if s.st.Locked {
 		p.first = v.next
 	}
-	p.node = ntColumn(stepPart("Passphrase for your secrets",
-		"Your secrets are a locked store on this computer. kakel keeps your passwords there, and the key that adds and removes computers in your network.",
-		foldsAt(ask, made.fold)), v.node)
-	p.show = func(st *app.NetSteps, n app.NetworkState, u *gunim.UI) {
-		ask.SetOpen(!st.Locked, u)
-		if st.Locked {
-			made.show(app.NetPhoneLine{Text: "Your secrets are created, with the passphrase you chose.", Tone: "good"}, u)
-		}
-		two.Problem = ""
-		why := ""
-		switch {
-		case st.Locked:
-		case s.pass == "":
-			why = "Type a passphrase first."
-		case s.pass != s.again:
-			why = "Type the same passphrase again."
-			if !strings.HasPrefix(s.pass, s.again) {
-				two.Problem = "The two passphrases are not the same"
-			}
-		}
-		v.show(why, n, u)
-	}
+	p.node = ntColumn(part.node, v.node)
+	p.show = func(st *app.NetSteps, n app.NetworkState, u *gunim.UI) { v.show(part.show(st.Locked, u), n, u) }
 	return p
 }
 
@@ -710,61 +673,29 @@ func (s *networkSteps) sharePage() stepPage {
 	v.next.OnClick = func(*gunim.UI) gunim.Intent {
 		return app.NetworkStepsCreate{Draft: s.sent(), Passphrase: s.pass}
 	}
-	use := s.tick("Let my other computers use this one", &s.draft.Use)
-	use.Detail = "They open terminals and files here, as you. A stolen laptop of yours could too, until you remove it from the network."
-	already := newPhoneLineIn(stepUnder)
-	var ticks []gunim.Node
-	for _, m := range s.st.Machines {
-		c := widget.NewCheckbox(m.Name)
-		c.Detail = m.Target
-		c.SetChecked(!slices.Contains(s.draft.Unshared, m.ID), nil)
-		c.OnChange = func(on bool, u *gunim.UI) gunim.Intent {
-			s.draft.Unshared = slices.DeleteFunc(slices.Clone(s.draft.Unshared), func(id string) bool { return id == m.ID })
-			if !on {
-				s.draft.Unshared = append(s.draft.Unshared, m.ID)
-			}
-			s.changed(false, u)
-			return nil
-		}
-		ticks = append(ticks, c)
-	}
+	part := newSharePart(s.st.Machines, &s.draft.Use, &s.draft.Unshared, func(u *gunim.UI) { s.changed(false, u) })
 	another := widget.NewButton("Use another port")
 	another.OnClick = func(*gunim.UI) gunim.Intent { return app.NetworkStepsPort{} }
 	taken := widget.NewFold(under(buttons(another), stepBelow), false)
 	v.node = folded(v.note.fold, taken, v.row)
-	parts := []gunim.Node{stepAsk("What does this computer share?"), folded(use, already.fold)}
-	if len(ticks) > 0 {
-		parts = append(parts, stepPart("Share these machines",
-			"Your other computers get their names, addresses and folders. Passwords and key files stay here.", stepCard(ntColumn(ticks...))))
-	}
-	// The place for a choice of what is kept the same on all the laptops and
-	// desktops (#472 to #474).
 	later := "You can change all of this later."
 	if s.st.Windows && s.draft.Hub != app.HubElse {
 		later += " When the hub starts, Windows may ask whether kakel may use the network: choose Allow."
 	}
-	p := stepPage{first: use}
+	p := stepPage{first: part.use}
 	if s.st.Everything {
 		p.first = v.next
 	}
-	p.node = ntColumn(append(parts, faintLabel(later), v.node)...)
+	p.node = ntColumn(part.node, faintLabel(later), v.node)
 	p.show = func(st *app.NetSteps, n app.NetworkState, u *gunim.UI) {
-		// With Everything on, the tick says so, and what was picked comes back
-		// once it is off.
-		use.SetChecked(s.draft.Use || st.Everything, u)
-		use.Disabled, use.Why = st.Everything, everythingOn
-		said := app.NetPhoneLine{}
-		if st.Everything {
-			said = app.NetPhoneLine{Text: everythingOn, Tone: "good"}
-		}
-		already.show(said, u)
+		part.show(st.Everything, u)
 		taken.SetOpen(st.PortTaken, u)
 		v.show("", n, u)
 	}
 	return p
 }
 
-// everythingOn is what the step Share says while Everything is on.
+// everythingOn is what is said of sharing while Everything is on.
 const everythingOn = "Everything is on already, so your network's computers can use this one. Turn it off in the Sharing pane."
 
 // recoveryPage is the recovery sheet. There is no Back: the network is made.

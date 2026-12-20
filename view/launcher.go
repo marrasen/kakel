@@ -502,7 +502,7 @@ func (l *Launcher) pick(u *gunim.UI) {
 	}
 	if t := l.thing(l.found[l.hot]); t != nil {
 		if t == &l.join && l.joinNetwork {
-			u.Send(l, app.NetworkJoin{Invite: l.joinLink})
+			u.Send(l, app.NetworkJoinOpen{Invite: l.joinLink})
 			return
 		}
 		if t == &l.join {

@@ -160,7 +160,7 @@ func ParseOptions(args []string) (Options, error) {
 			" a link alone on the command line does the same")
 	fs.StringVar(&o.networkJoin, "network-join", "",
 		"join your network of kakels with this invite, a kakel://network link made in Settings › Network › Add a computer;"+
-			" with -serve, it prints the device key to check on the kakel that made the invite")
+			" with -serve, it prints four words to pick on the kakel that made the invite, and waits to be let in")
 	fs.BoolVar(&o.quit, "quit", false, "end the kakel running, asking first as Exit does while anything is open")
 	fs.BoolVar(&o.launcher, "launcher", false,
 		"open the launcher, in the kakel already running if there is one;"+

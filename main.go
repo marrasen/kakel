@@ -183,7 +183,7 @@ func run() error {
 		return app.AcceptHub(os.Stdin, os.Stdout)
 	}
 	if opts.InstallsService() {
-		return app.InstallService(os.Stdout, opts, os.Args[1:])
+		return app.InstallService(ctx, os.Stdout, opts, os.Args[1:])
 	}
 	if path := os.Getenv("KAKEL_PROFILE"); path != "" {
 		f, err := os.Create(path)

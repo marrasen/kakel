@@ -54,10 +54,10 @@ type networkTab struct {
 	shown string
 	sync  func(n app.NetworkState, u *gunim.UI)
 	st    app.NetworkState
-	// fills is the last NetworkState.JoinFills taken, and fill the
-	// invite a link brought, for the Join form.
-	fills uint64
-	fill  string
+	// fills is the last NetJoin.Fills shown. joinPass and joinAgain are the
+	// passphrase as typed twice in Join a network.
+	fills               uint64
+	joinPass, joinAgain string
 	// phones is the member page's Phones section, while it is built.
 	// phoneSeq is the last NetPhoneAdd.Seq shown, and phonesWere how many
 	// phones there were as Add a phone opened.
@@ -119,9 +119,10 @@ func (t *networkTab) want(n app.NetworkState) string {
 // shows it in place.
 func (t *networkTab) show(n app.NetworkState, u *gunim.UI) {
 	t.st = n
-	if n.JoinFills != t.fills {
-		// A link brought an invite: the Join form shows it.
-		t.fills, t.fill = n.JoinFills, n.JoinInvite
+	if n.Join.Fills != t.fills {
+		// A link brought an invite, or nobody let this computer in: Join a
+		// network shows it.
+		t.fills = n.Join.Fills
 		if !n.In && !n.Joining {
 			t.mode = ntJoin
 			if t.shown == ntJoin {
@@ -130,7 +131,7 @@ func (t *networkTab) show(n app.NetworkState, u *gunim.UI) {
 		}
 	}
 	if n.In || n.Joining {
-		t.mode = ""
+		t.mode, t.joinPass, t.joinAgain = "", "", ""
 	} else if n.Recover.On {
 		// Given up, the form is there again.
 		t.mode = ntRecover
@@ -412,76 +413,9 @@ func (t *networkTab) unreadPage() gunim.Node {
 		why, folded(locked, under(faintLabel(asideWords), stepBelow), note.fold, wrapButtons(again, aside)))
 }
 
-// back is a form's Back, to the page of a kakel in no network.
-func (t *networkTab) back() *widget.Button {
-	b := widget.NewButton("Back")
-	b.Icon = icon.ArrowLeft
-	b.OnClick = func(u *gunim.UI) gunim.Intent { t.pick("", u); return nil }
-	return b
-}
-
 // formButtons are a form's buttons, go first; busy, go waits.
 func formButtons(goB *widget.Button, others ...gunim.Node) gunim.Node {
 	return buttons(append([]gunim.Node{goB}, others...)...)
-}
-
-// joinPage joins with an invite.
-func (t *networkTab) joinPage() gunim.Node {
-	invite := ntField("Invite: the kakel://network link from the other kakel")
-	if t.fill != "" {
-		invite.SetText(t.fill, nil)
-		t.fill = ""
-	}
-	join := widget.NewButton("Join")
-	join.Kind = widget.ButtonPrimary
-	commit := func(u *gunim.UI) { t.send(app.NetworkJoin{Invite: invite.Text()}, u) }
-	join.OnClick = func(u *gunim.UI) gunim.Intent { commit(u); return nil }
-	invite.Keys = enterKeys(commit)
-	note := newFormNote()
-	t.sync = func(n app.NetworkState, u *gunim.UI) {
-		note.show(ntJoin, n, u)
-		join.Disabled = n.Busy != ""
-	}
-	return ntColumn(ntHead("Join a network"),
-		faintLabel("On a kakel already in the network, open Settings › Network › Add a computer…, copy the invite, and paste it here."),
-		invite, note.fold, formButtons(join, t.back()))
-}
-
-// waitingPage waits for the kakel that made the invite to approve this
-// one, showing the device key to check there.
-func (t *networkTab) waitingPage() gunim.Node {
-	print := ntMono(t.st.Fingerprint)
-	print.Fades = true
-	kept := faintLabel("")
-	kept.Fades = true
-	cancel := widget.NewButton("Cancel")
-	cancel.OnClick = func(u *gunim.UI) gunim.Intent { return app.NetworkCancelJoin{} }
-	dot := widget.NewStatusDot(look.Guest)
-	dot.Halo = true
-	waitWords := faintLabel("Waiting for approval")
-	waitWords.Fades = true
-	wait := widget.Row(dot, waitWords)
-	wait.Cross, wait.Gap = widget.CrossCenter, settingsButtons
-	// Approved, the join can't be cancelled: the button folds away.
-	// It may still leave: what it waits for may never come.
-	cancelFold := widget.NewFold(buttons(cancel), !t.st.Listed)
-	leaveFold := widget.NewFold(buttons(leaveButton()), t.st.Listed)
-	t.sync = func(n app.NetworkState, u *gunim.UI) {
-		waitWords.Text = "Waiting for approval"
-		if n.Listed {
-			waitWords.Text = "Approved. Waiting for the network's key…"
-		}
-		cancelFold.SetOpen(!n.Listed, u)
-		leaveFold.SetOpen(n.Listed, u)
-		print.Text = n.Fingerprint
-		kept.Text = ""
-		if n.KeysKept != "" {
-			kept.Text = "This kakel's keys are kept " + n.KeysKept + "."
-		}
-	}
-	return ntColumn(ntHead("Joining "+netTitle(t.st)), wait,
-		widget.NewLabel("On the kakel that made the invite, approve this kakel. Check it shows this same device key:"),
-		print, kept, foldsAt(cancelFold, leaveFold))
 }
 
 // leaveButton removes this kakel's own copy of the network, after asking.
@@ -1047,11 +981,11 @@ func (t *networkTab) invitePage() gunim.Node {
 				log.Printf("network: the invite has no QR code: %v", err)
 			}
 		}
-		until.Text = "It lets one kakel in, until " + n.Invite.Expires.Format("15:04") + ". You approve it once it joins."
+		until.Text = "It lets one computer ask to come in, until " + n.Invite.Expires.Format("15:04") + ". Your yes is asked for here then."
 		if sel == 1 {
-			how.Text = "On the server: kakel -serve -network-join '<the invite>'. It prints its device key, to check when you approve it."
+			how.Text = "On the server: kakel -serve -install -network-join '<the line>'. It prints four words. Pick the same ones here, when this computer asks."
 		} else {
-			how.Text = "On the other kakel: Settings › Network › Join a network, and paste it. Or run kakel -network-join '<the invite>'."
+			how.Text = "On the other computer, open kakel, choose Join a network in Settings › Network, and paste it. It shows four words. Pick the same ones here, when this computer asks."
 		}
 		copyB.Disabled = n.Busy != ""
 		note.show("", app.NetworkState{Busy: n.Busy}, u)
@@ -1059,10 +993,7 @@ func (t *networkTab) invitePage() gunim.Node {
 			u.Invalidate()
 		}
 	}
-	words := ntColumn(until, link, how)
-	beside := widget.Row(code, words).Grow(words, 1)
-	beside.Cross, beside.Gap = widget.CrossStart, settingsRows
-	return ntColumn(ntHead("Add a computer"), kind, beside, note.fold, buttons(copyB, done))
+	return ntColumn(ntHead("Add a computer"), kind, qrBeside(code, until, link, how), note.fold, buttons(copyB, done))
 }
 
 // lanWords says how this kakel stands on the LAN, for Settings ›

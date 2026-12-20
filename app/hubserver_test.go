@@ -249,7 +249,7 @@ func TestInstallStartsTheService(t *testing.T) {
 	opts := Options{serve: serveOptions{on: true, install: true, hub: port, hubName: "home.example.net"}}
 	args := []string{"-serve", "-hub", p, "-hub-name", "home.example.net", "-install"}
 	var out bytes.Buffer
-	if err := installService(&out, opts, args, s); err != nil {
+	if err := installService(t.Context(), &out, opts, args, s); err != nil {
 		t.Fatal(err)
 	}
 	said := out.String()
@@ -287,7 +287,7 @@ func TestInstallStartsTheService(t *testing.T) {
 	log.SetOutput(logged)
 	t.Cleanup(func() { log.SetOutput(wasLog) })
 	out.Reset()
-	err = installService(&out, opts, args, s)
+	err = installService(t.Context(), &out, opts, args, s)
 	if err == nil || !strings.Contains(err.Error(), "Failed to connect to bus") {
 		t.Fatalf("a failed systemctl gave %v", err)
 	}
@@ -357,7 +357,7 @@ func TestInstallSaysAServiceThatEnds(t *testing.T) {
 		return "kakel's hub starts\n2026/01/02 03:04:05 kakel -serve: no shell here\nkakel.service: Failed with result 'exit-code'.\n", nil
 	}
 	var out bytes.Buffer
-	err := installService(&out, Options{serve: serveOptions{on: true, install: true, port: 2222}}, []string{"-serve", "-port", "2222", "-install"}, s)
+	err := installService(t.Context(), &out, Options{serve: serveOptions{on: true, install: true, port: 2222}}, []string{"-serve", "-port", "2222", "-install"}, s)
 	if err == nil || !strings.HasSuffix(err.Error(), "ended as it started: no shell here") {
 		t.Fatalf("it said %v", err)
 	}
@@ -374,7 +374,7 @@ func TestInstallRefusesAPortInUse(t *testing.T) {
 	s := fakeService(t, root, units, &ran)
 	port := takenPort(t)
 	var out bytes.Buffer
-	err := installService(&out, Options{serve: serveOptions{on: true, install: true, hub: port, allow: "/nowhere.pub"}}, nil, s)
+	err := installService(t.Context(), &out, Options{serve: serveOptions{on: true, install: true, hub: port, allow: "/nowhere.pub"}}, nil, s)
 	if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("UDP port %d is in use", port)) {
 		t.Fatalf("it said %v", err)
 	}
@@ -411,14 +411,14 @@ func TestInstallAgainOverItsOwnService(t *testing.T) {
 	}
 	opts := Options{serve: serveOptions{on: true, install: true, hub: port, hubName: "home.example.net"}}
 	var out bytes.Buffer
-	if err := installService(&out, opts, nil, s); !errors.Is(err, errHubLocked) {
+	if err := installService(t.Context(), &out, opts, nil, s); !errors.Is(err, errHubLocked) {
 		t.Fatalf("over another kakel's hub, it said %v", err)
 	}
 	if k := loadHubKept(dir); len(k.Hosts) != 0 || k.Asleep {
 		t.Fatalf("another kakel's hub now keeps %+v", k)
 	}
 	pid = strconv.Itoa(os.Getpid())
-	if err := installService(&out, opts, nil, s); err != nil {
+	if err := installService(t.Context(), &out, opts, nil, s); err != nil {
 		t.Fatal(err)
 	}
 	if k := loadHubKept(dir); !slices.Equal(k.Hosts, []string{"home.example.net"}) {
@@ -463,7 +463,7 @@ func TestAServerHubLeavesADesktopsHubAlone(t *testing.T) {
 	var ran []string
 	units := t.TempDir()
 	opts.install = true
-	same("installed", installService(&bytes.Buffer{}, Options{serve: opts}, nil, fakeService(t, root, units, &ran)))
+	same("installed", installService(t.Context(), &bytes.Buffer{}, Options{serve: opts}, nil, fakeService(t, root, units, &ran)))
 	if _, err := os.Stat(filepath.Join(units, ServiceName)); err == nil {
 		t.Error("the unit was written")
 	}

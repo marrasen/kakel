@@ -703,7 +703,7 @@ func rich(parts ...string) *widget.RichText {
 // too narrow for both.
 func qrBeside(code *widget.QRCode, words ...gunim.Node) gunim.Node {
 	l := widget.NewLabelled(widget.Row(code), ntColumn(words...))
-	l.LeadWidth, l.BodyRoom = phoneQRSize, phoneWordsRoom
+	l.LeadWidth, l.BodyRoom = code.Size, phoneWordsRoom
 	l.Gap, l.Under = settingsRows, settingsRows
 	return l
 }

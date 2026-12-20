@@ -912,6 +912,7 @@ type app struct {
 	hub hubHere
 	// steps are Create a network, step by step.
 	steps     stepsHere
+	join      joinHere
 	networkAt string
 	// moving is the program's hold on moving saved kakels to their cards
 	// in the network (#360), and knownWindowsAt where the windows'

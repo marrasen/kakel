@@ -1459,7 +1459,17 @@ func askDialogMore(q app.Ask, from gunim.Node) (*widget.Dialog, *askMore) {
 	if no == "" {
 		no = "Cancel"
 	}
-	if len(q.Choose) > 0 {
+	switch {
+	case len(q.Words) > 0:
+		// The one button lets nobody in, and has the keyboard: nothing is
+		// picked by an Enter meant for another window.
+		d.Body = newWordsBody(q, form, func(words string, u *gunim.UI) {
+			d.Close(u)
+			u.Send(from, answer(words))
+		})
+		d.SetButtons(no, "")
+		d.OnAccept = widget.Sends(app.AskAnswered{ID: id})
+	case len(q.Choose) > 0:
 		d.SetButtons(q.Choose[0], no)
 		// Where the first choice is the safe one, such as Leave It
 		// beside Replace, Tab from the fields reaches it first.
@@ -1468,7 +1478,7 @@ func askDialogMore(q app.Ask, from gunim.Node) (*widget.Dialog, *askMore) {
 		for _, c := range q.Choose[1:] {
 			d.AddButton(c, func(u *gunim.UI) gunim.Intent { return answer(c) })
 		}
-	} else {
+	default:
 		d.SetButtons(q.Yes, no)
 		d.OnAccept = func(u *gunim.UI) gunim.Intent { return answer("") }
 	}
@@ -1484,7 +1494,7 @@ func askDialogMore(q app.Ask, from gunim.Node) (*widget.Dialog, *askMore) {
 			return nil
 		}
 	}
-	d.Danger, d.Careful = q.Danger, q.Careful
+	d.Danger, d.Careful = q.Danger, q.Careful || len(q.Words) > 0
 	d.Icon = askIcons[q.Icon]
 	if q.Plain {
 		d.SetButtons(q.Yes, "")
