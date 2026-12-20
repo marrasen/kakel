@@ -190,9 +190,19 @@ func (s Sheet) Lines() []SheetLine {
 
 // What the sheet is for, on it and beside it.
 const (
-	SheetOpens = "This opens your network if every laptop and desktop is lost, as long as one other computer of the network, or a backup file, is left."
-	SheetKeep  = "Keep it on paper, away from your computers. Destroy the old sheet."
+	sheetOpensHub   = "This opens your network if every laptop and desktop is lost, as long as one other computer of the network, or a backup file, is left."
+	sheetOpensRelay = "This opens your network if every laptop and desktop is lost, as long as your relay still runs, or a backup file is left."
+	SheetKeep       = "Keep it on paper, away from your computers. Destroy the old sheet."
 )
+
+// Opens says what the sheet opens the network with. Where there is no hub, the
+// computers that are left look for no new one (netmember.Member.AskNewHubs).
+func (f SheetFacts) Opens() string {
+	if f.Port == 0 || len(f.Door) == 0 {
+		return sheetOpensRelay
+	}
+	return sheetOpensHub
+}
 
 // Text is the sheet as it is copied, saved and printed. ReadSheet reads it.
 func (s Sheet) Text() string {
@@ -201,7 +211,7 @@ func (s Sheet) Text() string {
 	for _, l := range s.Lines() {
 		fmt.Fprintf(&b, "%s: %s\n", l.Label, l.Text)
 	}
-	fmt.Fprintf(&b, "\n%s\n%s\n", SheetOpens, SheetKeep)
+	fmt.Fprintf(&b, "\n%s\n%s\n", s.Opens(), SheetKeep)
 	return b.String()
 }
 
@@ -217,7 +227,7 @@ func ReadSheet(text string) (s Sheet, bad []string, err error) {
 	if s.Code, err = FindRecoveryCode(text); err != nil {
 		return s, nil, err
 	}
-	at := sheetLabels.FindAllStringSubmatchIndex(text, -1)
+	at := nameInSheet(text, sheetLabels.FindAllStringSubmatchIndex(text, -1))
 	for i, m := range at {
 		end := len(text)
 		if i+1 < len(at) {
@@ -273,6 +283,72 @@ func ReadSheet(text string) (s Sheet, bad []string, err error) {
 		}
 	}
 	return s, bad, nil
+}
+
+// nameInSheet takes the labels that are part of the network's name out of at,
+// where the labels of the sheet text are: the name is the one line that says
+// whatever its user likes, as "Door key: red". It ends with its line. In a text
+// whose lines were joined, it ends at the last place where what stands under it
+// on a sheet begins.
+func nameInSheet(text string, at [][]int) [][]int {
+	label := func(i int) string { return strings.ToLower(text[at[i][2]:at[i][3]]) }
+	name := 0
+	for name < len(at) && label(name) != "network" {
+		name++
+	}
+	if name == len(at) {
+		return at
+	}
+	line := len(text)
+	if nl := strings.IndexAny(text[at[name][1]:], "\r\n"); nl >= 0 {
+		line = at[name][1] + nl
+	}
+	under, inside := name+1, map[string]bool{}
+	for ; under < len(at) && at[under][0] < line; under++ {
+		inside[label(under)] = true
+	}
+	if len(inside) == 0 {
+		return at
+	}
+	cut := func(to int) [][]int { return slices.Concat(at[:name+1], at[to:]) }
+	if under < len(at) {
+		switch label(under) {
+		case "udp port", "relay fingerprint":
+			// Never right under the name.
+		case "hub address", "your home", "relay":
+			return cut(under)
+		default:
+			if !inside["hub address"] || !inside["udp port"] {
+				return cut(under)
+			}
+		}
+	}
+	last := func(from int, is ...string) int {
+		for i := len(at) - 1; i > from; i-- {
+			if slices.Contains(is, label(i)) {
+				return i
+			}
+		}
+		return -1
+	}
+	// What stands right under it is one of these, and nothing after that says
+	// another.
+	begins := last(name, "your home")
+	if i := last(name, "hub address"); i > 0 && last(i, "udp port") > 0 {
+		begins = max(begins, i)
+	}
+	if i := last(name, "relay"); i > 0 && last(i, "relay fingerprint") > 0 {
+		begins = max(begins, i)
+	}
+	if begins > 0 {
+		return cut(begins)
+	}
+	for _, is := range [][]string{{"door key"}, {"relay"}, {"recovery code", "code"}} {
+		if i := last(name, is...); i > 0 {
+			return cut(i)
+		}
+	}
+	return at
 }
 
 // readPort is the port v starts with, 0 for none.

@@ -41,13 +41,15 @@ func newSheetLine(l network.SheetLine) *sheetLine {
 type sheetPanel struct {
 	node  gunim.Node
 	lines *widget.List
+	opens *widget.Label
 	paper *widget.Checkbox
 }
 
 // newSheetPanel is the panel in the window w. onPaper is told as its user says
 // that they have it on paper, or that they don't after all.
 func newSheetPanel(w *Window, onPaper func(on bool, u *gunim.UI)) *sheetPanel {
-	p := &sheetPanel{lines: widget.NewList(), paper: widget.NewCheckbox("I have it on paper")}
+	p := &sheetPanel{lines: widget.NewList(), opens: widget.NewLabel(""), paper: widget.NewCheckbox("I have it on paper")}
+	p.opens.Fades = true
 	copyB := widget.NewButton("Copy")
 	copyB.Icon = icon.Copy
 	copyB.OnClick = func(*gunim.UI) gunim.Intent { return app.NetworkCopy{What: "sheet"} }
@@ -55,7 +57,7 @@ func newSheetPanel(w *Window, onPaper func(on bool, u *gunim.UI)) *sheetPanel {
 	save.Icon = icon.Save
 	save.OnClick = func(*gunim.UI) gunim.Intent { return app.NetworkSheetSave{Window: w.winID} }
 	p.paper.OnChange = func(on bool, u *gunim.UI) gunim.Intent { onPaper(on, u); return nil }
-	p.node = ntColumn(p.lines, buttons(copyB, save), widget.NewLabel(network.SheetOpens),
+	p.node = ntColumn(p.lines, buttons(copyB, save), p.opens,
 		faintLabel("A backup file holds this computer's copy of the network. Only the recovery code opens it. Keep it away from your computers, as on a USB stick."),
 		buttons(backupButton(w)), p.paper)
 	return p
@@ -74,6 +76,7 @@ func (p *sheetPanel) show(s *app.NetSheet, u *gunim.UI) {
 	if s == nil {
 		return
 	}
+	p.opens.Text = s.Opens
 	widget.Sync(p.lines, u, s.Lines, func(l network.SheetLine) widget.Key { return widget.Key(l.Label) }, newSheetLine,
 		func(r *sheetLine, l network.SheetLine, u *gunim.UI) {
 			r.says.Text = l.Text
@@ -185,7 +188,10 @@ func (s *sheetSection) show(n app.NetworkState, u *gunim.UI) {
 	s.fold.SetOpen(n.Admin, u)
 	s.says.Text, s.says.Color = n.SheetAge.Old, widget.ToastWarningInk
 	if n.SheetAge.Old == "" {
-		s.says.Text, s.says.Color = "What your recovery sheet says is as your network is now.", look.Faint
+		s.says.Text, s.says.Color = "kakel doesn't know yet whether your recovery sheet is right.", look.Faint
+		if n.SheetAge.Right {
+			s.says.Text = "What your recovery sheet says is as your network is now."
+		}
 	}
 	s.backup.Text, s.backup.Color = n.SheetAge.Backup, look.Faint
 	if n.SheetAge.BackupOld {

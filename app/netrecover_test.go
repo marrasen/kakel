@@ -4,6 +4,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -49,6 +50,16 @@ func loseAll(t *testing.T) *lostAll {
 		t.Errorf("after a backup the page says %+v", s)
 	}
 	return w
+}
+
+// port is the hub's, as the paper says it.
+func (w *lostAll) port(t *testing.T) int {
+	t.Helper()
+	s, _, err := network.ReadSheet(w.sheet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s.Port
 }
 
 // die has the hub and the desktop go for good.
@@ -150,7 +161,7 @@ func TestRecoverWithTheSheetAlone(t *testing.T) {
 	waitAll(t, "what the sheet says to be known", func() bool {
 		a.sheetLooked(a.net.m)
 		_, left := a.net.m.NewCode()
-		return !left && a.net.sheetAge.Old == ""
+		return !left && a.net.sheetAge.Old == "" && a.net.sheetAge.Right
 	}, a, w.box)
 	if s := a.net.sheetAge; !s.BackupOld || !strings.Contains(s.Backup, "no backup file yet") {
 		t.Errorf("of a backup it says %+v", s)
@@ -228,8 +239,8 @@ func TestAWrongSheetIsSaid(t *testing.T) {
 	}
 	a.handle(NetworkRecoverOpen{Path: saved})
 	waitFor(t, a, "the sheet read", func() bool { return a.st.Network.Recover.Fills == 1 })
-	if a.st.Network.Recover.Sheet != w.sheet {
-		t.Errorf("the file fills in %q", a.st.Network.Recover.Sheet)
+	if a.st.Network.Recover.Fill.Code != w.sheet {
+		t.Errorf("the file fills in %q", a.st.Network.Recover.Fill.Code)
 	}
 	if netmember.Rescuing(a.networkAt) {
 		t.Error("something of a refused recovery is left")
@@ -262,9 +273,14 @@ func TestARecoveryIsGivenUp(t *testing.T) {
 	if p := a.st.Network.Problem; !strings.Contains(p, "no copy of the network was found yet") && !strings.Contains(p, "No copy of the network was found yet") {
 		t.Errorf("going on with nothing says %q", p)
 	}
+	typed := NetworkRecover{Code: w.sheet}
 	a.handle(NetworkRecoverStop{})
-	if a.hub.srv != nil || a.st.Network.Recover.On {
+	waitFor(t, a, "it to be given up", func() bool { return !a.st.Network.Recover.On && a.st.Network.Busy == "" })
+	if a.hub.srv != nil {
 		t.Error("given up, its hub runs")
+	}
+	if r := a.st.Network.Recover; r.Fill != typed || r.Fills == 0 {
+		t.Errorf("after Cancel the form has %+v: the whole sheet is typed again", r.Fill)
 	}
 	if _, err := os.Stat(a.hubDirOr()); !os.IsNotExist(err) {
 		t.Errorf("given up, its hub's folder is left: %v", err)
@@ -289,8 +305,33 @@ func TestARecoveryCutShortIsSaid(t *testing.T) {
 	if netmember.Rescuing(b.networkAt) || b.net.m != nil || b.hub.srv != nil {
 		t.Error("something of it is left")
 	}
-	if _, err := os.Stat(b.hubDirOr()); !os.IsNotExist(err) {
-		t.Errorf("its hub's folder is left: %v", err)
+	waitFor(t, b, "its hub's folder to go", func() bool { _, err := os.Stat(b.hubDirOr()); return os.IsNotExist(err) })
+}
+
+// kakel stops between the note that its hub goes on and the signing: nothing is
+// left of that hub, and another recovery starts.
+func TestAHubOfNoRecoveryIsLeftBehind(t *testing.T) {
+	w := loseAll(t)
+	w.die(t)
+	a := w.fresh(t)
+	a.handle(NetworkRecover{Code: w.sheet})
+	waitAll(t, "the server's copy", func() bool { return a.st.Network.Recover.Ready }, a, w.box)
+	a.recoverHubOn(true)
+	if k := loadHubKept(a.hubDirOr()); !k.On || !k.Recover {
+		t.Fatalf("before it is signed, the hub is kept as %+v", k)
+	}
+	a.net.recover.stop()
+	a.hubClose()
+	b := wokenUp(t, a)
+	waitFor(t, b, "that it was stopped", func() bool { return lastSaid(b, "The recovery was stopped").Title != "" })
+	if s := lastSaid(b, "The recovery was stopped").Body; s != "Nothing was signed, so nothing changed. Start again in Settings › Network, Recover a network." {
+		t.Errorf("it says %q", s)
+	}
+	waitFor(t, b, "its hub's folder to go", func() bool { _, err := os.Stat(b.hubDirOr()); return os.IsNotExist(err) && b.net.busy == "" })
+	b.handle(NetworkRecover{Code: w.sheet})
+	waitAll(t, "the server's copy again", func() bool { return b.st.Network.Recover.Ready || b.st.Network.Problem != "" }, b, w.box)
+	if p := b.st.Network.Problem; p != "" {
+		t.Errorf("another recovery: %s", p)
 	}
 }
 
@@ -312,7 +353,7 @@ func TestARecoverySignedGoesOn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.hubKeepQuietly(func(k *hubKept) { k.On, k.Recover = true, false })
+	a.recoverHubOn(true)
 	if _, _, err := re.r.Sign(a.ctx, netmember.RescueSign{Look: look, Admin: admin, Old: old.Address, Door: re.sheet.Door,
 		Hub: network.Relay{Address: network.HubAddress(), Pin: a.hub.srv.Pin(),
 			Hub: &network.Hub{Device: re.r.Member().Info.Device, Port: a.hub.port, Hosts: old.Hub.Hosts}}}); err != nil {
@@ -326,6 +367,9 @@ func TestARecoverySignedGoesOn(t *testing.T) {
 		return b.hub.srv != nil && b.hub.srv.Owned() && b.st.Network.Sheet != nil
 	}, b, w.box)
 	waitAll(t, "the server at the new hub", func() bool { return sameRoster(b, w.box) }, b, w.box)
+	if k := loadHubKept(b.hubDirOr()); !k.On || k.Recover {
+		t.Errorf("the network's hub is kept as %+v", k)
+	}
 }
 
 // The hub still runs, as on a server, and all laptops are lost: the new
@@ -343,13 +387,14 @@ func TestRecoverThroughAHubThatStillRuns(t *testing.T) {
 	if n := a.st.Network; !n.In || !n.Admin || n.Hub != nil || n.Name != "Home" {
 		t.Errorf("recovered, it is shown as %+v", n)
 	}
+	waitAll(t, "the folder of the hub that isn't needed to go", func() bool { _, err := os.Stat(a.hubDirOr()); return os.IsNotExist(err) }, a, w.box)
 	waitAll(t, "the server to follow", func() bool { return sameRoster(a, w.box) }, a, w.box)
 	// The old sheet is used up, and a living hub says so.
 	b := w.fresh(t)
 	b.handle(NetworkRecover{Code: w.sheet})
-	waitAll(t, "the old sheet refused", func() bool { return b.st.Network.Problem != "" }, a, b, w.box)
-	if p := b.st.Network.Problem; !strings.Contains(p, "Is there a newer one?") {
-		t.Errorf("an old sheet: %q", p)
+	waitAll(t, "the old sheet refused", func() bool { return b.st.Network.Recover.Warn != "" || b.st.Network.Problem != "" }, a, b, w.box)
+	if r := b.st.Network.Recover; r.Warn != "A hub answers at 127.0.0.1:"+strconv.Itoa(w.port(t))+", but it can't help: it doesn't know this recovery sheet. There may be a newer one." || r.Ready || r.Through != "" {
+		t.Errorf("an old sheet: %+v", r)
 	}
 }
 
@@ -387,6 +432,7 @@ func TestAnOldSheetIsMadeAnew(t *testing.T) {
 	}
 	path := filepath.Join(t.TempDir(), "sheet.txt")
 	desk.handle(NetworkSheetSave{Path: path})
+	waitFor(t, desk, "the sheet saved", func() bool { return lastSaid(desk, "Recovery sheet saved").Title != "" })
 	if b, err := os.ReadFile(path); err != nil || string(b) != s.Text {
 		t.Errorf("saved: %q, %v", b, err)
 	}
@@ -496,5 +542,322 @@ func TestSheetWords(t *testing.T) {
 	}
 	if says, _ := SheetReads("KJHG-2345"); says != "" {
 		t.Errorf("half a code: %q", says)
+	}
+}
+
+// thiefSigns has the stolen laptop sign a version, which no hub ever saw.
+func (w *lostAll) thiefSigns(t *testing.T, edit func(r *network.Roster)) {
+	t.Helper()
+	was, err := w.l.m.Roster()
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := was.Next()
+	edit(&next)
+	sr, _, err := network.Sign(next, w.l.admin)
+	if err == nil {
+		err = w.l.m.Store.PutRoster(sr)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.l.m.SetHubAt(w.l.addr, []string{net.JoinHostPort("127.0.0.1", strconv.Itoa(was.Relays[0].Hub.Port))})
+}
+
+// The thief's copy says that the hub is at a name of theirs. The paper says
+// another: that is signed, and the list says so, and what the network says.
+func TestTheSheetSignsNoThiefsAddress(t *testing.T) {
+	w := loseAll(t)
+	w.thiefSigns(t, func(r *network.Roster) {
+		// The usual hub: one on a laptop or desktop.
+		r.Relays[0].Hub.Hosts, r.Relays[0].Hub.Device = []string{"thief.example"}, w.desk.net.info.Device
+	})
+	w.die(t)
+	w.box.net.stop()
+	a := w.fresh(t)
+	a.handle(NetworkRecover{Code: w.sheet})
+	waitFor(t, a, "the hub", func() bool { return a.hub.srv != nil })
+	if _, err := w.l.m.AskNewHubs(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, a, "the thief's copy", func() bool { r := a.st.Network.Recover; return len(r.From) == 1 && r.From[0].Done })
+	a.handle(NetworkRecoverGo{})
+	waitFor(t, a, "the list", func() bool { return len(a.st.Asks) > 0 })
+	q := a.st.Asks[0]
+	here := q.row("hub here")
+	if want := "It takes the place of the hub on " + a.kakelCalled(w.desk.net.info.Device) + ", at 127.0.0.1, UDP port " + strconv.Itoa(w.port(t)) +
+		". The network says thief.example, which isn't what your sheet says, so it isn't used." +
+		" Did you move the hub there? Then Cancel, and change the address in the sheet that you typed."; here.Detail != want || !here.Ticked || !here.Fixed || here.Label != "This computer, as the hub" {
+		t.Errorf("the list says of the hub here %+v, not %q", here, want)
+	}
+	a.handle(asIs(q, "", []string{w.l.m.Info.Device, w.desk.net.info.Device}, nil))
+	answer(t, a, "No secrets yet", true)
+	waitFor(t, a, "the network back", func() bool { return a.st.Network.Sheet != nil || a.st.Network.Problem != "" })
+	if p := a.st.Network.Problem; p != "" {
+		t.Fatal(p)
+	}
+	if rls := a.net.roster.Relays; len(rls) != 1 || !slices.Equal(rls[0].Hub.Hosts, []string{"127.0.0.1"}) || rls[0].Hub.Port != w.port(t) {
+		t.Errorf("the sheet signed the hubs %+v", rls)
+	}
+	if strings.Contains(a.st.Network.Sheet.Text, "thief.example") {
+		t.Errorf("the new sheet says the thief's address:\n%s", a.st.Network.Sheet.Text)
+	}
+}
+
+// The code and a backup alone: the hub's address comes from the file, and the
+// list says that, with the address.
+func TestAnAddressFromTheCopyIsSaid(t *testing.T) {
+	w := loseAll(t)
+	w.die(t)
+	a := w.fresh(t)
+	a.handle(NetworkRecoverOpen{Path: w.file})
+	waitFor(t, a, "the file", func() bool { return a.st.Network.Recover.File != "" })
+	a.handle(NetworkRecover{Code: w.l.code.String()})
+	waitFor(t, a, "its copy", func() bool { return a.st.Network.Recover.Ready && a.hub.srv != nil })
+	if r := a.st.Network.Recover; r.Door != "" {
+		t.Errorf("it asks to check a door key that nobody typed: %+v", r)
+	}
+	a.handle(NetworkRecoverGo{})
+	waitFor(t, a, "the list", func() bool { return len(a.st.Asks) > 0 })
+	if d := a.st.Asks[0].row("hub here").Detail; !strings.Contains(d, "at 127.0.0.1, UDP port "+strconv.Itoa(w.port(t))+".") ||
+		!strings.Contains(d, "The address is from the copy of the network, as your sheet says none: check that it is yours.") {
+		t.Errorf("the list says of the hub here %q", d)
+	}
+}
+
+// Each in the list has who let it in and when, also the one that a stolen laptop
+// let in.
+func TestTheListSaysWhoLetEachIn(t *testing.T) {
+	w := loseAll(t)
+	keys, err := netmember.NewKeys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := keys.Line(network.RoleServer)
+	w.thiefSigns(t, func(r *network.Roster) { r.Devices = append(r.Devices, line) })
+	w.die(t)
+	a := w.fresh(t)
+	a.handle(NetworkRecover{Code: w.sheet})
+	waitAll(t, "the hub", func() bool { return a.hub.srv != nil }, a, w.box)
+	if _, err := w.l.m.AskNewHubs(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	waitAll(t, "the thief's copy", func() bool {
+		r := a.st.Network.Recover
+		return len(r.From) == 2 && r.From[0].Done && r.From[1].Done
+	}, a, w.box)
+	a.handle(NetworkRecoverGo{})
+	waitAll(t, "the list", func() bool { return len(a.st.Asks) > 0 }, a, w.box)
+	q := a.st.Asks[0]
+	laptop := a.kakelCalled(w.l.m.Info.Device)
+	for id, want := range map[string]string{
+		line.ID:                "Let in by " + laptop + " at ",
+		w.box.net.info.Device:  "Let in by " + laptop + " at ",
+		w.desk.net.info.Device: "Let in by " + laptop + " at ",
+		w.l.m.Info.Device:      "In the network since it was made.",
+	} {
+		if r := q.row(id); !r.Ticked || !strings.HasPrefix(r.Detail, want) {
+			t.Errorf("%s is listed as %+v, not %q", r.Label, r, want)
+		}
+	}
+	if !strings.Contains(q.part().Text, "Untick too what a lost computer let in or added, if you don't know it.") {
+		t.Errorf("the list says %q", q.part().Text)
+	}
+}
+
+// Nobody has come: the page shows the port and the door key as they were typed,
+// to check them against the paper.
+func TestWhatWasTypedIsShownToCheck(t *testing.T) {
+	w := loseAll(t)
+	w.die(t)
+	w.box.net.stop()
+	a := w.fresh(t)
+	s, _, _ := network.ReadSheet(w.sheet)
+	door := network.DoorKeyLetters(s.Door)
+	in := NetworkRecover{Code: w.l.code.String(), Host: "127.0.0.1", Port: strconv.Itoa(s.Port), Door: strings.ToLower(door)}
+	a.handle(in)
+	waitFor(t, a, "the hub", func() bool { return a.hub.srv != nil })
+	if r := a.st.Network.Recover; r.Port != s.Port || r.Door != door || r.Kakels != 0 {
+		t.Errorf("it shows port %d, door key %q", r.Port, r.Door)
+	}
+	a.handle(NetworkRecoverStop{})
+	waitFor(t, a, "it to be given up", func() bool { return !a.st.Network.Recover.On && a.st.Network.Busy == "" })
+	if got := a.st.Network.Recover.Fill; got != in {
+		t.Errorf("after Cancel the form has %+v", got)
+	}
+	// Back from the form, it is empty again.
+	a.handle(NetworkRecoverStop{})
+	if got := a.st.Network.Recover.Fill; got != (NetworkRecover{}) {
+		t.Errorf("after Back the form has %+v", got)
+	}
+}
+
+// kakel starts while the hub is dead, and doesn't know what the sheet says: the
+// page doesn't say that it is right.
+func TestAnUnknownSheetIsntSaidToBeRight(t *testing.T) {
+	w := loseAll(t)
+	w.die(t)
+	if !w.desk.net.m.Sheet().Unknown {
+		t.Fatal("the desktop knows the sheet")
+	}
+	b := wokenUp(t, w.desk)
+	b.showNetwork()
+	if b.st.Network.SheetAge.Right {
+		t.Error("the page says that the sheet is right, and kakel doesn't know what it says")
+	}
+	// For a network with only a relay, what an older kakel's sheet lacks is
+	// another thing.
+	if s := sheetOldWords(netmember.SheetAge{Unknown: true}, false); s != "kakel doesn't know what your recovery sheet says. "+
+		"One from an older kakel lacks the relay's address and fingerprint, which a new computer needs to find your network." {
+		t.Errorf("for a network with only a relay: %q", s)
+	}
+	if s := sheetOldWords(netmember.SheetAge{Old: []network.SheetFact{network.SheetAddress}}, false); s != "Your recovery sheet is old: the relay's address or fingerprint has changed." {
+		t.Errorf("for a network with only a relay: %q", s)
+	}
+}
+
+// A backup is open, and the hub that answers is another network's, or none's:
+// the recovery goes on, and says so. One that the user may untick stays only as
+// long as they leave it ticked.
+func TestABackupGoesOnPastAHubThatCantHelp(t *testing.T) {
+	w := loseAll(t)
+	w.die(t)
+	w.box.net.stop()
+	s, _, _ := network.ReadSheet(w.sheet)
+	srv, err := relay.NewNetworkServer(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.StartHub("127.0.0.1:"+strconv.Itoa(s.Port), s.Door); err != nil {
+		t.Fatal(err)
+	}
+	a := w.fresh(t)
+	a.handle(NetworkRecoverOpen{Path: w.file})
+	waitFor(t, a, "the file", func() bool { return a.st.Network.Recover.File != "" })
+	a.handle(NetworkRecover{Code: w.sheet})
+	waitFor(t, a, "its copy", func() bool { return a.st.Network.Recover.On || a.st.Network.Problem != "" })
+	r := a.st.Network.Recover
+	if !r.Ready || r.Through != "" || !strings.HasPrefix(r.Warn, "A hub answers at 127.0.0.1:"+strconv.Itoa(s.Port)+", but it can't help: ") {
+		t.Fatalf("with a backup open it shows %+v: %s", r, a.st.Network.Problem)
+	}
+	_ = srv.Close()
+	waitFor(t, a, "the hub", func() bool { return a.hub.srv != nil })
+	w.signs(t, a)
+	w.isBack(t, a)
+}
+
+// The hub that still runs is the user's to keep: unticked, this computer takes
+// its place, where the list says.
+func TestAHubUntickedGivesItsPlace(t *testing.T) {
+	top := &network.Roster{}
+	lives := network.Relay{Address: "hub", Pin: []byte("a"), Hub: &network.Hub{Device: "box", Port: 5, Hosts: []string{"home.example.net"}}}
+	other := network.Relay{Address: "relay.example.net:7443", Pin: []byte("b")}
+	look := func(hub, box, rest bool, silent ...network.Relay) netmember.SheetLook {
+		return netmember.SheetLook{Top: top, Silent: silent, Rows: []netmember.SheetRow{
+			{ID: "box", Kind: netmember.SheetKakel, In: true, Keep: box},
+			{ID: "hub", Kind: netmember.SheetHub, Hub: lives, In: true, Keep: hub},
+			{ID: other.Address, Kind: netmember.SheetHub, Hub: other, In: true, Keep: rest}}}
+	}
+	as := recoverAs{old: lives}
+	if here, old := as.signs(look(true, true, true)); !here || old != "hub" {
+		t.Errorf("with no hub that runs: %v %q", here, old)
+	}
+	as.state.Through = lives
+	for _, c := range []struct {
+		name string
+		look netmember.SheetLook
+		here bool
+	}{
+		{"all kept", look(true, true, true), false},
+		{"another runs", look(false, true, true), false},
+		{"unticked", look(false, true, false), true},
+		{"its computer unticked", look(true, false, false), true},
+		{"the other is silent", look(false, true, true, other), true},
+	} {
+		here, old := as.signs(c.look)
+		if here != c.here || here && old != "hub" || !here && old != "" {
+			t.Errorf("%s: here %v, in place of %q", c.name, here, old)
+		}
+	}
+}
+
+// Through a relay that gives no names before this computer is in, the list says
+// why, and what to do.
+func TestNoNamesAreExplained(t *testing.T) {
+	a := netApp(t)
+	look := netmember.SheetLook{Top: &network.Roster{}, Rows: []netmember.SheetRow{{ID: network.NewID(), Kind: netmember.SheetKakel, In: true, Keep: true}}}
+	var as recoverAs
+	if s := a.recoverListWords(look, as); s != "" {
+		t.Errorf("with all its records it says %q", s)
+	}
+	as.state.Nameless = []string{"relay.example.net:7443"}
+	if s := a.recoverListWords(look, as); s != "Some computers have no name here. What runs at relay.example.net:7443 gives the names only once this computer is in the network, "+
+		"as an older kakel does. Can't you tell which are lost? Then leave all ticked, and remove the lost ones afterwards, when the names are here. Until then they are in the network still." {
+		t.Errorf("it says %q", s)
+	}
+	a.net.gone = map[string]string{look.Rows[0].ID: "box"}
+	if s := a.recoverListWords(look, as); s != "" {
+		t.Errorf("with every name here it says %q", s)
+	}
+}
+
+// A recovery signed here, with a hub that may have taken it, waits, and says so
+// once. Another is begun over it only when its user gives it up.
+func TestASignedRecoveryIsKept(t *testing.T) {
+	w := loseAll(t)
+	w.desk.net.stop()
+	w.box.net.stop()
+	a := w.fresh(t)
+	a.handle(NetworkRecover{Code: w.sheet})
+	waitFor(t, a, "the hub's copy", func() bool { return a.st.Network.Recover.Ready })
+	// The hub dies as it takes it, and nobody hears its answer.
+	defer netmember.LosePushes(func() { _ = w.l.srv.Close() })()
+	a.handle(NetworkRecoverGo{})
+	waitFor(t, a, "the list", func() bool { return len(a.st.Asks) > 0 })
+	a.handle(asIs(a.st.Asks[0], "", []string{w.l.m.Info.Device, w.desk.net.info.Device}, nil))
+	answer(t, a, "No secrets yet", true)
+	waitAllFor(t, time.Minute, "that the answer was lost", func() bool { return a.st.Network.Problem != "" }, a)
+	if p := a.st.Network.Problem; p != "It isn't known whether the hub took the recovery, as its answer was lost. Click Next to ask it again." {
+		t.Errorf("it says %q", p)
+	}
+	item := a.net.recover.item
+	before := a.st.Network.Problems
+	a.handle(NetworkRecoverGo{})
+	waitAllFor(t, time.Minute, "that the hub is silent", func() bool { return a.st.Network.Problems > before }, a)
+	if p := a.st.Network.Problem; !strings.HasPrefix(p, "The recovery was signed, and it isn't known whether it was taken: ") ||
+		!strings.HasSuffix(p, " doesn't answer. What was signed is kept, with your new recovery sheet. Click Next to ask again.") {
+		t.Errorf("it says %q", p)
+	}
+	if _, err := a.secrets.Secret(item); err != nil {
+		t.Errorf("the admin key made for it is gone: %v", err)
+	}
+	a.handle(NetworkRecoverStop{})
+	waitAllFor(t, time.Minute, "that it is asked by itself", func() bool { return strings.Contains(a.st.Network.Problem, "kakel goes on by itself to ask again") }, a)
+	a.handle(NetworkRecover{Code: w.sheet})
+	waitFor(t, a, "the question", func() bool {
+		if a.net.busy == "" && len(a.st.Asks) == 0 {
+			a.handle(NetworkRecover{Code: w.sheet})
+		}
+		return len(a.st.Asks) > 0
+	})
+	q := a.st.Asks[0]
+	if q.Title != "Give up the recovery that was signed?" || !q.Danger {
+		t.Errorf("it asks %+v", q)
+	}
+	a.handle(AskAnswered{ID: q.ID, Yes: false})
+	if !netmember.RescueSigned(a.networkAt) {
+		t.Fatal("a no gave it up")
+	}
+	waitFor(t, a, "the question again", func() bool {
+		if a.net.busy == "" && len(a.st.Asks) == 0 {
+			a.handle(NetworkRecover{Code: w.sheet})
+		}
+		return len(a.st.Asks) > 0
+	})
+	waitFor(t, a, "nothing under way", func() bool { return a.net.busy == "" })
+	a.handle(AskAnswered{ID: a.st.Asks[0].ID, Yes: true})
+	waitFor(t, a, "the new recovery", func() bool { return a.st.Network.Recover.On })
+	if netmember.RescueSigned(a.networkAt) {
+		t.Error("given up, it is there still")
 	}
 }

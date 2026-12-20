@@ -10,6 +10,7 @@ import (
 
 	"github.com/marrasen/kakel/app"
 	"github.com/marrasen/kakel/look"
+	"github.com/marrasen/kakel/network"
 )
 
 // Recover a network, on Settings › Network (app/netrecover.go): the form that
@@ -101,7 +102,11 @@ func (t *networkTab) recoverPage() gunim.Node {
 	t.sync = func(n app.NetworkState, u *gunim.UI) {
 		if r := n.Recover; r.Fills != fills {
 			fills = r.Fills
-			sheet.SetText(r.Sheet, u)
+			sheet.SetText(r.Fill.Code, u)
+			for f, text := range map[*widget.TextField]string{host: r.Fill.Host, port: r.Fill.Port, door: r.Fill.Door, addr: r.Fill.Relay, print: r.Fill.Fingerprint} {
+				f.SetText(text, u)
+			}
+			old.SetOpen(r.Fill.Relay != "" || r.Fill.Fingerprint != "", u)
 		}
 		if n.Recover.File != "" {
 			file.Text = "Backup file: " + n.Recover.File
@@ -184,6 +189,13 @@ func (t *networkTab) recoveringPage() gunim.Node {
 	warn := widget.NewLabel("")
 	warn.Fades, warn.Color = true, widget.ToastWarningInk
 	warnAt := widget.NewFold(warn, false)
+	// What is typed wrong is why nobody comes, more often than that nobody is
+	// left.
+	checks := widget.NewList()
+	checkAt := widget.NewFold(ntColumn(
+		widget.NewLabel("Check these against your sheet first. With one wrong letter nobody finds this computer. To correct it, Cancel: what you typed is still there."),
+		checks), false)
+	alone := widget.NewFold(faintLabel("The network had only a relay, so the computers that are left don't come by themselves. Each has to leave the network afterwards, and be invited again."), false)
 	nobody := widget.NewFold(ntColumn(
 		faintLabel("Each computer that is left comes by itself, within a minute. It must be on, and have this version of kakel or a newer one: update it first if it doesn't come."),
 		faintLabel("None is left? Open a backup file. With neither, nobody can recover the network, as the sheet holds only the key: Cancel, and create a new one.")), false)
@@ -210,7 +222,7 @@ func (t *networkTab) recoveringPage() gunim.Node {
 			title.Text = "Recover " + r.Name
 		}
 		if r.Through != "" {
-			about.Text = "Good news: " + r.Through + " still runs, and takes your recovery sheet. This computer needs no hub of its own."
+			about.Text = "Good news: " + r.Through + " still runs, and takes your recovery sheet. Nothing changes until you have seen who is in the network, and said who stays."
 		} else {
 			about.Text = "This computer takes the place of the hub that is lost, and the computers that are left come to it. Nothing changes until you have seen who is in the network, and said who stays."
 		}
@@ -238,8 +250,15 @@ func (t *networkTab) recoveringPage() gunim.Node {
 			warn.Text = r.Warn
 		}
 		warnAt.SetOpen(r.Warn != "", u)
-		nobody.SetOpen(r.Through == "" && r.Kakels == 0, u)
-		more.SetOpen(r.Through == "" && r.Kakels > 0, u)
+		if r.Through == "" && r.Kakels == 0 && r.Door != "" {
+			widget.Sync(checks, u, []network.SheetLine{{Label: "UDP port", Text: strconv.Itoa(r.Port)}, {Label: "Door key", Text: r.Door}},
+				func(l network.SheetLine) widget.Key { return widget.Key(l.Label) }, newSheetLine,
+				func(x *sheetLine, l network.SheetLine, _ *gunim.UI) { x.says.Text = l.Text })
+		}
+		checkAt.SetOpen(r.Through == "" && r.Kakels == 0 && r.Door != "" && !r.Alone, u)
+		alone.SetOpen(r.Alone, u)
+		nobody.SetOpen(r.Through == "" && r.Kakels == 0 && !r.Alone, u)
+		more.SetOpen(r.Kakels > 0 && !r.Alone, u)
 		pathAt.SetOpen(n.Recover.NoDialog, u)
 		path.Disabled = n.Busy != ""
 		note.show(ntRecover, n, u)
@@ -254,5 +273,5 @@ func (t *networkTab) recoveringPage() gunim.Node {
 		}
 	}
 	return ntColumn(title, about, foldsAt(waitAt, from), foldsAt(warnAt, problemAt), hubAt,
-		foldsAt(nobody, more), buttons(openB), pathAt, note.fold, formButtons(next, cancel))
+		foldsAt(checkAt, nobody, more, alone), buttons(openB), pathAt, note.fold, formButtons(next, cancel))
 }

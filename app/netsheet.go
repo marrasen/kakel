@@ -51,6 +51,8 @@ type NetSheet struct {
 	// write down.
 	Lines []network.SheetLine
 	Text  string
+	// Opens says what it is for.
+	Opens string
 	// First says that the network is new, so there is no older sheet. Again
 	// says that the code is the one on paper already, and the rest is new.
 	First, Again bool
@@ -62,8 +64,10 @@ type NetSheet struct {
 // NetSheetAge is how the recovery sheet on paper stands, and the backup file.
 type NetSheetAge struct {
 	// Old says what isn't so any more, or what kakel doesn't know of it, ""
-	// while the sheet is as it should be.
-	Old string
+	// while there is nothing to do about it. Right says that the sheet is as the
+	// network is: without either, that isn't known yet.
+	Old   string
+	Right bool
 	// Backup says how old the last backup file is, and BackupOld that it is
 	// no use with the sheet on paper now, or that there is none.
 	Backup    string
@@ -121,7 +125,7 @@ func (a *app) sheetState() *NetSheet {
 	if !ok {
 		return nil
 	}
-	out := &NetSheet{Lines: s.Lines(), Text: s.Text()}
+	out := &NetSheet{Lines: s.Lines(), Text: s.Text(), Opens: s.Opens()}
 	if n := a.net.sheet; n != nil {
 		out.First, out.Again, out.Old, out.OldDevice, out.Phones = n.first, n.again, n.old, n.oldDevice, n.phones
 	}
@@ -195,6 +199,7 @@ func (a *app) sheetLooked(m *netmember.Member) {
 		return
 	}
 	a.net.sheetAge.Old = sheetOldWords(age, len(a.net.roster.DoorKey) > 0)
+	a.net.sheetAge.Right = a.net.sheetAge.Old == ""
 	if !age.Unknown {
 		a.net.sheetUnknown = time.Time{}
 	} else if a.net.sheetUnknown.IsZero() {
@@ -216,14 +221,16 @@ func (a *app) sheetLooked(m *netmember.Member) {
 }
 
 // sheetOldWords say why the sheet on paper is to be made again, "" for a sheet
-// that is as it should be.
+// that is as it should be. hub says that the network has a door key, as one with
+// a hub does.
 func sheetOldWords(age netmember.SheetAge, hub bool) string {
 	if age.Unknown {
-		if !hub {
-			return ""
-		}
 		if age.Replaced {
 			return "The recovery sheet was replaced, and nobody has said yet that the new one is on paper."
+		}
+		if !hub {
+			return "kakel doesn't know what your recovery sheet says. One from an older kakel lacks the relay's address and fingerprint, " +
+				"which a new computer needs to find your network."
 		}
 		return "kakel doesn't know what your recovery sheet says. One from an older kakel lacks the hub's door key, " +
 			"which a new computer needs to find your other computers."
@@ -237,6 +244,10 @@ func sheetOldWords(age netmember.SheetAge, hub bool) string {
 		case network.SheetName:
 			what = append(what, "the network's name")
 		case network.SheetAddress:
+			if !hub {
+				what = append(what, "the relay's address or fingerprint")
+				continue
+			}
 			what = append(what, "the hub's address")
 		case network.SheetPort:
 			what = append(what, "the hub's UDP port")
@@ -365,11 +376,18 @@ func (a *app) sheetSave(in NetworkSheetSave) {
 		return
 	}
 	save := func(path string) {
-		if err := saveWhole(path, []byte(s.Text())); err != nil {
-			a.failed(what, reason(err))
-			return
-		}
-		a.worked("Recovery sheet saved", "It is in "+path+". Print it, and delete the file: whoever has it can take over your network.", "")
+		// Off the program's goroutine: a slow USB stick takes its time.
+		go func() {
+			err := saveWhole(path, []byte(s.Text()))
+			a.toLoop(func() {
+				if err != nil {
+					a.failed(what, reason(err))
+				} else {
+					a.worked("Recovery sheet saved", "It is in "+path+". Print it, and delete the file: whoever has it can take over your network.", "")
+				}
+				a.showNetwork()
+			})
+		}()
 	}
 	if in.Path != "" {
 		save(in.Path)

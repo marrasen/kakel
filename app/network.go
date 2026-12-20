@@ -127,7 +127,7 @@ type NetworkState struct {
 	Code string
 	// SheetAge is how the sheet on paper and the last backup file stand.
 	SheetAge NetSheetAge
-	// Recover is Recover one, out of a network.
+	// Recover is Recover a network, out of a network.
 	Recover NetRecover
 	// Invite is the invite open, while one is.
 	Invite NetInvite
@@ -377,7 +377,7 @@ type netHere struct {
 	// (netmember.HubAsk.Key), and when they were answered, zero until then.
 	// sheet is what is shown with code besides, sheetAge how the sheet on paper
 	// stands, sheetUnknown since when kakel hasn't known what it says, zero when
-	// it does, recover Recover one, and tell has the old hubs told at once.
+	// it does, recover Recover a network, and tell has the old hubs told at once.
 	hubAsk, hubNo *netmember.HubAsk
 	hubAsked      map[string]time.Time
 	sheet         *newSheet

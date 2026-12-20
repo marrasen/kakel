@@ -56,7 +56,7 @@ func TestTheSheetNeedsItsTick(t *testing.T) {
 	win, st, publish := networkStage(t, geom.Sz(1000, 900))
 	s := paperOf(testCode)
 	st.Network = app.NetworkState{In: true, Name: "Home", Role: "admin", Admin: true, Code: testCode,
-		Sheet: &app.NetSheet{Lines: s.Lines(), Text: s.Text(), First: true}}
+		Sheet: &app.NetSheet{Lines: s.Lines(), Text: s.Text(), Opens: s.Opens(), First: true}}
 	publish(st)
 	settle()
 	tab := win.settings.network
@@ -124,6 +124,99 @@ func TestRecoverAsksForWhatTheSheetLacks(t *testing.T) {
 	}
 }
 
+// A door key has no letters that check it, so one typed wrong starts a hub that
+// nobody knows. While nobody comes the page shows what was typed, to check it
+// against the paper, before it says that the network can't be recovered.
+func TestNobodyComesSaysToCheckTheSheet(t *testing.T) {
+	win, st, publish := networkStage(t, geom.Sz(1000, 900))
+	seen := func() string {
+		var b strings.Builder
+		walkNodes(win.settings.network.pages, func(n gunim.Node) {
+			l, ok := n.(*widget.Label)
+			if !ok {
+				return
+			}
+			if r, on := lastUI.Bounds(l); on && r.Size().H > 4 {
+				b.WriteString(l.Text + "\n")
+			}
+		})
+		return b.String()
+	}
+	st.Network.Recover = app.NetRecover{On: true, Name: "Home", Port: 24873, Door: "FKIQ-OXHD-D6EE-BNWS"}
+	publish(st)
+	settle()
+	said := seen()
+	check, none := strings.Index(said, "Check these against your sheet first"), strings.Index(said, "nobody can recover the network")
+	if check < 0 || none < check || !strings.Contains(said, "24873\n") || !strings.Contains(said, "FKIQ-OXHD-D6EE-BNWS") {
+		t.Errorf("while nobody comes the page says: %s", said)
+	}
+	st.Network.Recover.Kakels, st.Network.Recover.Ready = 1, true
+	st.Network.Recover.From = []app.NetRecoverFrom{{ID: "d3", Says: "robin-cabin handed over its copy.", Done: true}}
+	publish(st)
+	settle()
+	if h := foldOver(win.settings.network.pages, "Check these against your sheet first"); h {
+		t.Error("once one came, the page says to check the sheet still")
+	}
+}
+
+// foldOver reports whether the fold with the words in it is open.
+func foldOver(n gunim.Node, words string) (open bool) {
+	walkNodes(n, func(n gunim.Node) {
+		if f, ok := n.(*widget.Fold); ok && f.Open() && strings.Contains(textsIn(f), words) {
+			open = true
+		}
+	})
+	return open
+}
+
+// What was typed before Cancel is in the form again, with the fields folded out
+// that it was typed in.
+func TestTheFormIsFilledAfterCancel(t *testing.T) {
+	win, st, publish := networkStage(t, geom.Sz(1000, 900))
+	in := app.NetworkRecover{Code: testCode, Host: "home.example.net", Port: "24873", Door: "FKIQ-OXHD-D6EE-BNWS"}
+	tab := win.settings.network
+	tab.pick(ntRecover, lastUI)
+	settle()
+	st.Network.Recover = app.NetRecover{On: true, Port: 24873}
+	publish(st)
+	settle()
+	st.Network.Recover = app.NetRecover{Fill: in, Fills: 1}
+	publish(st)
+	settle()
+	if tab.shown != ntRecover {
+		t.Fatalf("after Cancel the page is %q", tab.shown)
+	}
+	have := map[string]bool{}
+	walkNodes(tab.pages, func(n gunim.Node) {
+		switch n := n.(type) {
+		case *widget.TextArea:
+			have[n.Text()] = true
+		case *widget.TextField:
+			have[n.Text()] = true
+		}
+	})
+	for _, want := range []string{in.Code, in.Host, in.Port, in.Door} {
+		if !have[want] {
+			t.Errorf("the form lacks %q", want)
+		}
+	}
+}
+
+// The page says that the sheet is right only when kakel knows that.
+func TestTheSheetIsRightOnlyWhenKnown(t *testing.T) {
+	win, st, publish := networkStage(t, geom.Sz(1000, 900))
+	st.Network = app.NetworkState{In: true, ID: "n1", Name: "Home", Role: "admin", Admin: true}
+	const right, unknown = "What your recovery sheet says is as your network is now.", "kakel doesn't know yet whether your recovery sheet is right."
+	for _, known := range []bool{false, true, false} {
+		st.Network.SheetAge.Right = known
+		publish(st)
+		settle()
+		if said := textsIn(win.settings.network.pages); strings.Contains(said, right) != known || strings.Contains(said, unknown) == known {
+			t.Errorf("known %v: the page says %s", known, said)
+		}
+	}
+}
+
 // TestShotsRecover writes the recovery sheet and Recover a network, as
 // Settings › Network shows them, with frames of each change. Run with
 // KAKEL_SHOTS and DISPLAY set, as TestShots is.
@@ -147,10 +240,10 @@ func TestShotsRecover(t *testing.T) {
 	tab := win.settings.network
 	tab.pick(ntRecover, lastUI)
 	moving("form")
-	st.Network.Recover = app.NetRecover{Sheet: testCode, Fills: 1}
+	st.Network.Recover = app.NetRecover{Fill: app.NetworkRecover{Code: testCode}, Fills: 1}
 	publish(st)
 	moving("form-code")
-	st.Network.Recover = app.NetRecover{Sheet: paperOf(testCode).Text(), Fills: 2}
+	st.Network.Recover = app.NetRecover{Fill: app.NetworkRecover{Code: paperOf(testCode).Text()}, Fills: 2}
 	publish(st)
 	moving("form-sheet")
 	st.Network.Recover.File, st.Network.Recover.NoDialog = "kakel backup Home 2026-12-01.kakelbackup", true
@@ -161,7 +254,7 @@ func TestShotsRecover(t *testing.T) {
 	moving("form-problem")
 
 	st.Network.Form, st.Network.Problem = "", ""
-	r := app.NetRecover{On: true, Name: "Home", Port: 24873, At: "192.168.1.30"}
+	r := app.NetRecover{On: true, Name: "Home", Port: 24873, Door: "FKIQ-OXHD-D6EE-BNWS", At: "192.168.1.30"}
 	st.Network.Recover = r
 	publish(st)
 	moving("waits")
@@ -180,7 +273,7 @@ func TestShotsRecover(t *testing.T) {
 	publish(st)
 	moving("came")
 	r.From = append(r.From[:1:1], app.NetRecoverFrom{ID: "file", Says: "The backup file of 1 December 18:00", Done: true})
-	r.Warn = "A computer that called says that this sheet was replaced by a newer one. Look for the newer sheet."
+	r.Warn = "This recovery sheet was replaced by a newer one, as a computer that called proved. Use the newest sheet."
 	st.Network.Recover = r
 	publish(st)
 	moving("warn")
@@ -188,10 +281,38 @@ func TestShotsRecover(t *testing.T) {
 	publish(st)
 	moving("problem")
 
+	st.Network.Form, st.Network.Problem = "", ""
+	r.Warn, r.Through, r.Kakels = "", "the hub at home.example.net", 0
+	r.From = []app.NetRecoverFrom{{ID: "at home", Says: "What runs at home.example.net gave what it has.", Done: true}}
+	st.Network.Recover = r
+	publish(st)
+	moving("through")
+	r.Through, r.Alone = "", true
+	r.From = []app.NetRecoverFrom{{ID: "file", Says: "The backup file, saved on 1 December 18:00, 19 days ago. What came later isn't in it.", Done: true}}
+	st.Network.Recover = r
+	publish(st)
+	moving("alone")
+	st.Network.Recover = app.NetRecover{Fill: app.NetworkRecover{Code: testCode, Host: "home.example.net", Port: "24873", Door: "FKIQ-OXHD-D6EE-BNWS"}, Fills: 3}
+	publish(st)
+	moving("cancelled")
+	st.Asks = []app.Ask{{ID: 9, Title: "Who stays in Home?", Yes: "Recover the network", Icon: "network", Wide: true, Stays: true, Later: app.AskPart{Open: true,
+		Text: "Your recovery sheet signs this list. Ticked stays in the network, and the rest is removed. Untick each computer that is lost: whoever has it can't get in then. Untick too what a lost computer let in or added, if you don't know it.",
+		Rows: []app.AskRow{
+			{ID: "hub here", Head: "New in the network", Label: "This computer, as the hub", Ticked: true, Fixed: true,
+				Detail: "It takes the place of the hub on robin-laptop, at home.example.net, UDP port 24873. The network says thief.example, which isn't what your sheet says, so it isn't used. Did you move the hub there? Then Cancel, and change the address in the sheet that you typed."},
+			{ID: "d1", Head: "In the network", Label: "robin-laptop, laptop or desktop", Detail: "In the network since it was made.", Ticked: true},
+			{ID: "d3", Label: "robin-cabin, server", Detail: "Let in by robin-laptop on 2 December 18:00.", Ticked: true},
+			{ID: "d4", Label: "a kakel with no name (QX7K2M)", Detail: "Let in by robin-laptop on 19 December 23:12.", Ticked: true}}}}}
+	publish(st)
+	moving("list")
+	st.Asks = nil
+	publish(st)
+	settle()
+
 	// Recovered: the new sheet, and then the page of the network.
 	s := paperOf(testCode)
 	st.Network = app.NetworkState{In: true, ID: "n1", Name: "Home", Role: "admin", Admin: true, Fingerprint: "SHA256:Lp7…",
-		KeysKept: "in the system keyring", Code: testCode, Sheet: &app.NetSheet{Lines: s.Lines(), Text: s.Text()},
+		KeysKept: "in the system keyring", Code: testCode, Sheet: &app.NetSheet{Lines: s.Lines(), Text: s.Text(), Opens: s.Opens()},
 		Devices: []app.NetDevice{{ID: "d1", Name: "robin-laptop", Role: "admin", Fingerprint: "SHA256:Lp7xQ2…", This: true, Online: true},
 			{ID: "d3", Name: "robin-cabin", Role: "server", Fingerprint: "SHA256:8dKq1m…", Online: true}}}
 	publish(st)
@@ -204,6 +325,9 @@ func TestShotsRecover(t *testing.T) {
 	st.Network.SheetAge = app.NetSheetAge{Backup: "This computer has saved no backup file yet.", BackupOld: true}
 	publish(st)
 	moving("member")
+	st.Network.SheetAge.Right = true
+	publish(st)
+	moving("member-right")
 	st.Network.SheetAge = app.NetSheetAge{Old: "Your recovery sheet is old: the hub's address has changed.",
 		Backup: "The last backup file was saved today at 15:00. What came later isn't in it."}
 	publish(st)
@@ -215,7 +339,7 @@ func TestShotsRecover(t *testing.T) {
 	publish(st)
 	moving("again-refused")
 	st.Network.Form, st.Network.Problem = "", ""
-	st.Network.Code, st.Network.Sheet = testCode, &app.NetSheet{Lines: s.Lines(), Text: s.Text(), Again: true}
+	st.Network.Code, st.Network.Sheet = testCode, &app.NetSheet{Lines: s.Lines(), Text: s.Text(), Opens: s.Opens(), Again: true}
 	publish(st)
 	moving("again-sheet")
 }
