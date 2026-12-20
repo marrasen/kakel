@@ -684,7 +684,16 @@ func (p *stolenPlay) goes(i int) {
 			p.said[i] = true
 		}
 	case !p.calm && p.rnd.Intn(5) == 0:
-		if p.does(i, "off", func(m *Member) error { return m.TurnOffSecrets(ctxOf(p.t), u) }) && !p.at(i).readsIn(roster(p.t, p.box)) {
+		// An off that stopped before its first step is lost, as all that a computer
+		// never kept is: the yes stays as it was, and no computer heard of it. The
+		// user sees the page as it was when it is started again, and kakel goes by
+		// the yes it has. Taking it back is the first thing that an off keeps, before
+		// a version is sent anywhere (changeSecrets), so where the yes is still all
+		// there, the off did nothing. Here that is an off clicked on an old page,
+		// where the computer was let in no more, that stopped at its first step.
+		was, err := m.secretsYeses()
+		p.must(err)
+		if p.does(i, "off", func(m *Member) error { return m.TurnOffSecrets(ctxOf(p.t), u) }) && !p.at(i).readsIn(roster(p.t, p.box)) && !p.kept(i, was) {
 			p.said[i] = false
 		}
 	case !p.calm && p.rnd.Intn(8) == 0:
@@ -696,6 +705,15 @@ func (p *stolenPlay) goes(i int) {
 			}
 		}
 	}
+}
+
+// kept reports whether the computer i still keeps the yeses was, which it had before
+// its user did something, and has some.
+func (p *stolenPlay) kept(i int, was secretsYeses) bool {
+	p.t.Helper()
+	now, err := p.at(i).secretsYeses()
+	p.must(err)
+	return len(was) > 0 && slices.EqualFunc(was, now, func(a, b secretsYes) bool { return a.Version == b.Version && bytes.Equal(a.Roster, b.Roster) })
 }
 
 // offLater has the user of i turn syncing off, as the thief has the hub: it answers
