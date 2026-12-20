@@ -1846,6 +1846,10 @@ stands:
   from inside your home. Turn on your phone's hotspot, connect a laptop of
   your network to it, and open kakel there.
 - **Reached from outside**, with who came in and when: the port forward works.
+- **Reached from outside over IPv6 only**: somebody came in, but IPv6 doesn't
+  need the port forward, so kakel doesn't know yet whether the forward works.
+  Until it does, computers and phones on networks without IPv6 may not reach
+  home.
 - **The hub runs, but Windows keeps the others out**: the lines under it say
   why, and **Open Windows settings** opens the place to change it.
 - **The hub is off.**
@@ -1859,11 +1863,15 @@ If the laptop can't get in, open **It didn't work** and check:
 3. The phone is on mobile data, with its Wi-Fi off.
 4. Some networks block UDP. Try once from another place.
 
+A computer at home that gets in by the home's own address doesn't count, as far
+as kakel knows that address.
+
 kakel also says there when your home's name doesn't lead to the address your
-router showed. **Go through the router's steps again…** changes them. A computer
-that is away while your home's name changes finds the hub again once it has been
-at home. Phones need their codes again: choose **Show the codes again…** from
-each one's menu.
+router showed, or the one your computers last came in at. **Change router and
+address…** is always there on the computer that is the hub, and changes them. A
+computer that is away while your home's name changes finds the hub again once it
+has been at home. Phones need their codes again: choose **Show the codes
+again…** from each one's menu.
 
 ### A name for your home
 
@@ -1883,9 +1891,8 @@ take some minutes to work.
 
 With a public address and no name, tick **I have no name, use the address …**.
 When your provider changes the address, computers elsewhere can't find home until
-they have been there once. You can give a name later, with **Go through the
-router's steps again…**, or **Set up away from home…** when you skipped the
-router.
+they have been there once. You can give a name later, with **Change router and
+address…**, or **Set up away from home…** when you skipped the router.
 
 ### Add a computer
 

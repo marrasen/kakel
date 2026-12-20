@@ -378,6 +378,7 @@ func TestHowTheHubStands(t *testing.T) {
 		{app.NetHubHere{Away: true, Named: true}, hubOff},
 		{app.NetHubHere{Runs: true, Blocked: true, Away: true, Named: true}, hubBlocked},
 		{app.NetHubHere{Runs: true, Away: true, Named: true}, hubReached},
+		{app.NetHubHere{Runs: true, Away6: true, Named: true}, hubSix},
 		{app.NetHubHere{Runs: true}, hubHome},
 		{app.NetHubHere{Runs: true, Named: true}, hubNobody},
 	} {
@@ -398,6 +399,10 @@ func TestHowTheHubStands(t *testing.T) {
 		if got := reachedWords(&app.NetHubHere{AwayAt: c.at, AwayBy: c.by}, now); got != c.want {
 			t.Errorf("it says %q, want %q", got, c.want)
 		}
+	}
+	six := app.NetHubHere{Runs: true, Named: true, Away6: true, AwayBy: "robin-laptop", AwayAt: now}
+	if got := reachedWords(&six, now); got != "Reached from outside over IPv6 only: robin-laptop, today at 16:00" {
+		t.Errorf("it says %q", got)
 	}
 }
 
@@ -468,4 +473,106 @@ func openTexts(n gunim.Node) string {
 		}
 	}
 	return b.String()
+}
+
+// hubPage is the Network page of the computer that is the hub, which stands as h.
+func hubPage(h app.NetHubHere) app.State {
+	st := stepsOf(app.StepReady)
+	h.Port, h.At = 24873, "10.0.0.20"
+	st.Network = app.NetworkState{In: true, ID: "n1", Name: "Home", Role: "admin", Admin: true, Reached: true, Hub: &h,
+		Relays: []app.NetRelay{{Address: "hub-3fa29c01.invalid:1", Where: "home.example.com, UDP port 24873", Reached: true, Hub: app.NetHubIn, HubUDP: 24873}}}
+	return st
+}
+
+// The way to the router's steps and the home's name is on the hub's page however
+// the hub stands, and so is what may be wrong with the name: a provider changes
+// the address, or the home gets a name, long after the first visit from outside.
+func TestTheRoutersStepsStayInReach(t *testing.T) {
+	const change, setUp = "Change router and address…", "Set up away from home…"
+	doubt := app.NetPhoneLine{Text: "home.example.com leads elsewhere.", Tone: "unsure"}
+	for _, c := range []struct {
+		what   string
+		h      app.NetHubHere
+		button string
+		can    bool
+	}{
+		{"nobody yet", app.NetHubHere{Runs: true, Named: true, Doubt: doubt}, change, true},
+		{"reached", app.NetHubHere{Runs: true, Named: true, Away: true, Doubt: doubt}, change, true},
+		{"reached over IPv6", app.NetHubHere{Runs: true, Named: true, Away6: true, Doubt: doubt}, change, true},
+		{"blocked", app.NetHubHere{Runs: true, Named: true, Blocked: true, Doubt: doubt}, change, true},
+		{"off", app.NetHubHere{Named: true}, change, false},
+		{"home only", app.NetHubHere{Runs: true}, setUp, true},
+		{"home only, blocked", app.NetHubHere{Runs: true, Blocked: true}, setUp, true},
+	} {
+		st := hubPage(c.h)
+		tab, _ := stepsWindow(t, st)
+		settle()
+		var shown []string
+		var b *widget.Button
+		var walk func(n gunim.Node)
+		walk = func(n gunim.Node) {
+			if f, ok := n.(*widget.Fold); ok && !f.Open() {
+				return
+			}
+			if x, ok := n.(*widget.Button); ok && (x.Label == change || x.Label == setUp) {
+				b, shown = x, append(shown, x.Label)
+			}
+			if k, ok := n.(gunim.Composite); ok {
+				for _, k := range k.Children() {
+					walk(k)
+				}
+			}
+		}
+		walk(tab.pages)
+		if !slices.Equal(shown, []string{c.button}) {
+			t.Errorf("%s: the buttons are %q, want %q", c.what, shown, c.button)
+			continue
+		}
+		if b.Disabled == c.can || b.Disabled && b.Why == "" {
+			t.Errorf("%s: disabled %v, %q", c.what, b.Disabled, b.Why)
+		}
+		if c.can {
+			if in, ok := b.OnClick(lastUI).(app.NetworkStepsOpen); !ok || !in.Away {
+				t.Errorf("%s: it opens something else", c.what)
+			}
+		}
+		if says := strings.Contains(openTexts(tab.pages), c.h.Doubt.Text); !says {
+			t.Errorf("%s: the page doesn't say what is wrong with the name", c.what)
+		}
+	}
+}
+
+// Reached over IPv6 only, the page says what that does not show, and the words
+// and the mark change over several frames as IPv4 comes in.
+func TestReachedOverIPv6SaysWhatItDoesNotShow(t *testing.T) {
+	st := hubPage(app.NetHubHere{Runs: true, Named: true, Away6: true, AwayBy: "robin-laptop", AwayAt: time.Now()})
+	tab, publish := stepsWindow(t, st)
+	settle()
+	says := openTexts(tab.pages)
+	for _, want := range []string{"Reached from outside over IPv6 only", "networks without IPv6 may not reach home", "Your router must forward"} {
+		if !strings.Contains(says, want) {
+			t.Errorf("%q isn't said: %s", want, says)
+		}
+	}
+	if strings.Contains(says, "Nobody has come in") {
+		t.Error("it says that nobody came in")
+	}
+	var means *widget.Fold
+	walkNodes(tab.pages, func(n gunim.Node) {
+		if f, ok := n.(*widget.Fold); ok && f.Open() && strings.Contains(openTexts(f), "networks without IPv6") {
+			means = f
+		}
+	})
+	h := *st.Network.Hub
+	h.Away, h.Away6 = true, false
+	st.Network.Hub = &h
+	publish(st)
+	frames(4)
+	if s := means.Shown(); s <= 0 || s >= 1 {
+		t.Errorf("the words about IPv6 stand at %g on the way out", s)
+	}
+	settle()
+	if says := openTexts(tab.pages); strings.Contains(says, "IPv6") || !strings.Contains(says, "Your router forwards") {
+		t.Errorf("reached over IPv4: %s", says)
+	}
 }

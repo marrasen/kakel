@@ -84,7 +84,8 @@ func (h *hubHereSection) show(n app.NetworkState, u *gunim.UI) {
 		}
 		says := "Runs on UDP port " + port + ". Your router must forward that port to " + to + "."
 		if hub.Away {
-			// A kakel or a phone came in from out on the internet.
+			// A kakel or a phone came in from out on the internet, by the port
+			// forward: over IPv6 it would say nothing of it.
 			says = "Runs on UDP port " + port + ". Your router forwards that port to " + to + ". It was reached over IPv4."
 		}
 		h.state.show(says, widget.ToastSuccessInk, true)

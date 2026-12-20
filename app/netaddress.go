@@ -138,6 +138,55 @@ func typedHost(host string, wan WAN) NetPhoneLine {
 	return NetPhoneLine{}
 }
 
+// homeDoubt is what may be wrong with the home's name host, which leads to at
+// now, for the hub that keeps k: "" when nothing is. The name is right when it
+// leads to the address the router showed, or to the one somebody came in by.
+func homeDoubt(host string, at []netip.Addr, err error, k hubKept) NetPhoneLine {
+	wan := JudgeWAN(k.WAN, "", "")
+	if k.Away && wan.Kind != WANPublic {
+		// They came in all the same.
+		wan = WAN{}
+	}
+	four := publicIn(at, false)
+	came, _ := netip.ParseAddr(k.Proven)
+	said := nameSays(host, at, err, wan, true)
+	var gone *net.DNSError
+	switch {
+	case k.Away && err != nil && !(errors.As(err, &gone) && gone.IsNotFound):
+		// This computer is off the internet now, which says nothing of the name.
+		return NetPhoneLine{}
+	case said.Tone == "good" || err == nil && slices.Contains(four, came):
+		return NetPhoneLine{}
+	case err == nil && len(four) > 0 && came.IsValid():
+		said.Text = host + " leads to " + wordsAnd(addrWords(four)) + ", but your computers last came in at " + came.String() + "."
+	case err == nil && len(four) > 0 && wan.Kind == WANPublic:
+	default:
+		return said
+	}
+	said.Text += " If your router shows the name's address now, the name is right."
+	return said
+}
+
+// publicIn are the addresses among at that are on the internet: those of IPv4,
+// and with six those of IPv6 too.
+func publicIn(at []netip.Addr, six bool) (out []netip.Addr) {
+	for _, a := range at {
+		a = a.Unmap().WithZone("")
+		if a.IsGlobalUnicast() && !a.IsPrivate() && !cgnat.Contains(a) && (six || a.Is4()) && !slices.Contains(out, a) {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// addrWords are the addresses at as written.
+func addrWords(at []netip.Addr) (out []string) {
+	for _, a := range at {
+		out = append(out, a.String())
+	}
+	return out
+}
+
 // noNameWords is what having no name costs.
 const noNameWords = "When your provider changes the address, computers elsewhere can't find home, and you may have to visit them. You can give a name later."
 

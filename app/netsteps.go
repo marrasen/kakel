@@ -774,6 +774,7 @@ func (a *app) stepsMade(m *netmember.Member) {
 				k.WAN = strings.TrimSpace(d.WAN)
 			}
 		})
+		a.hubKnowsHome()
 	}
 	a.stepsKeep()
 }
@@ -963,8 +964,9 @@ func (a *app) stepsAway() {
 		return
 	}
 	done := func() {
-		a.hubKeep(func(k *hubKept) { k.WAN = wan })
-		a.hub.doubt, a.hub.doubtLooked = NetPhoneLine{}, time.Time{}
+		a.hubKeep(func(k *hubKept) { k.WAN, k.Proven = wan, "" })
+		a.hub.doubt, a.hub.doubtLooked, a.hub.homeLooked, a.hub.homeAt = NetPhoneLine{}, time.Time{}, time.Time{}, nil
+		a.hubKnowsHome()
 		a.stepsShut()
 		a.hubDoubtLook()
 	}
@@ -999,23 +1001,35 @@ func (a *app) stepsAway() {
 		})
 }
 
-// hubDoubtLook looks, while nobody has come in from outside, for what may be
-// wrong with how home is found: the address the router showed, and where the
-// name leads now, no more often than hubFirewallEvery.
+// hubDoubtLook looks for what may be wrong with how home is found: the address
+// the router showed, and where the home's name leads now. The name is looked up
+// no more often than hubFirewallEvery. It goes on once somebody came in from
+// outside: the provider may change the home's address at any time.
 func (a *app) hubDoubtLook() {
-	rl, named := a.hubNamed(a.net.roster)
-	k := a.hubKept()
-	if !named || len(rl.Hub.Hosts) == 0 || k.WAN == "" || k.Away {
+	host, k := a.hubHome(), a.hubKept()
+	if host == "" {
 		a.hub.doubt = NetPhoneLine{}
 		return
 	}
 	wan := JudgeWAN(k.WAN, "", "")
-	if wan.Dead() {
+	if wan.Dead() && !k.Away {
 		a.hub.doubt = NetPhoneLine{Text: "Your router showed " + k.WAN + ". " + wan.Says.Text, Tone: "bad"}
 		return
 	}
-	host := rl.Hub.Hosts[0]
-	if a.hub.doubtLooks || !canLookUp(host) || wan.Kind != WANPublic || time.Since(a.hub.doubtLooked) < hubFirewallEvery {
+	if !canLookUp(host) || wan.Kind != WANPublic && k.Proven == "" {
+		a.hub.doubt = NetPhoneLine{}
+		return
+	}
+	if time.Since(a.hub.doubtLooked) >= hubFirewallEvery {
+		a.hubHomeLook()
+	}
+}
+
+// hubHomeLook looks up where the home's name leads now, off the program's
+// goroutine, tells the hub, and says what may be wrong with it.
+func (a *app) hubHomeLook() {
+	host := a.hubHome()
+	if a.hub.doubtLooks || !canLookUp(host) {
 		return
 	}
 	a.hub.doubtLooks, a.hub.doubtLooked = true, time.Now()
@@ -1024,17 +1038,27 @@ func (a *app) hubDoubtLook() {
 		at, err := lookupName(ctx, host)
 		a.toLoop(func() {
 			a.hub.doubtLooks = false
+			if a.hubHome() != host {
+				// Another name since: it is looked up by whoever asks next.
+				a.hub.doubtLooked = time.Time{}
+				a.showNetwork()
+				return
+			}
+			a.hub.homeLooked = time.Now()
 			if err != nil {
 				log.Printf("hub: look up %s: %v", host, err)
+			} else {
+				a.hub.homeAt = at
 			}
-			said := nameSays(host, at, err, wan, true)
-			if said.Tone == "good" || a.hubKept().Away {
-				said = NetPhoneLine{}
+			a.hubKnowsHome()
+			k := a.hubKept()
+			if JudgeWAN(k.WAN, "", "").Kind == WANPublic || k.Proven != "" {
+				said := homeDoubt(host, at, err, k)
+				if said != a.hub.doubt && said.Text != "" {
+					log.Printf("hub: %s", said.Text)
+				}
+				a.hub.doubt = said
 			}
-			if said != a.hub.doubt && said.Text != "" {
-				log.Printf("hub: %s", said.Text)
-			}
-			a.hub.doubt = said
 			a.showNetwork()
 		})
 	}()

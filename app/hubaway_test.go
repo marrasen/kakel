@@ -1,0 +1,176 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"net"
+	"net/netip"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/marrasen/kakel/network"
+	"github.com/marrasen/kakel/relay"
+)
+
+// hubAtHomeNamed is the hub of a network found at home.example.com, whose router
+// showed 8.8.4.4. Who came in last is what came says, and where the name leads
+// what leads says, each changed by the test.
+func hubAtHomeNamed(t *testing.T) (a *app, came *relay.AwayIn, leads *[]netip.Addr) {
+	t.Helper()
+	came, leads = &relay.AwayIn{}, &[]netip.Addr{netip.MustParseAddr("8.8.4.4")}
+	last, reached := lastFromAway, reachedFromAway
+	out := func(in relay.AwayIn) bool {
+		// As the hub does: home's own address is nobody from outside.
+		return in.From.IsValid() && (a == nil || !homeHas(a, in.From))
+	}
+	lastFromAway = func(*relay.NetworkServer) (relay.AwayIn, bool) { return *came, out(*came) }
+	reachedFromAway = func(*relay.NetworkServer) bool { return out(*came) && !came.V6() }
+	t.Cleanup(func() { lastFromAway, reachedFromAway = last, reached })
+	a = stepsApp(t)
+	network.LookupHost = func(context.Context, string) ([]netip.Addr, error) {
+		if *leads == nil {
+			return nil, errors.New("no internet")
+		}
+		return *leads, nil
+	}
+	toShare(t, a)
+	madeBySteps(t, a)
+	onPaperNow(t, a)
+	if a.hub.srv == nil || !a.st.Network.Hub.Named {
+		t.Fatalf("no hub with a name: %+v", a.st.Network.Hub)
+	}
+	waitFor(t, a, "the name to be looked up", func() bool { return !a.hub.homeLooked.IsZero() })
+	return a, came, leads
+}
+
+// homeHas reports whether at is among what a told its hub of home's addresses.
+func homeHas(a *app, at netip.Addr) bool {
+	for _, h := range publicIn(a.hub.homeAt, true) {
+		if h == at {
+			return true
+		}
+	}
+	return JudgeWAN(a.hubKept().WAN, "", "").Addr == at
+}
+
+// A visitor over IPv6 is told of, and doesn't count as proof of the port forward,
+// also after a restart. One over IPv4 is the proof.
+func TestAVisitOverIPv6IsNotTheForward(t *testing.T) {
+	a, came, _ := hubAtHomeNamed(t)
+	*came = relay.AwayIn{ID: a.net.info.Device, At: time.Now(), From: netip.MustParseAddr("2001:4860:4860::8888")}
+	a.showNetwork()
+	h := a.st.Network.Hub
+	if h.Away || !h.Away6 || h.AwayBy == "" || !h.AwayAt.Equal(came.At) {
+		t.Errorf("after a visit over IPv6: %+v", h)
+	}
+	if k := a.hubKept(); k.Away || !k.Away6 {
+		t.Errorf("it is kept as %+v", k)
+	}
+	*came = relay.AwayIn{ID: a.net.info.Device, At: time.Now(), From: netip.MustParseAddr("8.8.8.8")}
+	a.showNetwork()
+	if h := a.st.Network.Hub; !h.Away || h.Away6 {
+		t.Errorf("after a visit over IPv4: %+v", h)
+	}
+}
+
+// Where the provider changed the home's address and the router sends a connection
+// from home back in with it, the hub hears of the new address before anybody
+// counts as from outside.
+func TestAVisitorCountsOnceHomesAddressIsKnown(t *testing.T) {
+	a, came, leads := hubAtHomeNamed(t)
+	*leads = []netip.Addr{netip.MustParseAddr("8.8.8.8")}
+	a.hub.homeLooked = time.Now().Add(-time.Hour)
+	*came = relay.AwayIn{ID: a.net.info.Device, At: time.Now(), From: netip.MustParseAddr("8.8.8.8")}
+	a.showNetwork()
+	if a.st.Network.Hub.Away {
+		t.Fatal("it counts before the name is looked up")
+	}
+	waitFor(t, a, "the name to be looked up again", func() bool { return a.hub.homeLooked.After(came.At) })
+	a.showNetwork()
+	if a.st.Network.Hub.Away || a.hubKept().Away {
+		t.Error("home's own address counts as from outside")
+	}
+	// One from elsewhere does.
+	*came = relay.AwayIn{ID: a.net.info.Device, At: time.Now(), From: netip.MustParseAddr("1.1.1.1")}
+	a.showNetwork()
+	if !a.st.Network.Hub.Away {
+		t.Error("somebody from outside doesn't count")
+	}
+}
+
+// After somebody came in, the page goes on saying that the home's name leads
+// elsewhere, until somebody comes in by the name's new address.
+func TestTheNameIsDoubtedAfterAVisitToo(t *testing.T) {
+	a, came, leads := hubAtHomeNamed(t)
+	visit := func() {
+		*came = relay.AwayIn{ID: a.net.info.Device, At: time.Now(), From: netip.MustParseAddr("1.1.1.1")}
+		a.showNetwork()
+	}
+	look := func() {
+		t.Helper()
+		a.hub.doubtLooked = time.Time{}
+		was := a.hub.homeLooked
+		a.handle(NetworkShown{})
+		waitFor(t, a, "the name to be looked up", func() bool { return a.hub.homeLooked.After(was) })
+	}
+	visit()
+	if h := a.st.Network.Hub; !h.Away || h.Doubt.Text != "" {
+		t.Fatalf("after the visit: %+v", h)
+	}
+	*leads = []netip.Addr{netip.MustParseAddr("8.8.8.8")}
+	look()
+	if h := a.st.Network.Hub; !h.Away || !strings.Contains(h.Doubt.Text, "leads to 8.8.8.8, but your computers last came in at 8.8.4.4") {
+		t.Errorf("the name leads elsewhere: %+v", h.Doubt)
+	}
+	// Off the internet, nothing is known of the name.
+	*leads = nil
+	look()
+	if d := a.st.Network.Hub.Doubt; d.Text != "" {
+		t.Errorf("with no internet: %+v", d)
+	}
+	// The provider changed the address, and the name followed.
+	*leads = []netip.Addr{netip.MustParseAddr("8.8.8.8")}
+	look()
+	visit()
+	look()
+	if d := a.st.Network.Hub.Doubt; d.Text != "" {
+		t.Errorf("somebody came in by the name: %+v", d)
+	}
+	if p := a.hubKept().Proven; p != "8.8.8.8" {
+		t.Errorf("home was last reached at %q", p)
+	}
+}
+
+// What is doubted of the home's name, by what is known.
+func TestWhatIsDoubtedOfTheName(t *testing.T) {
+	ips := func(s ...string) (out []netip.Addr) {
+		for _, a := range s {
+			out = append(out, netip.MustParseAddr(a))
+		}
+		return out
+	}
+	gone := &net.DNSError{IsNotFound: true}
+	for _, c := range []struct {
+		what string
+		at   []netip.Addr
+		err  error
+		k    hubKept
+		says string
+	}{
+		{"as the router showed", ips("8.8.4.4"), nil, hubKept{WAN: "8.8.4.4"}, ""},
+		{"elsewhere", ips("8.8.8.8"), nil, hubKept{WAN: "8.8.4.4"}, "but your router showed 8.8.4.4. If your router shows the name's address now"},
+		{"elsewhere, reached before", ips("8.8.8.8"), nil, hubKept{WAN: "8.8.4.4", Away: true}, "but your router showed 8.8.4.4"},
+		{"where they came in", ips("8.8.8.8"), nil, hubKept{WAN: "8.8.4.4", Away: true, Proven: "8.8.8.8"}, ""},
+		{"gone, reached before", nil, gone, hubKept{WAN: "8.8.4.4", Away: true, Proven: "8.8.4.4"}, "has no address"},
+		{"no internet", nil, errors.New("timeout"), hubKept{WAN: "8.8.4.4"}, "couldn't look up"},
+		{"no internet, reached before", nil, errors.New("timeout"), hubKept{WAN: "8.8.4.4", Away: true}, ""},
+		{"at home", ips("192.168.1.20"), nil, hubKept{Away: true, Proven: "8.8.4.4"}, "Nobody outside"},
+		{"behind another router, reached", ips("8.8.4.4"), nil, hubKept{WAN: "10.20.0.7", Away: true, Proven: "8.8.4.4"}, ""},
+	} {
+		got := homeDoubt("home.example.com", c.at, c.err, c.k)
+		if (got.Text == "") != (c.says == "") || !strings.Contains(got.Text, c.says) {
+			t.Errorf("%s: %+v", c.what, got)
+		}
+	}
+}

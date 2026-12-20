@@ -826,6 +826,8 @@ const (
 	hubHome    = "home"
 	hubNobody  = "nobody"
 	hubReached = "reached"
+	// hubSix is reached over IPv6 only, which says nothing of the port forward.
+	hubSix = "reached over IPv6"
 )
 
 // hubStands is how h stands.
@@ -837,6 +839,8 @@ func hubStands(h *app.NetHubHere) string {
 		return hubBlocked
 	case h.Away:
 		return hubReached
+	case h.Away6:
+		return hubSix
 	case !h.Named:
 		return hubHome
 	}
@@ -862,6 +866,8 @@ func showStanding(l *stateLine, n app.NetworkState) {
 		l.show("The hub runs, but Windows keeps the others out", widget.FieldErrorInk, false)
 	case hubReached:
 		l.show(reachedWords(n.Hub, time.Now()), widget.ToastSuccessInk, true)
+	case hubSix:
+		l.show(reachedWords(n.Hub, time.Now()), widget.ToastWarningInk, false)
 	case hubHome:
 		l.show("Works at home only", look.Faint, false)
 	default:
@@ -872,6 +878,9 @@ func showStanding(l *stateLine, n app.NetworkState) {
 // reachedWords says who came in from outside last, and when.
 func reachedWords(h *app.NetHubHere, now time.Time) string {
 	s := "Reached from outside"
+	if hubStands(h) == hubSix {
+		s += " over IPv6 only"
+	}
 	if h.AwayAt.IsZero() {
 		return s
 	}
@@ -890,52 +899,76 @@ func reachedWords(h *app.NetHubHere, now time.Time) string {
 }
 
 // hubStanding is what there is to do about how the hub stands for those outside
-// home: let them in through Windows' firewall, set it up, or try it.
+// home: let them in through Windows' firewall, try it, or change how home is
+// found.
 type hubStanding struct {
 	node gunim.Node
-	// blocked, home and nobody fold in, one at a time.
-	blocked, home, nobody *widget.Fold
-	// why is what the firewall does, and doubt what may be wrong with how home
-	// is found.
+	// blocked, doubts, try and home fold in under each other, and change is
+	// there for as long as home has a name.
+	blocked, doubts, try, home, change *widget.Fold
+	// why is what the firewall does, doubt what may be wrong with how home is
+	// found, and means what is known of the port forward.
 	why, doubt *phoneLine
+	means      *widget.Label
 	setUp, fix *widget.Button
+	full       bool
 	// port and to are what to check on the router.
 	port, to *widget.RichText
 }
 
-// newHubStanding is it, full on the Network page, with what to check, and short
-// on the last page of the steps.
+// newHubStanding is it, full on the Network page, with what to check and the way
+// to the router's steps, and short on the last page of the steps.
 func newHubStanding(full bool) *hubStanding {
-	h := &hubStanding{why: newPhoneLineIn(stepBelow), doubt: newPhoneLineIn(stepBelow), port: rich(""), to: rich("")}
+	h := &hubStanding{full: full, why: newPhoneLineIn(stepBelow), doubt: newPhoneLine(), means: faintLabel(""), port: rich(""), to: rich("")}
+	h.means.Fades = true
 	open := widget.NewButton("Open Windows settings")
 	open.Icon = icon.ExternalLink
 	open.OnClick = func(*gunim.UI) gunim.Intent { return app.NetworkFirewallOpen{} }
 	away := func(*gunim.UI) gunim.Intent { return app.NetworkStepsOpen{Away: true} }
 	h.setUp = widget.NewButton("Set up away from home…")
 	h.setUp.Icon, h.setUp.OnClick = icon.Router, away
-	h.fix = widget.NewButton("Go through the router's steps again…")
+	h.fix = widget.NewButton("Change router and address…")
 	h.fix.Icon, h.fix.OnClick = icon.Router, away
 	h.blocked = widget.NewFold(under(folded(h.why.fold, buttons(open)), stepOver), false)
 	h.home = widget.NewFold(under(buttons(h.setUp), stepOver), false)
-	const cant = "kakel can't test the port forward from inside your home. "
+	h.change = widget.NewFold(under(buttons(h.fix), stepOver), false)
+	h.doubts = widget.NewFold(under(h.doubt.fold, stepOver), false)
+	var try gunim.Node = h.means
 	if full {
-		h.nobody = widget.NewFold(under(folded(h.doubt.fold, ntColumn(
-			faintLabel(cant+"To try it, turn on your phone's hotspot, connect a laptop of your network to it, and open kakel there."),
-			widget.NewSection("It didn't work", ntColumn(numbered(h.port, h.to,
-				rich("The phone must be on ", "mobile data", ", with its Wi-Fi off."),
-				rich("Some networks block UDP, the kind of traffic kakel sends. Try once from another place.")), buttons(h.fix)), false))), stepOver), false)
-	} else {
-		h.nobody = widget.NewFold(under(folded(h.doubt.fold,
-			faintLabel(cant+"Once you have added a laptop, connect it to your phone's hotspot and open kakel there. The line above then changes by itself.")), stepOver), false)
+		try = ntColumn(h.means, widget.NewSection("It didn't work", numbered(h.port, h.to,
+			rich("The phone must be on ", "mobile data", ", with its Wi-Fi off."),
+			rich("Some networks block UDP, the kind of traffic kakel sends. Try once from another place.")), false))
 	}
-	h.node = foldsAt(h.blocked, h.home, h.nobody)
+	h.try = widget.NewFold(under(try, stepOver), false)
+	h.node = foldsAt(h.blocked, h.doubts, h.try, h.home, h.change)
 	return h
+}
+
+// meansOf is what is known of the port forward while nobody came in by it, and
+// how to try it.
+func (h *hubStanding) meansOf(stands string) string {
+	six := stands == hubSix
+	s := "kakel can't test the port forward from inside your home. "
+	if six {
+		s = "IPv6 doesn't need the port forward, so kakel doesn't know yet whether the forward works. " +
+			"Until it does, computers and phones on networks without IPv6 may not reach home. "
+	}
+	switch {
+	case h.full && six:
+		return s + "To try it, connect a laptop of your network from a place without IPv6, and open kakel there."
+	case h.full:
+		return s + "To try it, turn on your phone's hotspot, connect a laptop of your network to it, and open kakel there."
+	case six:
+		return s + "The line above changes by itself once one of them comes in."
+	}
+	return s + "Once you have added a laptop, connect it to your phone's hotspot and open kakel there. The line above then changes by itself."
 }
 
 // show shows what there is to do about n's hub.
 func (h *hubStanding) show(n app.NetworkState, u *gunim.UI) {
 	stands := ""
-	if hub := n.Hub; hub != nil {
+	hub := n.Hub
+	if hub != nil {
 		stands = hubStands(hub)
 		if hub.Blocked {
 			h.why.show(app.NetPhoneLine{Text: strings.Join(hub.Firewall, "\n"), Tone: "bad"}, u)
@@ -948,13 +981,28 @@ func (h *hubStanding) show(n app.NetworkState, u *gunim.UI) {
 			h.to.Spans = rich("It must lead to this computer.").Spans
 		}
 	}
+	try := stands == hubNobody || stands == hubSix
+	if try {
+		h.means.Text = h.meansOf(stands)
+	}
 	h.blocked.SetOpen(stands == hubBlocked, u)
-	h.home.SetOpen(stands == hubHome, u)
-	h.nobody.SetOpen(stands == hubNobody, u)
+	h.doubts.SetOpen(hub != nil && hub.Runs && hub.Doubt.Text != "", u)
+	h.try.SetOpen(try, u)
+	// How home is found can always be changed on the Network page, whatever is
+	// known of it.
+	h.home.SetOpen(stands == hubHome || h.full && hub != nil && !hub.Named, u)
+	h.change.SetOpen(h.full && hub != nil && hub.Named, u)
 	for _, b := range []*widget.Button{h.setUp, h.fix} {
-		b.Disabled, b.Why = !n.Admin || n.Busy != "", "Only a laptop or desktop holding the network's admin key changes how home is found."
-		if n.Busy != "" {
+		b.Disabled, b.Why = true, ""
+		switch {
+		case n.Busy != "":
 			b.Why = n.Busy
+		case !n.Admin:
+			b.Why = "Only a laptop or desktop holding the network's admin key changes how home is found."
+		case hub != nil && !hub.Runs:
+			b.Why = "Turn the hub on first: it tells your other computers how to find home."
+		default:
+			b.Disabled = false
 		}
 	}
 	if u != nil {

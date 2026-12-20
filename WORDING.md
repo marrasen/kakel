@@ -222,7 +222,9 @@ The step Hub asks *Where do your computers meet?*: **This computer**, **Another
 computer of mine** or **Later**. Away from home is **from outside**: *Works at
 home only*, with **Set up away from home…**, *Nobody has come in from outside
 yet*, with *It didn't work*, and *Reached from outside: \<computer\>, today at
-14:02*. Never *works* before somebody came in: kakel *can't test the port forward
+14:02*, or *Reached from outside over IPv6 only: …*, which is no proof of the port
+forward. **Change router and address…** goes through those two steps again, however
+the hub stands. Never *works* before somebody came in: kakel *can't test the port forward
 from inside your home*. Windows is named only on Windows.
 
 The hub can run in the desktop's own kakel.
