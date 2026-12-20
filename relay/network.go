@@ -15,6 +15,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -314,6 +315,8 @@ type NetworkServer struct {
 	bound []net.Addr
 	// hubHosts are the relay's public names, -network-host (SetHubHosts).
 	hubHosts []string
+	// homeAddrs are home's own addresses on the internet (SetHomeAddrs).
+	homeAddrs []netip.Addr
 	// heldClaim is the hash of a claim token held in memory only
 	// (ClaimHere), nil when there is none.
 	heldClaim []byte
@@ -348,9 +351,10 @@ type NetworkServer struct {
 	// lastSeen is when each kakel's control socket last left, by device
 	// ID, for the phones' offline page (wgpage.go).
 	lastSeen map[string]time.Time
-	// fromAway says a kakel or a phone came in from an address out on
-	// the internet (hubaway.go).
-	fromAway atomic.Pointer[AwayIn]
+	// fromAway4 and fromAway6 are the last kakel or phone that came in from an
+	// address out on the internet over UDP, over IPv4 and IPv6, nil for none
+	// (hubaway.go).
+	fromAway4, fromAway6 atomic.Pointer[AwayIn]
 }
 
 // control is a kakel's control socket: its place for knocks, and the

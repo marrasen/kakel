@@ -338,8 +338,10 @@ func (h *hub) serve(c *quic.Conn) {
 		return
 	}
 	defer h.drop(hc)
-	h.s.sawFrom(c.RemoteAddr(), key)
-	if !h.s.hubConnIn(hc) {
+	if h.s.hubConnIn(hc) {
+		h.s.sawFrom(c.RemoteAddr(), key)
+	} else {
+		// One removed may knock to ask why. It didn't come in.
 		defer h.asking(hc).Stop()
 	}
 	remote := func() net.Addr {

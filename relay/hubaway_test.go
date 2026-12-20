@@ -120,3 +120,77 @@ func TestReachedFromAwayOnlyByALetInQUIC(t *testing.T) {
 	}
 	awaitHub(t, 5*time.Second, "a kakel let in over QUIC counts", s.ReachedFromAway)
 }
+
+// Who came in over IPv6 is known too, though it says nothing of the port
+// forward. The last of either kind is the last one.
+func TestAVisitorOverIPv6IsKnown(t *testing.T) {
+	onLinks(t)
+	s := &NetworkServer{}
+	s.sawFrom(&net.UDPAddr{IP: net.ParseIP("2001:db8::7"), Port: 4000}, nil)
+	if in, ok := s.LastFromAway(); !ok || !in.V6() {
+		t.Errorf("a laptop came in from outside over IPv6, and the hub says %+v, %v", in, ok)
+	}
+	if s.ReachedFromAway() {
+		t.Error("IPv6 shows the port forward to work")
+	}
+	s.sawFromAt("203.0.113.7:51820", "p1")
+	if in, _ := s.LastFromAway(); in.V6() || in.ID != "p1" || !s.ReachedFromAway() {
+		t.Errorf("after a phone over IPv4 the last one is %+v", in)
+	}
+	s.sawFromAt("[2001:db8::9]:51820", "p2")
+	if in, _ := s.LastFromAway(); in.ID != "p2" || !s.ReachedFromAway() {
+		t.Errorf("after another over IPv6 the last one is %+v", in)
+	}
+}
+
+// Some routers send a connection from home to the home's own public address back
+// in with that address as its sender. It comes from inside, also when the address
+// is known only after it came.
+func TestBackInThroughTheHomesRouterIsNotOutside(t *testing.T) {
+	onLinks(t)
+	at := func(s *NetworkServer) {
+		s.sawFrom(&net.UDPAddr{IP: net.ParseIP("203.0.113.7"), Port: 4000}, nil)
+		s.sawFromAt("[2001:db8::7]:51820", "p1")
+	}
+	own := []netip.Addr{netip.MustParseAddr("203.0.113.7"), netip.MustParseAddr("2001:db8::7")}
+	for name, tell := range map[string]func(*NetworkServer){
+		"as the hub's names": func(s *NetworkServer) { s.SetHubHosts([]string{"home.example.com", "203.0.113.7", "2001:db8::7"}) },
+		"as the home's own":  func(s *NetworkServer) { s.SetHomeAddrs(own) },
+		"as IPv4 within IPv6": func(s *NetworkServer) {
+			s.SetHomeAddrs([]netip.Addr{netip.MustParseAddr("::ffff:203.0.113.7"), own[1]})
+		},
+	} {
+		before, after := &NetworkServer{}, &NetworkServer{}
+		tell(before)
+		at(before)
+		at(after)
+		tell(after)
+		for _, s := range []*NetworkServer{before, after} {
+			if in, ok := s.LastFromAway(); ok || s.ReachedFromAway() {
+				t.Errorf("%s: a computer at home counts as from outside: %+v", name, in)
+			}
+		}
+	}
+}
+
+// A kakel that was removed knocks to ask why. The last one who came in stays the
+// last.
+func TestARemovedKakelIsNotTheLastFromOutside(t *testing.T) {
+	was := cameFromAway
+	cameFromAway = func(netip.Addr) bool { return true }
+	t.Cleanup(func() { cameFromAway = was })
+	n := newHubNet(t)
+	n.withoutDesktop()
+	s, _ := n.running()
+	if _, err := n.quic(n.laptop.key).Rosters(ctx(t), 0); err != nil {
+		t.Fatal(err)
+	}
+	laptop := n.laptop.dev.ID
+	awaitHub(t, 5*time.Second, "the laptop is in", func() bool { in, _ := s.LastFromAway(); return in.ID == laptop })
+	if proof, err := n.quic(n.desktop.key).Removal(ctx(t)); err != nil || len(proof) == 0 {
+		t.Fatalf("the removed kakel couldn't ask why: %v", err)
+	}
+	if in, _ := s.LastFromAway(); in.ID != laptop {
+		t.Errorf("the last one from outside is %+v, and %s came in", in, laptop)
+	}
+}
