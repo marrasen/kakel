@@ -7,10 +7,32 @@ and the numbering follows [semantic versioning](https://semver.org/spec/v2.0.0.h
 While the major version is 0 the shape is still moving: a minor bump may
 change how something behaves.
 
-## Unreleased
+## v0.12.2-beta.32
+
+**Your own network, with one UDP port and no relay server.** This is a
+beta of it. It works, but the steps that take you through it, and the
+printed recovery sheet, come later: until then, write down the recovery
+code that kakel shows. Update all your kakels before you move a network
+you have to a hub.
 
 ### Added
 
+- **This computer can be your network's hub.** A hub is where your
+  kakels and phones meet. In Create a network, pick **This computer**:
+  kakel picks a UDP port and says which port to forward on your router,
+  and to which address. You need no relay server and no TCP port. While
+  the hub runs, kakel stays in the tray when its last window closes, and
+  keeps the computer awake while it has mains power. A network that
+  blocks UDP can't reach it, unless you also switch on TCP.
+- **A server can be the hub.** `kakel -serve -hub` runs one, and prints a
+  `kakelhub1.` line to paste into Create a network. **Add a hub…** in
+  Settings › Network takes the same line for a second hub. On Linux,
+  `-install` makes it start with the computer. See USAGE.md › "The hub on
+  a server".
+- **Adding your first phone is easier.** While nothing is set up for
+  phones, Add a phone first asks what the phone is for. Where your router
+  doesn't let a phone at home use your home's public address, it gives a
+  second code for use at home.
 - **A network relay on UDP alone.** A network relay started with
   `-wireguard-listen` now lets your kakels in on that UDP port too, over
   QUIC, so it needs no TCP port forward. It is on by default;
