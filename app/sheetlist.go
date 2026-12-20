@@ -131,9 +131,20 @@ func (a *app) sheetRows(look netmember.SheetLook, gone string, now time.Time) []
 				case w.Kind == netmember.SheetKakel && !w.Aside:
 					say = append(say, "Tick to put it back. If it stays away then, it needs a new invite.")
 				}
+			case w.Doubt != "" && w.Doubt != w.ID:
+				marked = true
+				r.Warn = "It came or was changed through " + a.kakelCalled(w.Doubt) + ", which the other side of the network removed. So it isn't ticked: tick it only if you know it."
 			case w.Off.Known:
 				marked = true
-				say = append(say, "The other side of the network removed it")
+				if w.Doubt != "" {
+					by := "The other side of the network removed it"
+					if w.Off.ByCode || w.Off.Stranger || len(w.Off.Line) > 0 {
+						by = "On the other side of the network it was removed by " + a.sheetBy(w.Off, gone) + hubWhen(w.Off.At, now)
+					}
+					r.Warn = by + ". So it isn't ticked: tick it only if you still have it."
+				} else {
+					say = append(say, "The other side of the network removed it")
+				}
 				if w.Invite {
 					r.Fixed = true
 					say = append(say, "It heard of that, so it needs a new invite to come back.")
@@ -232,6 +243,9 @@ func (a *app) sheetListWords(look netmember.SheetLook, gone string) string {
 	var out []string
 	if look.Parted {
 		out = append(out, hubNetName(a.net.info.Name)+" went two ways, and this list is for both sides.")
+		if a.net.recover.r != nil {
+			out = append(out, "One of them may be the work of a computer that was removed or stolen, so look at who removed whom.")
+		}
 		if look.Split.Unread {
 			out = append(out, "One side can't be read in full, so the list may lack computers let in there.")
 		}

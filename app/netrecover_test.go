@@ -586,8 +586,8 @@ func TestTheSheetSignsNoThiefsAddress(t *testing.T) {
 	q := a.st.Asks[0]
 	here := q.row("hub here")
 	if want := "It takes the place of the hub on " + a.kakelCalled(w.desk.net.info.Device) + ", at 127.0.0.1, UDP port " + strconv.Itoa(w.port(t)) +
-		". The network says thief.example, which isn't what your sheet says, so it isn't used." +
-		" Did you move the hub there? Then Cancel, and change the address in the sheet that you typed."; here.Detail != want || !here.Ticked || !here.Fixed || here.Label != "This computer, as the hub" {
+		"."; here.Detail != want || here.Warn != "The network says thief.example, which isn't what your sheet says, so it isn't used."+
+		" Did you move the hub there? Then Cancel, and change the address in the sheet that you typed." || !here.Ticked || !here.Fixed || here.Label != "This computer, as the hub" {
 		t.Errorf("the list says of the hub here %+v, not %q", here, want)
 	}
 	a.handle(asIs(q, "", []string{w.l.m.Info.Device, w.desk.net.info.Device}, nil))
@@ -619,9 +619,9 @@ func TestAnAddressFromTheCopyIsSaid(t *testing.T) {
 	}
 	a.handle(NetworkRecoverGo{})
 	waitFor(t, a, "the list", func() bool { return len(a.st.Asks) > 0 })
-	if d := a.st.Asks[0].row("hub here").Detail; !strings.Contains(d, "at 127.0.0.1, UDP port "+strconv.Itoa(w.port(t))+".") ||
-		!strings.Contains(d, "The address is from the copy of the network, as your sheet says none: check that it is yours.") {
-		t.Errorf("the list says of the hub here %q", d)
+	if r := a.st.Asks[0].row("hub here"); !strings.Contains(r.Detail, "at 127.0.0.1, UDP port "+strconv.Itoa(w.port(t))+".") ||
+		r.Warn != "The address is from the copy of the network, as your sheet says none: check that it is yours." {
+		t.Errorf("the list says of the hub here %+v", r)
 	}
 }
 
@@ -746,38 +746,113 @@ func TestABackupGoesOnPastAHubThatCantHelp(t *testing.T) {
 	w.isBack(t, a)
 }
 
+// aliveScene is a list with a hub on a box of its own, and a relay.
+func aliveScene(hub, box, rest bool) (lives, other network.Relay, look netmember.SheetLook) {
+	lives = network.Relay{Address: "hub", Pin: []byte("a"), Hub: &network.Hub{Device: "box", Port: 5, Hosts: []string{"home.example.net"}}}
+	other = network.Relay{Address: "relay.example.net:7443", Pin: []byte("b")}
+	return lives, other, netmember.SheetLook{Top: &network.Roster{}, Rows: []netmember.SheetRow{
+		{ID: "box", Kind: netmember.SheetKakel, In: true, Keep: box},
+		{ID: "hub", Kind: netmember.SheetHub, Hub: lives, In: true, Keep: hub},
+		{ID: other.Address, Kind: netmember.SheetHub, Hub: other, In: true, Keep: rest}}}
+}
+
 // The hub that still runs is the user's to keep: unticked, this computer takes
-// its place, where the list says.
+// its place, where the list says. It goes by what the list said, whatever runs
+// by the time it is signed.
 func TestAHubUntickedGivesItsPlace(t *testing.T) {
-	top := &network.Roster{}
-	lives := network.Relay{Address: "hub", Pin: []byte("a"), Hub: &network.Hub{Device: "box", Port: 5, Hosts: []string{"home.example.net"}}}
-	other := network.Relay{Address: "relay.example.net:7443", Pin: []byte("b")}
-	look := func(hub, box, rest bool, silent ...network.Relay) netmember.SheetLook {
-		return netmember.SheetLook{Top: top, Silent: silent, Rows: []netmember.SheetRow{
-			{ID: "box", Kind: netmember.SheetKakel, In: true, Keep: box},
-			{ID: "hub", Kind: netmember.SheetHub, Hub: lives, In: true, Keep: hub},
-			{ID: other.Address, Kind: netmember.SheetHub, Hub: other, In: true, Keep: rest}}}
-	}
-	as := recoverAs{old: lives}
-	if here, old := as.signs(look(true, true, true)); !here || old != "hub" {
-		t.Errorf("with no hub that runs: %v %q", here, old)
-	}
-	as.state.Through = lives
+	lives, other, _ := aliveScene(true, true, true)
 	for _, c := range []struct {
-		name string
-		look netmember.SheetLook
-		here bool
+		name            string
+		hub, box, relay bool
+		alive           []network.Relay
+		here            bool
 	}{
-		{"all kept", look(true, true, true), false},
-		{"another runs", look(false, true, true), false},
-		{"unticked", look(false, true, false), true},
-		{"its computer unticked", look(true, false, false), true},
-		{"the other is silent", look(false, true, true, other), true},
+		{"no hub runs", true, true, true, nil, true},
+		{"all kept", true, true, true, []network.Relay{lives, other}, false},
+		{"another runs", false, true, true, []network.Relay{lives, other}, false},
+		{"unticked", false, true, false, []network.Relay{lives, other}, true},
+		{"its computer unticked", true, false, false, []network.Relay{lives, other}, true},
+		{"the other is silent", false, true, true, []network.Relay{lives}, true},
 	} {
-		here, old := as.signs(c.look)
+		_, _, look := aliveScene(c.hub, c.box, c.relay)
+		as := recoverAs{old: lives, alive: c.alive}
+		here, old := as.signs(look)
 		if here != c.here || here && old != "hub" || !here && old != "" {
 			t.Errorf("%s: here %v, in place of %q", c.name, here, old)
 		}
+	}
+}
+
+// The row of each hub and relay that runs says what the sheet signs, whether it
+// is ticked or not, and why one has to stay.
+func TestTheRowsSayWhatIsSigned(t *testing.T) {
+	a := netApp(t)
+	lives, other, look := aliveScene(true, true, true)
+	as := recoverAs{old: lives, hosts: []string{"home.example.net"}, port: 5, alive: []network.Relay{lives}}
+	a.net.recover.sheet = network.Sheet{SheetFacts: network.SheetFacts{Port: 5, Door: []byte("door")}}
+	says := func(id string) string {
+		for _, r := range a.recoverRows(look, as, time.Now()) {
+			if r.ID == id {
+				return r.Detail
+			}
+		}
+		return ""
+	}
+	want := func(what, id, want string) {
+		t.Helper()
+		if got := says(id); got != want {
+			t.Errorf("%s: the row says %q, not %q", what, got, want)
+		}
+	}
+	want("no hub here yet", "hub", "It still runs, and stays. It has to stay ticked now: this computer can't be the hub, as the hub here is still starting. Wait a moment, and click Next again.")
+	a.hub.problem = "UDP port 5 is in use by another program."
+	want("a port taken", "hub", "It still runs, and stays. It has to stay ticked now: this computer can't be the hub, as UDP port 5 is in use by another program.")
+	a.hub.problem = ""
+	srv, err := relay.NewNetworkServer(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = srv.Close() })
+	a.hub.srv = srv
+	defer func() { a.hub.srv = nil }()
+	want("one runs", "hub", "It still runs, and stays. Untick it, and this computer becomes the hub, at home.example.net, UDP port 5.")
+	want("a relay that is silent", other.Address, "")
+	as.alive = append(as.alive, other)
+	want("two run", other.Address, "It still runs, and stays. With none of the 2 that still run ticked, this computer becomes the hub, at home.example.net, UDP port 5.")
+	as.state.Holding = [][]byte{lives.Pin}
+	const holds = "it didn't hand over the names and all else it keeps. An older kakel does that only once this computer is in the network."
+	want("it has the names", "hub", "It still runs, and stays. It has to stay ticked now: "+holds+" You can move the hub to this computer afterwards, in Settings › Network.")
+	want("beside one that has the names", other.Address, "It still runs, and stays.")
+	as.state.Holding = [][]byte{other.Pin}
+	want("a relay has the names", other.Address, "It still runs, and stays. It has to stay ticked now: "+holds+" To be rid of it, add another relay afterwards in Settings › Network, and take this one off then.")
+	// Not ticked as the list opens, as another side took it off.
+	look.Row("hub").Keep = false
+	as.alive, as.state.Holding = []network.Relay{lives}, nil
+	want("not ticked", "hub", "It still runs. Tick it, and it stays. Leave it unticked, and this computer becomes the hub, at home.example.net, UDP port 5.")
+}
+
+// A network with only a relay, which still runs: the sheet has nothing to start
+// a hub with here. Its row says that it has to stay, why, and how to be rid of
+// it, and so does the page when it is unticked all the same.
+func TestARelayAloneHasToStay(t *testing.T) {
+	a := netApp(t)
+	_, other, look := aliveScene(false, true, true)
+	look.Rows = look.Rows[2:]
+	as := recoverAs{alive: []network.Relay{other}}
+	as.state.Through, as.state.Living = other, as.alive
+	a.net.recover.state, a.net.recover.sheet = as.state, network.Sheet{SheetFacts: network.SheetFacts{Relay: other.Address}}
+	const why = "this computer can't be the hub, as your sheet has no UDP port and door key for a hub. " +
+		"To be rid of a relay, add another one afterwards in Settings › Network, and take this one off then"
+	if d := a.recoverRows(look, as, time.Now())[0].Detail; d != "It still runs, and stays. It has to stay ticked now: "+why+"." {
+		t.Errorf("its row says %q", d)
+	}
+	look.Rows[0].Keep = false
+	logged := logInto(t)
+	a.recoverWithKey(nil, look, as, false)
+	answer(t, a, "No secrets yet", true)
+	waitFor(t, a, "the page to say why", func() bool { return a.net.problem != "" })
+	if p := a.net.problem; p != capital(why)+". Nothing was signed. Click Next, and keep one ticked that still runs." || !strings.Contains(logged.String(), p) {
+		t.Errorf("unticked, the page says %q", p)
 	}
 }
 
@@ -845,7 +920,7 @@ func TestASignedRecoveryIsKept(t *testing.T) {
 		t.Errorf("it asks %+v", q)
 	}
 	a.handle(AskAnswered{ID: q.ID, Yes: false})
-	if !netmember.RescueSigned(a.networkAt) {
+	if netmember.HowRescue(a.networkAt) != netmember.RescueSigned {
 		t.Fatal("a no gave it up")
 	}
 	waitFor(t, a, "the question again", func() bool {
@@ -857,7 +932,235 @@ func TestASignedRecoveryIsKept(t *testing.T) {
 	waitFor(t, a, "nothing under way", func() bool { return a.net.busy == "" })
 	a.handle(AskAnswered{ID: a.st.Asks[0].ID, Yes: true})
 	waitFor(t, a, "the new recovery", func() bool { return a.st.Network.Recover.On })
-	if netmember.RescueSigned(a.networkAt) {
+	if netmember.HowRescue(a.networkAt) != netmember.RescueNone {
 		t.Error("given up, it is there still")
+	}
+}
+
+// hubGoesSilent has a recover through the hub that still runs, which stops then,
+// with nobody else left. The hub here has its port once it is gone, as on another
+// computer.
+func (w *lostAll) hubGoesSilent(t *testing.T) *app {
+	t.Helper()
+	w.desk.net.stop()
+	w.box.net.stop()
+	a := w.fresh(t)
+	a.handle(NetworkRecover{Code: w.sheet})
+	waitFor(t, a, "the hub's copy", func() bool { return a.st.Network.Recover.Ready })
+	_ = w.l.srv.Close()
+	return a
+}
+
+// list has a go on to the list of who stays, or a question before it.
+func list(t *testing.T, a *app) Ask {
+	t.Helper()
+	a.handle(NetworkRecoverGo{})
+	waitAllFor(t, time.Minute, "the list", func() bool { return len(a.st.Asks) > 0 || a.st.Network.Problem != "" }, a)
+	if len(a.st.Asks) == 0 {
+		t.Fatalf("no list: %s", a.st.Network.Problem)
+	}
+	return a.st.Asks[0]
+}
+
+// The hub that gave the network stops before the list is made. Nobody knows
+// whether it stays, so kakel asks, and signs nothing. Once its user says that it
+// is gone for good, the list says that this computer takes its place, and that is
+// what the sheet signs.
+func TestAHubThatStopsIsAskedAbout(t *testing.T) {
+	w := loseAll(t)
+	a := w.hubGoesSilent(t)
+	logged := logInto(t)
+	for range 2 {
+		q := list(t, a)
+		if q.Title != "Your hub doesn't answer" || !slices.Equal(q.Choose, []string{"Try again", "It is gone for good"}) || !q.FirstIsSafe || q.No != "Cancel" {
+			t.Fatalf("it asks %+v", q)
+		}
+		if want := "The hub at 127.0.0.1 doesn't answer now. The network was read there before. Nothing has changed.\n\nOff, or cut off from the network? Turn it on, and try again.\n\n" +
+			"Lost or broken, so that it won't run again? Then this computer becomes the hub, and you see who is in the network before anything is signed."; q.Text != want {
+			t.Errorf("it says %q", q.Text)
+		}
+		if !strings.Contains(logged.String(), "The hub at 127.0.0.1 doesn't answer now") {
+			t.Error("that isn't logged")
+		}
+		a.handle(AskAnswered{ID: q.ID, Yes: false})
+	}
+	// Try again asks the hub again.
+	q := list(t, a)
+	a.handle(AskAnswered{ID: q.ID, Yes: true, Answers: []string{"Try again"}})
+	waitAllFor(t, time.Minute, "it to ask again", func() bool { return len(a.st.Asks) > 0 && a.st.Asks[0].ID != q.ID }, a)
+	q = a.st.Asks[0]
+	if q.Title != "Your hub doesn't answer" {
+		t.Fatalf("tried again, it asks %+v", q)
+	}
+	a.handle(AskAnswered{ID: q.ID, Yes: true, Answers: []string{"It is gone for good"}})
+	waitAllFor(t, time.Minute, "the list", func() bool { return len(a.st.Asks) > 0 && a.st.Asks[0].ID != q.ID }, a)
+	q = a.st.Asks[0]
+	here := q.row("hub here")
+	if q.Title != "Who stays in Home?" || !strings.HasPrefix(here.Detail, "It takes the place of the hub") || !here.Ticked {
+		t.Fatalf("after it the list is %q, and says of this computer %+v", q.Title, here)
+	}
+	if slices.ContainsFunc(q.part().Rows, func(r AskRow) bool { return strings.Contains(r.Detail, "still runs") }) {
+		t.Errorf("the list says that something runs: %+v", q.part().Rows)
+	}
+	a.handle(asIs(q, "", []string{w.l.m.Info.Device, w.desk.net.info.Device}, nil))
+	answer(t, a, "No secrets yet", true)
+	waitAllFor(t, time.Minute, "the network", func() bool { return a.st.Network.Sheet != nil || a.st.Network.Problem != "" }, a)
+	if p := a.st.Network.Problem; p != "" {
+		t.Fatalf("it wasn't recovered: %s", p)
+	}
+	w.isBack(t, a)
+}
+
+// The hub stops while its user reads the list, which says that it stays. This
+// computer doesn't take its place in silence: nothing is signed, and the page
+// says what to do.
+func TestAHubThatStopsAfterTheListIsntReplaced(t *testing.T) {
+	w := loseAll(t)
+	w.desk.net.stop()
+	w.box.net.stop()
+	a := w.fresh(t)
+	a.handle(NetworkRecover{Code: w.sheet})
+	waitFor(t, a, "the hub's copy", func() bool { return a.st.Network.Recover.Ready })
+	q := list(t, a)
+	if r := q.row(w.l.addr); !r.Ticked || !strings.HasPrefix(r.Detail, "It still runs, and stays.") {
+		t.Fatalf("the hub is listed as %+v", r)
+	}
+	_ = w.l.srv.Close()
+	waitAllFor(t, time.Minute, "the hub here", func() bool {
+		if a.hub.srv == nil && a.net.busy == "" {
+			a.recoverHub()
+		}
+		return a.hub.srv != nil
+	}, a)
+	a.handle(asIs(q, "", nil, nil))
+	answer(t, a, "No secrets yet", true)
+	waitAllFor(t, time.Minute, "that it wasn't signed", func() bool { return a.st.Network.Sheet != nil || a.st.Network.Problem != "" }, a)
+	if a.net.m != nil || netmember.HowRescue(a.networkAt) != netmember.RescueUnsigned {
+		t.Fatal("the list said that the hub stays, and something else was signed")
+	}
+	if p := a.st.Network.Problem; !strings.HasSuffix(p, ". Nothing changed. Click Next to see who is in the network, and sign again.") {
+		t.Errorf("it says %q", p)
+	}
+	if q := list(t, a); q.Title != "Your hub doesn't answer" {
+		t.Errorf("after that it asks %+v", q)
+	}
+}
+
+// A hub of an older kakel keeps the names until this computer is in. Unticked all
+// the same, its user is told what is lost, and goes back to the list as they left
+// it, or leaves it out.
+func TestLeavingOutTheNamesIsAsked(t *testing.T) {
+	a := netApp(t)
+	lives, _, look := aliveScene(false, true, true)
+	r := &netmember.Rescue{}
+	a.net.recover.r, a.net.info.Name = r, "Home"
+	as := recoverAs{alive: []network.Relay{lives}}
+	as.state.Holding = [][]byte{lives.Pin}
+	a.recoverLeaves(r, look, as)
+	q := a.st.Asks[0]
+	if q.Title != "Leave it out now?" || !q.Danger || q.No != "Go back to the list" || !strings.Contains(q.Text, "what only it had is lost") {
+		t.Errorf("it asks %+v", q)
+	}
+	a.handle(AskAnswered{ID: q.ID})
+	q = a.st.Asks[0]
+	if r := q.row("hub"); q.Title != "Who stays in Home?" || r.Ticked || !strings.Contains(r.Detail, "Tick it now: it didn't hand over the names") {
+		t.Errorf("back at the list it is %+v", r)
+	}
+	a.net.recover.r = nil
+}
+
+// silentHub listens where the sheet says a hub is, and never answers. A hub that
+// is asked waits for it as long as it has.
+func silentHub(t *testing.T, port int) {
+	t.Helper()
+	l, err := net.ListenPacket("udp", "127.0.0.1:"+strconv.Itoa(port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+}
+
+// Cancel works while kakel looks for the network, and while it reads who is in
+// it: at once, with nothing left, and with what was typed in the form still.
+func TestALookIsCancelled(t *testing.T) {
+	w := loseAll(t)
+	gone := func(a *app, what string, began time.Time) {
+		t.Helper()
+		if took := time.Since(began); took > 3*time.Second {
+			t.Errorf("%s: Cancel took %v", what, took)
+		}
+		if n := a.st.Network; n.Problem != "" || n.Recover.On || n.Recover.Stops || netmember.Rescuing(a.networkAt) || a.hub.srv != nil {
+			t.Errorf("%s: after Cancel it shows %+v, %q", what, n.Recover, n.Problem)
+		}
+	}
+	w.desk.net.stop()
+	w.box.net.stop()
+	a := w.fresh(t)
+	a.handle(NetworkRecover{Code: w.sheet})
+	waitFor(t, a, "the hub's copy", func() bool { return a.st.Network.Recover.Ready })
+	_ = w.l.srv.Close()
+	silentHub(t, w.port(t))
+	a.handle(NetworkRecoverGo{})
+	waitFor(t, a, "it to read", func() bool { return a.st.Network.Recover.Stops })
+	began := time.Now()
+	a.handle(NetworkRecoverStop{})
+	waitFor(t, a, "it to stop", func() bool { return a.st.Network.Busy == "" })
+	gone(a, "reading who is in the network", began)
+	if f := a.st.Network.Recover.Fill; f.Code != w.sheet {
+		t.Errorf("the form has %+v", f)
+	}
+
+	b := w.fresh(t)
+	b.handle(NetworkRecover{Code: w.sheet})
+	b.showNetwork()
+	if n := b.st.Network; !n.Recover.Stops || n.Busy != "Looking for your network…" {
+		t.Fatalf("looking, it shows %+v, %q", n.Recover, n.Busy)
+	}
+	began = time.Now()
+	b.handle(NetworkRecoverStop{})
+	waitFor(t, b, "it to stop", func() bool { return b.st.Network.Busy == "" })
+	gone(b, "looking for the network", began)
+	if _, err := os.Stat(b.hubDirOr()); !os.IsNotExist(err) {
+		t.Errorf("cancelled, its hub's folder is left: %v", err)
+	}
+	if b.net.recover.r != nil {
+		t.Error("cancelled, the recovery goes on")
+	}
+}
+
+// One recovered before, and its folder couldn't be put in its place: the question
+// says that it worked, and not that a hub is asked.
+func TestARecoveryThatWorkedIsSaidSo(t *testing.T) {
+	a := netApp(t)
+	a.recoverKeptAsk(NetworkRecover{}, netmember.RescueTaken)
+	if q := a.st.Asks[0]; !strings.Contains(q.Text, "and that worked") || strings.Contains(q.Text, "asks the hub") || !q.Danger {
+		t.Errorf("it asks %+v", q)
+	}
+}
+
+// Computers that another side of the network removed aren't ticked, and the row
+// says who did that, and what to do. So does that of what came through one.
+func TestARemovedComputerIsListedAsSuch(t *testing.T) {
+	a := netApp(t)
+	a.net.recover.r = &netmember.Rescue{}
+	defer func() { a.net.recover.r = nil }()
+	a.net.gone = map[string]string{"thief": "old laptop", "new": "stranger", "box": "box"}
+	by := netmember.SheetBy{Known: true, Line: []string{"box"}}
+	look := netmember.SheetLook{Top: &network.Roster{}, Parted: true, Rows: []netmember.SheetRow{
+		{ID: "box", Kind: netmember.SheetKakel, In: true, Keep: true},
+		{ID: "thief", Kind: netmember.SheetKakel, In: true, Off: by, Doubt: "thief"},
+		{ID: "new", Kind: netmember.SheetKakel, In: true, Doubt: "thief", LetIn: netmember.SheetBy{Known: true, Line: []string{"thief"}}}}}
+	rows := a.sheetRows(look, "", time.Now())
+	if rows[0].ID != "thief" || rows[0].Head != "Look at these first" || rows[1].ID != "new" {
+		t.Errorf("they don't come first: %+v", rows)
+	}
+	if rows[0].Ticked || rows[0].Warn != "On the other side of the network it was removed by box. So it isn't ticked: tick it only if you still have it." {
+		t.Errorf("the removed one is listed as %+v", rows[0])
+	}
+	if rows[1].Ticked || rows[1].Detail != "Let in by old laptop, nobody knows when." || rows[1].Warn != "It came or was changed through old laptop, which the other side of the network removed. So it isn't ticked: tick it only if you know it." {
+		t.Errorf("what came through it is listed as %+v", rows[1])
+	}
+	if s := a.sheetListWords(look, ""); !strings.Contains(s, "went two ways, and this list is for both sides. One of them may be the work of a computer that was removed or stolen, so look at who removed whom.") {
+		t.Errorf("over the list it says %q", s)
 	}
 }
