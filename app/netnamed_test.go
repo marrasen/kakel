@@ -69,15 +69,24 @@ func titled(a *app, title string) bool {
 }
 
 // forgetName has a not know what the kakel device is called, as before its record came, and returns the names it
-// had.
+// had. It stays unknown, also as a hears from the network again, until nameComes.
 func forgetName(a *app, device string) (names map[string]string) {
 	names = maps.Clone(a.net.names)
-	without := maps.Clone(names)
-	delete(without, device)
+	a.net.heard = func(names map[string]string) map[string]string {
+		names = maps.Clone(names)
+		delete(names, device)
+		return names
+	}
 	delete(a.net.gone, device)
-	a.netKnows(a.net.roster, without)
+	a.netKnows(a.net.roster, names)
 	delete(a.net.gone, device)
 	return names
+}
+
+// nameComes has a hear names, with the one that forgetName kept from it.
+func nameComes(a *app, names map[string]string) {
+	a.net.heard = nil
+	a.netKnows(a.net.roster, names)
 }
 
 // Kakels that join, connect and let go of each other show names and no IDs, the one connected to and the one that
@@ -126,7 +135,7 @@ func TestANoticeWaitsForTheName(t *testing.T) {
 		}
 	}
 	names[admin.ID] = "robin-desktop"
-	srv.netKnows(srv.net.roster, names)
+	nameComes(srv, names)
 	if !titled(srv, "robin-desktop connected") {
 		t.Errorf("the name came, and the notices are %+v", srv.st.Notices)
 	}
@@ -138,7 +147,7 @@ func TestANoticeWaitsForTheName(t *testing.T) {
 	said := len(srv.st.Notices)
 	names = maps.Clone(names)
 	names[admin.ID] = "robin-tower"
-	srv.netKnows(srv.net.roster, names)
+	nameComes(srv, names)
 	if now := srv.st.Serving.Clients[0]; now.Name != "robin-tower" || len(srv.st.Notices) != said {
 		t.Errorf("renamed, the row is %+v with %d notices more", now, len(srv.st.Notices)-said)
 	}
@@ -194,7 +203,7 @@ func TestTheNewsOfAKakelLetInWaitsForItsName(t *testing.T) {
 		t.Fatalf("it didn't wait for the name: %+v", desk.st.Notices)
 	}
 	names[d.ID] = "robin-server"
-	desk.netKnows(desk.net.roster, names)
+	nameComes(desk, names)
 	if !titled(desk, "robin-server"+in) {
 		t.Errorf("the name came, and the notices are %+v", desk.st.Notices)
 	}
@@ -205,6 +214,8 @@ func TestTheNameOnTheCardIsTheOneSaid(t *testing.T) {
 	_, srv, desk := deskOnServer(t)
 	admin := NetDevice{ID: desk.net.info.Device, Name: srv.kakelCalled(desk.net.info.Device)}
 	srv.netsh.here.Kakels = map[string]hereKakel{admin.ID: {Name: "The big one"}}
+	// Kept, as what is read again from disk replaces what is here
+	must(t, srv.saveHere())
 	srv.netKakels()
 	if len(srv.st.Serving.Clients) != 1 || srv.st.Serving.Clients[0].Name != "The big one" {
 		t.Errorf("who is connected is shown as %+v", srv.st.Serving.Clients)

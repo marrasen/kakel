@@ -611,19 +611,17 @@ func TestAKakelThatOnlyLendsKeysYetIsTriedOn(t *testing.T) {
 
 // A list that can't be written, as on a full or read-only disk, is said once as it changes, and written once it can be.
 func TestAListThatCantBeWrittenIsTriedAgain(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root writes anywhere")
-	}
 	was := keepAgainAfter
 	keepAgainAfter = 200 * time.Millisecond
 	t.Cleanup(func() { keepAgainAfter = was })
 	_, b, keyFile := ownApps(t)
-	dir := filepath.Dir(b.settings.Path())
 	id := savedOff(t, b, "127.0.0.1:1", keyFile)
 	b.reconnectAtStart()
 	b.publish()
-	must(t, os.Chmod(dir, 0o500))
-	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	// A folder in its place can't be written over, on any system
+	at := b.settings.Path()
+	must(t, os.Rename(at, at+".aside"))
+	must(t, os.MkdirAll(filepath.Join(at, "in it"), 0o700))
 	b.st.Notices = nil
 	must(t, b.disconnect(id))
 	for range 5 {
@@ -632,7 +630,8 @@ func TestAListThatCantBeWrittenIsTriedAgain(t *testing.T) {
 	if n := len(b.st.Notices); n != 1 {
 		t.Errorf("it said %d times that the list can't be kept: %+v", n, b.st.Notices)
 	}
-	must(t, os.Chmod(dir, 0o700))
+	must(t, os.RemoveAll(at))
+	must(t, os.Rename(at+".aside", at))
 	b.publish()
 	waitFor(t, b, "the list to be right, with nothing changed", func() bool { return len(b.settings.Reconnect()) == 0 })
 	if n := len(b.st.Notices); n != 1 {

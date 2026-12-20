@@ -270,6 +270,9 @@ func (a *app) netKnows(r *network.Roster, names map[string]string) {
 		}
 	}
 	was := a.net.roster
+	if a.net.heard != nil {
+		names = a.net.heard(names)
+	}
 	a.netNames()
 	a.net.roster, a.net.names = r, names
 	if a.net.m != nil {

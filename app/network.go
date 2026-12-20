@@ -301,6 +301,9 @@ type netHere struct {
 	info   netmember.Info
 	roster *network.Roster
 	names  map[string]string
+	// heard, when set, changes the names as they come, so a test can keep
+	// one from being known.
+	heard func(names map[string]string) map[string]string
 	// online is who is online on any relay, and reached whether this
 	// kakel holds its control socket on one relay or more.
 	online  map[string]bool
