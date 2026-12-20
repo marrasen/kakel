@@ -61,6 +61,9 @@ type Invite struct {
 	// holds (network/hub.go): a kakel joining there reaches the hub at
 	// once, before its public name works.
 	HubLAN []HubLAN `json:"hubLAN,omitempty"`
+	// Words says that the kakel that made the invite compares four words
+	// (JoinWords). One before them leaves it out.
+	Words bool `json:"words,omitempty"`
 }
 
 // HubLAN is where one hub answers on its LANs, over UDP.
@@ -102,6 +105,7 @@ func NewInvite(r *Roster, role Role, ttl time.Duration, now time.Time) (Invite, 
 		Secret:     secret,
 		Expires:    now.Add(ttl).Unix(),
 		DoorKey:    slices.Clone(r.DoorKey),
+		Words:      true,
 	}, nil
 }
 
@@ -202,6 +206,8 @@ type Enrolment struct {
 type signedEnrolment struct {
 	Data []byte `json:"data"`
 	Sig  []byte `json:"sig"`
+	// Words says that the joining kakel shows four words (JoinWords).
+	Words bool `json:"words,omitempty"`
 }
 
 // enrolExtra binds a sealed enrolment to its invite.
@@ -235,7 +241,7 @@ func (i Invite) Enrol(name string, d Device, deviceKey ed25519.PrivateKey, admin
 	if err != nil {
 		return nil, err
 	}
-	plain, err := json.Marshal(signedEnrolment{Data: data, Sig: sig})
+	plain, err := json.Marshal(signedEnrolment{Data: data, Sig: sig, Words: i.Words})
 	if err != nil {
 		return nil, fmt.Errorf("network: encode the enrolment: %w", err)
 	}

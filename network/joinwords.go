@@ -1,0 +1,88 @@
+package network
+
+import (
+	"crypto/rand"
+	"math/big"
+	"strings"
+
+	"github.com/marrasen/kakel/internal/sealbox"
+)
+
+// Letting a computer in with four words. The joining kakel and the one that
+// made the invite each make them of what they have themselves, and people
+// compare the two screens. They are made of:
+//
+//   - the invite's whole text, as it was handed over: the network, the relays
+//     with their certificates and addresses, the roster trusted first, the role,
+//     the door key and the secret;
+//   - the enrolment as the joining kakel signed it: its device, host and box
+//     keys, its own admin key, its name, and whatever else is put in it.
+//
+// So somebody who read the invite and sits in between, and swaps any of that,
+// has the two screens show different words. To have them show the same, they
+// must find keys of their own that give the very same 44 bits. They can't work
+// ahead, as the invite's secret is new each time, and the words to hit hang on
+// keys that the joining kakel makes only as it joins. That leaves them the
+// invite's quarter of an hour, and each try costs a fifth of a second and 64 MiB
+// (FourWords). Even a hundred thousand tries a second, all that time, hit once in
+// some 195 000 joins.
+//
+// Both kakels must know the words. The invite says that the one that made it
+// does (Invite.Words), and the enrolment that the joining one does. Where
+// either doesn't, both show the device key's fingerprint, as before there were
+// words. Taking the word out of either on the way gains nobody anything: then
+// one screen shows words, and the other asks about a fingerprint.
+
+// joinWordsFor is FourWords' purpose for a join. It never changes.
+const joinWordsFor = "let a kakel in to a network"
+
+// JoinWords are the four words of a join with this invite, whose text is text:
+// sealed is the enrolment, as Enrol made it. They are "" when the joining kakel
+// doesn't know them, or the invite doesn't say that its maker does. It takes a
+// fifth of a second, and more on a small computer.
+func (i Invite) JoinWords(text string, sealed []byte) (string, error) {
+	const nonceSize = 24
+	if len(sealed) < nonceSize || len(sealed) > maxSigned {
+		return "", ErrMalformed
+	}
+	plain, err := sealbox.Open(i.derive("kakel network enrolment box v1"),
+		sealed[:nonceSize], sealed[nonceSize:], i.enrolExtra())
+	if err != nil {
+		return "", ErrForged
+	}
+	var se signedEnrolment
+	if err := decodeStrict(plain, &se); err != nil {
+		return "", err
+	}
+	if !se.Words || !i.Words {
+		return "", nil
+	}
+	return FourWords(joinWordsFor, []byte(strings.TrimSpace(text)), se.Data), nil
+}
+
+// OtherWords are n sets of four words made at random, to show beside words for
+// somebody to pick the right one. Every word in them is another one, so any of
+// them tells the sets apart.
+func OtherWords(words string, n int) ([]string, error) {
+	all := strings.Fields(wordList)
+	taken := map[string]bool{}
+	for _, w := range strings.Fields(words) {
+		taken[w] = true
+	}
+	out := make([]string, n)
+	for i := range out {
+		set := make([]string, 0, 4)
+		for len(set) < cap(set) {
+			at, err := rand.Int(rand.Reader, big.NewInt(int64(len(all))))
+			if err != nil {
+				return nil, err
+			}
+			if w := all[at.Int64()]; !taken[w] {
+				taken[w] = true
+				set = append(set, w)
+			}
+		}
+		out[i] = strings.Join(set, " ")
+	}
+	return out, nil
+}
