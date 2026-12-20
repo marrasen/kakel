@@ -345,15 +345,20 @@ func (a *app) networkLeave() {
 		if !ans.Yes || a.net.m != m {
 			return
 		}
-		a.netLeave(m, "left "+name, true, func(stays []string) {
-			switch {
-			case len(stays) > 0:
-				a.failed("Left "+name+", but not all of it is removed", strings.Join(stays, "\n\n"))
-			case ends:
-				a.worked("Left "+name, "Its copy, its keys and its hub are removed.", "")
-			default:
-				a.worked("Left "+name, "This kakel's copy and its keys are removed. To come back, join with a new invite.", "")
+		a.secretsLeave(m, func() {
+			if a.net.m != m {
+				return
 			}
+			a.netLeave(m, "left "+name, true, func(stays []string) {
+				switch {
+				case len(stays) > 0:
+					a.failed("Left "+name+", but not all of it is removed", strings.Join(stays, "\n\n"))
+				case ends:
+					a.worked("Left "+name, "Its copy, its keys and its hub are removed.", "")
+				default:
+					a.worked("Left "+name, "This kakel's copy and its keys are removed. To come back, join with a new invite.", "")
+				}
+			})
 		})
 	})
 }
@@ -510,7 +515,7 @@ func (a *app) whenOut(then func()) bool {
 }
 
 // netKeysOff takes the keys of the network that this kakel was in as info says
-// out of the secrets: its admin key, and those of its phones. r is the roster
+// out of the secrets: its admin key, this computer's vault keys, and those of its phones. r is the roster
 // it held. A phone's key that another kakel of the network made, which shares
 // these secrets, is that one's.
 func (a *app) netKeysOff(info netmember.Info, r *network.Roster) error {
@@ -536,6 +541,14 @@ func (a *app) netKeysOff(info netmember.Info, r *network.Roster) error {
 		}
 		if e := v.Remove(it.ID); e != nil && !errors.Is(e, secrets.ErrNoSuchItem) {
 			err = errors.Join(err, fmt.Errorf("%s: %w", it.Name, e))
+		}
+	}
+	for _, item := range vaultItems(info) {
+		if item == "" {
+			continue
+		}
+		if e := v.Remove(item); e != nil && !errors.Is(e, secrets.ErrNoSuchItem) {
+			err = errors.Join(err, fmt.Errorf("the vault key: %w", e))
 		}
 	}
 	a.showVault()
@@ -565,7 +578,7 @@ func (a *app) netLeftovers(m *netmember.Member, left netmember.Leftovers) {
 	}
 }
 
-// netDropLeftItems takes out of the vault the admin keys a removal or
+// netDropLeftItems takes out of the vault the admin and vault keys a removal or
 // key replacement left that the roster will never name. It is safe
 // whatever became of the network, so it runs even when the leftovers
 // came too late for anything else.
@@ -680,13 +693,20 @@ func (a *app) netReplaceKeys(m *netmember.Member, v *secrets.Vault, admin ed2551
 	if err != nil {
 		return err
 	}
+	req := netmember.KeyReplacement{Unlocked: netmember.Unlocked{Admin: admin}, Admin: newAdmin, AdminItem: it.ID}
+	if a.net.info.VaultItem != "" {
+		req.Unlocked.Vault, req.Old = a.netVaultKeys(v)
+		if req.Vault, req.VaultItem, err = a.vaultKeyMake(v); err != nil {
+			return errors.Join(err, v.Remove(it.ID))
+		}
+	}
 	old := a.net.info.AdminItem
 	a.net.busy = "Replacing this kakel's keys…"
 	a.showNetwork()
 	var took bool
 	a.netStep(func(ctx context.Context) error {
 		var err error
-		took, err = m.ReplaceKeys(ctx, admin, newAdmin, it.ID)
+		took, err = m.ReplaceKeysWith(ctx, req)
 		if took {
 			m.Change(func(i *netmember.Info) { i.AdminItem, i.NextAdminItem = it.ID, "" })
 			if serr := m.Save(); serr != nil {
@@ -703,8 +723,7 @@ func (a *app) netReplaceKeys(m *netmember.Member, v *secrets.Vault, admin ed2551
 			return
 		}
 		if !took {
-			_ = v.Remove(it.ID)
-			a.showVault()
+			a.dropNetItems(it.ID, req.VaultItem)
 			a.failed("Couldn't replace this kakel's keys", capital(err.Error()))
 			return
 		}

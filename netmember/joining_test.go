@@ -222,7 +222,7 @@ func cutJoin(t *testing.T, inv Invited) *Member {
 		t.Fatal(err)
 	}
 	dev := keys.Line(inv.Invite.Role)
-	sealed, err := inv.Invite.Enrol("cut", dev, keys.Device, nil)
+	sealed, err := inv.Invite.Enrol("cut", dev, keys.Device, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

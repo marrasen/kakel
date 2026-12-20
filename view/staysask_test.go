@@ -184,6 +184,48 @@ func TestWhatIsTickedIsInViewInASmallWindow(t *testing.T) {
 	inView("what is wrong", more.problem)
 }
 
+// As a computer is unticked, what the sheet does with the synced secrets on this one
+// changes. Its row says so in its place: the rows stay, and the new words come in a
+// little each frame.
+func TestWhatARowSaysChangesInItsPlace(t *testing.T) {
+	win, _, publish := windowStageOf(t, geom.Sz(1000, 900))
+	q := staysSheet(staysAsk(), 3)
+	const at = 3
+	notes := []string{"It may not open your synced passwords and notes.",
+		"Your recovery sheet lets it open your synced passwords and notes, as no other computer that stays may open them."}
+	says := func(note string) app.State {
+		q.Later.Rows = slices.Clone(q.Later.Rows)
+		q.Later.Rows[at].Note = note
+		return staysState(q)
+	}
+	publish(says(notes[0]))
+	settle()
+	part := win.askMore.later
+	row, rows := part.rows[at], part.rowsF
+	if row.note == nil || row.note.Text != notes[0] {
+		t.Fatal("the row doesn't say it")
+	}
+	high := func() float32 { r, _ := lastUI.Bounds(row.box); return r.Size().H }
+	was, start, moved := high(), high(), 0
+	lastUI.Focus(part.rows[4].box)
+	publish(says(notes[1]))
+	for range 60 {
+		frames(1)
+		if now := high(); now != was {
+			was, moved = now, moved+1
+		}
+	}
+	if part.rowsF != rows || part.rows[at] != row || row.note.Text != notes[1] {
+		t.Error("other rows took the place of those there were")
+	}
+	if lastUI.Focused() != gunim.Node(part.rows[4].box) {
+		t.Error("the keyboard left the row that was ticked")
+	}
+	if was <= start || moved < 5 {
+		t.Errorf("the row grew from %v to %v in %d steps", start, was, moved)
+	}
+}
+
 // So it is in a window with room for nearly all of it.
 func TestWhatIsWrongIsInViewInALargeWindow(t *testing.T) {
 	win, _, publish := windowStageOf(t, geom.Sz(1400, 900))

@@ -314,7 +314,7 @@ func TestAStolenLaptopHidesNoRemoval(t *testing.T) {
 		t.Errorf("%d sides kept, and the one that removed isn't one of them", len(kept.Sides))
 	}
 	// Settled, every side but this one is undone, also the desktop's.
-	if err := h.laptop.HealSplit(ctxOf(t), h.code, nil); err != nil {
+	if _, err := h.laptop.HealSplit(ctxOf(t), h.code, nil, Unlocked{}, false); err != nil {
 		t.Fatal(err)
 	}
 	if sp, ok := h.laptop.Split(); ok {
@@ -377,7 +377,7 @@ func TestASplitHandedOverInTurnIsSettled(t *testing.T) {
 			}
 		}
 	}
-	if err := h.laptop.HealSplit(ctxOf(t), h.code, nil); err != nil {
+	if _, err := h.laptop.HealSplit(ctxOf(t), h.code, nil, Unlocked{}, false); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -420,7 +420,7 @@ func TestAnOldSideKeepsNoOtherFromBeingSettled(t *testing.T) {
 	if !ok || !sp.Heals {
 		t.Fatalf("the new side can't be settled: %+v, %v", sp, ok)
 	}
-	if err := h.laptop.HealSplit(ctxOf(t), out.Code, nil); err != nil {
+	if _, err := h.laptop.HealSplit(ctxOf(t), out.Code, nil, Unlocked{}, false); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -577,6 +577,9 @@ const (
 // sheet settles it. The other is a planned move of a hub that is alive, which
 // that hub says yes to. The third is to give two hubs a version each before
 // they hear of each other: see TestTwoHubsGivenAVersionEach.
+//
+// Beside each such network it plays one about the synced secrets alone, where the
+// thief takes computers off too, and puts them back: playSecretsThief.
 func TestWhateverAStolenLaptopPushes(t *testing.T) {
 	seed, runs := time.Now().UnixNano(), 4
 	if s := os.Getenv(thiefSeedEnv); s != "" {
@@ -602,6 +605,17 @@ func TestWhateverAStolenLaptopPushes(t *testing.T) {
 				}
 			}()
 			playThief(t, mrand.New(mrand.NewSource(seed)), int(uint64(seed)%4))
+		})
+		t.Run(fmt.Sprint("secrets, seed ", seed), func(t *testing.T) {
+			defer func() {
+				if t.Failed() {
+					t.Logf("play it again with %s=%d %s=1", thiefSeedEnv, seed, thiefRunsEnv)
+				}
+			}()
+			rnd := mrand.New(mrand.NewSource(seed))
+			for kind := range secretsKinds {
+				playSecretsThief(t, rnd, kind)
+			}
 		})
 	}
 }
@@ -658,6 +672,35 @@ func playThief(t *testing.T, rnd *mrand.Rand, which int) {
 		keys = append(keys, bare...)
 	}
 	h.syncAll()
+	// In some the laptop syncs its secrets. The thieves' are locked, and they
+	// aren't let in.
+	mine := Unlocked{Admin: h.admin, Vault: newVault(t)}
+	syncs := rnd.Intn(3) > 0
+	if syncs {
+		if err := h.laptop.TurnOnSecrets(ctxOf(t), mine, h.laptop.SecretsNow()); err != nil {
+			t.Fatal(err)
+		}
+		h.syncAll()
+	}
+	var first network.NumberedKey
+	// reads says that the laptop is let in, and seals with no key of a thief's.
+	reads := func(when string) {
+		t.Helper()
+		if !syncs {
+			return
+		}
+		ring, err := h.laptop.SecretsKeys(mine)
+		if err != nil && !errors.Is(err, ErrSecretsDue) || !h.laptop.SecretsNow().Here {
+			t.Fatalf("%s the laptop doesn't open its secrets: %v", when, err)
+		}
+		if first.Epoch == 0 {
+			first = ring[0]
+		}
+		if len(ring) != 1 || ring[0] != first {
+			t.Fatalf("%s the laptop opens %d keys, the first %d", when, len(ring), ring[0].Epoch)
+		}
+	}
+	reads("at first")
 	for _, s := range hubs {
 		rl := *roster(t, h.laptop).RelayByPin(s.line.Pin)
 		h.laptop.SetHubAt(rl.Address, s.at)
@@ -790,6 +833,7 @@ func playThief(t *testing.T, rnd *mrand.Rand, which int) {
 				t.Fatalf("%s: the hub is in the roster as %+v", said(), now)
 			}
 		}
+		reads(said())
 	}
 	r := roster(t, h.laptop)
 	if _, in := r.Device(h.desktop.Info.Device); !in {
@@ -830,13 +874,27 @@ func playThief(t *testing.T, rnd *mrand.Rand, which int) {
 	if len(slices.DeleteFunc(slices.Clone(look.Rows), func(w SheetRow) bool { return w.Kind != SheetHub || !w.Keep })) == 0 {
 		t.Fatal("the list keeps no hub")
 	}
-	req := RemoveRequest{Device: h.desktop.Info.Device, Code: &h.code, Look: &look}
+	// Its secrets are locked, and a thief may have had all let in go: its user goes on.
+	req := RemoveRequest{Device: h.desktop.Info.Device, Code: &h.code, Look: &look, Nobody: true}
 	if _, err := h.laptop.Remove(ctx, req); err != nil {
 		t.Fatalf("the sheet doesn't remove the stolen laptop: %v", err)
 	}
 	stop()
 	now := roster(t, h.laptop)
 	isList(t, look, now)
+	if syncs {
+		ring, err := h.laptop.SecretsKeys(mine)
+		if err != nil || !slices.Contains(ring, first) || ring[0] == first || len(now.SecretsReaders()) != 1 {
+			t.Errorf("after the sheet the laptop opens %d keys of %d let in: %v", len(ring), len(now.SecretsReaders()), err)
+		}
+	} else if now.Secrets != nil && len(now.Secrets.Readers) > 0 {
+		// A thief may turn it on where nobody has. The sheet drops their line.
+		for _, m := range thieves {
+			if _, in := now.Secrets.Reader(m.Info.Device); in {
+				t.Error("after the sheet a thief is let in to the secrets")
+			}
+		}
+	}
 	if slices.ContainsFunc(r.Phones, func(p network.Phone) bool {
 		q, in := now.Phone(p.ID)
 		return in && !bytes.Equal(p.WireGuard, q.WireGuard)
@@ -981,7 +1039,9 @@ func thiefsEdit(rnd *mrand.Rand, h *hubHome, at *network.Roster) (*network.Roste
 	}
 	k := rnd.Intn(len(nx.Relays))
 	rl := &nx.Relays[k]
-	switch op := rnd.Intn(16); op {
+	switch op := rnd.Intn(20); op {
+	case 16, 17, 18, 19:
+		return &nx, thiefsSecrets(rnd, h, &nx, op)
 	case 0:
 		if len(nx.Relays) > 4 {
 			return nil, "enough relays"
@@ -1043,6 +1103,49 @@ func thiefsEdit(rnd *mrand.Rand, h *hubHome, at *network.Roster) (*network.Roste
 	}
 	out.Network, out.Version, out.Prev = nx.Network, nx.Version, nx.Prev
 	return &out, where
+}
+
+// thiefsSecrets changes who opens the synced secrets in nx, as well as a thief
+// without a key to them can.
+func thiefsSecrets(rnd *mrand.Rand, h *hubHome, nx *network.Roster, op int) string {
+	vault, err := network.NewVaultKey()
+	if err != nil {
+		return err.Error()
+	}
+	vk, err := h.desktop.VaultKeyOf(Unlocked{Admin: h.admin2, Vault: vault})
+	if err != nil {
+		return err.Error()
+	}
+	me := network.SecretsReader{Device: h.desktop.Info.Device, Vault: vk}
+	s := nx.Secrets
+	if s == nil || op == 16 {
+		readers := []network.SecretsReader{me}
+		if rnd.Intn(2) == 0 {
+			readers = append(nx.SecretsReaders(), me)
+		}
+		if _, err := network.NewSecrets(nx, readers, nil, 0); err != nil {
+			return err.Error()
+		}
+		return "a secrets key of its own"
+	}
+	switch op {
+	case 17:
+		me.Box = s.Recovery
+		s.Readers = append(s.Readers, me)
+		return "itself let in to the secrets"
+	case 18:
+		s.Due = rnd.Intn(3) > 0
+		nx.DropSecretsReaders(h.laptop.Info.Device)
+		return "the laptop let in no more"
+	}
+	if rnd.Intn(2) == 0 {
+		nx.Secrets = nil
+		return "no secrets"
+	}
+	for i := range s.Readers {
+		s.Readers[i].Vault = vk
+	}
+	return "the laptop's vault key its own"
 }
 
 // mutate changes something in v, and says where.

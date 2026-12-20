@@ -449,7 +449,7 @@ func TestAMissingKeyIsSentOnTheNextRefresh(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	sr, r, _, err := laptop.signApproval(ctx, c, e, admin)
+	sr, r, _, err := laptop.signApproval(ctx, c, e, admin, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

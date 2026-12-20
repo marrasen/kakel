@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"crypto/ecdh"
 	"crypto/ed25519"
 	"errors"
 	"fmt"
@@ -146,6 +147,9 @@ type recoverHere struct {
 	// the hub took it, or this computer couldn't keep the network.
 	item  string
 	admin ed25519.PrivateKey
+	// vault is the vault key made for it, and vaultItem the vault's item of it.
+	vault     *ecdh.PublicKey
+	vaultItem string
 }
 
 // recoverListed is the list of who stays that the question id shows.
@@ -452,9 +456,9 @@ func (a *app) recoverKeptAsk(in NetworkRecover, stand netmember.RescueStand) {
 			return
 		}
 		a.net.busy = "Giving up the old recovery…"
-		var item string
+		var items []string
 		a.netStep(func(context.Context) (err error) {
-			item, err = netmember.DropRescue(root)
+			items, err = netmember.DropRescue(root)
 			return err
 		}, func(err error) {
 			a.net.busy = ""
@@ -464,27 +468,29 @@ func (a *app) recoverKeptAsk(in NetworkRecover, stand netmember.RescueStand) {
 			}
 			log.Printf("network: recover: the recovery signed before is given up by its user")
 			a.netKeeps(nil)
-			a.recoverDropKey(item)
+			a.recoverDropKey(items...)
 			a.recoverHubGone(func() { a.networkRecover(in) })
 		})
 	})
 }
 
-// recoverDropKey takes the admin key made for a recovery, the vault's item id,
+// recoverDropKey takes the keys made for a recovery, the vault's items ids,
 // out of the vault again, off the program's goroutine.
-func (a *app) recoverDropKey(id string) {
-	if id == "" {
+func (a *app) recoverDropKey(ids ...string) {
+	ids = slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return id == "" })
+	if len(ids) == 0 {
 		return
 	}
 	v, err := a.vaultOpen()
 	if err != nil {
-		log.Printf("network: recover: the admin key made for it stays in your secrets: %v", err)
+		log.Printf("network: recover: the keys made for it stay in your secrets: %v", err)
 		return
 	}
 	go func() {
-		if err := v.Remove(id); err != nil && !errors.Is(err, secrets.ErrNoSuchItem) {
-			log.Printf("network: recover: the admin key made for it stays in your secrets: %v", err)
-			return
+		for _, id := range ids {
+			if err := v.Remove(id); err != nil && !errors.Is(err, secrets.ErrNoSuchItem) {
+				log.Printf("network: recover: a key made for it stays in your secrets: %v", err)
+			}
 		}
 		a.toLoop(a.showVault)
 	}()
@@ -587,7 +593,17 @@ func (a *app) recoverNamed(names map[string]string) {
 				rows[i].Ticked = q.Later.Rows[at].Ticked
 			}
 		}
-		q.Later.Rows = rows
+		// What this computer's row says of the synced secrets hangs on the ticks.
+		var ticked []string
+		for _, r := range rows {
+			if r.Ticked {
+				ticked = append(ticked, r.ID)
+			}
+		}
+		look := l.look
+		look.Rows = slices.Clone(look.Rows)
+		sheetTicks(&look, ticked)
+		q.Later.Rows = a.secretsNoted(rows, look, "")
 	})
 }
 
@@ -798,7 +814,7 @@ func (a *app) recoverStop() {
 	if a.net.busy != "" {
 		return
 	}
-	r, item, kept := re.r, re.item, false
+	r, items, kept := re.r, []string{re.item, re.vaultItem}, false
 	re.stop()
 	a.net.busy = "Stopping…"
 	a.netStep(func(context.Context) error {
@@ -821,7 +837,7 @@ func (a *app) recoverStop() {
 			}
 			return
 		}
-		a.recoverDropKey(item)
+		a.recoverDropKey(items...)
 		a.recoverHubGone(nil)
 		log.Printf("network: recover: given up, and nothing changed")
 	})
@@ -910,7 +926,7 @@ func (a *app) recoverGo() {
 	}
 	if re.admin != nil {
 		// Signed already: it is asked again whether the hub took it.
-		a.recoverSign(r, netmember.RescueSign{Admin: re.admin, AdminItem: re.item})
+		a.recoverSign(r, netmember.RescueSign{Admin: re.admin, AdminItem: re.item, Vault: re.vault, VaultItem: re.vaultItem})
 		return
 	}
 	if !re.state.Found {
@@ -1163,16 +1179,24 @@ func (a *app) recoverWithKey(r *netmember.Rescue, look netmember.SheetLook, as r
 			it, err := v.Put(secrets.Item{Name: "Network admin key", Kind: secrets.NetworkAdminKey,
 				Notes: "Signs which kakels are in your network."}, encodeAdmin(req.Admin))
 			req.AdminItem = it.ID
-			return err
+			if err != nil {
+				return err
+			}
+			vault, item, err := a.vaultKeyMake(v)
+			if err != nil {
+				return errors.Join(err, v.Remove(it.ID))
+			}
+			req.Vault, req.VaultItem = vault.PublicKey(), item
+			return nil
 		}, func(err error) {
 			a.net.busy = ""
 			switch {
 			case a.net.recover.r != r:
-				a.recoverDropKey(req.AdminItem)
+				a.recoverDropKey(req.AdminItem, req.VaultItem)
 			case err != nil:
 				a.netProblem(recoverForm, err)
 			default:
-				re.item = req.AdminItem
+				re.item, re.vaultItem = req.AdminItem, req.VaultItem
 				a.recoverSign(r, req)
 			}
 		})
@@ -1186,11 +1210,11 @@ func (a *app) hubDirOr() string {
 	return dir
 }
 
-// recoverNotSigned takes the admin key made out of the vault again.
+// recoverNotSigned takes the keys made out of the vault again.
 func (a *app) recoverNotSigned() {
 	re := &a.net.recover
-	a.recoverDropKey(re.item)
-	re.item, re.admin = "", nil
+	a.recoverDropKey(re.item, re.vaultItem)
+	re.item, re.admin, re.vaultItem, re.vault = "", nil, "", nil
 }
 
 // recoverSign signs, and takes the network then.
@@ -1225,7 +1249,7 @@ func (a *app) recoverSign(r *netmember.Rescue, req netmember.RescueSign) {
 		}
 		switch {
 		case signedStill(err):
-			re.admin, re.item = req.Admin, req.AdminItem
+			re.admin, re.item, re.vault, re.vaultItem = req.Admin, req.AdminItem, req.Vault, req.VaultItem
 			a.netProblem(recoverForm, errors.New(signedWords(err, "Click Next to")))
 			return
 		case errors.Is(err, netmember.ErrNobodyTook):
@@ -1350,14 +1374,14 @@ func (a *app) recoverGoOn(root string) {
 		a.net.keptAgain.Stop()
 	}
 	var m *netmember.Member
-	var item string
+	var items []string
 	stand := netmember.RescueNone
 	// Given up in this run of kakel, its hub may run here still.
 	srv, port := a.hub.srv, a.hub.port
 	var hubErr error
 	a.netStep(func(ctx context.Context) (err error) {
 		stand = netmember.HowRescue(root)
-		if m, item, err = netmember.ResumeRescue(ctx, root); err == nil && m != nil {
+		if m, items, err = netmember.ResumeRescue(ctx, root); err == nil && m != nil {
 			hubErr = a.recoverFound(m, srv, port)
 		}
 		return err
@@ -1408,7 +1432,7 @@ func (a *app) recoverGoOn(root string) {
 				a.netProblem(recoverForm, nil)
 			}
 			a.recoverHubGone(nil)
-			a.recoverDropKey(item)
+			a.recoverDropKey(items...)
 			why := "Nothing was signed, so nothing changed."
 			if stand == netmember.RescueSigned {
 				why = "It was signed, but your hub was asked, and didn't take it, so nothing changed."

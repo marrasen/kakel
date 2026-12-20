@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"errors"
 	"net"
 	"net/netip"
 	"os"
@@ -169,6 +170,7 @@ func TestWrongWordsLetNobodyIn(t *testing.T) {
 	} {
 		t.Run(how, func(t *testing.T) {
 			a, b := wordsJoin(t, NetworkJoin{Passphrase: "four small boats", Use: true})
+			vaultItem := b.net.info.VaultItem
 			a.handle(picks(letInAsked(a), b.st.Network.Join.Words))
 			waitAll(t, "the one that asked to hear", func() bool { return !b.st.Network.Joining && b.st.Network.Problem != "" && !b.net.leaving }, a, b)
 			if n := len(a.net.roster.Devices); n != 1 {
@@ -191,6 +193,9 @@ func TestWrongWordsLetNobodyIn(t *testing.T) {
 			}
 			if n := adminItems(t, b); n != 0 {
 				t.Errorf("%d admin keys left", n)
+			}
+			if vaultItem == "" || !vaultKeyGone(t, b, vaultItem) {
+				t.Errorf("the join's vault key %q is left", vaultItem)
 			}
 			if b.serving.server != nil {
 				t.Error("the others can use it")
@@ -253,7 +258,8 @@ func TestAClosedKakelHearsOfANo(t *testing.T) {
 }
 
 // A kakel that ended before the network was asked is in none as it starts, and
-// the next Join takes the admin key of the first out of the secrets.
+// the next Join takes the admin key and the vault key of the first out of the
+// secrets.
 func TestAJoinThatEndedBeforeItAskedLeavesNothing(t *testing.T) {
 	a := stepsApp(t)
 	toShare(t, a)
@@ -263,7 +269,7 @@ func TestAJoinThatEndedBeforeItAskedLeavesNothing(t *testing.T) {
 	makeSecrets(t, b)
 	v, err := b.vault()
 	must(t, err)
-	_, item, err := b.joinAdmin(v, "Home")
+	_, item, _, vaultItem, err := b.joinKeys(v, "Home")
 	must(t, err)
 	b.join.kept.Network, b.join.kept.Use = strings.Repeat("ab", 16), true
 	b.joinKeep()
@@ -276,6 +282,9 @@ func TestAJoinThatEndedBeforeItAskedLeavesNothing(t *testing.T) {
 	waitAll(t, "the join", func() bool { return c.st.Network.Joining }, a, c)
 	if _, err := v.Secret(item); err == nil {
 		t.Error("the first admin key is still in the secrets")
+	}
+	if _, err := v.VaultKeySecret(vaultItem); !errors.Is(err, secrets.ErrNoSuchItem) {
+		t.Errorf("the first vault key is still in the secrets: %v", err)
 	}
 	if n := adminItems(t, c); n != 1 {
 		t.Errorf("%d admin keys", n)

@@ -3,6 +3,7 @@ package app
 import (
 	"cmp"
 	"context"
+	"crypto/ecdh"
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
@@ -118,14 +119,15 @@ func ReadInvite(typed string, now time.Time) JoinInvite {
 // networks are in.
 const joinFile = "network-join.json"
 
-// joinKept is joinFile. AdminItem is the admin key made for a join that isn't
-// through, by its ID in the secrets. It outlives the rest of the file while the
-// secrets are locked.
+// joinKept is joinFile. AdminItem and VaultItem are the admin key and the vault
+// key made for a join that isn't through, by their IDs in the secrets. They
+// outlive the rest of the file while the secrets are locked.
 type joinKept struct {
 	Network   string   `json:"network,omitempty"`
 	Use       bool     `json:"use,omitzero"`
 	Share     []string `json:"share,omitempty"`
 	AdminItem string   `json:"adminItem,omitempty"`
+	VaultItem string   `json:"vaultItem,omitempty"`
 }
 
 // joinHere is the program's hold on joining.
@@ -247,8 +249,10 @@ func (a *app) takeNetworkJoin(o Options) {
 }
 
 // networkJoin joins the network an invite is to, and then waits for a yes there.
-// A laptop or desktop joins with an admin key of its own, made here and kept in
-// the secrets, and taken out again when the join comes to nothing.
+// A laptop or desktop joins with an admin key and a vault key of its own, made
+// here and kept in the secrets, and taken out again when the join comes to
+// nothing. The vault key comes with the join, so that the same yes covers it and
+// the synced secrets can be given to this computer later.
 func (a *app) networkJoin(in NetworkJoin) {
 	if a.net.busy != "" || a.whenOut(func() { a.networkJoin(in) }) || a.netUnread("Couldn't join a network") {
 		return
@@ -303,48 +307,60 @@ func (a *app) networkJoin(in NetworkJoin) {
 		made:   func() { a.join.locked = true }}, in.Passphrase,
 		func(err error) { wrong(err) }, func(v *secrets.Vault) error {
 			a.net.busy = ""
-			admin, it, err := a.joinAdmin(v, name)
+			admin, it, vault, vaultItem, err := a.joinKeys(v, name)
 			if err != nil {
 				wrong(err)
 				return nil
 			}
 			req.Admin, req.AdminItem = admin.Public().(ed25519.PublicKey), it
+			req.Vault, req.VaultItem = vault.PublicKey(), vaultItem
 			a.joinMake(root, req, nl, inv, kept)
 			return nil
 		})
 }
 
-// joinAdmin is a new admin key for a network to join, kept in v. It is noted
-// before it is used, so that one of a kakel that ended is found again: that one
-// goes, as no network was asked with it.
-func (a *app) joinAdmin(v *secrets.Vault, name string) (ed25519.PrivateKey, string, error) {
-	if old := a.join.kept.AdminItem; old != "" {
+// joinKeys are a new admin key and a new vault key for a network to join, kept
+// in v. They are noted before they are used, so that those of a kakel that ended
+// are found again: they go, as no network was asked with them.
+func (a *app) joinKeys(v *secrets.Vault, name string) (admin ed25519.PrivateKey, item string, vault *ecdh.PrivateKey, vaultItem string, err error) {
+	for _, old := range []string{a.join.kept.AdminItem, a.join.kept.VaultItem} {
+		if old == "" {
+			continue
+		}
 		if err := v.Remove(old); err != nil && !errors.Is(err, secrets.ErrNoSuchItem) {
-			log.Printf("network: remove the admin key of a join that came to nothing: %v", err)
+			log.Printf("network: remove a key of a join that came to nothing: %v", err)
 		}
 	}
-	admin, err := netmember.NewAdminKey()
-	if err != nil {
-		return nil, "", err
+	a.join.kept.AdminItem, a.join.kept.VaultItem = "", ""
+	if admin, err = netmember.NewAdminKey(); err != nil {
+		a.joinKeep()
+		return nil, "", nil, "", err
 	}
 	it, err := v.Put(secrets.Item{Name: "Network admin key: " + name, Kind: secrets.NetworkAdminKey,
 		Notes: "Signs which kakels are in the network " + name + "."}, encodeAdmin(admin))
 	if err != nil {
-		return nil, "", err
+		a.joinKeep()
+		return nil, "", nil, "", err
 	}
 	a.join.kept.AdminItem = it.ID
 	a.joinKeep()
-	return admin, it.ID, nil
+	if vault, vaultItem, err = a.vaultKeyMake(v); err != nil {
+		a.dropAdminItem(it.ID)
+		return nil, "", nil, "", err
+	}
+	a.join.kept.VaultItem = vaultItem
+	a.joinKeep()
+	return admin, it.ID, vault, vaultItem, nil
 }
 
 // joinMake asks the network inv is to, once everything it takes is there.
 func (a *app) joinMake(root string, req netmember.JoinRequest, nl relay.NetworkLink, inv network.Invite, kept joinKept) {
 	if a.net.m != nil || a.net.busy != "" {
 		// Another way in was taken while the secrets were opened.
-		a.dropAdminItem(req.AdminItem)
+		a.dropJoinItems(req.AdminItem, req.VaultItem)
 		return
 	}
-	kept.AdminItem = req.AdminItem
+	kept.AdminItem, kept.VaultItem = req.AdminItem, req.VaultItem
 	a.join.kept = kept
 	a.joinKeep()
 	a.net.busy = "Reaching " + inviteTo(nl) + "…"
@@ -372,7 +388,7 @@ func (a *app) joinMake(root string, req netmember.JoinRequest, nl relay.NetworkL
 			}
 			return
 		}
-		a.joinOver(req.AdminItem)
+		a.joinOver(req.AdminItem, req.VaultItem)
 		if stopped {
 			log.Printf("network: the join was cancelled")
 			return
@@ -381,12 +397,12 @@ func (a *app) joinMake(root string, req netmember.JoinRequest, nl relay.NetworkL
 	})
 }
 
-// joinOver forgets a join that came to nothing, with its admin key. What was
-// typed stays on the page.
-func (a *app) joinOver(adminItem string) {
-	a.join.kept = joinKept{AdminItem: a.join.kept.AdminItem}
+// joinOver forgets a join that came to nothing, with its admin key and its vault
+// keys. What was typed stays on the page.
+func (a *app) joinOver(adminItem string, vaultItems ...string) {
+	a.join.kept = joinKept{AdminItem: a.join.kept.AdminItem, VaultItem: a.join.kept.VaultItem}
 	a.joinKeep()
-	a.dropAdminItem(adminItem)
+	a.dropJoinItems(adminItem, vaultItems...)
 }
 
 // inviteTo is the network an invite is to, for a person.
@@ -456,7 +472,7 @@ func (a *app) joinKeep() {
 		return
 	}
 	k := a.join.kept
-	if k.Network == "" && k.AdminItem == "" {
+	if k.Network == "" && k.AdminItem == "" && k.VaultItem == "" {
 		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			log.Printf("network: forget what to share: %v", err)
 		}
@@ -501,7 +517,10 @@ func (a *app) joinLoad(m *netmember.Member) {
 		if m != nil && m.Info.AdminItem == k.AdminItem {
 			k.AdminItem = ""
 		}
-		a.joinOver(k.AdminItem)
+		if m != nil && slices.Contains(vaultItems(m.Info), k.VaultItem) {
+			k.VaultItem = ""
+		}
+		a.joinOver(k.AdminItem, k.VaultItem)
 	case m.Joined():
 		a.postAside(a.joinThrough)
 	}
@@ -524,7 +543,8 @@ func (a *app) joinThrough() {
 }
 
 // networkCancelJoin stops a join, being made or waiting for a yes, and takes the
-// admin key made for it out of the secrets. The one that was asked is told.
+// admin key and the vault key made for it out of the secrets. The one that was
+// asked is told.
 func (a *app) networkCancelJoin() {
 	if a.join.stop != nil {
 		a.join.stop()
@@ -540,7 +560,7 @@ func (a *app) networkCancelJoin() {
 		return
 	}
 	a.netDrop()
-	a.joinOver(m.Told().AdminItem)
+	a.joinOver(m.Told().AdminItem, vaultItems(m.Told())...)
 	a.netForget(m, nil, func(err error) {
 		if err != nil {
 			a.failed("Couldn't forget the join", err.Error())
@@ -591,10 +611,24 @@ func (w *withdrawing) end() {
 	}
 }
 
-// dropAdminItem takes an admin key made for a join that never happened out of
-// the secrets, when they open without asking. Until they do it is noted. Left in,
-// it is harmless: no roster names it.
-func (a *app) dropAdminItem(id string) {
+// dropAdminItem takes an admin key made for a join that never happened, or
+// another key of the network that nothing names, out of the secrets, when they
+// open without asking. Until they do it is noted. Left in, it is harmless: no
+// roster names it.
+func (a *app) dropAdminItem(id string) { a.dropNoted(id, &a.join.kept.AdminItem) }
+
+// dropJoinItems takes the admin key and the vault keys made for a join that
+// never happened out of the secrets, as dropAdminItem does.
+func (a *app) dropJoinItems(adminItem string, vaultItems ...string) {
+	a.dropAdminItem(adminItem)
+	for _, id := range vaultItems {
+		a.dropNoted(id, &a.join.kept.VaultItem)
+	}
+}
+
+// dropNoted takes the key id out of the secrets, and notes it in kept, a field
+// of joinKept, while they don't open without asking.
+func (a *app) dropNoted(id string, kept *string) {
 	if id == "" {
 		return
 	}
@@ -603,13 +637,13 @@ func (a *app) dropAdminItem(id string) {
 		err = v.Remove(id)
 	}
 	if err != nil && !errors.Is(err, secrets.ErrNoSuchItem) {
-		log.Printf("network: the admin key made for the join stays in your secrets for now: %v", err)
-		a.join.kept.AdminItem = id
+		log.Printf("network: a key that nothing uses stays in your secrets for now: %v", err)
+		*kept = id
 		a.joinKeep()
 		return
 	}
-	if a.join.kept.AdminItem == id {
-		a.join.kept.AdminItem = ""
+	if *kept == id {
+		*kept = ""
 		a.joinKeep()
 	}
 	a.showVault()
@@ -694,7 +728,7 @@ const notLetInServer = "If you didn't let it in just now, leave the network: typ
 
 // netNotLetIn ends the join of m, which nobody let in.
 func (a *app) netNotLetIn(m *netmember.Member, st netmember.JoinStand) {
-	a.joinOver(m.Told().AdminItem)
+	a.joinOver(m.Told().AdminItem, vaultItems(m.Told())...)
 	if a.net.m != m {
 		return
 	}

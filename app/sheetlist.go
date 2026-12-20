@@ -62,6 +62,21 @@ func (a *app) sheetRows(look netmember.SheetLook, gone string, now time.Time) []
 					r.Label += ", " + roleWords(w.Device.Role)
 				}
 				from("Nobody knows who let it in", "Let in", "Its keys were changed by ")
+				switch {
+				case w.Fixed && look.Top.Secrets != nil && w.Device.Role == network.RoleAdmin:
+					// What this says changes with the ticks of the others.
+					r.Note = a.secretsNote(w, gone, now)
+					marked = marked || w.SecretsEnd || w.SecretsCome
+				case w.Secrets:
+					say = append(say, secretsMayWords)
+					mark(w.Gave, "Given them by ", hubWhen(w.Gave.At, now))
+				case w.SecretsEnd:
+					marked = true
+					say = append(say, secretsEndWords)
+					if w.Gave.Known {
+						say = append(say, "Given them by "+a.sheetBy(w.Gave, gone)+hubWhen(w.Gave.At, now))
+					}
+				}
 			case netmember.SheetPhone:
 				r.Label = capital(a.phoneWas(w.ID)) + ", a phone"
 				from("Nobody knows who added it", "Added", "New codes from ")
@@ -178,6 +193,55 @@ func (a *app) sheetRows(look netmember.SheetLook, gone string, now time.Time) []
 	return slices.Concat(first, rest, off)
 }
 
+// secretsNote says what the sheet makes of the synced secrets on this computer, whose
+// row is w.
+func (a *app) secretsNote(w netmember.SheetRow, gone string, now time.Time) string {
+	given := ""
+	if odd := w.Gave.Stranger || w.Gave.Through(gone); w.Gave.Known && (odd || w.SecretsEnd) {
+		given = "Given them by " + a.sheetBy(w.Gave, gone) + hubWhen(w.Gave.At, now)
+	}
+	say := ""
+	switch {
+	case w.SecretsCome:
+		return sentences([]string{secretsComeWords})
+	case w.Secrets:
+		say = secretsMayWords
+	case w.SecretsEnd:
+		say = secretsEndWords
+	default:
+		return sentences([]string{secretsNotWords})
+	}
+	if given == "" {
+		return sentences([]string{say})
+	}
+	return sentences([]string{say, given})
+}
+
+// secretsNoted is rows, with what the row of this computer says of the synced
+// secrets as look has it now.
+func (a *app) secretsNoted(rows []AskRow, look netmember.SheetLook, gone string) []AskRow {
+	rows = slices.Clone(rows)
+	for i := range rows {
+		if w := look.Row(rows[i].ID); w != nil && rows[i].Note != "" {
+			rows[i].Note = a.secretsNote(*w, gone, netmember.Now())
+		}
+	}
+	return rows
+}
+
+const (
+	secretsMayWords = "It may open your synced passwords and notes"
+	secretsNotWords = "It may not open your synced passwords and notes"
+	// secretsComeWords say that the sheet lets this computer in
+	// (netmember.SheetRow.SecretsCome).
+	secretsComeWords = "Your recovery sheet lets it open your synced passwords and notes, as no other computer that stays may open them"
+)
+
+// secretsEndWords say of a computer that stays in the network that the sheet
+// ends its access to the synced secrets (netmember.SheetRow.SecretsEnd).
+const secretsEndWords = "It loses your synced passwords and notes, as kakel can't tell whether you or somebody else let it in to them. " +
+	"It keeps the copies it has. If it is yours, turn syncing on there again afterwards"
+
 func boolInt(b bool) int {
 	if b {
 		return 1
@@ -253,6 +317,9 @@ func (a *app) sheetListWords(look netmember.SheetLook, gone string) string {
 	if len(look.Unknown) > 0 {
 		out = append(out, hubNetName(a.net.info.Name)+" holds settings this version of kakel doesn't know. They are left out: "+unknownNames(look.Unknown)+".")
 	}
+	if a.net.recover.r != nil && look.Top != nil && look.Top.Secrets != nil {
+		out = append(out, "Your recovery sheet lets this computer open your synced passwords and notes too.")
+	}
 	if look.More {
 		out = append(out, "More computers were let in or removed than are listed here.")
 	}
@@ -292,6 +359,7 @@ func sheetTicks(look *netmember.SheetLook, ids []string) {
 			w.Keep = slices.Contains(ids, w.ID)
 		}
 	}
+	look.Ticked()
 }
 
 // sheetListAsk shows what the sheet is about to sign, look, in a question of
@@ -302,7 +370,7 @@ func (a *app) sheetListAsk(look netmember.SheetLook, title, yes string, always b
 	rows := a.sheetRows(look, "", netmember.Now())
 	if !always && !look.Parted && len(look.Unknown) == 0 && !slices.ContainsFunc(look.Rows, func(w netmember.SheetRow) bool {
 		// What this computer took off itself is no news.
-		return w.LetIn.Stranger || w.Changed.Stranger || w.Kind == netmember.SheetKey ||
+		return w.LetIn.Stranger || w.Changed.Stranger || w.Kind == netmember.SheetKey || w.SecretsEnd || w.SecretsCome ||
 			!w.In && !(len(w.Off.Line) > 0 && w.Off.Line[0] == a.net.info.Device)
 	}) {
 		then(look)
@@ -326,9 +394,12 @@ func (a *app) sheetListShow(look netmember.SheetLook, rows []AskRow, title, yes,
 	id = a.askStays(Ask{Title: title, Yes: yes, Icon: "network", Wide: true, Later: AskPart{Open: true, Text: text, Rows: rows}}, func(ans AskAnswered) {
 		switch {
 		case ans.Ticking:
-			// Kept, for rows that are named later (recoverNamed).
+			// Kept, for rows that are named later (recoverNamed), with what this
+			// computer's row says of the synced secrets as the ticks have it now.
+			look.Rows = slices.Clone(look.Rows)
+			sheetTicks(&look, ans.Rows)
 			a.askChanges(id, func(q *Ask) {
-				q.Later.Rows = slices.Clone(q.Later.Rows)
+				q.Later.Rows = a.secretsNoted(q.Later.Rows, look, "")
 				for i := range q.Later.Rows {
 					q.Later.Rows[i].Ticked = slices.Contains(ans.Rows, q.Later.Rows[i].ID)
 				}
@@ -471,6 +542,10 @@ func (a *app) lostWord(n netmember.News) string {
 		return "An admin key that belongs to none of your computers was changed" + then + "It is as the list says."
 	case netmember.NewsSheet:
 		return "The recovery sheet was replaced" + then
+	case netmember.NewsSecrets:
+		return named + " was given your synced passwords and notes" + then + "Give them to it again."
+	case netmember.NewsSecretsOff:
+		return named + " left your synced passwords and notes" + then + "It may open them still."
 	case netmember.NewsOther:
 		return "Something that this kakel doesn't know was changed" + then + "It is as it was."
 	}

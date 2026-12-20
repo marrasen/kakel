@@ -21,7 +21,7 @@ func wordsJoin(t *testing.T) (inv Invite, sealed []byte) {
 func enrolWith(t *testing.T, inv Invite, name string) []byte {
 	t.Helper()
 	k := newMember(t, inv.Role)
-	sealed, err := inv.Enrol(name, k.dev, k.key, nil)
+	sealed, err := inv.Enrol(name, k.dev, k.key, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +192,7 @@ func TestASwappedInviteWithoutItsWordsIsToldApart(t *testing.T) {
 		t.Fatalf("the new computer doesn't take their roster: %v", err)
 	}
 	k := newMember(t, got.Role)
-	sealed, err := got.Enrol("cabin", k.dev, k.key, nil)
+	sealed, err := got.Enrol("cabin", k.dev, k.key, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,7 +253,7 @@ func TestSomebodyInBetweenAJoin(t *testing.T) {
 			made, _ := wordsJoin(t)
 			given := c.given(made)
 			k := newMember(t, made.Role)
-			sent, err := given.Enrol("cabin", k.dev, k.key, nil)
+			sent, err := given.Enrol("cabin", k.dev, k.key, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -277,7 +277,7 @@ func TestSomebodyInBetweenAJoin(t *testing.T) {
 	// the joining one signed can't be made to say less.
 	made, _ := wordsJoin(t)
 	k := newMember(t, made.Role)
-	sent, err := made.Enrol("cabin", k.dev, k.key, nil)
+	sent, err := made.Enrol("cabin", k.dev, k.key, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

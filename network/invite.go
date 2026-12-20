@@ -213,6 +213,11 @@ type Enrolment struct {
 	// whatever the invite says of them. It is in what the device key signs, so
 	// nobody on the way can take it out.
 	KnowsWords bool `json:"words,omitempty"`
+	// Vault is the joining laptop's or desktop's vault key, nil when it has
+	// none, as one from before there were vault keys. What its user compares
+	// before they let it in covers it, so the secrets may be given to it with
+	// no more questions about who it is. None is taken from a server.
+	Vault *VaultKey `json:"vault,omitzero"`
 }
 
 type signedEnrolment struct {
@@ -230,8 +235,8 @@ func (i Invite) enrolExtra() []byte {
 // it, so only the kakel that made the invite opens it and the relay can
 // neither read the name nor swap the keys. admin is the public half of
 // the joining kakel's own admin key, which an invite for an admin
-// needs, and nil for a server.
-func (i Invite) Enrol(name string, d Device, deviceKey ed25519.PrivateKey, admin ed25519.PublicKey) ([]byte, error) {
+// needs, and nil for a server. vault is its vault key, nil for none.
+func (i Invite) Enrol(name string, d Device, deviceKey ed25519.PrivateKey, admin ed25519.PublicKey, vault *VaultKey) ([]byte, error) {
 	if len(deviceKey) != ed25519.PrivateKeySize ||
 		!d.DeviceKey.Equal(deviceKey.Public()) {
 		return nil, errors.New("network: the device key does not match the device")
@@ -240,9 +245,9 @@ func (i Invite) Enrol(name string, d Device, deviceKey ed25519.PrivateKey, admin
 		return nil, errors.New("network: an admin joins with an admin key of its own")
 	}
 	if i.Role != RoleAdmin {
-		admin = nil
+		admin, vault = nil, nil
 	}
-	e := Enrolment{Network: i.Network, Invite: i.ID(), Name: name, Device: d, Admin: admin, KnowsWords: true}
+	e := Enrolment{Network: i.Network, Invite: i.ID(), Name: name, Device: d, Admin: admin, Vault: vault, KnowsWords: true}
 	return i.sealEnrolment(e, deviceKey)
 }
 
@@ -327,9 +332,14 @@ func (i Invite) OpenEnrolment(sealed []byte, now time.Time) (Enrolment, error) {
 			return Enrolment{}, fmt.Errorf("%w: an admin joins with an admin key of its own", ErrMalformed)
 		}
 	} else {
-		e.Admin = nil
+		e.Admin, e.Vault = nil, nil
 	}
 	e.Device.Role = i.Role
+	joins := e.Device
+	joins.Admin = e.Admin
+	if e.Vault != nil && e.Vault.Check(i.Network, joins) != nil {
+		return Enrolment{}, fmt.Errorf("%w: the vault key is not the joining computer's", ErrMalformed)
+	}
 	e.Device.Unknown = nil
 	return e, nil
 }
