@@ -37,7 +37,9 @@ func TestHubIsToldOfTheTriesThatLost(t *testing.T) {
 		}
 	}
 	h := n.hub()
-	awaitHub(t, time.Second, "the hub to forget them", func() bool {
+	// Told, the hub forgets them at once; not told, only after hubShake. Half of
+	// that leaves a busy computer time and tells the two apart.
+	awaitHub(t, hubShake/2, "the hub to forget them", func() bool {
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		return h.shaking == unfinished{} && len(h.places) == 0
