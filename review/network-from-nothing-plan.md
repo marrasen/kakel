@@ -216,6 +216,13 @@ its own says *Also give it my 42 passwords and notes*.
 - A kakel closed while its join waits goes on with the same join, and the same
   words, when it opens again. It ends with the invite. Only where no hub can be
   asked whether there was a yes does it wait longer, a day at most.
+- The computer that made the invite keeps it on disk until it is answered, closed or
+  run out, in a file that only the user can read, as it always did. So the question
+  comes again after a restart, also where the hub itself started anew.
+- The hub tells each kakel who came in from outside last and when (`relay/hubaway.go`,
+  the event `away`), so everybody's page says *Reached from outside*. No address is
+  sent, and which phone it was is told to laptops and desktops alone. A kakel of
+  beta.32 passes the event by.
 
 The laptop's card is under Your kakels on both. **Open Window** works in
 both directions.
@@ -1006,8 +1013,8 @@ again.
   so nobody can try enough keys in the 15 minutes to get the same 44
   bits.
 
-  *What they are made of* (`network/joinwords.go`): the whole text of the
-  invite, as each computer has it, and the enrolment exactly as the new
+  *What they are made of* (`network/joinwords.go`): all that
+  the invite holds, as each computer read it, and not how it was pasted; and the enrolment exactly as the new
   computer signed it. The invite holds the network, the hub's addresses and
   certificates, the roster to trust first, the role, the door key and the
   secret. The enrolment holds the new computer's device, host and box keys, its
@@ -1022,11 +1029,23 @@ again.
   clicks without looking still picks wrong two times in three, and a wrong pick
   closes the invite.
 
-  *What the words don't cover:* the name of the network in the link, which is only
-  for show, and an older kakel. The words are used only where the invite and the
-  enrolment both say that their kakel knows them. Taken out of either on the way,
-  one screen shows words and the other asks about a fingerprint, and the question
-  says to refuse then.
+  *What the words don't cover:*
+  - The name of the network in the link, which is only for show.
+  - An older kakel, beta.32 or before. Both screens then show the fingerprint of the
+    new computer's key. That covers nothing of the invite. Somebody in between who
+    swaps the invite for one with their own hub and roster, and passes the rest on,
+    has both screens show the same fingerprint, and the new computer trusts their
+    roster. The older kakel can't show or send more, so nothing here can tell. It
+    ends when both are updated, and USAGE says to do that first.
+  - An invite swapped whole for one to a stranger's network, who lets the new computer
+    in there. It can't tell. So it says, as it is let in, to leave the network if
+    nobody let it in just now.
+
+  *Two that both know the words can't be forced back to the fingerprint.* The new
+  computer says in what it signs that it knows them, whatever the invite says. With
+  the invite's word of them taken out, it shows a fingerprint and the other one asks
+  about words. With the enrolment swapped too, both show a fingerprint, but not the
+  same one.
 - **A new or recovered kakel** has no older copy to compare with. A
   thief's device key, or the hub, could show it old passwords until it
   has met another kakel.

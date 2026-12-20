@@ -1894,6 +1894,11 @@ stands:
   why, and **Open Windows settings** opens the place to change it.
 - **The hub is off.**
 
+Your other computers say *Reached from outside* too, as soon as the hub has told
+them, and go on saying it after a restart. That takes this version of kakel on
+both. With an older one at either end, they say whether they reach the hub, as
+before. A server isn't told which phone came in.
+
 If the laptop can't get in, open **It didn't work** and check:
 
 1. The forward in the router is for UDP, not TCP, and both ports are the
@@ -1962,9 +1967,10 @@ Then, on the new computer:
 - **On a server**: `kakel -serve -install -network-join '<the line>'`, with an
   invite for a **Server**. It prints four words and waits. Once it is let in, it
   says so, and goes on to run kakel as a service (see [As a systemd
-  service](#as-a-systemd-service)). Without `-install` it waits the same way, and
-  then serves. A server in a network needs no `-relay` and no `-port`: your
-  kakels reach it through the network's hub or relays, and directly at home.
+  service](#as-a-systemd-service)), also if your SSH connection ended meanwhile.
+  Without `-install` it waits the same way, and then serves. A server in a
+  network needs no `-relay` and no `-port`: your kakels reach it through the
+  network's hub or relays, and directly at home.
 
 These open the same page with the invite filled in, for you to click **Join**:
 the invite pasted into the launcher (**Join Home**, or **Join Network** for a
@@ -1977,8 +1983,9 @@ came from outside: join only a network of your own.
 
 The computer that joins shows **four words**, as *anchor lemon quiet stone*. The
 one that made the invite asks **Let robin-laptop in?**, with three sets of words.
-Click the set that the other computer shows. Then it is in, and has a card under
-**Your kakels** in Machines on every kakel. Its dot is green while it is online.
+Click the set that the other computer shows: all four words must match. Then it
+is in, and has a card under **Your kakels** in Machines on every kakel. Its dot is
+green while it is online.
 **Open Window** on the card opens a window on it: no code and no fingerprint.
 
 If none of the three is right, choose **None of these**. Enter and Escape do
@@ -1988,15 +1995,27 @@ it another way, as by phone.
 
 The words are made on both computers, from the whole invite and from all that the
 new computer sends: its keys and its name. Whoever swaps any of that on the way
-makes the two screens show different words. They can't look for keys that
+makes the two screens show different words. How you paste the invite makes no
+difference, also where mail broke its line in two. They can't look for keys that
 happen to give the same words either: each try is slow on purpose, and they have
 until the invite runs out. The fingerprint of the new computer's key is under
 **Device key** on its page.
 
 A kakel of v0.12.2-beta.32 or older doesn't know the words. Then both computers
 show the fingerprint of the new computer's **device key** instead. Let it in only
-if the two are the same. If the new computer shows four words while the other one
-asks about a fingerprint, refuse.
+if the two are the same. If one of them shows four words and the other a
+fingerprint, refuse, or choose **None of these**: somebody may be in between.
+
+**The fingerprint guards less than the words.** It is the new computer's key alone,
+and says nothing of the invite. If one of the two computers has beta.32 or older,
+somebody who can change the invite on its way can put their own hub in it, and
+both computers still show the same fingerprint. So update both first. If you can't,
+send the invite a way that nobody else can change, as on a USB stick.
+
+**The words guard the network that the invite is for.** They can't stop somebody who
+gives the new computer an invite to a network of their own, and lets it in there.
+So if the new computer says it is in, and you picked no words, choose **Leave…** on
+it at once.
 
 #### When a join doesn't get through
 
@@ -2017,8 +2036,15 @@ that, make a new one.
 
 **Cancel** takes the join back, also on the other computer, and leaves nothing of
 it here. If you close kakel while it waits, it goes on waiting with the same
-words when you open it again. If nobody lets it in before the invite runs out, it
-gives up by itself and says so. On a server, Ctrl+C is Cancel.
+words when you open it again. So does the computer that made the invite: it shows
+the invite again, or asks **Let robin-laptop in?** again, until you answered or the
+invite ran out. If nobody lets the new computer in before that, it gives up by
+itself and says so.
+
+On a server, Ctrl+C cancels the join of `kakel -serve -install -network-join`.
+Without `-install` it only stops kakel: run `kakel -serve` before the invite runs
+out, and it waits on with the same words. A bad invite in `-network-join` changes
+nothing: the join that waits goes on waiting.
 
 An invite works once. A kakel already in a network can't join another, and says
 so.
