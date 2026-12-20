@@ -1126,7 +1126,18 @@ func (s *NetworkServer) serveJoin(w http.ResponseWriter, r *http.Request, c call
 		http.Error(w, "that kakel is not on the relay now", http.StatusNotFound)
 		return
 	}
-	far, done, err := s.splice.ask(r.Context(), ctl.h, from, r.URL.Query().Get("copies") == "1")
+	copies := r.URL.Query().Get("copies") == "1"
+	far, done, err := s.splice.ask(r.Context(), ctl.h, from, copies)
+	if err == errLeft {
+		// It may have come back meanwhile, as a laptop does that was carried
+		// to another network: it is asked where it is now.
+		s.mu.Lock()
+		now := s.controls[to]
+		s.mu.Unlock()
+		if now != nil && now != ctl {
+			far, done, err = s.splice.ask(r.Context(), now.h, from, copies)
+		}
+	}
 	switch err {
 	case nil:
 	case errBusy:
