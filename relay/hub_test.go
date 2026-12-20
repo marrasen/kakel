@@ -1107,6 +1107,27 @@ func TestHubChecksAddressesWhenCrowded(t *testing.T) {
 		defer way.mu.Unlock()
 		return got, err
 	}
+	// hold keeps count places taken at the address at, until what it returns
+	// is called. The callers of start give up after hubShake, many at once,
+	// and for a moment the hub then has room.
+	hold := func(at netip.Addr, count int) func() {
+		taken := func(by int) {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			p := h.places[at]
+			if p == nil {
+				p = &unfinished{}
+				h.places[at] = p
+			}
+			p.add(false, by)
+			h.shaking.add(false, by)
+			if *p == (unfinished{}) {
+				delete(h.places, at)
+			}
+		}
+		taken(count)
+		return func() { taken(-count) }
+	}
 	gone := func() {
 		t.Helper()
 		stop()
@@ -1124,23 +1145,27 @@ func TestHubChecksAddressesWhenCrowded(t *testing.T) {
 	home.Store(one)
 	start(one, 4*mostShakingPer)
 	awaitHub(t, 4*time.Second, "4 handshakes half done from one address", func() bool { return shaking() == mostShakingPer })
+	let := hold(netip.MustParseAddr("203.0.113.7"), mostShakingPer)
 	if got, err := retries(newUDPWay(t, n.bound)); err != nil || got != 0 {
 		t.Errorf("from elsewhere: %d Retry packets, %v", got, err)
 	}
 	if got, err := retries(one); err != nil || got == 0 {
 		t.Errorf("from that address: %d Retry packets, %v", got, err)
 	}
+	let()
 	gone()
 
 	// Many at many.
 	start(newUDPWay(t, n.bound), 2*mostShaking)
 	awaitHub(t, 4*time.Second, "32 handshakes half done", func() bool { return shaking() >= mostShaking })
-	if got, err := retries(newUDPWay(t, n.bound)); err != nil || got == 0 {
-		t.Errorf("at a crowded hub: %d Retry packets, %v", got, err)
-	}
 	if got := shaking(); got > mostShaking {
 		t.Errorf("%d handshakes are under way, past %d", got, mostShaking)
 	}
+	let = hold(netip.MustParseAddr("192.0.2.1"), mostShaking)
+	if got, err := retries(newUDPWay(t, n.bound)); err != nil || got == 0 {
+		t.Errorf("at a crowded hub: %d Retry packets, %v", got, err)
+	}
+	let()
 	gone()
 	if got, err := retries(newUDPWay(t, n.bound)); err != nil || got != 0 {
 		t.Errorf("at a quiet hub: %d Retry packets, %v", got, err)

@@ -692,6 +692,18 @@ func playThief(t *testing.T, rnd *mrand.Rand, which int) {
 		h.laptop.SetHubAt(rl.Address, s.at)
 		h.desktop.SetHubAt(rl.Address, s.at)
 	}
+	if two {
+		// Both hubs hold the newest version before the thief starts. One that is
+		// behind could be given another: see TestTwoHubsGivenAVersionEach.
+		for _, s := range hubs {
+			c := h.laptop.ClientOf(h.laptop.Current(*roster(t, h.laptop).RelayByPin(s.line.Pin)))
+			_, _, err := h.laptop.Sync(ctxOf(t), c, 0)
+			c.Close()
+			if err != nil {
+				t.Fatalf("the laptop doesn't sync with a hub before anything: %v", err)
+			}
+		}
+	}
 	if older {
 		olderFirst(t, h)
 	}

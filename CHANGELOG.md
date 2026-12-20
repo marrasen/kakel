@@ -151,6 +151,9 @@ you have to a hub.
 
 ### Fixed
 
+- **A crash when a connection is given up.** Giving up a connection to
+  another kakel in the moment after it got through could close the whole
+  kakel.
 - **`kakel -relay -check` on Windows.** It could say that the check did not
   finish, for a relay that belongs to a network. It says that the relay is
   claimed now.
