@@ -70,6 +70,8 @@ older kakel lacks the hub's door key.
   Before, kakel tried once as it started, said "Couldn't connect", and
   stayed off. Now it tries again by itself, and at once when your network's
   hub says that the other is there. One you disconnected stays off. (#482)
+- A kakel whose name came or changed just as it connected was refused, and you
+  had to click Open Window again. It is let in now.
 - Open Window on a kakel that is off says once why it can't, and no longer
   again and again while kakel waits for it.
 - **Notices call a kakel by its name**, as on its card, and not by an ID such

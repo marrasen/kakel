@@ -1,11 +1,15 @@
 package serve
 
 import (
+	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+
+	"golang.org/x/crypto/ssh"
 )
 
 // A pasted key is one line of a public key: not two, not a private key,
@@ -233,5 +237,41 @@ func TestPlusAndPicked(t *testing.T) {
 	var none *Allowed
 	if none.Picked(func(string) bool { return true }).Len() != 0 || none.Plus(nil).Len() != 0 {
 		t.Error("nothing gave keys")
+	}
+}
+
+// whileSigning is a key that does something as it is asked to sign: the server has said that the key may connect, and
+// has not let it in yet.
+type whileSigning struct {
+	ssh.Signer
+	do func()
+}
+
+func (w whileSigning) Sign(rand io.Reader, data []byte) (*ssh.Signature, error) {
+	w.do()
+	return w.Signer.Sign(rand, data)
+}
+
+// A caller called something else while it signs in, as once its record comes from the network, is let in by its new
+// name. One whose key is taken off meanwhile is not.
+func TestAKeyRenamedWhileItSignsInIsLetIn(t *testing.T) {
+	key, line := aKey(t, "Kakel 5a3ff085")
+	s := serving(t, line)
+	renamed, err := ParseAllowed(append(bytes.TrimSpace(ssh.MarshalAuthorizedKey(key.PublicKey())), " robin-desktop\n"...), "the test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := connect(t, s, whileSigning{key, func() { s.SetAllowed(renamed) }})
+	if err != nil {
+		t.Fatalf("renamed while it signed in, it was refused: %v", err)
+	}
+	defer client.Close()
+	waitFor(t, "the client to arrive", func() bool { return len(s.Clients()) == 1 })
+	if got := s.Clients()[0].Name; got != "robin-desktop" {
+		t.Errorf("it is in as %q, want its new name", got)
+	}
+	if late, err := connect(t, s, whileSigning{key, func() { s.SetAllowed(&Allowed{}) }}); err == nil {
+		_ = late.Close()
+		t.Error("its key was taken off while it signed in, and it got in")
 	}
 }
