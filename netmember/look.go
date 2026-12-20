@@ -415,10 +415,7 @@ func (m *Member) lookHeld() (SheetLook, error) {
 	out.Top, out.FromStart = top, rs[0].Version == 1
 	out.Split, out.Parted = m.Split()
 	past := m.pastOf(held, rs)
-	reads, err := m.sheetReaders(held, rs)
-	if err != nil {
-		return out, err
-	}
+	reads := m.sheetReaders(held, rs)
 	now := top.SecretsReaders()
 	if top.Secrets != nil && m.Info.Role == network.RoleAdmin {
 		out.own = m.Info.Device

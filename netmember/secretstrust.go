@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"errors"
+	"log"
 	"reflect"
 	"slices"
 
@@ -54,8 +55,8 @@ import (
 //
 // This computer seals with a key only where the newest version counts (SecretsKeys).
 // And it wraps one for a computer only where that one was let in by the last version
-// that counts here, or was named in the question that its user just answered. That
-// is checked in one place, just before the key is wrapped (secretsTrust.lets), by the
+// that counts here and never left since, or was named in the question that its user
+// just answered. That is checked in one place, just before the key is wrapped (secretsTrust.lets), by the
 // only two that wrap one: makeKey and handKey. Each call of them says whom the
 // question named. TestKeysAreWrappedInOnePlace finds any other.
 //
@@ -183,6 +184,10 @@ type secretsTrust struct {
 	// newest key that did.
 	last *network.Roster
 	top  *secretsSeal
+	// stayed are those that last let in, and that have been in the network ever
+	// since, this computer always among them. One that left was removed, by the user
+	// or by a thief, also in a version that doesn't count, and last doesn't show it.
+	stayed []network.SecretsReader
 	// sound are the versions whose keys may be opened and handed on: all but
 	// those after last that don't count.
 	sound []*network.Roster
@@ -220,17 +225,20 @@ func followSecrets(srs []network.SignedRoster, rs []*network.Roster, yes secrets
 			} else {
 				t.ok = !t.off && t.goesOn(rs[:i], r, srs[i].Signer)
 			}
-			t.ended = slices.DeleteFunc(t.ended, func(rd network.SecretsReader) bool {
+			left := func(rd network.SecretsReader) bool {
 				d, in := r.Device(rd.Device)
 				return !in || rd.Vault.Check(r.Network, d) != nil
-			})
+			}
+			t.ended = slices.DeleteFunc(t.ended, left)
+			// Whether this one may go on is for takenOut to say.
+			t.stayed = slices.DeleteFunc(t.stayed, func(rd network.SecretsReader) bool { return rd.Device != me && left(rd) })
 		}
 		if !t.ok && r.Secrets != nil && (start && !begun || yes.has(r)) {
 			t.ok, t.off = true, false
 		}
 		begun = begun || r.Secrets != nil
 		if t.ok {
-			if t.last = r; r.Secrets != nil {
+			if t.last, t.stayed = r, slices.Clone(r.SecretsReaders()); r.Secrets != nil {
 				t.top, t.back, t.ended = sealOf(r), nil, nil
 			}
 		}
@@ -368,21 +376,19 @@ func readersBut(rds []network.SecretsReader, id string) []network.SecretsReader 
 }
 
 // mends reports whether this computer may make a new key though the version there
-// is doesn't count: it has the newest that did, and all that are let in with it are
-// let in by the last version that counted too, so whoever started anew is gone.
+// is doesn't count: it has the newest that did, and all that are let in with it were
+// let in by the last version that counted too, and never left since. So whoever
+// started anew is gone.
 func (t secretsTrust) mends(me string, readers []network.SecretsReader, ring network.SecretsRing) bool {
 	others := readersBut(readers, me)
-	return !t.ok && !t.off && t.last != nil && t.top.inRing(ring) && len(others) < len(readers) && readersWithin(others, t.last.SecretsReaders())
+	return !t.ok && !t.off && t.last != nil && t.top.inRing(ring) && len(others) < len(readers) && readersWithin(others, t.stayed)
 }
 
 // lets reports whether a key may be wrapped for each of readers: the last version
-// that counts let it in, or it is one of named, whom the question named that this
-// computer's user just answered.
+// that counts let it in and it never left since, or it is one of named, whom the
+// question named that this computer's user just answered.
 func (t secretsTrust) lets(readers, named []network.SecretsReader) bool {
-	if t.last != nil {
-		named = slices.Concat(named, t.last.SecretsReaders())
-	}
-	return readersWithin(readers, named)
+	return readersWithin(readers, slices.Concat(named, t.stayed))
 }
 
 // keyMade is what makeKey takes.
@@ -442,24 +448,26 @@ func (m *Member) asShown(shown SecretsStand) error {
 // others ask again, and their rows say so (SheetRow.SecretsEnd). Who syncs since it
 // was turned on first, or by the rules 2 to 4 at the top of this file, stays: most
 // sheets are used on a computer that doesn't sync itself.
-func (m *Member) sheetReaders(srs []network.SignedRoster, rs []*network.Roster) ([]network.SecretsReader, error) {
+func (m *Member) sheetReaders(srs []network.SignedRoster, rs []*network.Roster) []network.SecretsReader {
 	readers := rs[len(rs)-1].SecretsReaders()
 	if len(readers) == 0 {
-		return nil, nil
+		return nil
 	}
 	yes, err := m.secretsYeses()
 	if err != nil {
-		return nil, err
+		// As a damaged file: it must not stop the sheet.
+		log.Printf("network: what you agreed to for the synced passwords and notes can't be read, so the recovery sheet goes by the list alone: %v", err)
+		yes = nil
 	}
 	// Of the others it isn't known here what they turned off, and that this one
 	// did is nothing to them.
 	t := followSecrets(srs, rs, yes, "", true)
 	if t.ok {
-		return readers, nil
+		return readers
 	}
 	before := t.ended
 	if t.last != nil {
 		before = append(before, t.last.SecretsReaders()...)
 	}
-	return slices.DeleteFunc(readers, func(r network.SecretsReader) bool { return !readersWithin([]network.SecretsReader{r}, before) }), nil
+	return slices.DeleteFunc(readers, func(r network.SecretsReader) bool { return !readersWithin([]network.SecretsReader{r}, before) })
 }

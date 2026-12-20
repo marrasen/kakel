@@ -447,7 +447,8 @@ type SheetUse struct {
 	// Admin is this kakel's own admin key, as its secrets have it, nil when they
 	// are locked. Its line gets that back, when somebody put another in it.
 	Admin ed25519.PublicKey
-	// IfNobody is LetIn for when none of those let in is left in the list.
+	// IfNobody is LetIn for when none of those let in is left in the list, or this
+	// kakel is let in with a vault key that isn't this one.
 	IfNobody *network.VaultKey
 	// EndSecrets is, on a server, its user's word to go on without the synced
 	// secrets (ErrSecretsServer): syncing is off then, each computer keeps the
@@ -812,6 +813,13 @@ func (use SheetUse) edit(next *network.Roster, t *removing) error {
 	letIn := use.LetIn
 	if letIn == nil && len(next.SecretsReaders()) == 0 {
 		letIn = use.IfNobody
+	}
+	if letIn == nil && use.Join == nil && use.IfNobody != nil {
+		// Let in with a vault key that its secrets don't have any more, as a store put
+		// back has it: the list says that it may open them, and so it can.
+		if rd, in := next.Secrets.Reader(use.me); in && !bytes.Equal(rd.Vault.Key, use.IfNobody.Key) {
+			letIn = use.IfNobody
+		}
 	}
 	if letIn != nil && next.Secrets != nil {
 		id := use.me

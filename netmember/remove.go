@@ -480,7 +480,12 @@ func (m *Member) signOff(next network.Roster, signer ed25519.PrivateKey, base ui
 		return sr, none, err
 	}
 	if t.after = after; t.agrees {
-		if err := m.agree(after); err != nil {
+		switch err := m.agree(after); {
+		case err == nil:
+		case byCode:
+			// The sheet always works. At worst its user is asked once more.
+			log.Printf("network: %v", err)
+		default:
 			return sr, none, err
 		}
 	}
