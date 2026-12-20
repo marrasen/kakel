@@ -221,7 +221,7 @@ func (m *Member) replaceVault(before, next *network.Roster, req KeyReplacement, 
 		return nil
 	}
 	if m.readsIn(before) && req.Vault != nil && req.Unlocked.Vault != nil {
-		t, err := m.trusts(req.vaults())
+		t, err := m.trusts()
 		if err != nil {
 			return err
 		}
@@ -235,7 +235,11 @@ func (m *Member) replaceVault(before, next *network.Roster, req KeyReplacement, 
 				return err
 			}
 			readers := append(next.SecretsReaders(), network.SecretsReader{Device: keys.Line(network.RoleAdmin).ID, Vault: vk})
-			_, err = network.NewSecrets(next, readers, ring, 0)
+			_, rs, err := m.chain()
+			if err != nil {
+				return err
+			}
+			_, err = network.NewSecrets(next, readers, ring, network.SecretsAbove(next.Secrets, rs))
 			return err
 		}
 		log.Printf("network: the new vault key isn't let in to the synced secrets until another computer says yes: %v", err)

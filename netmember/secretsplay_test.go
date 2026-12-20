@@ -34,8 +34,10 @@ type secretsThief struct {
 	honest []network.Device
 	lines  []network.SecretsReader
 	blobs  []*network.Secrets
-	// made are the secrets keys that they made.
+	// made are the secrets keys that they made, and old those they had when they
+	// were let in, which they seal in theirs.
 	made []network.NumberedKey
+	old  network.SecretsRing
 }
 
 // id is the device ID of the thief's computer i.
@@ -186,7 +188,7 @@ func (th *secretsThief) edit(r *network.Roster) string {
 		if any(2) == 0 {
 			readers = append(r.SecretsReaders(), readers...)
 		}
-		k, err := network.NewSecrets(r, readers, network.SecretsRing{{Epoch: 1, Key: network.SecretsKey{1}}}, 0)
+		k, err := network.NewSecrets(r, readers, append(network.SecretsRing{{Epoch: 1, Key: network.SecretsKey{1}}}, th.old...), uint64(any(3)))
 		if err != nil {
 			return ""
 		}
@@ -244,14 +246,14 @@ func (th *secretsThief) next(cur *network.Roster) (sr network.SignedRoster, now 
 // paced runs do again for as long as the hub says that too much is asked of it at
 // once, as the play asks much more than a thief has to.
 func paced(do func() error) error {
-	for range 40 {
+	for range 240 {
 		err := do()
 		if err == nil || !strings.Contains(err.Error(), "too much asked") {
 			return err
 		}
 		time.Sleep(250 * time.Millisecond)
 	}
-	return errors.New("the hub had too much asked of it for ten seconds")
+	return errors.New("the hub had too much asked of it for a minute")
 }
 
 // sync has each computer sync, the ones that are in the network.

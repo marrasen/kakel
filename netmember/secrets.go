@@ -40,11 +40,12 @@ import (
 //   - SecretsKeys gives the keys: seal with the first one only while it returns
 //     no error, and open with any of them. A record sealed with an older key is
 //     to be sealed again with the newest (#473).
-//   - ErrSecretsNew, from that or from MendSecrets, says that somebody started
-//     the secrets anew, and that this computer's user didn't agree to it. Name
-//     who may open them now, with a way to remove each, and AgreeSecrets for a
-//     yes (secretstrust.go). To ask (AskSecrets) is such a yes too, so that page
-//     names them as well.
+//   - ErrSecretsNew, from that or from MendSecrets, says that this computer can't
+//     tell whether its user agreed to the key there is. That may be a thief's
+//     work, and may be the user's own: the page must not say that it is the one
+//     or the other. Name who may open them now, with a way to remove each, and
+//     AgreeSecrets for a yes (secretstrust.go). To ask (AskSecrets) is such a yes
+//     too, so that page names them as well.
 //   - ErrSecretsClosed says that the key doesn't open here: TurnOnSecrets makes
 //     another where that is the way on, and else this computer asks again.
 //   - Remove, ReplaceKeysWith, UseSheet and Rescue.Sign do their part of it by
@@ -68,20 +69,21 @@ var (
 	// there for it doesn't open: it asks again.
 	ErrSecretsClosed = errors.New("the key to the synced passwords and notes doesn't open on this computer: " +
 		"turn syncing on again here, or have another computer let it in again")
-	// ErrSecretsNew says that this computer is let in with a key that its user
-	// didn't agree to: somebody started the synced secrets anew. Nothing is sealed
-	// with it (secretstrust.go). Removing who did it puts it right, and so does
-	// AgreeSecrets, when it was the user.
-	ErrSecretsNew = errors.New("another computer started your synced passwords and notes anew and let this one in, and nobody agreed to that here. " +
-		"If you didn't do it, remove the computers that you don't know")
+	// ErrSecretsNew says that this computer is let in, and can't tell whether its
+	// user agreed to the key there is: somebody started the synced secrets anew,
+	// the user or a thief, or what this computer kept of it is gone. Nothing is
+	// sealed with it (secretstrust.go), until its user says yes (AgreeSecrets).
+	ErrSecretsNew = errors.New("this computer can't tell whether you agreed to how your passwords and notes are synced now, so it syncs none. " +
+		"That happens when syncing was stopped and started again, and when kakel's folder here was put back from an older copy. " +
+		"Look at which computers may open them. If you know them all, say yes here. If not, first remove those that you don't know")
 	// ErrSecretsDue says that a new key has to be made before anything is sealed
 	// (MendSecrets).
 	ErrSecretsDue = errors.New("a computer left the synced passwords and notes, and they have no new key yet")
 	// ErrSecretsServer says that the recovery sheet can't be used on a server
 	// now, as it would have to open the secrets there. EndSecrets goes on all the
 	// same, and syncing ends.
-	ErrSecretsServer = errors.New("somebody syncs passwords and notes in this network, and a server may not open them. " +
-		"Use the recovery sheet on a laptop or desktop, or end the syncing with it here")
+	ErrSecretsServer = errors.New("this network has synced passwords and notes, and a server may not open them. " +
+		"Use the recovery sheet on a laptop or desktop, or go on without them here")
 	// ErrNoVaultKey says that a kakel that joins brought no vault key.
 	ErrNoVaultKey = errors.New("that computer's kakel is older and can't sync passwords and notes yet: update it, and it asks itself")
 
@@ -141,7 +143,7 @@ func (m *Member) SecretsNow() SecretsStand {
 	out.On, out.Orphaned = len(out.Readers) > 0, len(out.Readers) == 0
 	out.Due = out.On && r.SecretsDue()
 	if out.Here {
-		t, err := m.trusts(nil)
+		t, err := m.trusts()
 		out.Unagreed = err != nil || !t.ok
 	}
 	return out
@@ -159,15 +161,15 @@ func (m *Member) SetVaultItem(item string) error {
 	return m.Save()
 }
 
-// SecretsKeys are the secrets keys that u opens, the newest first. What is
-// sealed, is sealed with the first, and only when the error is nil: else the
+// SecretsKeys are the secrets keys that u opens, the one there is now first. What
+// is sealed, is sealed with the first, and only when the error is nil: else the
 // ring has the earlier ones, to open with.
 func (m *Member) SecretsKeys(u Unlocked) (network.SecretsRing, error) {
 	r, err := m.Roster()
 	if err != nil {
 		return nil, err
 	}
-	t, err := m.trusts(u.vaults())
+	t, err := m.trusts()
 	if err != nil {
 		return nil, err
 	}
@@ -187,9 +189,13 @@ func (m *Member) SecretsKeys(u Unlocked) (network.SecretsRing, error) {
 	case !t.ok:
 		return ring, ErrSecretsNew
 	}
-	if _, err := network.SecretsKeyOf(r, u.Vault); err != nil {
+	key, err := network.SecretsKeyOf(r, u.Vault)
+	if err != nil {
 		return ring, ErrSecretsClosed
 	}
+	// An earlier one may have a higher number.
+	now := network.NumberedKey{Epoch: r.Secrets.Epoch, Key: key}
+	ring = append(network.SecretsRing{now}, slices.DeleteFunc(ring, func(k network.NumberedKey) bool { return k == now })...)
 	if r.SecretsDue() {
 		return ring, ErrSecretsDue
 	}
@@ -253,7 +259,7 @@ func (m *Member) VaultKeyOf(u Unlocked) (network.VaultKey, error) {
 // put back as it was. What the old key sealed is sealed again by whoever has it.
 func (m *Member) TurnOnSecrets(ctx context.Context, u Unlocked) error {
 	_, err := m.changeSecrets(ctx, u, func(next *network.Roster) (bool, error) {
-		t, err := m.trusts(u.vaults())
+		t, err := m.trusts()
 		if err != nil {
 			return false, err
 		}
@@ -280,7 +286,7 @@ func (m *Member) TurnOnSecrets(ctx context.Context, u Unlocked) error {
 			return false, err
 		}
 		if _, err = network.NewSecrets(next, []network.SecretsReader{{Device: m.Info.Device, Vault: vk}},
-			network.SecretsKeysOf(t.sound, u.vaults()...), secretsAbove(0, rs)); err != nil {
+			network.SecretsKeysOf(t.sound, u.vaults()...), network.SecretsAbove(next.Secrets, rs)); err != nil {
 			return false, err
 		}
 		if len(next.Secrets.Readers) == 0 {
@@ -289,17 +295,6 @@ func (m *Member) TurnOnSecrets(ctx context.Context, u Unlocked) error {
 		return true, m.agree(sealOf(next), false)
 	})
 	return err
-}
-
-// secretsAbove is the highest number of a secrets key in rs, or above. One so
-// high that none would be left counts for nothing, as a thief's does.
-func secretsAbove(above uint64, rs []*network.Roster) uint64 {
-	for _, r := range rs {
-		if r.Secrets != nil && r.Secrets.Epoch < network.MaxRevision/2 {
-			above = max(above, r.Secrets.Epoch)
-		}
-	}
-	return above
 }
 
 // TurnOffSecrets takes this computer out: its items stay its own. The others
@@ -342,7 +337,7 @@ func (m *Member) MendSecrets(ctx context.Context, u Unlocked) (bool, error) {
 		if !m.readsIn(r) {
 			return false, nil
 		}
-		t, err := m.trusts(u.vaults())
+		t, err := m.trusts()
 		if err != nil {
 			return false, err
 		}
@@ -378,7 +373,7 @@ func (m *Member) newSecrets(next *network.Roster, u Unlocked) error {
 	if u.Vault == nil {
 		return errNoVaultGiven
 	}
-	t, err := m.trusts(u.vaults())
+	t, err := m.trusts()
 	if err != nil {
 		return err
 	}
@@ -414,8 +409,15 @@ func (m *Member) renewSecrets(next *network.Roster, u Unlocked, t secretsTrust) 
 		}
 		readers[i].Vault = vk
 	}
-	_, err := network.NewSecrets(next, readers, network.SecretsKeysOf(t.sound, u.vaults()...), 0)
-	return err
+	_, rs, err := m.chain()
+	if err != nil {
+		return err
+	}
+	if _, err = network.NewSecrets(next, readers, network.SecretsKeysOf(t.sound, u.vaults()...), network.SecretsAbove(next.Secrets, rs)); err != nil || t.ok {
+		return err
+	}
+	// This one follows nothing that counts here, so it counts as one made here.
+	return m.agree(sealOf(next), false)
 }
 
 // secretsGone is the part of a removal about the secrets, once next doesn't
@@ -458,7 +460,7 @@ func (m *Member) letIn(next *network.Roster, u Unlocked, device string, vault ne
 	case !m.readsIn(next):
 		return ErrNotReader
 	}
-	if t, err := m.trusts(u.vaults()); err != nil {
+	if t, err := m.trusts(); err != nil {
 		return err
 	} else if !t.ok {
 		return ErrSecretsNew
@@ -573,7 +575,7 @@ func (m *Member) AskSecrets(ctx context.Context, u Unlocked) (words string, err 
 	case !bytes.Equal(d.Admin, pub):
 		return "", errOtherAdmin
 	}
-	t, err := m.trusts(u.vaults())
+	t, err := m.trusts()
 	if err != nil {
 		return "", err
 	}

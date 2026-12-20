@@ -328,9 +328,11 @@ func TestNobodySealsForAThiefWhoTurnsSyncingOn(t *testing.T) {
 }
 
 // The thief puts back both that were let in, and is removed. Neither computer can
-// tell whether the other should be there, as its user may have removed it. One
-// yes, at either, gets both going, with a key that the thief doesn't have.
-func TestOneYesGetsAllGoingAfterAThief(t *testing.T) {
+// tell whether the other should be there, as its user may have removed it, nor
+// whether a yes there is the user's: who was removed has the key from before too.
+// So each asks its user once, and then both go on with one key that the thief
+// doesn't have.
+func TestOneYesOnEachGetsAllGoingAfterAThief(t *testing.T) {
 	h := newSecretsHome(t)
 	h.on(h.desktop)
 	first, thief := h.seals(h.laptop), h.third
@@ -370,8 +372,13 @@ func TestOneYesGetsAllGoingAfterAThief(t *testing.T) {
 	}
 	h.must(h.desktop.AgreeSecrets(ctxOf(t), h.u(h.desktop)))
 	h.sync()
+	if ring, err := h.laptop.SecretsKeys(h.u(h.laptop)); !errors.Is(err, ErrSecretsNew) || !slices.Contains(ring, first) {
+		t.Errorf("after a yes on the desktop alone the laptop has %d keys: %v", len(ring), err)
+	}
+	h.must(h.laptop.AgreeSecrets(ctxOf(t), h.u(h.laptop)))
+	h.sync()
 	if seal := h.seals(h.desktop); seal != h.seals(h.laptop) || seal.Key == key || seal == first {
-		t.Error("after a yes on the desktop the two don't seal with one new key")
+		t.Error("after a yes on both the two don't seal with one new key")
 	}
 	if ring, err := h.laptop.SecretsKeys(h.u(h.laptop)); err != nil || !slices.Contains(ring, first) {
 		t.Errorf("the laptop lost what was sealed before: %v", err)

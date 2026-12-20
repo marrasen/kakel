@@ -424,8 +424,9 @@ func (a *app) removalGo(rm *removal, code *network.RecoveryCode, rekey bool) {
 	a.removalUnlocks(rm, req, rekey, phones, names, func() { a.removalSays(rm, "") })
 }
 
-// removalEndsSyncing asks whether to turn syncing off, which the recovery sheet
-// on a server does, and runs then after a yes.
+// removalEndsSyncing asks whether to go on without the synced secrets, which the
+// recovery sheet on a server does, and runs then after a yes. Where nobody is let
+// in any more, only the sheet opens what there was, and no syncing ends.
 func (a *app) removalEndsSyncing(rm *removal, then func()) {
 	q := Ask{
 		Title: "Turn off syncing for passwords and notes?",
@@ -439,7 +440,18 @@ func (a *app) removalEndsSyncing(rm *removal, then func()) {
 			names = append(names, a.kakelCalled(r.Device))
 		}
 		q.Facts = []AskFact{{Label: "Synced by", Name: wordsAnd(names)}}
+	} else {
+		q.Title = "Lose the old synced passwords and notes?"
+		q.Text = "No computer syncs them now, and only your recovery sheet still opens the old ones. A server can't carry them over to the new sheet, so they are lost for good. " +
+			"To keep them, cancel, and use the sheet on a laptop or desktop. Each computer keeps the copies it has."
+		q.Yes = "Lose Them"
 	}
+	a.removalAlso(rm, q, then)
+}
+
+// removalAlso asks q beside the question of rm, which waits, and runs then after a
+// yes.
+func (a *app) removalAlso(rm *removal, q Ask, then func()) {
 	a.removalChanges(rm, func(q *Ask) { q.Busy, q.Problem = "Waiting for your answer…", "" })
 	go func() {
 		_, err := a.ask(context.Background(), q)
@@ -468,13 +480,11 @@ func (a *app) sheetLetsIn(look netmember.SheetLook) bool {
 }
 
 // removalLetsIn is removalUnlocks for a sheet that lets this computer in to the
-// synced secrets. The removal doesn't wait for that: with the secrets locked, or
-// gone, it goes on without.
+// synced secrets. With the secrets locked, or gone, nobody could open the synced
+// ones after it. So it asks then whether to go on: the sheet has to win for
+// somebody who can't unlock them too.
 func (a *app) removalLetsIn(rm *removal, req netmember.RemoveRequest, rekey bool, phones, names []string) {
-	without := func() {
-		log.Printf("network: the recovery sheet is used with this computer's secrets locked, so nobody is let in to the synced secrets")
-		a.netRemove(rm, req)
-	}
+	without := func() { a.removalLeavesNobody(rm, req) }
 	if rekey {
 		// The phones' new keys go into the secrets, so it needs them open.
 		without = func() { a.removalSays(rm, "") }
@@ -483,6 +493,21 @@ func (a *app) removalLetsIn(rm *removal, req netmember.RemoveRequest, rekey bool
 		return
 	}
 	a.removalUnlocks(rm, req, rekey, phones, names, without)
+}
+
+// removalLeavesNobody asks whether the sheet does what req says though nobody is
+// left then who may open the synced secrets, and does it after a yes.
+func (a *app) removalLeavesNobody(rm *removal, req netmember.RemoveRequest) {
+	a.removalAlso(rm, Ask{
+		Title: "Go on without your synced passwords and notes?",
+		Text: "No computer that stays may open them, and this one can't be let in, as its own secrets aren't open. " +
+			"Each computer keeps the copies it has, and the rest waits for your new recovery sheet, which still opens it. " +
+			"To have this computer open them, cancel, try again, and unlock your secrets.",
+		Yes: "Go On Without", No: "Cancel", Danger: true, Wide: true,
+	}, func() {
+		log.Printf("network: the recovery sheet is used with this computer's secrets locked, as its user says, so nobody is let in to the synced secrets")
+		a.netRemove(rm, req)
+	})
 }
 
 // removalUnlocks carries out req for rm with what is in the secrets, unlocked,
@@ -501,6 +526,10 @@ func (a *app) removalUnlocks(rm *removal, req netmember.RemoveRequest, rekey boo
 				req.Vault, req.OldVaults = a.netVaultKeys(v)
 			} else if u, err := a.netUnlocked(v, a.sheetLetsIn(*req.Look)); err != nil {
 				log.Printf("network: the recovery sheet is used without this computer's keys: %v", err)
+				if a.sheetLetsIn(*req.Look) && !rekey {
+					a.removalLeavesNobody(rm, req)
+					return nil
+				}
 			} else {
 				req.Admin, req.Vault, req.OldVaults = u.Admin, u.Vault, u.Old
 			}

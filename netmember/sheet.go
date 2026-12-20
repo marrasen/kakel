@@ -623,7 +623,7 @@ func (m *Member) UseSheet(ctx context.Context, use SheetUse) (out Removal, err e
 // sheetSecrets are the secrets keys that with, the recovery code's box key among
 // them, opens in all that was read and held, so that they go along with the new
 // one: a laptop that doesn't sync opens them for this alone, and keeps none.
-// above is the highest number of one.
+// above is network.SecretsAbove for that.
 func (m *Member) sheetSecrets(g *ground, read []wider, with []*ecdh.PrivateKey) (ring network.SecretsRing, above uint64, err error) {
 	_, rs, err := m.chain()
 	if err != nil {
@@ -650,7 +650,7 @@ func (m *Member) sheetSecrets(g *ground, read []wider, with []*ecdh.PrivateKey) 
 		log.Printf("network: the recovery sheet doesn't open the key %d to the synced secrets, as an older kakel replaced the sheet, or somebody wrote a wrong one: "+
 			"the computers that can open it keep what it opens", s.Epoch)
 	}
-	return ring, secretsAbove(0, rs), nil
+	return ring, network.SecretsAbove(g.base.Secrets, rs), nil
 }
 
 // noteGiven keeps who is given what a recovery signed, to ask them after a
@@ -689,6 +689,7 @@ func (use SheetUse) edit(next *network.Roster, t *removing) error {
 		// First, so that a computer put back isn't let in by the line it had.
 		var not []string
 		for _, r := range next.Secrets.Readers {
+			// Those whose rows say so (SheetRow.SecretsEnd), and who goes.
 			if w := use.Look.Row(r.Device); w == nil || !w.Secrets {
 				not = append(not, r.Device)
 			}

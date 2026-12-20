@@ -250,9 +250,72 @@ func TestTheSheetOnAServerAsksToEndSyncing(t *testing.T) {
 	}
 }
 
+// Nobody is let in to the synced secrets any more, and the recovery sheet is used on
+// a server. No syncing ends by that, so it doesn't say so: the old ones are lost.
+func TestTheSheetOnAServerSaysWhatIsLost(t *testing.T) {
+	desk, lap, _ := hubAndLaptop(t)
+	box, nas := netApp(t), netApp(t)
+	by := netLaptop{of: desk, m: desk.net.m, admin: adminOf(t, desk)}
+	by.joined(t, box, network.RoleServer, desk, lap)
+	by.joined(t, nas, network.RoleServer, desk, lap, box)
+	all := []*app{desk, lap, box, nas}
+	waitAll(t, "all", func() bool { return sameAll(all...) && len(box.net.names) >= 4 }, all...)
+	if err := lap.net.m.TurnOnSecrets(t.Context(), unlockedOf(t, lap, false)); err != nil {
+		t.Fatal(err)
+	}
+	thief := lap.net.info.Device
+	if _, err := desk.net.m.Remove(t.Context(), netmember.RemoveRequest{Device: thief, Admin: adminOf(t, desk)}); err != nil {
+		t.Fatal(err)
+	}
+	waitAll(t, "the server to hear", func() bool {
+		return box.net.roster.Secrets != nil && len(box.net.roster.SecretsReaders()) == 0 && !inRosterOf(box, thief)
+	}, desk, box, nas)
+	removeClick(t, box, nas.net.info.Device)
+	sheetListed(t, box, desk, nas)
+	box.handle(asIs(removing(box), desk.st.Network.Code, nil, nil))
+	const title = "Lose the old synced passwords and notes?"
+	waitAll(t, "the question", func() bool { return askedTo(box, title).ID != 0 }, desk, box, nas)
+	if a := askedTo(box, title); len(a.Facts) != 0 || !strings.Contains(a.Text, "lost for good") || strings.Contains(a.Text, "Syncing ends") || !a.Danger {
+		t.Errorf("it asks %+v", a)
+	}
+}
+
+func inRosterOf(a *app, id string) bool { _, in := a.net.roster.Device(id); return in }
+
+// The sheet's list says in plain words who loses the synced secrets by it, first of
+// all, and says it of no other. The question for it is asked for that alone too.
+func TestTheSheetsListSaysWhoLosesTheSecrets(t *testing.T) {
+	desk, lap, _ := hubAndLaptop(t)
+	lu, du := unlockedOf(t, lap, false), unlockedOf(t, desk, true)
+	if err := errors.Join(lap.net.m.TurnOnSecrets(t.Context(), lu), lap.net.m.TurnOffSecrets(t.Context(), lu)); err != nil {
+		t.Fatal(err)
+	}
+	if err := desk.net.m.TurnOnSecrets(t.Context(), du); err != nil {
+		t.Fatal(err)
+	}
+	waitAll(t, "the laptop to hear", func() bool { return lap.net.roster.Secrets != nil }, desk, lap)
+	look, err := lap.net.m.Look(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := desk.net.info.Device
+	rows := lap.sheetRows(look, "", netmember.Now())
+	for i, r := range rows {
+		if says := strings.Contains(r.Detail, "It loses your synced passwords and notes"); says != (r.ID == id) || says && (i != 0 || !r.Ticked || r.Fixed) {
+			t.Errorf("row %d says %+v", i, r)
+		}
+	}
+	signed := false
+	lap.sheetListAsk(look, "Who stays?", "Sign", false, func(netmember.SheetLook) { signed = true }, func() {})
+	if signed || askedTo(lap, "Who stays?").ID == 0 {
+		t.Error("the sheet signs it, and nobody was shown the list")
+	}
+}
+
 // The laptop, the only one let in to the synced secrets, is removed with the
 // recovery sheet. The sheet lets the desktop in, with its secrets unlocked for
-// that. With them locked the laptop is removed all the same.
+// that. With them locked nobody could open the synced ones after it, so it says so
+// and asks first: a No removes nobody, and after a Yes the laptop is removed.
 func TestTheSheetLetsItsOwnComputerIn(t *testing.T) {
 	for _, unlocks := range []bool{true, false} {
 		desk, lap, _ := hubAndLaptop(t)
@@ -289,8 +352,25 @@ func TestTheSheetLetsItsOwnComputerIn(t *testing.T) {
 				}
 				return Ask{}
 			}
-			waitAll(t, "the question that unlocks", func() bool { return other().ID != 0 }, desk, lap)
-			desk.handle(AskAnswered{ID: other().ID})
+			for _, yes := range []bool{false, true} {
+				waitAll(t, "the question that unlocks", func() bool { return other().ID != 0 }, desk, lap)
+				desk.handle(AskAnswered{ID: other().ID})
+				const title = "Go on without your synced passwords and notes?"
+				waitAll(t, "the question whether to go on", func() bool { return askedTo(desk, title).ID != 0 }, desk, lap)
+				a := askedTo(desk, title)
+				if !a.Danger || !strings.Contains(a.Text, "No computer that stays may open them") {
+					t.Errorf("it asks %+v", a)
+				}
+				desk.handle(AskAnswered{ID: a.ID, Yes: yes})
+				if yes {
+					break
+				}
+				waitAll(t, "the first question to go on", func() bool { r := removing(desk); return r.ID == q.ID && r.Busy == "" }, desk, lap)
+				if _, in := desk.net.roster.Device(thief); !in {
+					t.Fatal("a No removed the laptop")
+				}
+				desk.handle(asIs(removing(desk), desk.st.Network.Code, nil, nil))
+			}
 		}
 		isOut(t, thief, desk)
 		if here := desk.net.m.SecretsNow().Here; here != unlocks {

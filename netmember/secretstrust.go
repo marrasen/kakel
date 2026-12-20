@@ -18,22 +18,59 @@ import (
 // turn syncing on, and then let the others in: their vault keys are in the
 // versions from before. And a thief can have nobody let in, by removing those
 // that are. A roster can't show whether the user of this computer agreed to such
-// a key. So that is kept here, in Info.SecretsAgreed:
+// a key. So that is kept here, in Info.SecretsAgreed.
 //
-//   - Its user agrees as they turn syncing on here, ask to be let in, join with a
-//     vault key, use the recovery sheet here, or say so (AgreeSecrets). Turning
-//     it off takes that back.
-//   - From an agreed key on, each version is followed. A key after it counts when
-//     one that was let in made it, or the recovery code did. So nobody is asked
-//     about a removal, replaced keys, a new sheet or a recovery.
-//   - Where somebody started anew in between, a key counts only when the newest
-//     one that counted is sealed in it: so whoever made it had that. This is how
-//     the computers that are left go on by themselves, once the thief is gone
-//     (MendSecrets).
-//   - With any other key nothing is sealed, nobody is let in, and no new key is
-//     made: ErrSecretsNew.
+// A key counts for one of these reasons, and for no other:
 //
-// None of it is a secret: a check value says nothing of its key.
+//  1. The user of this computer agreed to it, as they turned syncing on here,
+//     asked to be let in, joined with a vault key, used the recovery sheet here,
+//     or said so (AgreeSecrets). Turning it off takes that back.
+//  2. It follows one that counts, with each version between them signed by who may
+//     do that: one that is let in made it. That is a removal, replaced keys, and
+//     the key that is due.
+//  3. The recovery code signed it, as it was made. Its user had the list of who
+//     may open the secrets.
+//  4. All was turned off in one step, by the last one let in or by a sheet that
+//     left the secrets out (an older kakel's, or a server's), and one that was let
+//     in until that step turned it on again. It has been in the network, with the
+//     same admin key, all the time between. So no other computer had a part in it.
+//
+// What has the key before sealed in it does not count for that: whoever turned
+// syncing off, or was removed, has that key too, and may help a thief, or be in
+// their hands. So where somebody started anew in another way than 4, each
+// computer asks its user (ErrSecretsNew), and until a yes nothing is sealed, nobody
+// is let in, and no new key is made there. It asks nothing where it is the only
+// one let in: it makes a new key then, for itself alone (mends).
+//
+// Who has the key before, and what the others do, for each way that a key comes to
+// be:
+//
+//	turned on first                  nobody            who asks to be let in agrees (1)
+//	let in, or joined                who lets in       the same key: goes on (2)
+//	one turned it off, or is gone    that one too      one let in makes the next (2)
+//	keys replaced                    the old keys      goes on (2)
+//	a new sheet, or a recovery       who isn't in the  goes on (3)
+//	                                 list any more
+//	the sheet of v0.12.2-beta.31     who was removed   due: one let in makes it (2)
+//	the sheet of v0.12.2-beta.32     who was let in    off, and goes on when one of
+//	                                                   those turns it on (4)
+//	the last one off, and on again   that one          goes on (4)
+//	off, and another turns it on     those who left    asked
+//	a thief takes off all let in,    those taken off,  asked
+//	and starts anew                  and who left
+//	an old part of the roster back   who had it        asked
+//	the network went two ways        both sides        the code's side wins: goes on
+//	                                                   from the last key that counted
+//	                                                   there
+//	what is kept here is lost        all let in        asked
+//
+// One thing is left to the user. A question to be let in stands until it is
+// answered or taken back. Where the only computer let in was turned off, and then
+// on again, its yes answers that question by rule 4, also when somebody stole it in
+// between, with its secrets open. A roster can't tell the two apart.
+//
+// None of it needs the store open, and none of it is a secret: a check value says
+// nothing of its key.
 
 // SecretsSeal names a secrets key by its number and check value.
 type SecretsSeal struct {
@@ -146,66 +183,111 @@ type secretsTrust struct {
 	// sound are the versions whose keys may be opened and handed on: all but
 	// those after last that don't count.
 	sound []*network.Roster
+	// back are, while all is turned off, those that may turn it on again and have
+	// it go on: rule 4.
+	back []network.Device
 }
 
-// trusts goes through the versions held, as the top of this file says. with are
-// this kakel's vault keys: without them it can't tell whether a key that somebody
-// started anew with has the one from before in it.
-func (m *Member) trusts(with []*ecdh.PrivateKey) (t secretsTrust, err error) {
+// trusts goes through the versions held, as the top of this file says.
+func (m *Member) trusts() (secretsTrust, error) {
 	srs, rs, err := m.chain()
 	if err != nil {
-		return t, err
+		return secretsTrust{}, err
 	}
-	agreed := m.Told().SecretsAgreed
+	return followSecrets(srs, rs, m.Told().SecretsAgreed, false), nil
+}
+
+// followSecrets goes through the versions rs, signed as srs, with the keys agreed to.
+// With start the first key there ever was counts too.
+func followSecrets(srs []network.SignedRoster, rs []*network.Roster, agreed []SecretsSeal, start bool) (t secretsTrust) {
 	var seen []*SecretsSeal
 	for i, r := range rs {
 		s := sealOf(r)
-		// A key is begun with where it first was. Somebody may put an old version
-		// of the secrets back, with themselves let in.
-		first := s != nil && !slices.ContainsFunc(seen, s.is)
 		if i > 0 && t.last != nil {
-			if t.ok {
-				t.ok = secretsFollow(rs[i-1], r, srs[i].Signer)
-			} else {
-				t.ok = secretsRestored(rs[i-1], t.last, r, srs[i].Signer)
-			}
+			t.ok = t.goesOn(rs[:i], r, srs[i].Signer)
 		}
 		if !t.ok && s != nil {
-			t.ok = slices.ContainsFunc(agreed, func(a SecretsSeal) bool { return s.is(&a) && (first || a.From == r.Version) })
+			// An agreed key is begun with where it first was. Somebody may put an
+			// old version of the secrets back, with themselves let in.
+			first := !slices.ContainsFunc(seen, s.is)
+			t.ok = start && len(seen) == 0 || slices.ContainsFunc(agreed, func(a SecretsSeal) bool { return s.is(&a) && (first || a.From == r.Version) })
 		}
-		if !t.ok && first && len(with) > 0 {
-			has := network.SecretsKeysOf([]*network.Roster{r}, with...)
-			if t.last != nil {
-				t.ok = s.inRing(has) && t.top.inRing(has)
-			} else {
-				t.ok = s.inRing(has) && slices.ContainsFunc(agreed, func(a SecretsSeal) bool { return a.inRing(has) })
-			}
-		}
-		if first {
+		if s != nil && !slices.ContainsFunc(seen, s.is) {
 			seen = append(seen, s)
 		}
 		if t.ok {
 			if t.last = r; s != nil {
-				t.top = s
+				t.top, t.back = s, nil
 			}
 		}
 		if t.ok || t.last == nil {
 			t.sound = append(t.sound, r)
 		}
-		// With syncing off there is nothing to follow.
+		// With syncing off there is nothing to follow, but for rule 4.
 		t.ok = t.ok && s != nil
 	}
-	return t, nil
+	return t
 }
 
-// secretsFollow reports whether next, which signer signed after cur, goes on with
-// the secrets of cur: nobody started them anew.
-func secretsFollow(cur, next *network.Roster, signer []byte) bool {
+// goesOn reports whether next, which signer signed after rs, counts by the rules
+// 2 to 4, where t is what rs came to.
+func (t *secretsTrust) goesOn(rs []*network.Roster, next *network.Roster, signer ed25519.PublicKey) bool {
+	cur, back := rs[len(rs)-1], t.back
+	t.back = nil
+	byCode := cur.IsRecoveryKey(signer)
 	switch {
-	case next.Secrets == nil:
+	case byCode && next.Secrets != nil && (secretsBySheet(cur, next) || secretsCarried(t.last, next)):
 		return true
-	case cur.IsRecoveryKey(signer):
-		return secretsBySheet(cur, next) || secretsCarried(cur, next)
+	case t.ok && next.Secrets == nil && (byCode || network.CheckSecrets(cur, next, signer) == nil):
+		for _, rd := range cur.SecretsReaders() {
+			d, _ := cur.Device(rd.Device)
+			t.back = append(t.back, d)
+		}
+		t.back = stillIn(t.back, next)
+		return true
+	case t.ok:
+		return secretsFollow(cur, next, signer) && !(leftKey(cur, next, signer) && cameBack(rs, next))
+	case cur.Secrets != nil:
+		return false
+	case next.Secrets == nil:
+		t.back = stillIn(back, next)
+		return false
+	}
+	return network.CheckSecrets(cur, next, signer) == nil && slices.ContainsFunc(stillIn(back, next), func(d network.Device) bool {
+		_, reads := next.Secrets.Reader(d.ID)
+		return reads && bytes.Equal(d.Admin, signer)
+	})
+}
+
+// stillIn are those of ds that are in r with the same keys.
+func stillIn(ds []network.Device, r *network.Roster) []network.Device {
+	return slices.DeleteFunc(slices.Clone(ds), func(d network.Device) bool {
+		now, in := r.Device(d.ID)
+		return !in || len(d.Admin) == 0 || !bytes.Equal(now.Admin, d.Admin) || !bytes.Equal(now.DeviceKey, d.DeviceKey)
+	})
+}
+
+// leftKey reports whether next has a new key, made by a computer that goes with
+// next: its keys were replaced, or so it says.
+func leftKey(cur, next *network.Roster, signer ed25519.PublicKey) bool {
+	return !sealOf(next).is(sealOf(cur)) && !slices.ContainsFunc(next.Devices, func(d network.Device) bool { return bytes.Equal(d.Admin, signer) })
+}
+
+// cameBack reports whether one is let in in next that is new in it, and was in the
+// network before. With leftKey that is no computer with new keys: it is another one
+// that was put back, with a key that somebody who isn't let in any more made.
+func cameBack(rs []*network.Roster, next *network.Roster) bool {
+	return slices.ContainsFunc(next.SecretsReaders(), func(rd network.SecretsReader) bool {
+		in := func(r *network.Roster) bool { _, is := r.Device(rd.Device); return is }
+		return !in(rs[len(rs)-1]) && slices.ContainsFunc(rs, in)
+	})
+}
+
+// secretsFollow reports whether next, which signer signed after cur with an admin
+// key, goes on with the secrets of cur: nobody started them anew.
+func secretsFollow(cur, next *network.Roster, signer ed25519.PublicKey) bool {
+	if next.Secrets == nil || cur.IsRecoveryKey(signer) {
+		return false
 	}
 	if secretsStay(cur, next) {
 		return true
@@ -224,12 +306,6 @@ func secretsStay(cur, next *network.Roster) bool {
 	})
 }
 
-// secretsRestored reports whether next, which signer signed after cur, goes on
-// with the secrets of last, where cur and others after last don't count.
-func secretsRestored(cur, last, next *network.Roster, signer []byte) bool {
-	return next.Secrets != nil && last.Secrets != nil && cur.IsRecoveryKey(signer) && (secretsBySheet(cur, next) || secretsCarried(last, next))
-}
-
 // secretsBySheet reports whether next, which the recovery code signed, has a key
 // that was made as it was signed: its user had the list before them.
 func secretsBySheet(cur, next *network.Roster) bool {
@@ -239,7 +315,7 @@ func secretsBySheet(cur, next *network.Roster) bool {
 // secretsCarried reports whether next has the secrets of last with nobody more let
 // in. An older kakel's sheet carries what it doesn't know, whoever wrote it.
 func secretsCarried(last, next *network.Roster) bool {
-	return sealOf(next).is(sealOf(last)) && readersWithin(next.SecretsReaders(), last.SecretsReaders())
+	return last.Secrets != nil && sealOf(next).is(sealOf(last)) && readersWithin(next.SecretsReaders(), last.SecretsReaders())
 }
 
 // readersWithin reports whether each of rds is among of, with the same vault key.
@@ -252,8 +328,8 @@ func readersWithin(rds, of []network.SecretsReader) bool {
 }
 
 // mends reports whether this computer may make a new key though the one there is
-// doesn't count: it has the newest that did, and all that are let in with it were
-// let in then too, so whoever started anew is gone.
+// doesn't count: it has the newest that did, and all that are let in with it are
+// let in by the last version that counted too, so whoever started anew is gone.
 func (t secretsTrust) mends(me string, readers []network.SecretsReader, ring network.SecretsRing) bool {
 	others := slices.DeleteFunc(slices.Clone(readers), func(r network.SecretsReader) bool { return r.Device == me })
 	return !t.ok && t.last != nil && t.top.inRing(ring) && len(others) < len(readers) && readersWithin(others, t.last.SecretsReaders())
@@ -278,49 +354,39 @@ func (m *Member) settleTrust(r *network.Roster, t secretsTrust, vault *ecdh.Priv
 // now, after SecretsKeys said ErrSecretsNew. Ask for it with a question that names
 // all that may open them (SecretsNow's Readers), as each can read what this
 // computer seals from then on. It makes a new key for them, so whoever started
-// the secrets anew, and isn't among them, can't. The others go on with that key
-// with no question, when they had the one before.
+// the secrets anew, and isn't among them, can't. Others that can't tell either ask
+// their user too: they can't know that this yes isn't a thief's.
 func (m *Member) AgreeSecrets(ctx context.Context, u Unlocked) error {
 	_, err := m.changeSecrets(ctx, u, func(next *network.Roster) (bool, error) {
 		if !m.readsIn(next) {
 			return false, ErrNotReader
 		}
-		t, err := m.trusts(u.vaults())
+		t, err := m.trusts()
 		if err != nil || t.ok {
 			return false, err
 		}
 		if _, t.sound, err = m.chain(); err != nil {
 			return false, err
 		}
-		if err := m.renewSecrets(next, u, t); err != nil {
-			return false, err
-		}
-		return true, m.agree(sealOf(next), false)
+		return true, m.renewSecrets(next, u, t)
 	})
 	return err
 }
 
 // sheetReaders are the lines of those who the recovery sheet, used here, keeps as
-// readers of the secrets of the newest version. Where somebody started them anew
-// after others had them, and this computer can't tell that its user did, only
-// those let in before stay: the sheet opens all there ever was, and hands it to
-// each. The others ask again.
+// readers of the secrets of the newest version. The sheet opens all there ever was,
+// and hands it to each. So where somebody started them anew after others had them,
+// and it isn't known here that the user did, only those let in before stay. The
+// others ask again, and their rows say so (SheetRow.SecretsEnd). Who syncs since it
+// was turned on first, or by the rules 2 to 4 at the top of this file, stays: most
+// sheets are used on a computer that doesn't sync itself.
 func (m *Member) sheetReaders(srs []network.SignedRoster, rs []*network.Roster) []network.SecretsReader {
-	top := rs[len(rs)-1]
-	readers := top.SecretsReaders()
+	readers := rs[len(rs)-1].SecretsReaders()
 	if len(readers) == 0 {
 		return nil
 	}
-	t, err := m.trusts(nil)
-	if err != nil {
-		log.Printf("network: tell who may open the synced secrets for the recovery sheet's list: %v", err)
-		return nil
-	}
-	start := len(rs) - 1
-	for start > 0 && rs[start-1].Secrets != nil && secretsFollow(rs[start-1], rs[start], srs[start].Signer) {
-		start--
-	}
-	if t.ok || !slices.ContainsFunc(rs[:start], func(r *network.Roster) bool { return r.Secrets != nil }) {
+	t := followSecrets(srs, rs, m.Told().SecretsAgreed, true)
+	if t.ok {
 		return readers
 	}
 	var before []network.SecretsReader

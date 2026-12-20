@@ -262,3 +262,30 @@ func (h *secretsHome) reopen() {
 	delete(h.has, h.laptop)
 	h.laptop = m
 }
+
+// oldSheet uses the recovery sheet as an older kakel does, on the laptop. One of
+// v0.12.2-beta.31 carries the secrets on as they are, and one of beta.32 leaves
+// them out.
+func (h *secretsHome) oldSheet(carries bool) {
+	h.t.Helper()
+	fresh, err := network.NewRecoveryCode()
+	h.must(err)
+	cur := roster(h.t, h.laptop)
+	sr := signedBy(h.t, cur, h.code.AdminKey(), func(r *network.Roster) {
+		r.RecoveryKey, r.RecoveryBoxKey = pubOfKey(fresh.AdminKey()), fresh.BoxKey().PublicKey().Bytes()
+		if !carries {
+			r.Secrets = nil
+		}
+	})
+	sig, err := fresh.Vouch(opened(h.t, sr))
+	h.must(err)
+	c := h.laptop.clientAs(cur.Relays[0], h.laptop.Keys.Device)
+	defer c.Close()
+	h.must(paced(func() error {
+		_, err := c.PushRosters(ctxOf(h.t), relay.RosterPush{Base: cur.Version, Rosters: []network.SignedRoster{sr},
+			Vouch: &network.RecoveryVouch{Version: cur.Version + 1, Sig: sig}})
+		return err
+	}))
+	h.code = fresh
+	h.codes = append(h.codes, fresh)
+}

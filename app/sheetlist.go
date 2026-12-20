@@ -65,6 +65,12 @@ func (a *app) sheetRows(look netmember.SheetLook, gone string, now time.Time) []
 				if w.Secrets {
 					say = append(say, "It may open your synced passwords and notes")
 					mark(w.Gave, "Given them by ", hubWhen(w.Gave.At, now))
+				} else if w.SecretsEnd {
+					marked = true
+					say = append(say, secretsEndWords)
+					if w.Gave.Known {
+						say = append(say, "Given them by "+a.sheetBy(w.Gave, gone)+hubWhen(w.Gave.At, now))
+					}
 				}
 			case netmember.SheetPhone:
 				r.Label = capital(a.phoneWas(w.ID)) + ", a phone"
@@ -181,6 +187,11 @@ func (a *app) sheetRows(look netmember.SheetLook, gone string, now time.Time) []
 	head(off, "Not in the network now")
 	return slices.Concat(first, rest, off)
 }
+
+// secretsEndWords say of a computer that stays in the network that the sheet
+// ends its access to the synced secrets (netmember.SheetRow.SecretsEnd).
+const secretsEndWords = "It loses your synced passwords and notes, as kakel can't tell whether you or somebody else let it in to them. " +
+	"It keeps the copies it has. If it is yours, turn syncing on there again afterwards"
 
 func boolInt(b bool) int {
 	if b {
@@ -306,7 +317,7 @@ func (a *app) sheetListAsk(look netmember.SheetLook, title, yes string, always b
 	rows := a.sheetRows(look, "", netmember.Now())
 	if !always && !look.Parted && len(look.Unknown) == 0 && !slices.ContainsFunc(look.Rows, func(w netmember.SheetRow) bool {
 		// What this computer took off itself is no news.
-		return w.LetIn.Stranger || w.Changed.Stranger || w.Kind == netmember.SheetKey ||
+		return w.LetIn.Stranger || w.Changed.Stranger || w.Kind == netmember.SheetKey || w.SecretsEnd ||
 			!w.In && !(len(w.Off.Line) > 0 && w.Off.Line[0] == a.net.info.Device)
 	}) {
 		then(look)

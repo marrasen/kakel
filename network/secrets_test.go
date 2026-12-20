@@ -290,6 +290,13 @@ func TestWhoMayChangeWhoOpensTheSecrets(t *testing.T) {
 		}
 		return &c
 	}
+	above := func(r *Roster, above uint64, readers ...SecretsReader) {
+		if _, err := NewSecrets(r, readers, ring, above); err != nil {
+			t.Fatal(err)
+		}
+	}
+	high := *n.r
+	above(&high, highEpoch-1, lap, desk)
 	for _, c := range []struct {
 		what string
 		from *Roster
@@ -314,6 +321,8 @@ func TestWhoMayChangeWhoOpensTheSecrets(t *testing.T) {
 		{"the third makes a new key", n.r, change{n.adminC, func(r *Roster) { fresh(r, lap, desk, third) }, ErrSecretsRule}},
 		{"a reader makes a new key for all", n.r, change{n.adminB, func(r *Roster) { fresh(r, lap, desk) }, nil}},
 		{"a reader makes a new key for itself alone", n.r, change{n.adminB, func(r *Roster) { fresh(r, desk) }, ErrSecretsRule}},
+		{"a reader makes a new key, and isn't let in with it", n.r, change{n.adminB, func(r *Roster) { fresh(r, lap) }, ErrSecretsRule}},
+		{"a reader makes a new key for those left, and leaves", n.r, change{n.adminB, func(r *Roster) { drop(r, n.desktop); fresh(r, lap) }, ErrSecretsRule}},
 		{"a reader takes the other out", n.r, change{n.adminB, func(r *Roster) { r.DropSecretsReaders(n.laptop.dev.ID) }, ErrSecretsRule}},
 		{"a reader takes itself out, due", n.r, change{n.adminB, func(r *Roster) { r.DropSecretsReaders(n.desktop.dev.ID) }, nil}},
 		{"a reader takes itself out, unsaid", n.r, change{n.adminB, func(r *Roster) {
@@ -342,11 +351,13 @@ func TestWhoMayChangeWhoOpensTheSecrets(t *testing.T) {
 			fresh(r, lap, desk)
 			r.RecoveryBoxKey = was
 		}, ErrSecretsRule}},
-		{"a number skipped", n.r, change{n.adminA, func(r *Roster) {
-			if _, err := NewSecrets(r, []SecretsReader{lap, desk}, ring, 5); err != nil {
-				t.Fatal(err)
-			}
-		}, ErrEpochJump}},
+		// One that starts anew knows of keys with higher numbers than the last.
+		{"a number skipped", n.r, change{n.adminA, func(r *Roster) { above(r, 5, lap, desk) }, nil}},
+		{"the highest number", n.r, change{n.adminA, func(r *Roster) { above(r, highEpoch-1, lap, desk) }, nil}},
+		{"a higher one", n.r, change{n.adminA, func(r *Roster) { above(r, highEpoch, lap, desk) }, ErrEpochJump}},
+		{"the one after the highest", &high, change{n.adminA, func(r *Roster) { above(r, 0, lap, desk) }, nil}},
+		{"one far after the highest", &high, change{n.adminA, func(r *Roster) { above(r, highEpoch+epochStep, lap, desk) }, ErrEpochJump}},
+		{"nobody is left, and the third starts with a higher number", &orphan, change{n.adminC, func(r *Roster) { above(r, 9, third) }, nil}},
 		{"a number back", n.r, change{n.adminA, func(r *Roster) { fresh(r, lap, desk); r.Secrets.Epoch = 1; r.Secrets.KeyCheck = key.Check() }, ErrKeyChanged}},
 		{"another key with the number", n.r, change{n.adminA, func(r *Roster) { r.Secrets.KeyCheck = n.key.Check() }, ErrKeyChanged}},
 		{"the code's box is replaced", n.r, change{n.adminA, func(r *Roster) { r.Secrets.Recovery = []byte("nothing") }, ErrSecretsRule}},
@@ -394,6 +405,50 @@ func TestWhoMayChangeWhoOpensTheSecrets(t *testing.T) {
 				t.Errorf("got %v, want %v", err, c.want)
 			}
 		})
+	}
+}
+
+// A new key gets a number that no key had, also after a thief started with a low
+// one, or with the highest. What was sealed before opens still, whatever its number.
+func TestNoNumberIsUsedAgain(t *testing.T) {
+	n := newVaulted(t)
+	with := func(epochs ...uint64) (rs []*Roster) {
+		for _, e := range epochs {
+			r := *n.r
+			if e > 0 {
+				r.Secrets = &Secrets{Epoch: e}
+			}
+			rs = append(rs, &r)
+		}
+		return rs
+	}
+	for _, c := range []struct {
+		seen []uint64
+		want uint64
+	}{
+		{nil, 0}, {[]uint64{0}, 0}, {[]uint64{1, 2, 0}, 2}, {[]uint64{1, 2, 0, 1}, 2},
+		{[]uint64{1, 2, highEpoch}, highEpoch}, {[]uint64{1, 2, highEpoch, 0}, 2},
+		{[]uint64{1, highEpoch, highEpoch + 1, 0, highEpoch}, highEpoch + 1},
+		{[]uint64{highEpoch + 3*epochStep, 0, highEpoch}, highEpoch + epochStep - 1},
+	} {
+		rs := with(c.seen...)
+		var top *Secrets
+		if len(rs) > 0 {
+			top = rs[len(rs)-1].Secrets
+		}
+		if got := SecretsAbove(top, rs); got != c.want || got+1 > mostEpoch(top) {
+			t.Errorf("after %d the next is above %d, not %d", c.seen, got, c.want)
+		}
+	}
+	// A key with a higher number than the one it is sealed in.
+	old := NumberedKey{highEpoch + 1, SecretsKey{1}}
+	r := n.r.Next()
+	key, err := NewSecrets(&r, []SecretsReader{n.line(t, n.laptop, n.lapV)}, SecretsRing{old}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ring := SecretsKeysOf([]*Roster{&r}, n.lapV); len(ring) != 2 || !slices.Contains(ring, old) || !slices.Contains(ring, NumberedKey{1, key}) {
+		t.Errorf("it opens %d keys", len(ring))
 	}
 }
 

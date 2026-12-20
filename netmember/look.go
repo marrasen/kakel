@@ -73,6 +73,9 @@ type SheetRow struct {
 	// kept, and Gave who let it, or changed that last.
 	Secrets bool
 	Gave    SheetBy
+	// SecretsEnd says that it may open them now, and not after the sheet, kept or
+	// not, as this kakel can't tell that the user let it in (sheetReaders).
+	SecretsEnd bool
 	// Doubt is, in a recovery, why it is in the network and isn't ticked: the
 	// kakel that another side took off, this one or the one that it came
 	// through, "" for no doubt.
@@ -376,10 +379,11 @@ func (m *Member) lookHeld() (SheetLook, error) {
 	out.Top, out.FromStart = top, rs[0].Version == 1
 	out.Split, out.Parted = m.Split()
 	past := m.pastOf(held, rs)
-	reads := m.sheetReaders(held, rs)
+	reads, now := m.sheetReaders(held, rs), top.SecretsReaders()
 	for _, d := range top.Devices {
-		out.Rows = append(out.Rows, SheetRow{Gave: past.secrets[d.ID],
-			Secrets: slices.ContainsFunc(reads, func(r network.SecretsReader) bool { return r.Device == d.ID }), ID: d.ID, Kind: SheetKakel, Device: d, In: true, Keep: true, Fixed: d.ID == m.Info.Device, LetIn: past.letIn[d.ID], Changed: past.changed[d.ID]})
+		stays := slices.ContainsFunc(reads, func(r network.SecretsReader) bool { return r.Device == d.ID })
+		ends := !stays && slices.ContainsFunc(now, func(r network.SecretsReader) bool { return r.Device == d.ID })
+		out.Rows = append(out.Rows, SheetRow{Gave: past.secrets[d.ID], Secrets: stays, SecretsEnd: ends, ID: d.ID, Kind: SheetKakel, Device: d, In: true, Keep: true, Fixed: d.ID == m.Info.Device, LetIn: past.letIn[d.ID], Changed: past.changed[d.ID]})
 	}
 	for _, p := range top.Phones {
 		out.Rows = append(out.Rows, SheetRow{ID: p.ID, Kind: SheetPhone, Phone: p, In: true, Keep: true, LetIn: past.letIn[p.ID], Changed: past.changed[p.ID]})

@@ -107,7 +107,39 @@ const (
 	mostBox = 512
 	// mostReaders is how many laptops and desktops may be let in.
 	mostReaders = 256
+	// highEpoch is the highest number that a new key may have at once. Past it
+	// each is at most epochStep above the last: whoever uses them up needs
+	// billions of versions.
+	highEpoch = MaxRevision / 2
+	epochStep = 1 << 20
 )
+
+// mostEpoch is the highest number that the secrets key after c may have.
+func mostEpoch(c *Secrets) uint64 {
+	if c == nil {
+		return highEpoch
+	}
+	return max(highEpoch, c.Epoch+epochStep)
+}
+
+// SecretsAbove is what NewSecrets takes as above for a key after top, the
+// secrets of the newest version: the highest number that a key has in rs, the
+// versions seen. So none gets the number of an earlier one, also where somebody
+// started anew with a low number. One of highEpoch or more counts only where top
+// has such a number too, as a thief may have chosen it.
+func SecretsAbove(top *Secrets, rs []*Roster) uint64 {
+	high := top != nil && top.Epoch >= highEpoch
+	var above uint64
+	for _, r := range rs {
+		if s := r.Secrets; s != nil && (high || s.Epoch < highEpoch) {
+			above = max(above, s.Epoch)
+		}
+	}
+	if high {
+		above = max(top.Epoch, min(above, mostEpoch(top)-1))
+	}
+	return above
+}
 
 // NewVaultKey returns a fresh vault key.
 func NewVaultKey() (*ecdh.PrivateKey, error) { return NewBoxKey() }
@@ -225,8 +257,8 @@ type NumberedKey struct {
 	Key   SecretsKey
 }
 
-// SecretsRing are secrets keys, the newest first. Two may have one number, when
-// the network went two ways: try each.
+// SecretsRing are secrets keys, those with the highest number first. Two may have
+// one number, when the network went two ways, or a thief chose it: try each.
 type SecretsRing []NumberedKey
 
 // Of are the keys with the number epoch.
@@ -316,7 +348,9 @@ func (s *Secrets) past(network string, key SecretsKey) SecretsRing {
 	}
 	var out SecretsRing
 	for at := range slices.Chunk(b, pastKeySize) {
-		if k := (NumberedKey{binary.BigEndian.Uint64(at), SecretsKey(at[8:])}); k.Epoch > 0 && k.Epoch < s.Epoch {
+		// Most have a lower number than s has, but not all: after a thief's high
+		// one the next start goes back.
+		if k := (NumberedKey{binary.BigEndian.Uint64(at), SecretsKey(at[8:])}); k.Epoch > 0 && k.Epoch <= MaxRevision && k.Key != key {
 			out = append(out, k)
 		}
 	}
@@ -327,7 +361,8 @@ func (s *Secrets) past(network string, key SecretsKey) SecretsRing {
 // fresh key: wrapped for readers, those of them that are good, and for the
 // recovery code that n names, so call it once that is in place. before are the
 // keys up to now, which go along, and above is a number that the new one is
-// higher than, beside those. A reader's Box is made here.
+// higher than, beside that of n's key now (SecretsAbove). A reader's Box is made
+// here.
 //
 // Every change that lets somebody in no more goes through it, and the use of
 // the recovery code.
@@ -538,6 +573,12 @@ func followsSecrets(cur, next *Secrets) error {
 //     user may not know of it: netmember/secretstrust.go.
 //   - Nobody takes out another reader that is in the network, nor gives it
 //     another key or number.
+//   - A new key has a higher number than the last, and any up to highEpoch: one
+//     that starts anew knows of keys from before, with higher numbers than the
+//     last.
+//   - Whoever makes a new key is let in with it, or replaces its keys and is let
+//     in with the new ones. So when a computer isn't let in any more there is
+//     always a new key to come that it didn't make.
 //   - Whoever takes somebody out makes a new key with it, or says that it is
 //     due, and that stays until there is one.
 //   - Only the last reader takes the whole of it away, as it turns syncing off.
@@ -574,6 +615,14 @@ func CheckSecrets(cur, next *Roster, signer ed25519.PublicKey) error {
 		}
 		return mine(next, id)
 	}
+	// left reports whether the computer of signer goes with this version, as when
+	// its keys are replaced.
+	left := func() bool {
+		return slices.ContainsFunc(cur.Devices, func(d Device) bool {
+			_, stays := next.Device(d.ID)
+			return bytes.Equal(d.Admin, signer) && !stays
+		})
+	}
 	good := cur.SecretsReaders()
 	reader := slices.ContainsFunc(good, func(r SecretsReader) bool { return mine(cur, r.Device) })
 	if n == nil {
@@ -596,13 +645,18 @@ func CheckSecrets(cur, next *Roster, signer ed25519.PublicKey) error {
 	fresh := c == nil || n.Epoch != c.Epoch
 	if fresh {
 		switch {
-		case c == nil && n.Epoch > MaxRevision/2, c != nil && n.Epoch > c.Epoch+1:
+		case n.Epoch > mostEpoch(c):
 			return ErrEpochJump
 		case n.Due || !bytes.Equal(n.RecoveryFor, next.RecoveryBoxKey):
 			return ErrSecretsRule
 		case len(good) == 0 && (len(n.Readers) != 1 || !starts(n.Readers[0].Device)):
 			return ErrSecretsRule
 		case len(good) > 0 && !reader:
+			return ErrSecretsRule
+		case !slices.ContainsFunc(n.Readers, func(r SecretsReader) bool {
+			_, was := cur.Device(r.Device)
+			return mine(next, r.Device) || !was && left()
+		}):
 			return ErrSecretsRule
 		}
 	} else if c.Due && !n.Due || !bytes.Equal(c.Recovery, n.Recovery) || !bytes.Equal(c.RecoveryFor, n.RecoveryFor) {
