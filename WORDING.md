@@ -218,6 +218,9 @@ address, and *your home's name on the internet* never DDNS, though each is named
 once as *often called …*, for the user to look for on the router's page. A
 computer is a *computer* there, not a kakel, and **Add a computer…** adds one.
 
+A network that can't be read is *kakel can't open your network*, with its reason
+and **Try again**, and never a page that offers another one.
+
 The step Hub asks *Where do your computers meet?*: **This computer**, **Another
 computer of mine** or **Later**. Away from home is **from outside**: *Works at
 home only*, with **Set up away from home…**, *Nobody has come in from outside

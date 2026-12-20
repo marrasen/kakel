@@ -1809,6 +1809,8 @@ is made once, when you click **Create** in step 6. Nothing is made before that.
    step is left out when you have secrets already.
 6. **Share.** Whether your other computers may use this one, and which of your
    saved machines they get. Passwords and key files stay on this computer.
+   With Everything on already your other computers can use this one, and the
+   step says so: turn it off in the Sharing pane if they shouldn't.
    Click **Create**.
 7. **Recovery.** Your recovery sheet. Put it on paper, tick **I have it on
    paper**, and keep it away from your computers. It is your way back in if
@@ -1818,6 +1820,11 @@ is made once, when you click **Create** in step 6. Nothing is made before that.
 
 The last page says how the network stands, and adds your next computer or
 phone.
+
+**kakel can't open your network.** When kakel can't read the network this
+computer is in, as with a locked system keyring, Settings › Network says so and
+why. It offers no new network then, and leaves everything as it is. Unlock the
+keyring and click **Try again**: kakel needs no restart.
 
 **What your router's address means.**
 

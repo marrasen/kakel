@@ -102,8 +102,8 @@ func TestANetworkThatCantBeReadIsLeftAlone(t *testing.T) {
 	waitFor(t, b, "the others to be let in", func() bool { return b.net.way != nil })
 }
 
-// filesIn are the files under root with their sizes, but the lock and what a
-// running kakel writes of who it saw.
+// filesIn are the files under root, by name, with what is in them, but the lock and
+// what a running kakel writes of who it saw.
 func filesIn(t *testing.T, root string) []string {
 	t.Helper()
 	var out []string

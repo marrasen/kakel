@@ -755,7 +755,7 @@ func (s *networkSteps) sharePage() stepPage {
 		use.Disabled, use.Why = st.Everything, everythingOn
 		said := app.NetPhoneLine{}
 		if st.Everything {
-			said.Text = everythingOn
+			said = app.NetPhoneLine{Text: everythingOn, Tone: "good"}
 		}
 		already.show(said, u)
 		taken.SetOpen(st.PortTaken, u)

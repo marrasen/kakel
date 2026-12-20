@@ -148,7 +148,12 @@ func TestShotsNetworkSteps(t *testing.T) {
 	s.Name = app.NetPhoneLine{Text: "home.example.com has no address. Check the spelling, and that the name is turned on in your router.", Tone: "bad"}
 	again()
 	moving("09-address-not-found")
-	s.Draft.NoName = true
+	typeStep(tab, "Name, as home.example.com", "192.168.1.5")
+	s.Draft.Host, s.NameOf = "192.168.1.5", "192.168.1.5"
+	s.Name = app.NetPhoneLine{Text: "This is not an address on the internet, so nobody can come in from outside by it. You can go on, and use the network at home only.", Tone: "bad"}
+	again()
+	moving("09-address-private")
+	s.Draft.Host, s.NameOf, s.Draft.NoName = "home.example.com", "home.example.com", true
 	anew(app.StepAddress)
 	settle()
 	shot("10-address-no-name")
@@ -163,6 +168,12 @@ func TestShotsNetworkSteps(t *testing.T) {
 	stepsAt(s, app.StepShare, ids...)
 	again()
 	moving("13-share")
+	s.Everything = true
+	again()
+	moving("13-share-everything-on")
+	s.Everything = false
+	again()
+	moving("13-share-everything-off")
 	s.PortTaken = true
 	st.Network.Problem, st.Network.Form, st.Network.Problems = "Another program uses UDP port 24873 now. Close that program and choose Create again, or use another port: then change the port forward in your router too.", "create", 1
 	again()
@@ -177,7 +188,9 @@ func TestShotsNetworkSteps(t *testing.T) {
 	hub := &app.NetHubHere{Runs: true, Port: 24873, At: "10.0.0.20", Awake: true, Held: true, Named: true}
 	in := app.NetworkState{In: true, ID: "n1", Name: "Home", Role: "admin", Admin: true, Fingerprint: "SHA256:Lp7…", KeysKept: "in the system keyring",
 		Relay: home.Where, Reached: true, Relays: []app.NetRelay{home}, Hub: hub,
-		Devices: []app.NetDevice{{ID: "d1", Name: "robin-desktop", Role: "admin", Fingerprint: "SHA256:8dKq1m…", This: true, Online: true}}}
+		// The sheet just put on paper.
+		SheetAge: app.NetSheetAge{Right: true, Backup: "This computer has saved no backup file yet.", BackupOld: true},
+		Devices:  []app.NetDevice{{ID: "d1", Name: "robin-desktop", Role: "admin", Fingerprint: "SHA256:8dKq1m…", This: true, Online: true}}}
 	in.Sheet = &app.NetSheet{Lines: paperOf(testCode).Lines(), Text: paperOf(testCode).Text(), First: true}
 	in.Steps = s
 	st.Network = in
@@ -213,17 +226,28 @@ func TestShotsNetworkSteps(t *testing.T) {
 	publish(st)
 	moving("21-network-home-only")
 	stand(func(h *app.NetHubHere) {
-		h.Doubt = app.NetPhoneLine{Text: "home.example.com leads to 192.0.2.9, but your router showed 192.0.2.44. Look in your router which of them is right now.", Tone: "unsure"}
+		h.Doubt = app.NetPhoneLine{Text: "home.example.com leads to 192.0.2.9, but your router showed 192.0.2.44. If your router shows the name's address now, the name is right.", Tone: "unsure"}
 	})
 	publish(st)
 	moving("22-network-nobody")
 	openSection(t, tab, "It didn't work")
 	moving("23-network-what-to-check")
 	stand(func(h *app.NetHubHere) {
+		h.Away6, h.AwayBy, h.AwayAt = true, "robin-laptop", time.Now().Add(-time.Minute)
+	})
+	publish(st)
+	moving("24-network-reached-ipv6")
+	stand(func(h *app.NetHubHere) {
 		h.Away, h.AwayBy, h.AwayAt = true, "robin-laptop", time.Now().Add(-time.Minute)
 	})
 	publish(st)
 	moving("24-network-reached")
+	stand(func(h *app.NetHubHere) {
+		h.Away, h.AwayBy, h.AwayAt = true, "robin-laptop", time.Now().Add(-25*time.Hour)
+		h.Doubt = app.NetPhoneLine{Text: "home.example.com leads to 192.0.2.9, but your computers last came in at 192.0.2.44. If your router shows the name's address now, the name is right.", Tone: "unsure"}
+	})
+	publish(st)
+	moving("24-network-reached-doubt")
 
 	away := *s
 	away.Seq, away.Away = away.Seq+1, true
@@ -231,4 +255,14 @@ func TestShotsNetworkSteps(t *testing.T) {
 	st.Network.Steps = &away
 	publish(st)
 	moving("25-away")
+
+	// A network that can't be read, and then read again.
+	before := st.Network
+	st.Network = app.NetworkState{Unread: "The system keyring is locked.", UnreadKeyring: true}
+	publish(st)
+	moving("26-cant-be-read")
+	before.Steps = nil
+	st.Network = before
+	publish(st)
+	moving("27-read-again")
 }
