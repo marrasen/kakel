@@ -510,6 +510,25 @@ func NotPublic(host string) bool {
 		host = h
 	}
 	host = strings.TrimSuffix(strings.Trim(host, "[]"), ".")
+	if PrivateHost(host) {
+		return true
+	}
+	if _, err := netip.ParseAddr(host); err == nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), lookupWithin)
+	defer cancel()
+	addrs, err := LookupHost(ctx, host)
+	if err != nil || len(addrs) == 0 {
+		return false
+	}
+	return slices.ContainsFunc(addrs, notPublicAddr)
+}
+
+// PrivateHost is NotPublic for what host, a name or an address with no port,
+// says by itself: nothing is looked up.
+func PrivateHost(host string) bool {
+	host = strings.TrimSuffix(host, ".")
 	if host == "" {
 		return true
 	}
@@ -528,13 +547,7 @@ func NotPublic(host string) bool {
 			return true
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), lookupWithin)
-	defer cancel()
-	addrs, err := LookupHost(ctx, host)
-	if err != nil || len(addrs) == 0 {
-		return false
-	}
-	return slices.ContainsFunc(addrs, notPublicAddr)
+	return false
 }
 
 // HasAddress reports whether host, a name or an address without a port,

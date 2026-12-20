@@ -97,10 +97,13 @@ func (d NetDraft) PublicHost() string {
 	case d.Skipped:
 		return ""
 	case d.NoName:
-		return strings.Trim(strings.TrimSpace(d.WAN), "[]")
+		return asHost(d.WAN)
 	}
-	return strings.TrimSpace(d.Host)
+	return asHost(d.Host)
 }
+
+// asHost is typed as others look it up, or as it was typed when it can't be.
+func asHost(typed string) string { return cmp.Or(HomeHost(typed), strings.TrimSpace(typed)) }
 
 // NetSteps is Create a network while it is open, or, with Away, Set up away
 // from home: the router's two steps alone.
@@ -422,8 +425,8 @@ func (a *app) stepsOpen(away bool) {
 		}
 		s.stepsKept = stepsKept{At: StepRouter, Draft: NetDraft{Hub: HubThis, WAN: a.hubKept().WAN}}
 		if len(rl.Hub.Hosts) > 0 {
-			s.Draft.Host = rl.Hub.Hosts[0]
-			if h := s.Draft.Host; h == s.Draft.WAN {
+			s.Draft.Host = homeShown(rl.Hub.Hosts[0])
+			if rl.Hub.Hosts[0] == asHost(s.Draft.WAN) {
 				s.Draft.Host, s.Draft.NoName = "", true
 			}
 		}
@@ -636,7 +639,7 @@ func stepHubWrong(d NetDraft) error {
 // elseCreate is what making the network on the hub or relay elsewhere in d
 // takes.
 func elseCreate(d NetDraft) NetworkCreate {
-	in := NetworkCreate{Name: d.Name, Relay: strings.TrimSpace(d.Line), Host: strings.TrimSpace(d.ElseHost)}
+	in := NetworkCreate{Name: d.Name, Relay: strings.TrimSpace(d.Line), Host: asHost(d.ElseHost)}
 	if in.Relay == "" {
 		in.Relay, in.Fingerprint, in.Claim, in.Host = strings.TrimSpace(d.Relay), strings.TrimSpace(d.Print), strings.TrimSpace(d.Claim), ""
 	}
@@ -936,7 +939,7 @@ func (a *app) stepsLook() {
 	s.name = NetPhoneLine{Text: "Looking up " + host + "…"}
 	ctx := a.ctx
 	go func() {
-		at, err := lookupName(ctx, host)
+		at, err := lookupName(ctx, HomeHost(host))
 		a.toLoop(func() {
 			if s.nameKey != key {
 				return
@@ -992,7 +995,7 @@ func (a *app) stepsAway() {
 			done()
 			body := "Computers that are away find it once they have met home again, so take them home once."
 			if len(rl.Hub.Hosts) == 0 {
-				body = "They find it at " + host + " from now on."
+				body = "They find it at " + homeShown(host) + " from now on."
 			}
 			if len(a.net.roster.Phones) > 0 {
 				body += " Your phones need their codes again: choose Show the codes again… from each one's menu under Phones."
@@ -1009,6 +1012,10 @@ func (a *app) hubDoubtLook() {
 	host, k := a.hubHome(), a.hubKept()
 	if host == "" {
 		a.hub.doubt = NetPhoneLine{}
+		return
+	}
+	if network.PrivateHost(host) {
+		a.hub.doubt = NetPhoneLine{Text: "Home is known as " + homeShown(host) + ", which is no name or address on the internet. Nobody can come in from outside by it.", Tone: "bad"}
 		return
 	}
 	wan := JudgeWAN(k.WAN, "", "")
@@ -1053,7 +1060,7 @@ func (a *app) hubHomeLook() {
 			a.hubKnowsHome()
 			k := a.hubKept()
 			if JudgeWAN(k.WAN, "", "").Kind == WANPublic || k.Proven != "" {
-				said := homeDoubt(host, at, err, k)
+				said := homeDoubt(homeShown(host), at, err, k)
 				if said != a.hub.doubt && said.Text != "" {
 					log.Printf("hub: %s", said.Text)
 				}

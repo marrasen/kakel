@@ -142,6 +142,27 @@ func TestTheNameIsDoubtedAfterAVisitToo(t *testing.T) {
 	}
 }
 
+// Home known by an address that nobody outside can reach is said on the page, with
+// nothing looked up.
+func TestAHomeKnownByAPrivateAddressIsSaid(t *testing.T) {
+	a := stepsApp(t)
+	network.LookupHost = func(_ context.Context, host string) ([]netip.Addr, error) {
+		t.Errorf("%s is looked up", host)
+		return nil, errors.New("no")
+	}
+	a.handle(NetworkStepsOpen{})
+	next(a, same)
+	next(a, same)
+	next(a, func(d *NetDraft) { d.WAN = "10.20.0.7" })
+	next(a, func(d *NetDraft) { d.Host = "192.168.1.5" })
+	next(a, same)
+	madeBySteps(t, a)
+	onPaperNow(t, a)
+	if h := a.st.Network.Hub; h == nil || !strings.Contains(h.Doubt.Text, "Nobody can come in from outside by it") {
+		t.Errorf("the page says %+v", h)
+	}
+}
+
 // What is doubted of the home's name, by what is known.
 func TestWhatIsDoubtedOfTheName(t *testing.T) {
 	ips := func(s ...string) (out []netip.Addr) {

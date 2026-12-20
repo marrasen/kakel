@@ -702,3 +702,59 @@ func TestTheStepShareSaysThatEverythingIsOn(t *testing.T) {
 		t.Error("Everything is still to be turned on")
 	}
 }
+
+// How a home's name may be typed: the steps go on with every name and address
+// there can be, also one that works at home only, which they say; and the network
+// gets the name as it is looked up.
+func TestHowAHomesNameIsTyped(t *testing.T) {
+	const out = "nobody can come in from outside"
+	for _, c := range []struct{ host, as, says string }{
+		{" home.example.com ", "home.example.com", ""},
+		{"home.example.com.", "home.example.com.", ""},
+		{"HOME.Example.com", "HOME.Example.com", ""},
+		{"[2001:db8::44]", "2001:db8::44", noNameWords},
+		{"2001:db8::44", "2001:db8::44", noNameWords},
+		{"hemma.bl\u00e5b\u00e4r.example", "hemma.xn--blbr-noae.example", ""},
+		// Nobody comes in from outside by these.
+		{"192.168.1.5", "192.168.1.5", out}, {"10.0.0.7", "10.0.0.7", out}, {"127.0.0.1", "127.0.0.1", out}, {"0.0.0.0", "0.0.0.0", out},
+		{"100.72.14.9", "100.72.14.9", out}, {"[fe80::1]", "fe80::1", out}, {"169.254.3.4", "169.254.3.4", out},
+		{"home.local", "home.local", out}, {"nas.lan", "nas.lan", out},
+		// These are none.
+		{"https://home.example.com/", "", "not a name on the internet"}, {"home.example.com:24873", "", "not a name on the internet"},
+		{"[2001:db8::44", "", "not a name on the internet"}, {"[home.example.com]", "", "not a name on the internet"},
+		{"xn--hemma-.example", "", "not a name on the internet"}, {"nas", "", "has a dot in it"},
+	} {
+		a := stepsApp(t)
+		var asked []string
+		network.LookupHost = func(_ context.Context, host string) ([]netip.Addr, error) {
+			asked = append(asked, host)
+			return []netip.Addr{netip.MustParseAddr("8.8.4.4")}, nil
+		}
+		a.handle(NetworkStepsOpen{})
+		next(a, same)
+		next(a, same)
+		next(a, func(d *NetDraft) { d.WAN = "10.20.0.7" })
+		a.handle(NetworkStepsNote{Draft: stepDraft(a, func(d *NetDraft) { d.Host = c.host })})
+		waitFor(t, a, "the name to be judged", func() bool {
+			s := a.st.Network.Steps
+			return s.Name.Text != "" && !strings.HasPrefix(s.Name.Text, "Looking up")
+		})
+		s := a.st.Network.Steps
+		if !strings.Contains(s.Name.Text, c.says) || s.NameOf != strings.TrimSpace(c.host) {
+			t.Errorf("%q: the line says %q of %q", c.host, s.Name.Text, s.NameOf)
+		}
+		if plain := c.says == ""; plain != (len(asked) == 1) || plain && asked[0] != c.as {
+			t.Errorf("%q: %q is looked up", c.host, asked)
+		}
+		next(a, same)
+		if goes := a.st.Network.Steps.At != StepAddress; goes != (c.as != "") {
+			t.Errorf("%q: goes on %v; the problem is %q", c.host, goes, a.st.Network.Problem)
+		}
+		if got := a.steps.Draft.PublicHost(); c.as != "" && got != c.as {
+			t.Errorf("%q is %q for the others, want %q", c.host, got, c.as)
+		}
+	}
+	if got := homeShown("hemma.xn--blbr-noae.example"); got != "hemma.bl\u00e5b\u00e4r.example" {
+		t.Errorf("it is shown as %q", got)
+	}
+}

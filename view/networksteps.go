@@ -467,7 +467,7 @@ func stepName(st *app.NetSteps, host string) app.NetPhoneLine {
 // hubCommand is what starts a hub on another computer, reached at host.
 func hubCommand(port int, host string) string {
 	s := "kakel -serve -hub " + strconv.Itoa(port)
-	if host = strings.TrimSpace(host); host != "" && app.HomeName(host) {
+	if host = app.HomeHost(host); host != "" {
 		s += " -hub-name " + host
 	}
 	return s + " -install"

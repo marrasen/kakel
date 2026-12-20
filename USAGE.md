@@ -1887,7 +1887,8 @@ the same.
 3. If you have a domain of your own, its provider may offer DDNS too.
 
 Type the whole name in the step Address, as `home.example.com`. A new name can
-take some minutes to work.
+take some minutes to work. A name with letters such as å, ä or ö works too. A
+private address, as `192.168.1.5`, works at home only, and kakel says so.
 
 With a public address and no name, tick **I have no name, use the address …**.
 When your provider changes the address, computers elsewhere can't find home until

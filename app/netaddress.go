@@ -10,6 +10,8 @@ import (
 	"time"
 	"unicode"
 
+	"golang.org/x/net/idna"
+
 	"github.com/marrasen/kakel/network"
 )
 
@@ -116,27 +118,35 @@ func canLookUp(host string) bool {
 	return network.CheckHubHost(host) == nil && strings.Contains(strings.TrimSuffix(host, "."), ".")
 }
 
-// typedHost says what is wrong with host, a name or address typed for the home,
+// typedHost says what is wrong with typed, a name or address typed for the home,
 // without looking it up: "" for a name that can be. wan is what the router
 // shows.
-func typedHost(host string, wan WAN) NetPhoneLine {
+func typedHost(typed string, wan WAN) NetPhoneLine {
+	host := HomeHost(typed)
 	a, err := netip.ParseAddr(host)
 	switch {
-	case host == "":
+	case typed == "":
 		return NetPhoneLine{}
+	case host == "" && network.CheckHubHost(typed) == nil && !strings.Contains(strings.TrimSuffix(typed, "."), "."):
+		return NetPhoneLine{Text: "A name on the internet has a dot in it, as home.example.com.", Tone: "bad"}
+	case host == "":
+		return NetPhoneLine{Text: "This is not a name on the internet. It looks like home.example.com.", Tone: "bad"}
+	case err == nil && network.PrivateHost(host):
+		return NetPhoneLine{Text: "This is not an address on the internet, so nobody can come in from outside by it. " + homeOnlyWords, Tone: "bad"}
+	case network.PrivateHost(host):
+		return NetPhoneLine{Text: "This name is for use at home only, so nobody can come in from outside by it. " + homeOnlyWords, Tone: "bad"}
 	case err == nil && a.Unmap() == wan.Addr:
 		return NetPhoneLine{Text: "This is the address your router shows. " + noNameWords, Tone: "unsure"}
 	case err == nil && wan.Kind == WANPublic:
 		return NetPhoneLine{Text: "This is not the address your router shows, " + wan.Addr.String() + ".", Tone: "unsure"}
 	case err == nil:
 		return NetPhoneLine{Text: noNameWords, Tone: "unsure"}
-	case network.CheckHubHost(host) != nil:
-		return NetPhoneLine{Text: "This is not a name on the internet. It looks like home.example.com.", Tone: "bad"}
-	case !canLookUp(host):
-		return NetPhoneLine{Text: "A name on the internet has a dot in it, as home.example.com.", Tone: "bad"}
 	}
 	return NetPhoneLine{}
 }
+
+// homeOnlyWords say that the steps go on all the same.
+const homeOnlyWords = "You can go on, and use the network at home only."
 
 // homeDoubt is what may be wrong with the home's name host, which leads to at
 // now, for the hub that keeps k: "" when nothing is. The name is right when it
@@ -258,12 +268,46 @@ func lanRouter(nets []lanNet, at string) string {
 	return ""
 }
 
-// HomeName reports whether host can be a home's name on the internet, or its
+// HomeName reports whether typed can be a home's name on the internet, or its
 // address.
-func HomeName(host string) bool {
-	host = strings.Trim(strings.TrimSpace(host), "[]")
-	if _, err := netip.ParseAddr(host); err == nil {
-		return true
+func HomeName(typed string) bool { return HomeHost(typed) != "" }
+
+// HomeHost is the name or address that typed says, as others look it up: an
+// address without its brackets, and a name with other letters than a to z, as å,
+// in the form that stands for it on the internet (xn--…). It is "" when typed
+// can't be either.
+func HomeHost(typed string) string {
+	host := strings.TrimSpace(typed)
+	if in, ok := strings.CutPrefix(host, "["); ok {
+		in, ok = strings.CutSuffix(in, "]")
+		if a, err := netip.ParseAddr(in); !ok || err != nil || !a.Is6() {
+			return ""
+		}
+		host = in
 	}
-	return canLookUp(host)
+	if _, err := netip.ParseAddr(host); err == nil {
+		if network.CheckHubHost(host) != nil {
+			return ""
+		}
+		return host
+	}
+	if strings.ContainsFunc(host, func(r rune) bool { return r > unicode.MaxASCII }) || strings.Contains(strings.ToLower(host), "xn--") {
+		ascii, err := idna.Lookup.ToASCII(host)
+		if err != nil {
+			return ""
+		}
+		host = ascii
+	}
+	if !canLookUp(host) {
+		return ""
+	}
+	return host
+}
+
+// homeShown is host as its user knows it: with the letters that xn--… stands for.
+func homeShown(host string) string {
+	if s, err := idna.Display.ToUnicode(host); err == nil {
+		return s
+	}
+	return host
 }
