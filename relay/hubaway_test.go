@@ -32,12 +32,12 @@ func TestReachedFromAway(t *testing.T) {
 		"2001:db8::7": false, // IPv6 says nothing of the IPv4 forward
 	} {
 		s := &NetworkServer{}
-		s.sawFrom(&net.UDPAddr{IP: net.ParseIP(at), Port: 4000})
+		s.sawFrom(&net.UDPAddr{IP: net.ParseIP(at), Port: 4000}, nil)
 		if got := s.ReachedFromAway(); got != want {
 			t.Errorf("a kakel from %s: %v", at, got)
 		}
 		s = &NetworkServer{}
-		s.sawFromAt(net.JoinHostPort(at, "51820"))
+		s.sawFromAt(net.JoinHostPort(at, "51820"), "p1")
 		if got := s.ReachedFromAway(); got != want {
 			t.Errorf("a phone from %s: %v", at, got)
 		}
@@ -57,12 +57,12 @@ func TestReachedFromAwayNotFromTheHubsOwnNetwork(t *testing.T) {
 		"2001:db8:2::9": false, "203.0.113.7": true, // IPv6 proves no IPv4 forward
 	} {
 		s := &NetworkServer{}
-		s.sawFrom(&net.UDPAddr{IP: net.ParseIP(at), Port: 4000})
+		s.sawFrom(&net.UDPAddr{IP: net.ParseIP(at), Port: 4000}, nil)
 		if got := s.ReachedFromAway(); got != want {
 			t.Errorf("a kakel from %s: %v", at, got)
 		}
 		s = &NetworkServer{}
-		s.sawFromAt(net.JoinHostPort(at, "51820"))
+		s.sawFromAt(net.JoinHostPort(at, "51820"), "p1")
 		if got := s.ReachedFromAway(); got != want {
 			t.Errorf("a phone from %s: %v", at, got)
 		}

@@ -350,7 +350,7 @@ type NetworkServer struct {
 	lastSeen map[string]time.Time
 	// fromAway says a kakel or a phone came in from an address out on
 	// the internet (hubaway.go).
-	fromAway atomic.Bool
+	fromAway atomic.Pointer[AwayIn]
 }
 
 // control is a kakel's control socket: its place for knocks, and the

@@ -3,8 +3,12 @@
 package relay
 
 import (
+	"crypto/ed25519"
 	"net"
 	"net/netip"
+	"time"
+
+	"github.com/marrasen/kakel/network"
 )
 
 // What the hub saw of the world: whether a kakel or a phone came in from
@@ -82,29 +86,47 @@ func onOwnLinks(a netip.Addr) bool {
 // IPv4-only network still can't get in. A test sets another.
 var cameFromAway = func(a netip.Addr) bool { return a.Unmap().Is4() && fromAway(a) && !onOwnLinks(a) }
 
-// sawFrom notes a QUIC connection let in from a: past the door key and
-// the client certificate. Only UDP counts: a TCP connection proves
-// nothing of the forwarded UDP port, and anybody may open one.
-func (s *NetworkServer) sawFrom(a net.Addr) {
-	if s.fromAway.Load() {
-		return
-	}
+// AwayIn is a kakel or a phone that came in from out on the internet: its ID,
+// a kakel's device ID or a phone's, and when.
+type AwayIn struct {
+	ID string
+	At time.Time
+}
+
+// sawFrom notes a QUIC connection let in from a, by the kakel with the device
+// key key: past the door key and the client certificate. Only UDP counts: a TCP
+// connection proves nothing of the forwarded UDP port, and anybody may open
+// one.
+func (s *NetworkServer) sawFrom(a net.Addr, key ed25519.PublicKey) {
 	if at := addrOf(a); at.IsValid() && cameFromAway(at) {
-		s.fromAway.Store(true)
+		in := &AwayIn{At: time.Now()}
+		if len(key) == ed25519.PublicKeySize {
+			in.ID = network.DeviceID(key)
+		}
+		s.fromAway.Store(in)
 	}
 }
 
-// sawFromAt notes a phone's WireGuard handshake from at, as host:port.
-func (s *NetworkServer) sawFromAt(at string) {
-	if s.fromAway.Load() {
-		return
-	}
+// sawFromAt notes the WireGuard handshake of the phone with the ID phone from
+// at, as host:port.
+func (s *NetworkServer) sawFromAt(at, phone string) {
 	if ap, err := netip.ParseAddrPort(at); err == nil && cameFromAway(ap.Addr()) {
-		s.fromAway.Store(true)
+		s.fromAway.Store(&AwayIn{ID: phone, At: time.Now()})
 	}
 }
 
-// ReachedFromAway reports whether a kakel or a phone has come in from an
-// address out on the internet since the hub started: then the router
-// forwards its port.
-func (s *NetworkServer) ReachedFromAway() bool { return s.fromAway.Load() }
+// LastFromAway is the kakel or phone that came in last from an address out on
+// the internet, and false while none has since the hub started. One that has
+// shows that the router forwards the hub's port.
+func (s *NetworkServer) LastFromAway() (AwayIn, bool) {
+	if in := s.fromAway.Load(); in != nil {
+		return *in, true
+	}
+	return AwayIn{}, false
+}
+
+// ReachedFromAway reports whether any has.
+func (s *NetworkServer) ReachedFromAway() bool {
+	_, ok := s.LastFromAway()
+	return ok
+}
