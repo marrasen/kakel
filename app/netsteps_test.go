@@ -18,6 +18,7 @@ import (
 	"github.com/marrasen/kakel/internal/keyseal"
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/remote"
+	"github.com/marrasen/kakel/settings"
 )
 
 // stepsApp is a kakel in no network, with no secrets, and the name
@@ -542,5 +543,34 @@ func TestWhatIsNextClosesTheLastPage(t *testing.T) {
 	a.handle(NetworkPhoneAdd{})
 	if n := a.st.Network; n.Steps != nil || n.PhoneAdd == nil {
 		t.Errorf("Add a phone… leaves the last page: %+v", n.Steps)
+	}
+}
+
+// What only the network's computers may use is on again after a restart, with
+// nothing asked. With a port too, kakel still asks.
+func TestTheNetworkIsLetInAgainWithoutAsking(t *testing.T) {
+	a := stepsApp(t)
+	toShare(t, a)
+	madeBySteps(t, a)
+	waitFor(t, a, "what is left done", func() bool { return a.serving.server != nil && !a.steps.Use })
+	if !a.settings.ServeOn() {
+		t.Fatal("that it is on isn't kept")
+	}
+	b := stepsAgain(t, a)
+	must(t, b.settings.PutServeOn(true)) // stopServing turned it off; closing kakel doesn't
+	b.showServing()                      // as a start does, first
+	b.serveAgain()
+	if b.serving.server == nil || len(b.st.Asks) != 0 {
+		t.Errorf("started again, it is on: %v, and asks %+v", b.serving.server != nil, b.st.Asks)
+	}
+
+	must(t, b.stopServing())
+	must(t, b.settings.PutServeOn(true))
+	must(t, b.settings.EditShare(settings.EverythingID, func(sh *settings.Share) { sh.Where.OnPort = true }))
+	b.showServing()
+	b.serveAgain()
+	waitFor(t, b, "the question", func() bool { return len(b.st.Asks) == 1 })
+	if b.serving.server != nil {
+		t.Error("with a port, it is on before the answer")
 	}
 }

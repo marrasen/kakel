@@ -1276,24 +1276,7 @@ func (a *app) run(ctx context.Context) error {
 			return fmt.Errorf("kakel -serve: %w", err)
 		}
 	case a.settings != nil && a.settings.ServeOn() && a.serving.server == nil:
-		// Served as it last closed: again as the user said to, or asked.
-		switch a.settings.ServeAtStart() {
-		case settings.ServeAlways:
-			if err := a.startServing(a.servedLast()); err != nil {
-				a.failed("Couldn't turn on "+settings.EverythingShare, err.Error())
-			}
-		case settings.ServeNever:
-		default:
-			if last := a.servedLast(); last.NoPort && !last.Relay && a.netServes() {
-				// Only the network's own computers come in, as its user
-				// chose: there is nothing to ask.
-				if err := a.startServing(last); err != nil {
-					a.failed("Couldn't turn on "+settings.EverythingShare, err.Error())
-				}
-				break
-			}
-			go a.offerToServeAgain()
-		}
+		a.serveAgain()
 	}
 	a.netPortsShut(a.serving.server == nil)
 	a.loadBook()

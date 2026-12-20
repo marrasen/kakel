@@ -1799,3 +1799,23 @@ func (id notOpenHere) Error() string {
 }
 
 func (notOpenHere) Is(target error) bool { return target == serve.ErrNotOpen }
+
+// serveAgain turns Everything on as it was when kakel last closed: at once as
+// the user said to, or after asking. Where only the network's own computers come
+// in, as its user chose, there is nothing to ask.
+func (a *app) serveAgain() {
+	last := a.servedLast()
+	switch a.settings.ServeAtStart() {
+	case settings.ServeNever:
+		return
+	case settings.ServeAlways:
+	default:
+		if !last.NoPort || last.Relay || !a.netServes() {
+			go a.offerToServeAgain()
+			return
+		}
+	}
+	if err := a.startServing(last); err != nil {
+		a.failed("Couldn't turn on "+settings.EverythingShare, err.Error())
+	}
+}
