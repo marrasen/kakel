@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -430,5 +431,50 @@ func TestACardFallsBackToTheHubsName(t *testing.T) {
 		if got := pathWords(d, relayHostOf(firstReached(c.n))); got != c.want {
 			t.Errorf("the chip says %q, want %q", got, c.want)
 		}
+	}
+}
+
+// With the hub out of reach, the cards say so, and when each kakel was last
+// seen, by the clock: nobody knows who is online. The words fade from the
+// ones before. One connected to on the LAN is online all the same, and once
+// the hub is back, each says again how it is.
+func TestTheCardsSayThatTheHubCantBeReached(t *testing.T) {
+	now := time.Now()
+	win, _, publish := windowStageOf(t, geom.Sz(1100, 700))
+	st := kakelsState(now)
+	st.Network.Devices = append(st.Network.Devices,
+		app.NetDevice{ID: "d4", Name: "cabin", Role: "server", Machine: machines.NetID("d4")},
+		app.NetDevice{ID: "d5", Name: "attic", Role: "server", Machine: machines.NetID("d5"), Online: true, Path: "direct", Via: "192.168.1.5:24873"})
+	publish(st)
+	settle()
+	desk := win.cards.cards[machines.NetID("d2")]
+	devices := slices.Clone(st.Network.Devices)
+	off := slices.Clone(devices)
+	off[1].Online, off[1].Seen = false, now
+	st.Network.Devices, st.Network.Away = off, "the hub"
+	publish(st)
+	if sw := desk.head.subSwap; sw == nil || sw.Value() <= 0.01 || sw.Value() >= 0.99 {
+		t.Errorf("the words jumped rather than faded")
+	}
+	settle()
+	for id, want := range map[string]string{
+		"d2": "Can't reach the hub, last seen " + now.Format("15:04"),
+		"d3": "Can't reach the hub, last seen " + clockAt(off[2].Seen, now),
+		"d4": "Can't reach the hub, not seen yet",
+		"d5": "server · online",
+	} {
+		if got := win.cards.cards[machines.NetID(id)].info.sub; got != want {
+			t.Errorf("the card of %s says %q, want %q", id, got, want)
+		}
+	}
+	// A screen reader hears it with the card's name.
+	if got := desk.head.Access().Description; !strings.HasPrefix(got, "Can't reach the hub, last seen ") {
+		t.Errorf("a screen reader hears %q", got)
+	}
+	st.Network.Devices, st.Network.Away = devices, ""
+	publish(st)
+	settle()
+	if got := desk.info.sub; got != "laptop or desktop · online" {
+		t.Errorf("the hub back, the card says %q", got)
 	}
 }

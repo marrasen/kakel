@@ -556,6 +556,10 @@ func (s SignedRoster) Version() (uint64, error) {
 	return r.Version, nil
 }
 
+// Open reads a signed roster this kakel kept itself, checking only what Version
+// does.
+func (s SignedRoster) Open() (*Roster, error) { return s.open() }
+
 // open checks the signature and the shape of a signed roster. It does
 // not say whether the signer may sign it.
 func (s SignedRoster) open() (*Roster, error) {

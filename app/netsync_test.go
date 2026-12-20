@@ -116,7 +116,7 @@ func TestSyncWords(t *testing.T) {
 		{true, true, 1, 2, "", "", "Sending 1 change…", "busy"},
 		{true, false, 0, 2, "", "", "Syncing…", "busy"},
 	} {
-		words, tone := syncWords(c.reached, c.synced, c.waiting, c.aside, c.problem, c.stale)
+		words, tone := syncWords("the relay", c.reached, c.synced, c.waiting, c.aside, c.problem, c.stale)
 		if words != c.words || tone != c.tone {
 			t.Errorf("%+v: %q, %q", c, words, tone)
 		}
@@ -402,5 +402,43 @@ func TestARecoveryThatWaitedIsTakenOnlyByTheClick(t *testing.T) {
 	}, desk)
 	if !strings.Contains(logged.String(), "took the recovery anyway, as asked in Settings › Network, without checking it against the relay at "+rb.Address) {
 		t.Fatalf("not in the Window Log:\n%s", logged.String())
+	}
+}
+
+// What can't be reached is named as it is: the hub, the relay, one or the
+// other. Nothing is said to be out of reach while one answers, before any
+// was tried, or where one turns this kakel away.
+func TestWhatCantBeReachedIsNamed(t *testing.T) {
+	hub, hub2 := network.Relay{Address: "a", Hub: &network.Hub{}}, network.Relay{Address: "b", Hub: &network.Hub{}}
+	relay, relay2 := network.Relay{Address: "c"}, network.Relay{Address: "d"}
+	down, up, refused, fresh := netRelayHere{down: true}, netRelayHere{reached: true}, netRelayHere{down: true, refused: true}, netRelayHere{}
+	for _, c := range []struct {
+		relays []network.Relay
+		here   []netRelayHere
+		away   string
+		foot   string
+	}{
+		{[]network.Relay{hub}, []netRelayHere{down}, "the hub", "The hub can't be reached: working from this kakel's copy"},
+		{[]network.Relay{relay}, []netRelayHere{down}, "the relay", "The relay can't be reached: working from this kakel's copy"},
+		{[]network.Relay{hub, relay}, []netRelayHere{down, down}, "the hub or the relay", "The hub and the relay can't be reached: working from this kakel's copy"},
+		{[]network.Relay{hub, hub2}, []netRelayHere{down, down}, "the hubs", "The hubs can't be reached: working from this kakel's copy"},
+		{[]network.Relay{relay, hub, relay2}, []netRelayHere{down, down, down}, "the hub or the relays", "The hub and the relays can't be reached: working from this kakel's copy"},
+		{[]network.Relay{hub, relay}, []netRelayHere{down, up}, "", ""},
+		{[]network.Relay{hub, relay}, []netRelayHere{down, fresh}, "", ""},
+		{[]network.Relay{hub, relay}, []netRelayHere{down, refused}, "", ""},
+		{[]network.Relay{hub}, []netRelayHere{fresh}, "", ""},
+	} {
+		a := &app{}
+		a.net.roster, a.net.relays = &network.Roster{Relays: c.relays}, map[string]*netRelayHere{}
+		for i, rl := range c.relays {
+			h := c.here[i]
+			a.net.relays[rl.Address] = &h
+		}
+		if got := a.netAway(); got != c.away {
+			t.Errorf("%+v, %+v: out of reach is %q, want %q", c.relays, c.here, got, c.away)
+		}
+		if foot, _ := a.netSyncWords(); c.foot != "" && foot != c.foot {
+			t.Errorf("%+v: the foot says %q, want %q", c.relays, foot, c.foot)
+		}
 	}
 }

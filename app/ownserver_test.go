@@ -148,7 +148,7 @@ func TestAnOwnKakelNotReachedAtStartIsKept(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.reconnectAtStart()
-	pumpBoth(t, a, b, "the dial to fail", func() bool { return b.machines.Get(id).Window == nil && len(b.st.Notices) > 0 })
+	pumpBoth(t, a, b, "the dial to fail", func() bool { r := b.rejoins[id]; return r != nil && r.tries > 0 && !r.trying })
 	if err := b.keepReconnect(); err != nil {
 		t.Fatal(err)
 	}

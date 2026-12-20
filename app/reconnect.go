@@ -18,6 +18,8 @@ import (
 // Reconnecting. A connection to a kakel of the user's own, reached by remote access rather than through a share, that
 // drops is made again by itself, with no question: soon at first, then less often, and at once as the computer wakes
 // or its network changes. Its panes here wait, saying so, and each shows the same pane there again once it is back.
+// A connection kept from the last run is made the same way as kakel starts (reconnectAtStart). One to a kakel of the
+// network is also made at once as that kakel is seen at a hub again (rejoinSeen).
 
 // rejoin is a dropped connection to a kakel of the user's own being made again.
 type rejoin struct {
@@ -42,13 +44,71 @@ type rejoin struct {
 	// restDone is called in its place should it stop first.
 	shown          bool
 	rest, restDone func()
+	// start says it is one kept from the last run, not connected to yet in this one: its tabs are opened once it is,
+	// in window win, and in front of the others only where front says the first try made it.
+	start bool
+	win   int
+	front bool
+	// asks says the next try may ask what signing in needs, as the first one at start does. said is why the last try
+	// failed, as its log has it.
+	asks bool
+	said string
+	// saved is how Machines said it is reached as again was taken from there.
+	saved savedWay
 	// stop ends the watch for the computer waking and its network changing.
 	stop context.CancelFunc
 }
 
+// savedWay is how a kakel in Machines is reached: its address, key file and Through.
+type savedWay struct {
+	addr, key string
+	via       machines.ID
+}
+
+// savedWay is how Machines says the kakel name is reached now, and false for one that isn't there.
+func (a *app) savedWay(name machines.ID) (savedWay, bool) {
+	h, ok := a.machines.Saved(name)
+	if !ok || !h.Window {
+		return savedWay{}, false
+	}
+	return savedWay{addr: h.ServeAddr(), key: h.KeyFile(), via: machines.ID(h.Via)}, true
+}
+
+// rejoinSaved tries name at once the way Machines says now, where that was changed while kakel waits for it. One
+// that stopped on a sign-in is waited for again: what was typed may be what it lacked.
+func (a *app) rejoinSaved(name machines.ID) {
+	r := a.rejoins[name]
+	if r == nil || a.machines.Get(name).Window != nil {
+		return
+	}
+	if now, ok := a.savedWay(name); !ok || now == r.saved {
+		return
+	}
+	// Its user is here, to answer what a new key asks
+	r.tries, r.asks = 0, true
+	if r.stuck {
+		r.stuck = false
+		a.machines.At(name).Dropped = true
+		for _, id := range r.was {
+			if a.has(id) {
+				a.waitForRejoin(id)
+			}
+		}
+		a.watchRejoin(name, r)
+	}
+	if !r.trying {
+		a.tryRejoin(name, r)
+		return
+	}
+	r.soon = true
+	if cancel := a.machines.Get(name).Dialing; cancel != nil {
+		cancel()
+	}
+}
+
 // rejoinPaces are the waits before each try to connect again, the last over and over.
 var rejoinPaces = []time.Duration{300 * time.Millisecond, time.Second, 2 * time.Second, 4 * time.Second,
-	8 * time.Second, 15 * time.Second, 30 * time.Second}
+	8 * time.Second, 15 * time.Second, 30 * time.Second, 30 * time.Second, 30 * time.Second, time.Minute}
 
 // wakeEvery is how often the watch for waking and networks changing looks.
 var wakeEvery = 2 * time.Second
@@ -91,6 +151,7 @@ func (a *app) comesBack(name machines.ID, w *machines.Window) bool {
 func (a *app) reconnectOwn(name machines.ID, w *machines.Window) {
 	r := &rejoin{was: map[string]string{}, run: w.Serve.Run(),
 		again: ConnectWindow{Addr: w.Addr, KeyFile: w.KeyFile, ID: name, Via: w.Via, ViaSet: true, Only: true, InPlace: true, NoAsk: true}}
+	r.saved, _ = a.savedWay(name)
 	for farID, id := range w.Bound {
 		// A pane whose program ended before the drop stays ended
 		if !a.paneNamed(id).Ended || a.restarting[id] {
@@ -107,15 +168,77 @@ func (a *app) reconnectOwn(name machines.ID, w *machines.Window) {
 		}
 		r.run = old.run
 		r.rest, r.restDone = old.rest, old.restDone
+		// Dropped before its tabs were opened
+		r.start, r.win = old.start, old.win
 	}
 	a.rejoins[name] = r
 	for _, id := range r.was {
 		a.waitForRejoin(id)
 	}
+	a.watchRejoin(name, r)
+	a.nextRejoin(name, r)
+}
+
+// watchRejoin has r tried at once as the computer wakes or its network changes, until it is halted.
+func (a *app) watchRejoin(name machines.ID, r *rejoin) {
 	ctx, cancel := context.WithCancel(a.ctx)
 	r.stop = cancel
-	go watchWake(ctx, func() { a.events <- func() { a.wokeFor(name, r) } })
-	a.nextRejoin(name, r)
+	go watchWake(ctx, func() { a.toLoop(func() { a.wokeFor(name, r) }) })
+}
+
+// rejoinKept connects to name as in says, as it was connected when kakel last ended: once now, and where it isn't
+// there yet, again by itself until it is, as a connection that dropped. Its tabs open then as they are there. The
+// first try may ask what signing in needs, and the ones after ask nothing.
+func (a *app) rejoinKept(name machines.ID, in ConnectWindow) {
+	if a.rejoins[name] != nil || a.machines.Get(name).Window != nil {
+		return
+	}
+	in.ID, in.ViaSet, in.Only, in.InPlace, in.NoAsk = name, true, true, true, true
+	r := &rejoin{was: map[string]string{}, again: in, start: true, win: a.askedIn(), front: true, asks: true}
+	r.saved, _ = a.savedWay(name)
+	a.rejoins[name] = r
+	a.machines.At(name).Dropped = true
+	a.watchRejoin(name, r)
+	log.Printf("connecting to the kakel %s again, as it was connected when kakel last ended", oneLine(a.machines.Name(name)))
+	a.tryRejoin(name, r)
+}
+
+// rejoinSeen tries at once the dropped connections to the kakels of the network that are online now and were not.
+func (a *app) rejoinSeen(was, now map[string]bool) {
+	for id, on := range now {
+		name := machines.NetID(id)
+		r := a.rejoins[name]
+		if !on || was[id] || r == nil || r.stuck {
+			continue
+		}
+		// The waits grow anew: it may need a moment more before it takes connections
+		r.tries = 0
+		if r.trying {
+			r.soon = true
+			continue
+		}
+		a.tryRejoin(name, r)
+	}
+}
+
+// netNotThere reports whether the kakel of the network device is known to be at no hub now: one is reached, and each
+// that is says who is there.
+func (a *app) netNotThere(device string) bool {
+	reached := false
+	for _, h := range a.net.relays {
+		if !h.reached {
+			continue
+		}
+		if h.online == nil || h.online[device] {
+			return false
+		}
+		// This kakel is in what a hub says, so one that says nobody has not said yet
+		if !h.online[a.net.info.Device] {
+			return false
+		}
+		reached = true
+	}
+	return reached
 }
 
 // waitForRejoin has pane id wait for its connection, saying so.
@@ -178,6 +301,7 @@ func (a *app) waitsForDrop(id string, ask bool) bool {
 
 // nextRejoin tries r again once its wait is over.
 func (a *app) nextRejoin(name machines.ID, r *rejoin) {
+	r.front = false
 	d := rejoinPaces[min(r.tries, len(rejoinPaces)-1)]
 	r.tries++
 	if r.soon {
@@ -190,16 +314,21 @@ func (a *app) nextRejoin(name machines.ID, r *rejoin) {
 }
 
 // wokeFor tries r at once as the computer wakes or its network changes, giving up a try on its way, which may wait
-// on a network that went.
+// on a network that went. One the user asked for, or that has a question up, goes on: should it fail, the next is made
+// at once.
 func (a *app) wokeFor(name machines.ID, r *rejoin) {
 	if a.rejoins[name] != r || r.stuck {
 		return
 	}
+	r.tries = 0
 	if !r.trying {
 		a.tryRejoin(name, r)
 		return
 	}
 	r.soon = true
+	if d := a.dials[name]; d != nil && (d.byUser || d.asking.Load() > 0) {
+		return
+	}
 	if cancel := a.machines.Get(name).Dialing; cancel != nil {
 		cancel()
 	}
@@ -210,23 +339,71 @@ func (a *app) tryRejoin(name machines.ID, r *rejoin) {
 	if a.gone || a.rejoins[name] != r || r.stuck || r.trying || a.machines.Get(name).Window != nil {
 		return
 	}
+	if now, ok := a.savedWay(name); ok && now != r.saved {
+		// Changed in Machines meanwhile
+		r.saved = now
+		r.again.Addr, r.again.KeyFile, r.again.Via = now.addr, now.key, now.via
+	}
+	in := r.again
+	if device, ok := name.NetDevice(); ok {
+		if a.net.roster != nil {
+			if _, listed := a.net.roster.Device(device); !listed {
+				// Removed from the network: it never comes back
+				delete(a.startReconnect, name)
+				a.machines.At(name).Dropped = false
+				a.giveUpRejoin(name)
+				return
+			}
+		}
+		if a.netNotThere(device) {
+			// Tried once the hub says it is there. Meanwhile only the LAN is, where it may be with no hub in reach.
+			if len(a.netDirects(device)) == 0 {
+				a.nextRejoin(name, r)
+				return
+			}
+			in.offHub = true
+		}
+	}
 	r.trying = true
 	if r.timer != nil {
 		r.timer.Stop()
+	}
+	if r.asks {
+		in.NoAsk = false
 	}
 	failed := func(err error) {
 		r.trying = false
 		if a.rejoins[name] != r || a.gone {
 			return
 		}
-		logLine(a.machines.Get(name).Log, "", "not back yet: "+oneLine(err.Error()))
-		if signInRefused(err) {
+		asked := r.asks
+		// Given up on or lost as the network changed, what it would have asked is asked by the next
+		r.asks = asked && r.soon
+		if asked && errors.Is(err, errDeclined) {
+			// The user said no to it: nothing more is tried in this run
+			a.machines.At(name).Dropped = false
+			a.giveUpRejoin(name)
+			return
+		}
+		if said := oneLine(err.Error()); said != r.said && !errors.Is(err, context.Canceled) {
+			r.said = said
+			logLine(a.account(name), "", "not back yet: "+said)
+			if r.start {
+				log.Printf("the kakel %s isn't there yet, and is connected to once it is: %s", oneLine(a.machines.Name(name)), said)
+			}
+		}
+		if errors.Is(err, errNoAsking) && a.machines.Get(name).Dialing != nil {
+			// The user asked for it meanwhile, and it is tried again asking them
+			a.nextRejoin(name, r)
+			return
+		}
+		if signInRefused(err) && (!r.soon || errors.Is(err, remote.ErrHostKeyRefused)) && !a.letsInLater(name, err) {
 			a.rejoinStuck(name, r, err)
 			return
 		}
 		a.nextRejoin(name, r)
 	}
-	err := a.reachWindow(r.again, true, func(err error) {
+	err := a.reachWindow(in, true, func(err error) {
 		if err != nil {
 			failed(err)
 			return
@@ -242,6 +419,13 @@ func (a *app) tryRejoin(name machines.ID, r *rejoin) {
 // host key that changed, or a key turned away.
 func signInRefused(err error) bool {
 	return errors.Is(err, errNoAsking) || errors.Is(err, remote.ErrHostKeyRefused) || remote.Refused(err)
+}
+
+// letsInLater reports whether the kakel name, which turned this one's key away with err, may yet let it in: one of the
+// network does once its Everything is on, and until then, while it lends keys to servers, it lets nobody else in. One
+// that this kakel was removed from the network of is never tried (tryRejoin).
+func (a *app) letsInLater(name machines.ID, err error) bool {
+	return name.IsNetKakel() && remote.Refused(err)
 }
 
 // signInWords says in words why a sign-in that trying again will not mend failed.
@@ -261,7 +445,11 @@ func (a *app) rejoinStuck(name machines.ID, r *rejoin, err error) {
 	r.halt()
 	r.stuck = true
 	log.Printf("stopped reconnecting to the kakel %s: %s", oneLine(a.machines.Name(name)), oneLine(err.Error()))
-	a.failed("Couldn't reconnect to "+a.machines.Name(name), signInWords(err)+" Choose Reconnect in one of its panes to sign in.")
+	how := " Choose Reconnect in one of its panes to sign in."
+	if len(r.was) == 0 {
+		how = " Open a window on it from Machines to sign in."
+	}
+	a.failed("Couldn't reconnect to "+a.machines.Name(name), signInWords(err)+how)
 	for _, id := range r.was {
 		if a.has(id) {
 			a.setPane(id, func(p *Pane) { p.Reconnecting = false })
@@ -300,6 +488,13 @@ func (a *app) rejoined(name machines.ID) {
 	r.stuck = false
 	a.machines.At(name).Dropped = false
 	log.Printf("connected to the kakel %s again", oneLine(a.machines.Name(name)))
+	if r.start {
+		a.openTabs(name, r.win, r.front, func() {
+			if a.machines.Get(name).Window == w {
+				r.start = false
+			}
+		})
+	}
 	go func() {
 		select {
 		case <-w.Serve.Listed():
@@ -322,7 +517,7 @@ func (a *app) showAgainOn(name machines.ID, w *machines.Window, r *rejoin) {
 		return
 	}
 	// Started again there, its panes have new IDs: the panes here take its tabs in turn, which it keeps in order
-	if w.Serve.Run() != r.run {
+	if w.Serve.Run() != r.run && !r.start {
 		if r.since.IsZero() {
 			// By what no pane of the new run is called
 			was := map[string]string{}

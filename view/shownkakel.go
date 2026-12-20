@@ -73,7 +73,10 @@ func (w *Window) shownCard(c *cardInfo, sh app.NetShown) {
 		online = d.Online
 	}
 	where := "through " + sh.KakelName
-	if !online {
+	switch {
+	case !online && w.netAway != "":
+		where += ", can't reach " + w.netAway
+	case !online:
 		where = sh.KakelName + " is away"
 	}
 	c.sub = where + " · " + sh.Address

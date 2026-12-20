@@ -147,20 +147,20 @@ type RelayPick struct {
 // file's, and the .pub file it is in.
 type LocalKey struct{ Name, Path string }
 
-// ServedClient is a kakel connected to this one.
+// ServedClient is a kakel connected to this one, by its ID here.
 //
 // As is the machine a plain ssh client's tunnels go out from, by the
 // user name it logged in as; empty for another kakel.
-type ServedClient struct{ Name, From, As string }
+type ServedClient struct{ ID, Name, From, As string }
 
 // ServedTunnel is a tunnel a window connected to this one holds through
 // it: whose, Client from From, what it forwards, and the machine here
 // its streams go out from, by name.
-type ServedTunnel struct{ Client, From, Label, On string }
+type ServedTunnel struct{ ClientID, Client, From, Label, On string }
 
 // DisconnectClient hangs up on one window this one is served to, by
-// its name and where it came from.
-type DisconnectClient struct{ Name, From string }
+// its ID in Serving.Clients, or by its name and where it came from.
+type DisconnectClient struct{ ID, Name, From string }
 
 // Intents for serving.
 type (
@@ -702,7 +702,7 @@ func (a *app) disconnectClients() error {
 func (a *app) disconnectClient(in DisconnectClient) error {
 	found := false
 	for _, c := range a.serving.clients {
-		if c.Name != in.Name || c.Addr != in.From {
+		if in.ID != "" && a.serving.ids[c] != in.ID || in.ID == "" && (a.clientListed(c) != in.Name || a.clientFrom(c) != in.From && c.Addr != in.From) {
 			continue
 		}
 		found = true
@@ -725,8 +725,8 @@ func (a *app) disconnectClient(in DisconnectClient) error {
 	// that did nothing. One that came back is named, as its row reads
 	// the same.
 	for _, c := range a.serving.clients {
-		if c.Name == in.Name {
-			return fmt.Errorf("%s had already gone and has connected again since, from %s, so nothing was disconnected. Disconnect it again to hang up on the one connected now", in.Name, c.Addr)
+		if a.clientListed(c) == in.Name {
+			return fmt.Errorf("%s had already gone and has connected again since, from %s, so nothing was disconnected. Disconnect it again to hang up on the one connected now", in.Name, a.clientFrom(c))
 		}
 	}
 	return fmt.Errorf("%s had already gone, so there was nothing to disconnect", in.Name)
@@ -737,7 +737,7 @@ func (a *app) clientCame(c *serve.Client) {
 		// A kakel of the network that offers the agents here its agent
 		// shares, and reaches nothing: kept up for as long as both run, and
 		// made again whenever it drops.
-		log.Printf("%s connected from %s, to offer agent shares, and nothing else", oneLine(c.Name), c.Addr)
+		log.Printf("%s connected from %s, to offer agent shares, and nothing else", a.clientCalled(c), a.clientFrom(c))
 		return
 	}
 	// A kakel of the network connected already, opening a connection of
@@ -762,13 +762,10 @@ func (a *app) clientCame(c *serve.Client) {
 			what = "It can type in the panes shared with it."
 		}
 	}
-	if said := sayVersionOf(c.Name, c.Other()); said != "" {
-		what += " " + said
-	}
 	if c.Borrows() {
 		// A server kakel come to borrow a key lent: the question, if
 		// one is asked, is the news.
-		log.Printf("%s connected from %s, to borrow the SSH keys this kakel lends, and nothing else", c.Name, c.Addr)
+		log.Printf("%s connected from %s, to borrow the SSH keys this kakel lends, and nothing else", a.clientCalled(c), a.clientFrom(c))
 		a.showServing()
 		return
 	}
@@ -779,14 +776,26 @@ func (a *app) clientCame(c *serve.Client) {
 	}
 	// A guest of a share, as one let in by a link coming back to their
 	// seat, goes by the name they gave, not their key's.
-	who := c.Name
-	if c.Share() != "" {
-		who = visitorName(c)
+	who := func() string {
+		if c.Share() != "" {
+			return visitorName(c)
+		}
+		return a.clientListed(c)
 	}
 	if again {
-		log.Printf("%s opened another connection, for its files", who)
+		log.Printf("%s opened another connection, for its files", who())
 	} else {
-		a.notify(who+" connected", "From "+c.Addr+". "+what, "")
+		a.onceNamed([]string{a.clientKakel(c)}, func() {
+			if said := sayVersionOf(who(), c.Other()); said != "" {
+				what += " " + said
+			}
+			title, body := who()+" connected", "From "+a.clientFrom(c)+". "+what
+			if !slices.Contains(a.serving.clients, c) {
+				// It was here all the same, and giving no name must not hide that
+				body += " It has disconnected again."
+			}
+			a.notify(title, body, "")
+		})
 	}
 	a.showServing()
 }
@@ -827,7 +836,7 @@ func oneLine(s string) string {
 
 func (a *app) clientWent(c *serve.Client, why error) {
 	if c.OffersOnly() {
-		log.Printf("%s no longer offers agent shares", oneLine(c.Name))
+		log.Printf("%s no longer offers agent shares", a.clientCalled(c))
 		return
 	}
 	a.serving.clients = slices.DeleteFunc(a.serving.clients, func(have *serve.Client) bool { return have == c })
@@ -842,10 +851,10 @@ func (a *app) clientWent(c *serve.Client, why error) {
 		fl.end()
 	}
 	if why != nil && !serve.Ended(why) {
-		a.failed("Connection to "+c.Name+" lost", why.Error())
+		a.onceNamed([]string{a.clientKakel(c)}, func() { a.failed("Connection to "+a.clientCalled(c)+" lost", why.Error()) })
 		a.problem()
 	} else {
-		log.Printf("%s disconnected", oneLine(c.Name))
+		log.Printf("%s disconnected", a.clientCalled(c))
 	}
 	a.showServing()
 }
@@ -907,7 +916,7 @@ func (a *app) showServing() {
 	if srv := a.serving.server; srv != nil {
 		s.On, s.Addr, s.Fingerprint = true, srv.Addr(), serve.Fingerprint(srv.HostKey())
 		for _, c := range a.serving.clients {
-			sc := ServedClient{Name: c.Name, From: c.Addr}
+			sc := ServedClient{ID: a.serving.ids[c], Name: a.clientListed(c), From: a.clientFrom(c)}
 			if c.User != serve.WindowUser {
 				sc.As = c.User
 			}
@@ -920,7 +929,7 @@ func (a *app) showServing() {
 						on = a.machines.Name(id)
 					}
 				}
-				s.Tunnels = append(s.Tunnels, ServedTunnel{Client: c.Name, From: c.Addr, Label: n.Label, On: on})
+				s.Tunnels = append(s.Tunnels, ServedTunnel{ClientID: sc.ID, Client: sc.Name, From: sc.From, Label: n.Label, On: on})
 			}
 		}
 	}
@@ -1263,7 +1272,10 @@ func (a *app) disconnectFor(c *serve.Client, host string) error {
 		if err := a.disconnect(machine); err != nil {
 			return struct{}{}, err
 		}
-		a.notify(c.Name+" disconnected "+a.machines.Name(machine), "Asked from the kakel connected from "+c.Addr+".", "")
+		called := a.machines.Name(machine)
+		a.onceNamed([]string{a.clientKakel(c)}, func() {
+			a.notify(a.clientListed(c)+" disconnected "+called, "Asked from the kakel connected from "+a.clientFrom(c)+".", "")
+		})
 		return struct{}{}, nil
 	})
 	return err

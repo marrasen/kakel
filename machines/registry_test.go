@@ -205,3 +205,23 @@ func TestShownIDs(t *testing.T) {
 		t.Fatal("a window's machine with the mark is not beyond it")
 	}
 }
+
+// A kakel of the network keeps its name for what still names it once it is out of the network, and one whose name
+// nobody knows is never called by its whole ID (#483).
+func TestAKakelIsNeverCalledByItsID(t *testing.T) {
+	r := New(func() *remote.Book { return nil })
+	device := strings.Repeat("8c29d1f0", 4)
+	id := NetID(device)
+	if got := r.Name(id); got != "kakel 8c29d1f0" {
+		t.Errorf("unknown, it is called %q", got)
+	}
+	r.SetKakels(map[string]string{device: "robin-laptop"})
+	r.SetKakels(nil)
+	if got := r.Name(id); got != "robin-laptop" || r.IsKakel(id) {
+		t.Errorf("removed, it is called %q, a kakel: %v", got, r.IsKakel(id))
+	}
+	r.SetKakels(map[string]string{device: "robin-tower"})
+	if got := r.Name(id); got != "robin-tower" {
+		t.Errorf("back with another name, it is called %q", got)
+	}
+}

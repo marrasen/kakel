@@ -659,7 +659,7 @@ func (a *app) phoneAddrKakel(pa network.PhoneAddr) string {
 	if d, ok := a.net.roster.Device(pa.Device); ok {
 		return a.netKakelName(d)
 	}
-	if n := a.net.names[pa.Device]; n != "" {
+	if n := a.newsName(pa.Device); n != "" {
 		return n
 	}
 	return "a kakel no longer here"

@@ -85,6 +85,7 @@ func (a *app) leave() {
 	// Read before the tries stop
 	a.endErr = a.keepReconnect()
 	a.gone = true
+	a.saysWaiting()
 	// The hub says goodbye, so the others try again at once.
 	a.hubClose()
 	a.letHeldGo()
@@ -106,6 +107,7 @@ func (a *app) leave() {
 func (a *app) closeAll() {
 	if !a.gone {
 		a.endErr = a.keepReconnect()
+		a.saysWaiting()
 	}
 	// The holder keeps its shells: kakel lets go of them, and does not end them
 	a.letHeldGo()
