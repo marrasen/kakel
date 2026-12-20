@@ -398,8 +398,10 @@ func TestAnOldSheetIsMadeAnew(t *testing.T) {
 	old := func(x *app) string { x.sheetLooked(x.net.m); return x.net.sheetAge.Old }
 	waitAll(t, "both to know what it says", func() bool { return desk.netSynced1() && old(desk) == "" && old(lap) == "" && desk.net.code == "" }, both...)
 	thiefPushes(t, desk, adminOf(t, desk), func(r *network.Roster) { r.Relays[0].Hub.Hosts = []string{"127.0.0.1", "home.example.net"} })
+	// The page shows the version the kakel took, a moment after it is stored.
+	shows := func(x *app) bool { return len(x.net.roster.Relays[0].Hub.Hosts) == 2 }
 	waitAll(t, "both to say that it is old", func() bool {
-		return strings.Contains(old(desk), "the hub's address has changed") && strings.Contains(old(lap), "the hub's address has changed")
+		return shows(desk) && shows(lap) && strings.Contains(old(desk), "the hub's address has changed") && strings.Contains(old(lap), "the hub's address has changed")
 	}, both...)
 	for _, x := range both {
 		n := 0
@@ -428,7 +430,37 @@ func TestAnOldSheetIsMadeAnew(t *testing.T) {
 	}
 	lap.handle(NetworkSheetAgain{Sheet: s.Text})
 	lap.handle(NetworkCodeSaved{})
+	if strings.Count(again.Text, "127.0.0.1") != 1 {
+		t.Errorf("made anew, it lacks the new address: %s", again.Text)
+	}
 	waitAll(t, "both to know the new one", func() bool { return old(desk) == "" && old(lap) == "" }, both...)
+}
+
+// While somebody may be writing the new sheet down, nobody is told that it
+// isn't known. The page says so, and after a while a notice does, once.
+func TestASheetNobodyKeptIsSaidLater(t *testing.T) {
+	desk, lap, _ := hubAndLaptop(t)
+	waitAll(t, "the laptop to know that the sheet isn't kept", func() bool {
+		return desk.st.Network.Sheet != nil && lap.netSynced1() && lap.net.sheetAge.Old != ""
+	}, desk, lap)
+	said := func() (n int) {
+		for _, s := range lap.st.Notices {
+			if s.Title == "Make a new recovery sheet" {
+				n++
+			}
+		}
+		return n
+	}
+	if said() != 0 {
+		t.Error("it was said while the sheet is being written down")
+	}
+	lap.net.sheetUnknown = time.Now().Add(-sheetGrace)
+	for range 2 {
+		lap.sheetLooked(lap.net.m)
+	}
+	if n := said(); n != 1 {
+		t.Errorf("after a while it was said %d times", n)
+	}
 }
 
 // Words of a backup's age, and of a sheet.
