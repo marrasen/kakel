@@ -214,7 +214,7 @@ func TestEndingAWayWithSlowGuestsReturnsAtOnce(t *testing.T) {
 	for i := range guests {
 		c := &Client{Name: fmt.Sprintf("guest %d", i), way: way}
 		s.clients = append(s.clients, c)
-		s.watching = append(s.watching, newWatcher(c, countedChannel{stuckChannel{until: until}, &began}))
+		s.addWatcher(newWatcher(c, countedChannel{stuckChannel{until: until}, &began}))
 		if i%2 == 0 {
 			st := &seat{share: "s1", way: way, client: c}
 			c.seat = st
@@ -252,7 +252,7 @@ func TestEndingAWayWithSlowGuestsReturnsAtOnce(t *testing.T) {
 		c.seat = st
 		s2.seats[st] = struct{}{}
 		s2.clients = append(s2.clients, c)
-		s2.watching = append(s2.watching, newWatcher(c, countedChannel{stuckChannel{until: until}, &told}))
+		s2.addWatcher(newWatcher(c, countedChannel{stuckChannel{until: until}, &told}))
 	}
 	start = time.Now()
 	s2.SetShares(nil)
