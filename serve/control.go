@@ -326,7 +326,34 @@ func (s *Server) addWatcher(w *watcher) bool {
 		return false
 	}
 	s.watching = append(s.watching, w)
+	if c := w.client; c != nil && !c.listened {
+		c.listened = true
+		if c.listens != nil {
+			close(c.listens)
+		}
+	}
 	return true
+}
+
+// waitToListen waits until c listens for what the window says, up to
+// sayGoingIn. A client sent away as it comes in has often not begun to,
+// and would see a connection that dropped and not the reason.
+func (s *Server) waitToListen(c *Client) {
+	s.mu.Lock()
+	if c.listened {
+		// Also one that has gone since: nothing more comes from it.
+		s.mu.Unlock()
+		return
+	}
+	if c.listens == nil {
+		c.listens = make(chan struct{})
+	}
+	listens := c.listens
+	s.mu.Unlock()
+	select {
+	case <-listens:
+	case <-time.After(sayGoingIn):
+	}
 }
 
 // dropWatcher forgets one that has gone.

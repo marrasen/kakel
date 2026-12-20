@@ -305,14 +305,25 @@ func (a *app) hubKept() hubKept {
 func pickHubPort() (int, error) {
 	for range 40 {
 		p := hubPortLow + rand.IntN(hubPortHigh-hubPortLow+1)
-		c, err := net.ListenPacket("udp", ":"+strconv.Itoa(p))
-		if err != nil {
-			continue
+		if udpPortFree(p) {
+			return p, nil
 		}
-		_ = c.Close()
-		return p, nil
 	}
 	return 0, errors.New("found no free UDP port from 20000 to 32000")
+}
+
+// udpPortFree is whether nothing on this computer has the UDP port p. It
+// tries this computer's own address too: Windows gives out a port on every
+// address also while another program has it on that one.
+func udpPortFree(p int) bool {
+	for _, host := range []string{"", "127.0.0.1"} {
+		c, err := net.ListenPacket("udp", net.JoinHostPort(host, strconv.Itoa(p)))
+		if err != nil {
+			return false
+		}
+		_ = c.Close()
+	}
+	return true
 }
 
 // hubPort is the hub's port, kept in dir: planned, the port the Create

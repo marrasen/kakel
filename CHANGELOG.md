@@ -85,6 +85,8 @@ older kakel lacks the hub's door key.
   when a machine came or went while it was open.
 - A kakel that connects just as the hub stops hears that it stopped. It could
   wait 30 seconds before it tried again.
+- Somebody you refused the moment they connected sometimes saw only a lost
+  connection. Now they are told that they were refused.
 
 ## v0.12.2-beta.32
 

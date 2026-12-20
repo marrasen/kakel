@@ -684,3 +684,16 @@ func TestTheFirewallLooksDontOverlap(t *testing.T) {
 		t.Fatalf("%d looks, %d at once", n, m)
 	}
 }
+
+// A port that a program has on this computer's own address alone isn't
+// free. On Windows, listening on every address doesn't show that.
+func TestAPortOnThisComputersOwnAddressIsntFree(t *testing.T) {
+	c, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	if p := c.LocalAddr().(*net.UDPAddr).Port; udpPortFree(p) {
+		t.Errorf("UDP port %d is called free while it is in use", p)
+	}
+}
