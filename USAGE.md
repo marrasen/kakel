@@ -2790,18 +2790,24 @@ Connecting opens the server's tabs on the laptop, as they are there.
 It opens a new shell only when the server has none. The laptop saves
 the server in Machines the first time. When you quit the laptop's kakel
 while it is connected, it connects again the next time it starts, and
-opens the server's tabs again.
+opens the server's tabs again. A server that isn't there yet, as after a
+power cut, is connected to once it is: until then its card says that
+the connection is lost, and no notice comes for each try. One you
+disconnected stays off, and one you removed from your network is never
+connected to again.
 
 **When the connection drops.** Close the lid or lose the network, and
 the laptop's kakel connects again by itself. Nothing asks first. It
-tries soon at first, then less often, and at once when the laptop wakes
-or its network changes. On waking it also checks that a connection
+tries soon at first, then less often, at most a minute apart, and at
+once when the laptop wakes, its network changes, or your network's hub
+says that the kakel is there again. On waking it also checks that a connection
 still answers. If none comes within 5 seconds, it connects again. Each
 pane it had open says Reconnecting… while it waits, then shows the same
 shell again. This holds for any kakel you
 reach with your own key. A share someone else let you into still asks
 before it connects again. Disconnect or Clear on the server's card in
-Machines stops the tries, and so does quitting kakel.
+Machines stops the tries. Quitting kakel stops them too, and the next
+start takes them up again.
 
 Some sign-ins need you. The server's key may have changed, your key may
 need its passphrase, or the server may no longer let your key in. Then

@@ -85,7 +85,10 @@ type tabsComing struct {
 // openOwnTabs opens the tabs that window name has open, in its order, in window win here, once it has said what
 // they are, and after any panes here waiting for it show theirs again. It opens a new shell there only when it has
 // none, or when it is not a kakel of the user's own. then, when not nil, is called once they are open, or cannot be.
-func (a *app) openOwnTabs(name machines.ID, win int, then func()) {
+func (a *app) openOwnTabs(name machines.ID, win int, then func()) { a.openTabs(name, win, true, then) }
+
+// openTabs is openOwnTabs, the first tab put in front where front says.
+func (a *app) openTabs(name machines.ID, win int, front bool, then func()) {
 	w := a.machines.Get(name).Window
 	if w == nil {
 		if then != nil {
@@ -125,10 +128,10 @@ func (a *app) openOwnTabs(name machines.ID, win int, then func()) {
 				return
 			}
 			if r := a.rejoins[name]; r != nil && !r.shown {
-				a.afterShown(r, func() { a.openTabsOf(name, win, true, done) }, done)
+				a.afterShown(r, func() { a.openTabsOf(name, win, front, done) }, done)
 				return
 			}
-			a.openTabsOf(name, win, true, done)
+			a.openTabsOf(name, win, front, done)
 		}
 	}()
 }
@@ -230,6 +233,32 @@ func (a *app) keepReconnect() error {
 	if a.settings == nil || !a.keepsReconnect {
 		return nil
 	}
+	ids := a.reconnectList()
+	if slices.Equal(ids, a.settings.Reconnect()) {
+		return nil
+	}
+	a.keptReconnect = ids
+	if err := a.settings.PutReconnect(ids); err != nil {
+		a.keep("the kakels to connect to again", err)
+		return fmt.Errorf("keep the kakels to connect to again: %w", err)
+	}
+	return nil
+}
+
+// reconnectMoved keeps what to connect to again as it changes, so it is right also after a power cut, with nobody
+// quitting kakel. One that couldn't be written is tried again at the next change.
+func (a *app) reconnectMoved() {
+	if a.settings == nil || !a.keepsReconnect || a.gone {
+		return
+	}
+	if ids := a.reconnectList(); a.keptReconnect == nil || !slices.Equal(ids, a.keptReconnect) {
+		a.keptReconnect = ids
+		_ = a.keepReconnect()
+	}
+}
+
+// reconnectList is what keepReconnect writes down, sorted.
+func (a *app) reconnectList() []string {
 	keep := map[machines.ID]bool{}
 	maps.Copy(keep, a.startReconnect)
 	a.machines.Each(func(id machines.ID, m *machines.Machine) {
@@ -237,7 +266,7 @@ func (a *app) keepReconnect() error {
 			keep[id] = true
 		}
 	})
-	var ids []string
+	ids := []string{}
 	for id := range keep {
 		if h, saved := a.machines.Saved(id); saved && h.Window {
 			ids = append(ids, string(id))
@@ -249,18 +278,11 @@ func (a *app) keepReconnect() error {
 		}
 	}
 	slices.Sort(ids)
-	if slices.Equal(ids, a.settings.Reconnect()) {
-		return nil
-	}
-	if err := a.settings.PutReconnect(ids); err != nil {
-		a.keep("the kakels to connect to again", err)
-		return fmt.Errorf("keep the kakels to connect to again: %w", err)
-	}
-	return nil
+	return ids
 }
 
 // reconnectAtStart connects again to the kakels of the user's own connected as kakel last ended, each opening its
-// tabs as they were.
+// tabs as they were. One not there yet is connected to once it is.
 func (a *app) reconnectAtStart() {
 	if a.settings == nil || a.opts.serve.on {
 		return
@@ -280,10 +302,7 @@ func (a *app) reconnectAtStart() {
 		a.startReconnect[machines.ID(id)] = true
 		in := ConnectWindow{Addr: h.ServeAddr(), KeyFile: h.KeyFile(), ID: machines.ID(id), Via: machines.ID(h.Via),
 			ViaSet: true, InPlace: true}
-		log.Printf("connecting to the kakel %s again, as it was connected when kakel last ended", oneLine(h.Name))
-		if err := a.reachWindow(in, false, nil); err != nil {
-			a.failed("Couldn't connect to "+h.Name, err.Error())
-		}
+		a.rejoinKept(machines.ID(id), in)
 	}
 	a.reconnectKakels()
 }
@@ -303,16 +322,15 @@ func (a *app) reconnectKakels() {
 				left = append(left, id)
 			} else if _, in := a.net.roster.Device(device); in {
 				left = append(left, id)
+			} else {
+				delete(a.startReconnect, id)
 			}
 			continue
 		}
 		if a.machines.Get(id).Window != nil || a.machines.Get(id).Dialing != nil {
 			continue
 		}
-		log.Printf("connecting to the kakel %s again, as it was connected when kakel last ended", oneLine(a.machines.Name(id)))
-		if err := a.openKakel(device); err != nil {
-			a.failed("Couldn't connect to "+a.machines.Name(id), err.Error())
-		}
+		a.rejoinKept(id, ConnectWindow{Addr: string(id)})
 	}
 	a.moving.atStart = left
 }

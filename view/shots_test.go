@@ -227,6 +227,32 @@ func TestShotsMachineRowChanges(t *testing.T) {
 	shot("rows-closed")
 }
 
+// TestShotsNameComesLater writes frames of the row of a kakel connected to
+// this one, taking the name that came a moment after it.
+func TestShotsNameComesLater(t *testing.T) {
+	dir := os.Getenv("KAKEL_SHOTS")
+	if dir == "" {
+		t.Skip("KAKEL_SHOTS names no folder to write the screenshots to")
+	}
+	shot := func(name string) {
+		gunimtest.WritePNG(t, filepath.Join(dir, name+".png"), gunimtest.Pixels(t, lastWindow))
+	}
+	_, _, publish := windowStageOf(t, geom.Sz(760, 500))
+	st := withServers(app.State{Focus: "ps"})
+	st.Serving = app.Serving{On: true, Clients: []app.ServedClient{{ID: "r1", Name: "Kakel 5a3ff085", From: "your network"}}}
+	publish(st)
+	settle()
+	shot("name-0")
+	st.Serving.Clients = []app.ServedClient{{ID: "r1", Name: "robin-desktop", From: "your network"}}
+	publish(st)
+	for i := 1; i <= 4; i++ {
+		frames(3)
+		shot("name-" + strconv.Itoa(i))
+	}
+	settle()
+	shot("name-5")
+}
+
 // TestShotsTabSwitch writes frames of a switch from the Machines pane to
 // a machine's, to see the one go and the other come.
 func TestShotsTabSwitch(t *testing.T) {

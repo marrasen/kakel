@@ -82,6 +82,10 @@ type (
 		Code  string
 		// win is the window it was asked in, once it is under way.
 		win int
+		// offHub says the hub knows that the kakel of the network it
+		// connects to isn't there: only its addresses on the LAN are
+		// tried.
+		offHub bool
 		// rejoin says it joins a share again: the panes it showed show
 		// again, or else the pane the host is in opens, though Only.
 		rejoin bool
@@ -223,6 +227,9 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 		}
 		// Its LAN addresses first, with a head start on the relay.
 		netSignIn.Direct = a.netDirects(device)
+		if in.offHub {
+			netThrough = func(context.Context) (net.Conn, error) { return nil, errNotAtHub }
+		}
 		in.ID, in.Via, in.ViaSet, in.KeyFile = machines.ID(addr), "", true, ""
 	}
 	name := in.ID
@@ -334,6 +341,8 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 	began := time.Now()
 	kept := &signIns{}
 	called := oneLine(a.machines.Name(name))
+	// What it is called as that is said, as on its card, and not where it is
+	named := func() string { return a.machines.Name(name) }
 	guest := a.guestName()
 	peer := a.netPeer()
 	forward := isKakel && a.netForwards(device)
@@ -455,11 +464,11 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 				switch {
 				case quiet || errors.Is(err, errDeclined) || errors.Is(err, context.Canceled):
 				case in.InPlace:
-					a.post(Notice{Kind: NoticeFailed, Title: "Couldn't connect to the kakel at " + shown, Body: err.Error(),
+					a.post(Notice{Kind: NoticeFailed, Title: "Couldn't connect to the kakel at " + named(), Body: err.Error(),
 						Action: "Show Log", On: ShowMachine{Machine: name, Row: MachineRowLog}})
 					a.problem()
 				default:
-					a.failed("Couldn't connect to the kakel at "+shown, err.Error())
+					a.failed("Couldn't connect to the kakel at "+named(), err.Error())
 					a.problem()
 				}
 				return
@@ -473,7 +482,7 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 					logLine(acct, well, "through the relay")
 				}
 			}
-			if said := sayVersionOf("The kakel at "+shown, win.Other()); said != "" {
+			if said := sayVersionOf("The kakel at "+named(), win.Other()); said != "" {
 				logLine(acct, badly, said)
 				a.post(Notice{Title: "Another version of kakel", Body: said})
 			}
@@ -552,6 +561,10 @@ func shareSaid(said string, askErr error, known string, byLink bool) string {
 	}
 	return said
 }
+
+// errNotAtHub is why a kakel of the network isn't asked for at a hub that
+// knows it isn't there.
+var errNotAtHub = errors.New("it isn't at the hub now")
 
 // knownWindows is the file of windows' host keys.
 func knownWindows() (string, error) {
@@ -738,7 +751,8 @@ func (a *app) windowGone(name machines.ID, w *machines.Window, why error) {
 	// Panes still waiting to show their panes there again end with it
 	a.giveUpRejoin(name)
 	logLine(a.machines.Get(name).Log, "", "disconnected")
-	a.notify("Disconnected from the kakel at "+relay.Shown(w.Addr), said, "")
+	device, _ := name.NetDevice()
+	a.onceNamed([]string{device}, func() { a.notify("Disconnected from the kakel at "+a.machines.Name(name), said, "") })
 	a.showWindows()
 }
 
@@ -1137,7 +1151,12 @@ func (a *app) disconnect(machine machines.ID) error {
 	if ask := a.kakelAsked[machine]; ask != nil {
 		a.askedDone(ask)
 	}
-	rejoining := a.rejoins[machine] != nil
+	r := a.rejoins[machine]
+	rejoining := r != nil
+	if rejoining && r.start {
+		// Not connected to yet in this run, it has nothing here to clear
+		a.machines.At(machine).Dropped = false
+	}
 	a.giveUpRejoin(machine)
 	if a.giveUp(machine) {
 		return nil

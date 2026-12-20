@@ -3,6 +3,7 @@
 package view
 
 import (
+	"cmp"
 	"fmt"
 	"image/color"
 	"log"
@@ -2307,13 +2308,14 @@ func (w *Window) Update(st app.State, u *gunim.UI) {
 		for at < len(rows) && !rows[at].heading {
 			at++
 		}
-		key := "client:" + c.Name + ":" + strconv.Itoa(i)
+		// By its ID, so its row takes a name that comes later in its place
+		key := "client:" + cmp.Or(c.ID, c.Name+":"+strconv.Itoa(i))
 		item := sideItem{key: key, text: c.Name, note: "from " + c.From, local: func(u *gunim.UI) { w.showSharing(app.SharingRowShare+settings.EverythingID, u) },
-			closes: app.DisconnectClient{Name: c.Name, From: c.From}}
+			closes: app.DisconnectClient{ID: c.ID, Name: c.Name, From: c.From}}
 		rows = slices.Insert(rows, at, item)
 		// Under it, a row for each tunnel it holds through this window.
 		for j, t := range st.Serving.Tunnels {
-			if t.Client != c.Name || t.From != c.From {
+			if t.ClientID != c.ID || t.Client != c.Name || t.From != c.From {
 				continue
 			}
 			at++
@@ -3672,8 +3674,9 @@ func (r *sideRow) set(it sideItem) {
 	}
 	if !it.heading {
 		r.dim, r.group, r.rename = it.dim, it.group, it.rename
-		// A window renamed fades from what it was called.
-		r.title.Fades = it.group
+		// A window renamed fades from what it was called, and so does a
+		// kakel connected to this one whose name came after it.
+		r.title.Fades = it.group || strings.HasPrefix(it.key, "client:")
 		r.title.Size = widget.TextSize
 		if it.group {
 			r.title.Size = widget.CaptionSize

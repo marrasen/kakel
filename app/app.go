@@ -728,6 +728,8 @@ type app struct {
 	// startReconnect are those of them not connected to yet.
 	keepsReconnect bool
 	startReconnect map[machines.ID]bool
+	// keptReconnect is the list of them as last written down (reconnectMoved).
+	keptReconnect []string
 	// dropWaits are the panes that ended with no status on a window of the user's own, true while they wait to hear
 	// whether its whole connection dropped.
 	dropWaits map[string]bool
@@ -1852,6 +1854,7 @@ func (a *app) publish() {
 	a.forgetUnused()
 	a.keepFocusShown()
 	a.keptMoved()
+	a.reconnectMoved()
 	a.tellMirrors()
 	a.nameWindows()
 	a.tellJoinedFocus()

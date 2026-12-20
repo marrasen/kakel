@@ -65,19 +65,44 @@ func (a *app) netChanged(was, now *network.Roster) {
 			// What it is called may come only after its new keys.
 			a.net.gone[n.Device.ID] = s
 		}
-		title, body := a.newsWords(n)
 		if n.By == a.net.info.Device || n.Here || n.Follows {
-			log.Printf("network: %s. %s", title, body)
+			a.sayNews(n, func(title, body string) { log.Printf("network: %s. %s", title, body) })
 			continue
 		}
 		if !hub && a.net.info.Role != network.RoleAdmin {
 			// A server has nobody in front of it.
-			log.Printf("network: %s. %s", title, body)
+			a.sayNews(n, func(title, body string) { log.Printf("network: %s. %s", title, body) })
 			continue
 		}
-		a.tellNews(title, body, n, !flood[n.By])
+		first := !flood[n.By]
+		a.sayNews(n, func(title, body string) { a.tellNews(title, body, n, first) })
 		flood[n.By] = true
 	}
+}
+
+// sayNews has say hear the words of n, once the kakels they name have names.
+func (a *app) sayNews(n netmember.News, say func(title, body string)) {
+	ids := []string{n.By}
+	if n.Device.ID != "" {
+		ids = append(ids, n.Device.ID)
+	}
+	for _, rl := range []network.Relay{n.Hub, n.Old} {
+		if rl.Hub != nil {
+			ids = append(ids, rl.Hub.Device)
+		}
+	}
+	for _, pa := range slices.Concat(n.Addrs, n.AddrsWas) {
+		ids = append(ids, pa.Device)
+	}
+	in := a.net.info.Network
+	title, body := a.newsWords(n)
+	a.onceNamed(ids, func() {
+		// Out of that network meanwhile, what it is called now is not known
+		if a.net.info.Network == in {
+			title, body = a.newsWords(n)
+		}
+		say(title, body)
+	})
 }
 
 // tellNews says one change in a notice, or, when there are too many of them,

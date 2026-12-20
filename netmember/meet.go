@@ -48,7 +48,7 @@ func Allowed(r *network.Roster, self string, names map[string]string) *serve.All
 		}
 		name := strings.Join(strings.Fields(names[d.ID]), " ")
 		if name == "" {
-			name = "kakel " + network.IDPrefix(d.ID)
+			name = Nameless(d.ID)
 		}
 		lines = append(lines, strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub)))+" "+name)
 	}
@@ -91,7 +91,7 @@ func HostKeyOf(r *network.Roster, device string) (ssh.PublicKey, error) {
 	}
 	d, ok := r.Device(device)
 	if !ok {
-		return nil, fmt.Errorf("the network's roster no longer lists the kakel %s", network.IDPrefix(device))
+		return nil, errors.New("that kakel is no longer in the network")
 	}
 	return ssh.NewPublicKey(ed25519.PublicKey(d.HostKey))
 }

@@ -85,6 +85,7 @@ func (a *app) leave() {
 	// Read before the tries stop
 	a.endErr = a.keepReconnect()
 	a.gone = true
+	a.saysWaiting()
 	// The hub says goodbye, so the others try again at once.
 	a.hubClose()
 	a.letHeldGo()

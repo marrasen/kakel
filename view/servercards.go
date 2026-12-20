@@ -749,7 +749,7 @@ func (s *serverCards) sync(rows []sideItem, u *gunim.UI) {
 		if !fresh {
 			c.head.swapSub(said, info.sub, u)
 		}
-		c.head.title.Text = c.info.name
+		c.head.title.Text, c.head.title.Fades = c.info.name, true
 		c.head.title.Size, c.head.title.Color = cardTitleSize, widget.Ink
 		c.head.note.Size, c.head.note.Color = widget.CaptionSize, look.Faint
 		c.head.said = ""

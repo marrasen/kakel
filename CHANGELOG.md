@@ -63,6 +63,19 @@ older kakel lacks the hub's door key.
 - A hub or relay now lets whoever has the recovery code read its sealed
   records, so the list can show names. The code could open them before too.
 
+### Fixed
+
+- **Your computers connect again after a restart.** A kakel that was
+  connected comes back by itself, also when it starts later than this one.
+  Before, kakel tried once as it started, said "Couldn't connect", and
+  stayed off. Now it tries again by itself, and at once when your network's
+  hub says that the other is there. One you disconnected stays off. (#482)
+- Open Window on a kakel that is off says once why it can't, and no longer
+  again and again while kakel waits for it.
+- **Notices call a kakel by its name**, as on its card, and not by an ID such
+  as `net:8c29…`. So do titles, rows and the list of who is in. When a new
+  kakel's name isn't known yet, the notice waits for it a moment. (#483)
+
 ## v0.12.2-beta.32
 
 **Your own network, with one UDP port and no relay server.** This is a

@@ -279,16 +279,13 @@ func (a *app) putShownInBook() {
 
 // netDeviceName is what the kakel device is called here.
 func (a *app) netDeviceName(device string) string {
-	if n := a.kakelNameHere(device); n != "" {
-		return n
-	}
-	if n := a.net.names[device]; n != "" {
+	if n := a.newsName(device); n != "" {
 		return n
 	}
 	if n := a.netsh.leftNames[device]; n != "" {
 		return n
 	}
-	return "kakel " + network.IDPrefix(device)
+	return netmember.Nameless(device)
 }
 
 // shownState is the machines the other kakels show, for the Machines

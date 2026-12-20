@@ -430,6 +430,10 @@ type netHere struct {
 	// were called, by ID, also once they are gone.
 	news newsCount
 	gone map[string]string
+	// unnamed waits for the names of kakels (onceNamed), and called is what they were called as that was last
+	// taken up (namesHeard).
+	unnamed []*namesWaited
+	called  map[string]string
 	// heardLast is closed once the last rosters another kakel handed over are
 	// taken (netHeardNext), and heardMu guards it.
 	heardMu   sync.Mutex
@@ -967,6 +971,7 @@ func (a *app) netReached(m *netmember.Member, addr string, reached bool, online 
 		was := a.net.online
 		a.net.online = now
 		a.agentsOnline(was, now)
+		a.rejoinSeen(was, now)
 		a.netBorrowOnline(now)
 		a.showNetwork()
 	}

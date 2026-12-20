@@ -492,6 +492,8 @@ func (a *app) clearMachine(name machines.ID) {
 	dropped := a.machines.Get(name).Dropped
 	a.machines.At(name).Dropped = false
 	a.withdrawLost(name)
+	// Nor is it connected to as kakel next starts
+	delete(a.startReconnect, name)
 	a.giveUpRejoin(name)
 	for _, p := range slices.Clone(a.st.Panes) {
 		if p.Machine == name && p.Kind != KindMachine && (p.Ended || dropped && p.Kind != KindLog) {

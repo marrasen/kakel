@@ -52,7 +52,11 @@ func (a *app) netAllowed() *serve.Allowed {
 	if m == nil || !m.Joined() || a.net.roster == nil {
 		return &serve.Allowed{}
 	}
-	return netmember.Allowed(a.net.roster, a.net.info.Device, a.net.names)
+	names := map[string]string{}
+	for _, d := range a.net.roster.Devices {
+		names[d.ID] = a.newsName(d.ID)
+	}
+	return netmember.Allowed(a.net.roster, a.net.info.Device, names)
 }
 
 // servingLetIn is who serve lets in to Everything: the keys in the file,
@@ -323,6 +327,7 @@ func (a *app) netKakels() {
 	if a.net.roster != nil {
 		a.forgetNetWindows(out)
 	}
+	a.namesHeard()
 	a.reconnectKakels()
 }
 
@@ -733,15 +738,17 @@ func (a *app) openAsked(ask *kakelAsk) error {
 	w := a.machines.Get(ask.id).Window
 	switch {
 	case w == nil:
-		if a.machines.Get(ask.id).Dialing == nil {
+		// One on its way already may be a quiet try of a dropped connection, which says nothing as it fails
+		own := a.machines.Get(ask.id).Dialing == nil
+		if own {
 			if err := a.reachWindow(ConnectWindow{Addr: string(ask.id), ID: ask.id, win: ask.win}, false, nil); err != nil {
 				return err
 			}
 		}
 		at := a.machines.At(ask.id)
 		at.Waiters = append(at.Waiters, func(err error) {
-			if err != nil && (a.rejoins[ask.id] == nil || errors.Is(err, context.Canceled)) {
-				// It said why itself, or was given up on
+			if err != nil && (own || a.rejoins[ask.id] == nil || errors.Is(err, context.Canceled)) {
+				// It said why itself, or was given up on. A connection being made again by itself goes on being made.
 				a.askedDone(ask)
 				return
 			}

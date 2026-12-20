@@ -940,6 +940,8 @@ func (w *world) ends(was *network.Roster, last signed) {
 		}
 	}
 	// All that was done is told, or said to be undone.
+	// Who never said what it is called is told of once its name was waited for.
+	w.desk.saysWaiting()
 	logged := w.log.String()
 	for _, at := range w.made {
 		if !slices.ContainsFunc(top.PhoneAddrs, func(a network.PhoneAddr) bool { return a.Addr.String() == at }) && !strings.Contains(logged, at) {
