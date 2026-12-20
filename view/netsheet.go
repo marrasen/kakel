@@ -138,16 +138,16 @@ func (t *networkTab) sheetPage() gunim.Node {
 // paper is as the network is, a new one with the same code, and how old the
 // last backup file is.
 type sheetSection struct {
-	fold      *widget.Fold
-	says, old *widget.Label
-	again     *widget.Button
-	form      *widget.Fold
-	typed     *widget.TextArea
-	make      *widget.Button
-	note      *formNote
-	backup    *widget.Label
-	save      *widget.Button
-	st        app.NetworkState
+	fold   *widget.Fold
+	says   *widget.Label
+	again  *widget.Button
+	form   *widget.Fold
+	typed  *widget.TextArea
+	make   *widget.Button
+	note   *formNote
+	backup *widget.Label
+	save   *widget.Button
+	st     app.NetworkState
 }
 
 func newSheetSection(w *Window) *sheetSection {
