@@ -584,6 +584,10 @@ func ReadInvite(link string, now time.Time) (relay.NetworkLink, network.Invite, 
 // invite for a laptop or desktop.
 var ErrServerInvite = errors.New("this invite is for a laptop or desktop. A server joins with an invite for a server: make one with Add a computer › Server")
 
+// sendWithin is how long a relay that answered may take to take a join, and to
+// give it back: a network may go quiet in the middle. Tests shorten it.
+var sendWithin = answerWithin
+
 // Join starts joining the network an invite link is to: it checks the
 // invite with the relay, makes this kakel's keys, keeps them, and sends
 // them to the kakel that made the invite, through the relay, with the
@@ -692,13 +696,15 @@ func Join(ctx context.Context, root string, req JoinRequest, now time.Time) (*Me
 		m.abandon()
 		return nil, err
 	}
-	err = ic.SendEnrolment(ctx, inv.ID(), sealed)
+	each, over := context.WithTimeout(ctx, sendWithin)
+	err = ic.SendEnrolment(each, inv.ID(), sealed)
+	over()
 	if err == nil {
 		err = m.sent()
 	}
 	if err != nil {
 		// It may have come through with the answer lost.
-		back, cancel := context.WithTimeout(context.WithoutCancel(ctx), answerWithin)
+		back, cancel := context.WithTimeout(context.WithoutCancel(ctx), sendWithin)
 		defer cancel()
 		if relay.AnsweredStatus(err) != http.StatusConflict {
 			_ = withdraw(back, inv)

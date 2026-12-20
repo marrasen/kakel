@@ -2,8 +2,10 @@ package netmember
 
 import (
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -322,6 +324,76 @@ func TestAJoinWhoseAnswerIsLostLeavesNothing(t *testing.T) {
 	if left, _ := os.ReadDir(Base(root)); len(left) != 0 {
 		t.Errorf("it left %v", left)
 	}
+}
+
+// A network that goes quiet as the join is sent, and drops nothing, ends the join
+// too: it doesn't wait for ever.
+func TestAJoinOnANetworkThatGoesQuietEnds(t *testing.T) {
+	was := sendWithin
+	sendWithin = 200 * time.Millisecond
+	t.Cleanup(func() { sendWithin = was })
+	tr := startRelay(t)
+	var quiet atomic.Bool
+	tr.rl.Address = passesOn(t, tr.rl.Address, &quiet)
+	laptop, _, _ := create(t, tr)
+	inv, err := laptop.Invite(ctxOf(t), network.RoleServer, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	moves(t, func(from, to string) error { quiet.Store(true); return os.Rename(from, to) })
+	ctx := ctxOf(t)
+	_, err = Join(ctx, root, JoinRequest{Link: inv.Link, DeviceName: "cabin"}, time.Now())
+	var none *NoAnswerError
+	if !errors.As(err, &none) || ctx.Err() != nil {
+		t.Errorf("%v, its context %v", err, ctx.Err())
+	}
+	if left, _ := os.ReadDir(Base(root)); len(left) != 0 {
+		t.Errorf("it left %v", left)
+	}
+}
+
+// passesOn is an address that passes on what it gets to the relay at to, and back,
+// until quiet: then it takes all and passes on nothing.
+func passesOn(t *testing.T, to string, quiet *atomic.Bool) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	pass := func(from, to net.Conn) {
+		defer func() { _, _ = from.Close(), to.Close() }()
+		b := make([]byte, 32<<10)
+		for {
+			n, err := from.Read(b)
+			if err != nil {
+				return
+			}
+			if quiet.Load() {
+				continue
+			}
+			if _, err := to.Write(b[:n]); err != nil {
+				return
+			}
+		}
+	}
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			r, err := net.Dial("tcp", to)
+			if err != nil {
+				_ = c.Close()
+				continue
+			}
+			go pass(c, r)
+			go pass(r, c)
+		}
+	}()
+	return ln.Addr().String()
 }
 
 // What a kakel that ended in the middle left goes. A network, a recovery and
