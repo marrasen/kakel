@@ -159,6 +159,9 @@ type hubKept struct {
 	// Away says a kakel or a phone came in from out on the internet
 	// once: the router forwards the port.
 	Away bool `json:"away,omitzero"`
+	// Recover says the folder was made for a recovery, and goes with it when
+	// that is given up.
+	Recover bool `json:"recover,omitzero"`
 	// Hosts are the public names kakel -serve -hub was started with
 	// (-hub-name), for kakel -hub-claim to print the same line.
 	Hosts []string `json:"hosts,omitempty"`
@@ -407,7 +410,13 @@ func (a *app) hubOpening() error {
 		srv.SetHubHosts(a.hubHosts(r))
 	}
 	srv.SetHubHooks(a.hubHooks())
-	if b := a.hub.becoming; b != nil {
+	if re := &a.net.recover; re.r != nil {
+		srv.SetHubHosts(re.sheet.Hosts)
+		if err := srv.Gather(re.r.Gathering()); err != nil {
+			_ = srv.Close()
+			return fail(err)
+		}
+	} else if b := a.hub.becoming; b != nil {
 		srv.SetHubHosts(b.old.Hub.Hosts)
 		if err := srv.Gather(a.gathering(a.net.m, b)); err != nil {
 			_ = srv.Close()
@@ -437,6 +446,9 @@ func (a *app) hubOpening() error {
 		_ = srv.Close()
 		if relay.PortTaken(err) {
 			again := "turn the hub on again"
+			if a.net.recover.r != nil {
+				again = "kakel tries again by itself"
+			}
 			if a.opts.serve.on {
 				again = "start kakel -serve again, or give -hub another port"
 			}
@@ -717,19 +729,27 @@ func (a *app) hubLookAtFirewall(shown bool) {
 
 // hubClose stops the hub, saying goodbye to the kakels first so they try
 // again at once, and lets go of its folder. What it holds stays there.
-func (a *app) hubClose() {
+func (a *app) hubClose() { a.hubLetGo()() }
+
+// hubLetGo is hubClose, but for what waits for the kakels to hear the goodbye,
+// and for the disk: the caller does that with close, which any goroutine may
+// call.
+func (a *app) hubLetGo() (closes func()) {
 	if a.hub.srv == nil {
-		return
+		return func() {}
 	}
 	a.hubStopTCP()
 	a.hubAwake(false)
-	_ = a.hub.srv.Close()
-	unlockHub(a.hub.lock)
+	srv, lock := a.hub.srv, a.hub.lock
 	a.hub.srv, a.hub.lock, a.hub.bound, a.hub.firewall = nil, nil, netip.AddrPort{}, nil
 	// A look at the firewall running goes on to its end: until then no
 	// other starts (hubLookAtFirewall).
 	a.hub.checks++
 	log.Printf("hub: stopped")
+	return func() {
+		_ = srv.Close()
+		unlockHub(lock)
+	}
 }
 
 // hubSetAside moves the hub's folder aside, as this kakel leaves the
@@ -743,8 +763,22 @@ func (a *app) hubSetAside(networkID string) {
 		log.Printf("hub: %v", err)
 		return
 	}
+	to, err := hubFolderAside(dir, networkID)
+	switch {
+	case err != nil:
+		log.Printf("hub: set its folder aside: %v", err)
+		a.failed("Couldn't set the hub's folder aside", "A new network can't make its hub here until the folder "+dir+
+			" is moved away: "+err.Error())
+	case to != "":
+		log.Printf("hub: out of the network, its folder is set aside as %s", to)
+	}
+}
+
+// hubFolderAside moves the hub's folder dir aside, and returns where it is now,
+// "" when there was none.
+func hubFolderAside(dir, networkID string) (string, error) {
 	if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
-		return
+		return "", nil
 	}
 	left := cmp.Or(hubLeftName(networkID), time.Now().Format("20060102-150405"))
 	to := dir + "-left-" + left
@@ -754,13 +788,7 @@ func (a *app) hubSetAside(networkID string) {
 		}
 		to = dir + "-left-" + left + "-" + strconv.Itoa(i)
 	}
-	if err := os.Rename(dir, to); err != nil {
-		log.Printf("hub: set its folder aside: %v", err)
-		a.failed("Couldn't set the hub's folder aside", "A new network can't make its hub here until the folder "+dir+
-			" is moved away: "+err.Error())
-		return
-	}
-	log.Printf("hub: out of the network, its folder is set aside as %s", to)
+	return to, os.Rename(dir, to)
 }
 
 // hubLeftName is how the folder of a hub set aside names its network.
@@ -827,6 +855,15 @@ func (a *app) hubTake(m *netmember.Member) {
 		// The move was cut short: it goes on.
 		a.hubMoveOn(m, old, a.hubCalled(old), 0)
 		return
+	}
+	if a.hubKept().Recover {
+		// A recovery stands. The folder made for it is the hub's now, or no use
+		// where another hub lives.
+		if _, named := a.hubNamed(a.net.roster); !named {
+			a.recoverHubGone(nil)
+			return
+		}
+		a.hubKeep(func(k *hubKept) { k.Recover = false })
 	}
 	if !a.hubKept().On || a.hub.srv != nil {
 		return
@@ -1241,6 +1278,11 @@ func (a *app) hubLastWindowGone() {
 func (a *app) hubLeaving() string {
 	if a.hub.srv == nil {
 		return ""
+	}
+	if re := &a.net.recover; re.admin != nil {
+		return "Your network is being recovered here, and that is signed. Exit, and kakel goes on with it when it starts."
+	} else if re.r != nil {
+		return "Your network is being recovered here. Exit, and nothing changes: start again then with the recovery sheet."
 	}
 	return "This computer is " + hubNetName(a.net.info.Name) + "'s hub. While kakel is closed, your computers can't reach each other from different places."
 }

@@ -264,6 +264,23 @@ recovery sheet*, with *Copy* and *I have it on paper*. The paper is the
 **recovery sheet**, and the code on it the **recovery code**. A code
 that was used is *used up*.
 
+The sheet's lines are *Network*, *Hub address*, *UDP port*, *Door key* and
+*Recovery code*, and for a relay *Relay* and *Relay fingerprint*. Under them
+stand *Copy*, *Save as a file…*, *Save a backup…* and the tick *I have it on
+paper*. The section on the network's page is **Recovery sheet**. A sheet is
+*old* when something on it has changed, with what: *Your recovery sheet is
+old: the hub's address has changed.* **Make a new sheet…** shows one with the
+same code, and *Not now* puts it away. A sheet with another code was
+*replaced*. A **backup file** is *saved* and *opened*, never "exported",
+"restored" or "imported": *What came later isn't in it.*
+
+**Recover a network** takes the sheet, or a backup file with its code. We say
+that every laptop and desktop is *lost*, and speak of the computers that are
+*left*. They *come*, and each *hands over its copy*: never "sync", "seed" or
+"replica". *Nobody has come yet.* is the start. Its question is *Who stays in
+\<network\>?*, with **Recover the network**, and then *\<network\> is
+recovered*. We never say "disaster recovery", "bootstrap" or "vouch".
+
 A hub nobody vouched for is asked about, with *Yes, I did* and *No*. The
 title is short, as a long one is cut: *A new hub for \<network\>?*,
 *Another hub for \<network\>?*, *A hub of \<network\> changed* or *Take a

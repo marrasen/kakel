@@ -119,6 +119,9 @@ type AskPart struct {
 // and faint, what is to be known of it.
 type AskRow struct {
 	ID, Label, Detail string
+	// Warn is what its user has to look at, in the colour of a warning under
+	// Detail, "" for nothing.
+	Warn string
 	// Head is a heading over it, "" for none.
 	Head   string
 	Ticked bool

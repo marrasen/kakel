@@ -140,6 +140,10 @@ func TestANetworkIsRecoveredOnAComputerWithNoSSHKey(t *testing.T) {
 	l := startNetLaptop(t)
 	a, home := freshApp(t)
 	a.handle(NetworkRecover{Relay: l.addr, Fingerprint: relay.Fingerprint(l.srv.Pin()), Code: l.code.String()})
+	waitFor(t, a, "the relay's copy", func() bool { return a.st.Network.Recover.Ready || a.st.Network.Problem != "" })
+	a.handle(NetworkRecoverGo{})
+	waitFor(t, a, "the list", func() bool { return len(a.st.Asks) > 0 })
+	a.handle(asIs(a.st.Asks[0], "", nil, nil))
 	answerNewKey(t, a, "recover-pass")
 	waitFor(t, a, "the recovery", func() bool { return a.st.Network.In })
 	if !a.st.Network.Admin || a.net.info.AdminItem == "" {

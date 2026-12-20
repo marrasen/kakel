@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/marrasen/kakel/network"
+	"github.com/marrasen/kakel/relay"
 )
 
 // The list that the recovery sheet signs (sheet.go): the whole network, with
@@ -68,6 +69,10 @@ type SheetRow struct {
 	// took it off. With
 	// In, Off is somebody on another side.
 	LetIn, Changed, Off SheetBy
+	// Doubt is, in a recovery, why it is in the network and isn't ticked: the
+	// kakel that another side took off, this one or the one that it came
+	// through, "" for no doubt.
+	Doubt string
 }
 
 // SheetBy is who did something, as far as the versions held tell.
@@ -99,6 +104,12 @@ type SheetLook struct {
 	// known, and Answered says that some hub or relay could be.
 	Silent   []network.Relay
 	Answered bool
+	// Refuse are, in a recovery, the hubs and relays that don't let its code in:
+	// a newer one may have replaced it.
+	Refuse []network.Relay
+	// FromStart says that the versions held go back to the network's first: who
+	// is in it with nobody to have let them in was in that.
+	FromStart bool
 	// More says that more were taken off, or let in aside, than are listed.
 	More bool
 	// Unknown are the names of the fields that this kakel doesn't know, which
@@ -137,6 +148,12 @@ const (
 // Look asks the hubs and relays, but the one at but, for what they hold, and
 // lists the network as it is now.
 func (m *Member) Look(ctx context.Context, but string) (SheetLook, error) {
+	return m.lookAs(ctx, but, nil)
+}
+
+// lookAs is Look, asking with the recovery code's key code too, when it isn't
+// nil: a kakel that isn't in the network yet is let in with that alone.
+func (m *Member) lookAs(ctx context.Context, but string, code ed25519.PrivateKey) (SheetLook, error) {
 	var out SheetLook
 	rls, err := m.Relays()
 	if err != nil {
@@ -147,10 +164,13 @@ func (m *Member) Look(ctx context.Context, but string) (SheetLook, error) {
 	if err != nil {
 		return out, err
 	}
-	seen := m.read(ctx, rls, rs[len(rs)-1], held, nil, nil)
+	seen := m.read(ctx, rls, rs[len(rs)-1], held, code, nil)
 	silent := askedFirst(rls)
 	for _, w := range seen {
 		if w.err != nil {
+			if code != nil && relay.KeyRefused(w.err) {
+				out.Refuse = append(out.Refuse, w.rl)
+			}
 			continue
 		}
 		out.Answered = true
@@ -161,9 +181,76 @@ func (m *Member) Look(ctx context.Context, but string) (SheetLook, error) {
 	if err != nil {
 		return out, err
 	}
-	list.Answered, list.Silent = out.Answered, silent
+	list.Answered, list.Silent, list.Refuse = out.Answered, silent, out.Refuse
 	list.told(seen)
 	return list, nil
+}
+
+// doubt unticks, in the list of a recovery, each kakel that another side of the
+// network took off, and what came in or was changed through it since the two
+// parted. A computer that was removed goes on alone, and signs as long a list as
+// it likes, so whose side the list goes by says nothing: its user has to say
+// that one of them stays. It may be a thief who took a good one off. Then the
+// row says who did.
+func (m *Member) doubt(l *SheetLook) {
+	sp := m.readHubs().Split
+	if sp == nil || !l.Parted {
+		return
+	}
+	held, _, err := m.chain()
+	if err != nil {
+		return
+	}
+	var was *network.Roster
+	for _, sd := range sp.Sides {
+		if at, _, open := sd.against(held); open && (was == nil || at.Version < was.Version) {
+			was = at
+		}
+	}
+	if was == nil {
+		return
+	}
+	off := func(w SheetRow) bool { return w.Kind == SheetKakel && w.In && !w.Fixed && w.Off.Known }
+	for i := range l.Rows {
+		w := &l.Rows[i]
+		if !w.In || w.Fixed {
+			continue
+		}
+		if off(*w) {
+			w.Keep, w.Doubt = false, w.ID
+			continue
+		}
+		if w.sameIn(was) {
+			continue
+		}
+		for _, x := range l.Rows {
+			if off(x) && (w.LetIn.Through(x.ID) || w.Changed.Through(x.ID)) {
+				w.Keep, w.Doubt = false, x.ID
+				break
+			}
+		}
+	}
+}
+
+// sameIn reports whether what w is of was in r, as it is now.
+func (w *SheetRow) sameIn(r *network.Roster) bool {
+	switch w.Kind {
+	case SheetKakel:
+		_, in := r.Device(w.ID)
+		return in
+	case SheetPhone:
+		p, in := r.Phone(w.ID)
+		return in && bytes.Equal(p.WireGuard, w.Phone.WireGuard)
+	case SheetHub:
+		rl := r.RelayByPin(w.Hub.Pin)
+		return rl != nil && rl.Address == w.Hub.Address
+	case SheetKey:
+		return r.IsAdminKey(w.Key)
+	case SheetAddr:
+		was, in := addrOf(r, addrKey(w.Addr))
+		return in && samePhoneAddr(was, w.Addr)
+	}
+	return r.PhoneNames
 }
 
 // told marks the rows of the kakels that the hubs in read told of their
@@ -282,7 +369,7 @@ func (m *Member) lookHeld() (SheetLook, error) {
 		return out, err
 	}
 	top := rs[len(rs)-1]
-	out.Top = top
+	out.Top, out.FromStart = top, rs[0].Version == 1
 	out.Split, out.Parted = m.Split()
 	past := m.pastOf(held, rs)
 	for _, d := range top.Devices {
@@ -383,15 +470,16 @@ func (m *Member) pastOf(held []network.SignedRoster, rs []*network.Roster) past 
 	same := sameKakels(rs, held)
 	// This kakel heard each version after the one that let it in as it was
 	// handed on. Those before came all at once, whenever they were signed.
-	joined := max(0, slices.IndexFunc(rs, func(r *network.Roster) bool {
-		return slices.ContainsFunc(r.Devices, func(d network.Device) bool { return nowCalled(same, d.ID) == m.Info.Device })
-	}))
+	joined := m.joinedAt(rs, same)
 	top, since := rs[len(rs)-1], map[string]int{}
 	// setBy is who had each address go where it goes.
 	setBy := map[string]SheetBy{}
 	for i := 1; i < len(rs); i++ {
 		by := m.signerLine(rs[i-1], held[i].Signer, out.letIn, same)
-		if i > joined {
+		if m.Told().Recovering {
+			// It heard them all just now: the copies say when others did.
+			by.At = m.heardAt(rs[i])
+		} else if i > joined {
 			by.At = m.Store.RosterAt(rs[i].Version)
 		}
 		if by.ByCode {
@@ -515,6 +603,41 @@ func (m *Member) pastOf(held []network.SignedRoster, rs []*network.Roster) past 
 	}
 	slices.SortStableFunc(out.off, func(a, b SheetRow) int { return since[a.ID] - since[b.ID] })
 	return out
+}
+
+// joinedAt is the index in rs of the first version with this kakel in it, 0 for
+// none.
+func (m *Member) joinedAt(rs []*network.Roster, same map[string]string) int {
+	return max(0, slices.IndexFunc(rs, func(r *network.Roster) bool {
+		return slices.ContainsFunc(r.Devices, func(d network.Device) bool { return nowCalled(same, d.ID) == m.Info.Device })
+	}))
+}
+
+// heardOf notes, in a recovery, that a kakel says it heard at at of the version
+// with hash. Of several the latest counts, as what came lately is what its user
+// has to look at. None is in the time to come.
+func (m *Member) heardOf(hash string, at time.Time) {
+	if hash == "" {
+		return
+	}
+	if now := Now(); at.After(now) {
+		at = now
+	}
+	m.heardMu.Lock()
+	defer m.heardMu.Unlock()
+	if m.heard == nil {
+		m.heard = map[string]time.Time{}
+	}
+	if at.After(m.heard[hash]) {
+		m.heard[hash] = at
+	}
+}
+
+// heardAt is when the others heard of r, the zero time when none says so.
+func (m *Member) heardAt(r *network.Roster) time.Time {
+	m.heardMu.Lock()
+	defer m.heardMu.Unlock()
+	return m.heard[string(r.Hash())]
 }
 
 // signerLine is who holds the key signer in was: a kakel, with who let it in

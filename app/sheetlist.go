@@ -17,9 +17,12 @@ import (
 // hub and phone, ticked when it stays (netmember.SheetLook).
 
 // sheetRows are the rows of look for a question. gone is the computer it
-// removes, "" for none: what that one did is marked.
+// removes, "" for none: what that one did is marked. In a recovery each row says
+// who let it in and when, as the admin key of a computer that is lost may have
+// let in anybody.
 func (a *app) sheetRows(look netmember.SheetLook, gone string, now time.Time) []AskRow {
 	var first, rest, off []AskRow
+	recovers := a.net.recover.r != nil
 	for _, kind := range []netmember.SheetKind{netmember.SheetKakel, netmember.SheetKey, netmember.SheetHub, netmember.SheetPhone, netmember.SheetAddr, netmember.SheetNames} {
 		for _, w := range look.Rows {
 			if w.Kind != kind {
@@ -29,10 +32,26 @@ func (a *app) sheetRows(look netmember.SheetLook, gone string, now time.Time) []
 			var say []string
 			marked := false
 			mark := func(by netmember.SheetBy, what, when string) {
-				if by.Known && (by.Stranger || by.Through(gone)) {
-					marked = true
+				odd := by.Known && (by.Stranger || by.Through(gone))
+				marked = marked || odd
+				if recovers && when == "" {
+					when = ", nobody knows when"
+				}
+				if odd || recovers && by.Known {
 					say = append(say, what+a.sheetBy(by, gone)+when)
 				}
+			}
+			// from is who let it in, and who changed it since.
+			from := func(nobody, let, change string) {
+				mark(w.LetIn, let+" by ", hubWhen(w.LetIn.At, now))
+				if recovers && !w.LetIn.Known && !w.Fixed {
+					if look.FromStart {
+						say = append(say, "In the network since it was made")
+					} else {
+						say = append(say, nobody)
+					}
+				}
+				mark(w.Changed, change, hubWhen(w.Changed.At, now))
 			}
 			switch w.Kind {
 			case netmember.SheetKakel:
@@ -42,12 +61,10 @@ func (a *app) sheetRows(look netmember.SheetLook, gone string, now time.Time) []
 				} else if w.Device.Role != "" {
 					r.Label += ", " + roleWords(w.Device.Role)
 				}
-				mark(w.LetIn, "Let in by ", hubWhen(w.LetIn.At, now))
-				mark(w.Changed, "Its keys were changed by ", hubWhen(w.Changed.At, now))
+				from("Nobody knows who let it in", "Let in", "Its keys were changed by ")
 			case netmember.SheetPhone:
 				r.Label = capital(a.phoneWas(w.ID)) + ", a phone"
-				mark(w.LetIn, "Added by ", hubWhen(w.LetIn.At, now))
-				mark(w.Changed, "New codes from ", hubWhen(w.Changed.At, now))
+				from("Nobody knows who added it", "Added", "New codes from ")
 			case netmember.SheetHub:
 				r.Label = "The relay at " + w.Hub.Where()
 				if w.Hub.Hub != nil {
@@ -56,8 +73,7 @@ func (a *app) sheetRows(look netmember.SheetLook, gone string, now time.Time) []
 						r.Label, r.With = "The hub on "+a.kakelCalled(d), d
 					}
 				}
-				mark(w.LetIn, "Added by ", hubWhen(w.LetIn.At, now))
-				mark(w.Changed, "Its address was changed by ", hubWhen(w.Changed.At, now))
+				from("Nobody knows who added it", "Added", "Its address was changed by ")
 			case netmember.SheetAddr:
 				r.Label, r.With = capital(a.addrCalled(w.Addr)), w.Of
 				if w.Addr.Name != "" {
@@ -65,8 +81,7 @@ func (a *app) sheetRows(look netmember.SheetLook, gone string, now time.Time) []
 				} else {
 					say = append(say, "For phones")
 				}
-				mark(w.LetIn, "Added by ", hubWhen(w.LetIn.At, now))
-				mark(w.Changed, "Changed by ", hubWhen(w.Changed.At, now))
+				from("Nobody knows who added it", "Added", "Changed by ")
 			case netmember.SheetNames:
 				r.Label = "Names for the phones' addresses"
 				mark(w.Changed, "Turned on by ", hubWhen(w.Changed.At, now))
@@ -116,9 +131,20 @@ func (a *app) sheetRows(look netmember.SheetLook, gone string, now time.Time) []
 				case w.Kind == netmember.SheetKakel && !w.Aside:
 					say = append(say, "Tick to put it back. If it stays away then, it needs a new invite.")
 				}
+			case w.Doubt != "" && w.Doubt != w.ID:
+				marked = true
+				r.Warn = "It came or was changed through " + a.kakelCalled(w.Doubt) + ", which the other side of the network removed. So it isn't ticked: tick it only if you know it."
 			case w.Off.Known:
 				marked = true
-				say = append(say, "The other side of the network removed it")
+				if w.Doubt != "" {
+					by := "The other side of the network removed it"
+					if w.Off.ByCode || w.Off.Stranger || len(w.Off.Line) > 0 {
+						by = "On the other side of the network it was removed by " + a.sheetBy(w.Off, gone) + hubWhen(w.Off.At, now)
+					}
+					r.Warn = by + ". So it isn't ticked: tick it only if you still have it."
+				} else {
+					say = append(say, "The other side of the network removed it")
+				}
 				if w.Invite {
 					r.Fixed = true
 					say = append(say, "It heard of that, so it needs a new invite to come back.")
@@ -217,6 +243,9 @@ func (a *app) sheetListWords(look netmember.SheetLook, gone string) string {
 	var out []string
 	if look.Parted {
 		out = append(out, hubNetName(a.net.info.Name)+" went two ways, and this list is for both sides.")
+		if a.net.recover.r != nil {
+			out = append(out, "One of them may be the work of a computer that was removed or stolen, so look at who removed whom.")
+		}
 		if look.Split.Unread {
 			out = append(out, "One side can't be read in full, so the list may lack computers let in there.")
 		}
@@ -235,6 +264,9 @@ func (a *app) sheetListWords(look netmember.SheetLook, gone string) string {
 	}
 	if len(names) > 0 {
 		out = append(out, startSentence(wordsAnd(names))+" can't be reached now, so changes made only there aren't listed.")
+	}
+	for _, rl := range look.Refuse {
+		out = append(out, a.hubCalledFirst(rl)+" doesn't take this recovery sheet. It may know of a newer one: use the newest you have.")
 	}
 	return strings.Join(out, " ")
 }
@@ -276,10 +308,19 @@ func (a *app) sheetListAsk(look netmember.SheetLook, title, yes string, always b
 		then(look)
 		return
 	}
-	text := "Your recovery sheet signs this list. Ticked stays in the network, and the rest is removed."
+	text := sheetListSays
 	if s := a.sheetListWords(look, ""); s != "" {
 		text += "\n\n" + s
 	}
+	a.sheetListShow(look, rows, title, yes, text, then, no)
+}
+
+// sheetListSays is what the list of who stays says first.
+const sheetListSays = "Your recovery sheet signs this list. Ticked stays in the network, and the rest is removed."
+
+// sheetListShow asks the question of sheetListAsk, with rows for look, and text
+// over them.
+func (a *app) sheetListShow(look netmember.SheetLook, rows []AskRow, title, yes, text string, then func(look netmember.SheetLook), no func()) {
 	m := a.net.m
 	var id uint64
 	id = a.askStays(Ask{Title: title, Yes: yes, Icon: "network", Wide: true, Later: AskPart{Open: true, Text: text, Rows: rows}}, func(ans AskAnswered) {

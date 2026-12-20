@@ -78,15 +78,17 @@ jobs:
           Get-NetIPAddress -IPAddress 10.98.96.1, 10.98.96.2 | Format-Table IPAddress, AddressState, InterfaceAlias
           'KAKEL_TEST_ADDRS=10.98.96.1,10.98.96.2' >> $env:GITHUB_ENV
 
-      # TestNetworkMovesToUDPAlone (internal/upgrade) moves a network made
-      # by the released kakel: it builds that release from its tag. The
-      # checkout has no tags. KAKEL_OLD_TAG makes the test fail, not skip,
-      # without it. Linux only: the test runs the relay's WireGuard.
-      - name: The released kakel's tag
+      # internal/upgrade moves networks made by released kakels: it builds
+      # those releases from their tags. The checkout has no tags.
+      # KAKEL_OLD_TAG makes the tests fail, not skip, without them. Linux
+      # only: they run the relay's WireGuard.
+      - name: The released kakels' tags
         if: runner.os == 'Linux' && matrix.part == 'rest'
         shell: bash
         run: |
-          git fetch --no-tags --depth=1 origin +refs/tags/v0.12.2-beta.31:refs/tags/v0.12.2-beta.31
+          for tag in v0.12.2-beta.31 v0.12.2-beta.32; do
+            git fetch --no-tags --depth=1 origin "+refs/tags/$tag:refs/tags/$tag"
+          done
           echo KAKEL_OLD_TAG=1 >> "$GITHUB_ENV"
 
       # No packages to install and no display to arrange: every build is

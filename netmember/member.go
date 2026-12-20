@@ -106,6 +106,9 @@ type Info struct {
 	// Joining is set while this kakel waits for the kakel that made the
 	// invite to approve it.
 	Joining *Joining `json:"joining,omitempty"`
+	// Recovering is set while this kakel recovers the network, and isn't in
+	// it yet (rescue.go).
+	Recovering bool `json:"recovering,omitzero"`
 }
 
 // Joining is a join waiting for approval.
@@ -232,6 +235,10 @@ type Member struct {
 	writers map[string]wrote
 	// addingMu guards phonesAddingFile.
 	addingMu sync.Mutex
+	// heard is, in a recovery, when the others heard of each roster version, by
+	// its hash.
+	heardMu sync.Mutex
+	heard   map[string]time.Time
 	// usedMu guards used, the hashes of the versions this kakel signed with
 	// the recovery code since it started.
 	usedMu sync.Mutex
@@ -277,6 +284,10 @@ func Open(dir string) (*Member, error) {
 	}
 	if err := json.Unmarshal(b, &m.Info); err != nil {
 		return nil, fmt.Errorf("%s is damaged: %w", filepath.Join(dir, memberFile), err)
+	}
+	if !strings.HasPrefix(filepath.Base(dir), ".") {
+		// In its place, a recovery is over (Member.rescued).
+		m.Info.Recovering = false
 	}
 	if _, err := os.Stat(filepath.Join(dir, keysFile)); errors.Is(err, fs.ErrNotExist) {
 		// A key replacement stopped after the old keys went and before
@@ -361,14 +372,31 @@ func (m *Member) settle() error {
 		// with drop: the key in the keyring is the new folder's.
 		_ = os.RemoveAll(to)
 	}
-	if err := os.Rename(m.Dir, to); err != nil {
+	err := moveFolder(m.Dir, to)
+	for try := 0; err != nil && try < 5; try++ {
+		// On Windows a program that reads a file in it, as one that looks for
+		// viruses, holds it for a moment.
+		time.Sleep(50 * time.Millisecond)
+		err = moveFolder(m.Dir, to)
+	}
+	if err != nil {
 		return err
 	}
-	m.Dir = to
-	var err error
-	m.Store, err = network.OpenStore(filepath.Join(to, storeDir))
-	return err
+	st, err := network.OpenStore(filepath.Join(to, storeDir))
+	if err != nil {
+		// Back, so that another try finds it where it was.
+		if back := moveFolder(to, m.Dir); back != nil {
+			m.Dir = to
+		}
+		return err
+	}
+	m.Dir, m.Store = to, st
+	return nil
 }
+
+// moveFolder puts a network's folder in its place. A test has it fail, as it
+// does on Windows while a program has a file in the folder open.
+var moveFolder = os.Rename
 
 // abandon takes away a folder start made, keys and all.
 func (m *Member) abandon() { _ = drop(m.Dir, m.Info.Network) }

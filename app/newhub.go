@@ -100,15 +100,6 @@ type NetHubAsk struct {
 	Question, Hash string
 }
 
-// NetSheet is a new recovery sheet, after a new hub used the old one.
-type NetSheet struct {
-	// Text is the whole sheet, to print or write down.
-	Text string
-	// Old is the kakel that was the hub, with its device ID, "" for a hub
-	// that was no kakel's. Phones names the phones that need new codes.
-	Old, OldDevice, Phones string
-}
-
 // becoming is this kakel becoming the hub.
 type becoming struct {
 	old  network.Relay
@@ -117,9 +108,6 @@ type becoming struct {
 	since time.Time
 	heard map[string]bool
 }
-
-// newSheet is what the page of a new recovery sheet says besides.
-type newSheet struct{ old, oldDevice, phones string }
 
 // Waits of a new hub. Tests shorten them.
 var (
@@ -209,7 +197,7 @@ func (a *app) hubCalled(rl network.Relay) string {
 				return a.netKakelName(d)
 			}
 		}
-		if n := a.net.names[rl.Hub.Device]; n != "" {
+		if n := a.newsName(rl.Hub.Device); n != "" {
 			return n
 		}
 	}
@@ -1409,9 +1397,7 @@ func (a *app) newHubState(n *NetworkState) {
 	if sp := a.net.split; sp != nil {
 		n.Split = a.splitWords(*sp)
 	}
-	if s := a.net.sheet; s != nil && a.net.code != "" {
-		n.Sheet = &NetSheet{Text: a.sheetText(), Old: s.old, OldDevice: s.oldDevice, Phones: s.phones}
-	}
+	n.SheetAge = a.net.sheetAge
 }
 
 // netMeets reports whether a window is open straight to the kakel device
@@ -1438,26 +1424,6 @@ func hubSinceWords(t, now time.Time) string {
 		return t.Format("2 January 2006")
 	}
 	return t.Format("2 January 15:04")
-}
-
-// sheetText is the recovery sheet: what becoming the hub, or starting
-// from nothing, takes.
-func (a *app) sheetText() string {
-	s := "Recovery sheet for " + netName(a.net.info) + "\n"
-	if r := a.net.roster; r != nil {
-		for _, rl := range r.Relays {
-			if rl.Hub != nil {
-				where := "no public name"
-				if len(rl.Hub.Hosts) > 0 {
-					where = strings.Join(rl.Hub.Hosts, ", ")
-				}
-				s += "Your home: " + where + ", UDP port " + strconv.Itoa(rl.Hub.Port) + "\n"
-				break
-			}
-		}
-	}
-	return s + "Recovery code: " + a.net.code + "\n" +
-		"Keep it on paper, away from your computers. With it, another computer of yours becomes the hub.\n"
 }
 
 // hubRemoving is Remove from network… on the kakel that runs the

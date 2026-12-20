@@ -52,7 +52,8 @@ func TestShotsNetwork(t *testing.T) {
 	publish(st)
 	moving("problem")
 	st.Network.Problem, st.Network.Form = "", ""
-	st.Network.Code = "ABCD-EFGH-JKLM-NPQR-STUV-WXYZ-2345-6789"
+	st.Network.Code = testCode
+	st.Network.Sheet = &app.NetSheet{Lines: paperOf(testCode).Lines(), Text: paperOf(testCode).Text(), First: true}
 	publish(st)
 	moving("code")
 	now := time.Date(2026, 12, 12, 14, 5, 0, 0, time.Local)

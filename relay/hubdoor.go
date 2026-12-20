@@ -14,7 +14,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 
 	"github.com/marrasen/kakel/network"
@@ -61,14 +60,9 @@ func NewDoorKey() []byte {
 	return k
 }
 
-// ParseDoorKey reads a door key as it is printed, in base64.
-func ParseDoorKey(s string) ([]byte, error) {
-	k, err := base64.StdEncoding.DecodeString(strings.TrimSpace(s))
-	if err != nil || len(k) != DoorKeyBytes {
-		return nil, errors.New("that is not a door key; check it for typing mistakes")
-	}
-	return k, nil
-}
+// ParseDoorKey reads a door key as it is printed: in base64, or in letters as
+// on the recovery sheet.
+func ParseDoorKey(s string) ([]byte, error) { return network.ParseDoorKey(s) }
 
 // KeptDoorKey is the door key kept in dir, in DoorKeyFile, made there
 // the first time: a hub's own until a roster names the network's.

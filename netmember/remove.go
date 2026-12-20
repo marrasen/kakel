@@ -63,6 +63,18 @@ var pushRoster = func(c *relay.NetworkClient, ctx context.Context, p relay.Roste
 	return err
 }
 
+// LosePushes has the answer to each roster pushed be lost, with then called
+// before anybody asks again, for the tests of other packages. undo ends it.
+func LosePushes(then func()) (undo func()) {
+	was := pushRoster
+	pushRoster = func(c *relay.NetworkClient, ctx context.Context, p relay.RosterPush) error {
+		_ = was(c, ctx, p)
+		then()
+		return errors.New("the answer was lost")
+	}
+	return func() { pushRoster = was }
+}
+
 // askHolds is holdsKnown. Tests swap it to play a relay that can't be
 // asked.
 var askHolds = holdsKnown
@@ -455,6 +467,9 @@ func (m *Member) signOff(next network.Roster, signer ed25519.PrivateKey, base ui
 		rot.Code = t.fresh.String()
 		m.usedCode(after)
 	}
+	if m.Told().Recovering {
+		rot.Run, rot.Vouch = t.run, push.Vouch
+	}
 	if m.Info.Role == network.RoleAdmin {
 		rot.Reseal = true
 		for _, d := range t.gone {
@@ -471,7 +486,8 @@ func (m *Member) signOff(next network.Roster, signer ed25519.PrivateKey, base ui
 // (NewCode).
 func (m *Member) tookOff(ctx context.Context, c *relay.NetworkClient, sr network.SignedRoster, vouch *network.RecoveryVouch, t *removing) (out Removal) {
 	byCode := t.req.Code != nil
-	if rot, ok := m.readRotation(); ok {
+	was, kept := m.readRotation()
+	if rot := was; kept {
 		// Taken over below, and shown by the caller: not again when the
 		// rotation is finished.
 		rot.Shown, rot.Reseal, rot.Removed, rot.Also = rot.Shown || c != nil && !t.leaves, false, "", nil
@@ -492,6 +508,10 @@ func (m *Member) tookOff(ctx context.Context, c *relay.NetworkClient, sr network
 	}()
 	if _, err := m.Store.PutRun(append(slices.Clone(t.run), sr), nil); err != nil {
 		t.problem("The relay took the new roster, but this kakel couldn't keep it: %v.", err)
+		if kept && m.Told().Recovering {
+			// It is tried again, and then all of it is to do still.
+			_ = m.saveRotation(was)
+		}
 		return out
 	}
 	if vouch != nil {
@@ -765,6 +785,13 @@ type rotation struct {
 	// Done are the addresses of the relays that took Keys, or were past
 	// their epoch: the rotation goes once every relay in the roster is.
 	Done []string `json:"done,omitempty"`
+	// Run and Vouch are, in a recovery, the versions before Roster that aren't
+	// held, and the new code's vouch, to go on with after a crash.
+	Run   []network.SignedRoster `json:"run,omitempty"`
+	Vouch *network.RecoveryVouch `json:"vouch,omitempty"`
+	// Given are, in a recovery, the pins of the hubs and relays that were given
+	// Roster, or were about to be: none when that isn't known.
+	Given [][]byte `json:"given,omitempty"`
 }
 
 func (m *Member) saveRotation(r rotation) error {
@@ -772,11 +799,9 @@ func (m *Member) saveRotation(r rotation) error {
 	if err != nil {
 		return err
 	}
-	path := filepath.Join(m.Dir, rotationFile)
-	if err := keyseal.Remove(path, rotationID(m.Info.Network)); err != nil {
-		return err
-	}
-	_, err = keyseal.Write(path, rotationID(m.Info.Network), b)
+	// In its place in one step: it may be all there is of a new recovery code
+	// that a hub took, and the disk may be full.
+	_, err = keyseal.Replace(filepath.Join(m.Dir, rotationFile), rotationID(m.Info.Network), b)
 	return err
 }
 
@@ -807,11 +832,7 @@ const codeFile = "recovery_code.new"
 func codeID(network string) string { return keyID(network) + "-code" }
 
 func (m *Member) keepCode(code string) error {
-	path := filepath.Join(m.Dir, codeFile)
-	if err := keyseal.Remove(path, codeID(m.Info.Network)); err != nil {
-		return err
-	}
-	_, err := keyseal.Write(path, codeID(m.Info.Network), []byte(code))
+	_, err := keyseal.Replace(filepath.Join(m.Dir, codeFile), codeID(m.Info.Network), []byte(code))
 	return err
 }
 

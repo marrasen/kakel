@@ -153,8 +153,9 @@ The whole list. The [README](README.md) has the short version.
   be shared with every kakel, or shown by one kakel that reaches it
   alone. A port on one kakel, as T3 Code, answers on another's
   localhost. A lost laptop is removed in seconds, keys and the relay's
-  certificate are replaced in place, and a recovery code takes the
-  network back if every laptop and desktop is lost. Kakels saved before
+  certificate are replaced in place. If every laptop and desktop is
+  lost, a printed recovery sheet takes the network back from any
+  computer that is left, or from a backup file. Kakels saved before
   move to their cards after one yes, matched by host key, keeping
   names, folders and kept tunnels. A portable copy joins as a kakel of
   its own. Share links stay on the public relays: the network relay

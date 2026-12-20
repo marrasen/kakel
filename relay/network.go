@@ -678,6 +678,10 @@ func (s *NetworkServer) removedLocked(key ed25519.PublicKey) (string, bool) {
 func (s *NetworkServer) whoLocked(key ed25519.PublicKey, now time.Time) (caller, bool) {
 	newest := s.rosters.newest()
 	if g := s.gather; g != nil {
+		if g.Copy != nil {
+			// The copy handed over says who this is.
+			return caller{key: key, stranger: true}, true
+		}
 		if r := g.Roster(); r != nil {
 			if d, ok := r.DeviceByKey(key); ok && network.ReadsData(d) {
 				return caller{key: key, device: d}, true
@@ -809,16 +813,18 @@ func (s *NetworkServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	if gather != nil {
-		s.serveGather(w, r, gather, c.device.ID)
+		s.serveGather(w, r, gather, c)
 		return
 	}
 	// What a caller who is not a device may do: read the roster, and on
 	// an empty relay push the first; send the enrolment for its invite.
-	// The holder of the recovery code also pushes a roster and reads the
-	// wrapped keys, to take the network back.
+	// The holder of the recovery code also pushes a roster, and reads the
+	// wrapped keys and the records, to take the network back: the code opens
+	// them, and its user has to see who is who before they sign who stays.
 	if !c.isDevice() {
 		switch {
 		case door == netRoster && (r.Method == http.MethodGet || (c.stranger || c.recovery) && r.Method == http.MethodPut):
+		case door == netRecords && c.recovery && r.Method == http.MethodGet:
 		case door == netKeys && c.recovery && (r.Method == http.MethodGet || r.Method == http.MethodPut):
 		case door == netEnrol && c.invite != "" && arg == c.invite && r.Method == http.MethodPost:
 		default:

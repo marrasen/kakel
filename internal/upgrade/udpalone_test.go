@@ -109,17 +109,31 @@ func TestRecoverOverUDPAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _, err = netmember.Recover(ctx(t), t.TempDir(), netmember.RecoverRequest{Relay: at, Code: n.code, DeviceName: "fresh", Admin: admin})
-	if err == nil || !strings.Contains(err.Error(), "door key") {
+	recovery := func() *netmember.Rescue {
+		r, err := netmember.NewRescue(t.TempDir(), "fresh", n.code, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { r.Stop() })
+		return r
+	}
+	if err := recovery().TakeRelay(ctx(t), at, nil); err == nil || !strings.Contains(err.Error(), "door key") {
 		t.Errorf("recovering over UDP without the door key: %v", err)
 	}
-	m, out, err := netmember.Recover(ctx(t), t.TempDir(), netmember.RecoverRequest{Relay: at, Door: n.line.Door, Code: n.code,
-		DeviceName: "fresh", Admin: admin})
-	if err != nil {
+	r := recovery()
+	if err := r.TakeRelay(ctx(t), at, n.line.Door); err != nil {
 		t.Fatalf("recovering over UDP: %v", err)
 	}
-	if len(out.Unreached) > 0 {
-		t.Errorf("a relay not reached: %v", out.Unreached)
+	look, err := r.Look(ctx(t), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(look.Silent) > 0 || len(look.Refuse) > 0 {
+		t.Errorf("a relay not reached: %v %v", look.Silent, look.Refuse)
+	}
+	m, _, err := r.Sign(ctx(t), netmember.RescueSign{Look: look, Admin: admin})
+	if err != nil {
+		t.Fatalf("recovering over UDP: %v", err)
 	}
 	syncAll(t, m)
 }

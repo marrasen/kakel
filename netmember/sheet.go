@@ -425,6 +425,11 @@ type SheetUse struct {
 	// hub goes off, also when no hub or relay answers.
 	Old string
 	Hub network.Relay
+	// Join is this kakel, while it recovers the network and isn't in it yet:
+	// the list signed has it too. With it, Hub may go beside the others, when
+	// Old is "", and Door is the door key of a network that had none.
+	Join *network.Device
+	Door []byte
 	// Heals asks for a network that went two ways to be settled, and does
 	// nothing when it can't be.
 	Heals bool
@@ -522,6 +527,9 @@ func (m *Member) UseSheet(ctx context.Context, use SheetUse) (out Removal, err e
 				continue
 			}
 		}
+		if m.Told().Recovering {
+			m.noteGiven(g.read)
+		}
 		took, unsure, err := m.give(ctx, g, sr, push.Vouch, code)
 		if puts || use.Heals || use.Old != "" && !sent(g.read) {
 			// It stands here, and each is given it as it answers.
@@ -577,6 +585,24 @@ func (m *Member) UseSheet(ctx context.Context, use SheetUse) (out Removal, err e
 	}
 }
 
+// noteGiven keeps who is given what a recovery signed, to ask them after a
+// crash, and nobody else, as one that never answers would hold it up for ever.
+func (m *Member) noteGiven(read []wider) {
+	rot, ok := m.readRotation()
+	if !ok {
+		return
+	}
+	rot.Given = nil
+	for _, w := range read {
+		if w.err == nil {
+			rot.Given = append(rot.Given, w.rl.Pin)
+		}
+	}
+	if err := m.saveRotation(rot); err != nil {
+		log.Printf("network: recover: keep who is given what was signed: %v", err)
+	}
+}
+
 // staying are those of read that the sheet leaves in the network: what another
 // says it told somebody may be a thief's word.
 func staying(read []wider, goes func(rl network.Relay) bool) []wider {
@@ -591,10 +617,21 @@ func sent(read []wider) bool {
 // edit makes next, the version after the list's, what its user said: whom
 // they keep, and nothing else. It notes in t who goes.
 func (use SheetUse) edit(next *network.Roster, t *removing) error {
-	if len(use.Hub.Pin) > 0 {
+	switch {
+	case len(use.Hub.Pin) == 0:
+	case use.Join != nil && use.Old == "":
+		next.Relays = append(next.Relays, use.Hub)
+	default:
 		if err := putHub(next, use.Old, use.Hub); err != nil {
 			return err
 		}
+	}
+	if len(next.DoorKey) == 0 {
+		next.DoorKey = slices.Clone(use.Door)
+	}
+	if j := use.Join; j != nil {
+		next.Devices = append(next.Devices, *j)
+		next.Admins = append(next.Admins, slices.Clone(j.Admin))
 	}
 	for _, w := range use.Look.Rows {
 		if w.Of != "" && w.Keep {

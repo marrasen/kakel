@@ -136,6 +136,27 @@ func build() (exe, web string, err error) {
 	return builtExe, builtWeb, builtErr
 }
 
+// newKakelWorld makes one with no relay and no browser, for a test with
+// kakels alone, or skips where it cannot run.
+func newKakelWorld(t *testing.T) *world {
+	t.Helper()
+	if runtime.GOOS != "linux" {
+		t.Skip("the kakels run on a private X server, which only Linux has here")
+	}
+	if testing.Short() {
+		t.Skip("end to end, with kakels: not in -short")
+	}
+	xvfb, err := exec.LookPath("Xvfb")
+	if err != nil {
+		t.Skip("no Xvfb to run kakel on")
+	}
+	exe, err := buildKakel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &world{t: t, exe: exe, xvfb: xvfb, displays: map[string]string{}}
+}
+
 // newWorld makes one, or skips where it cannot run.
 func newWorld(t *testing.T) *world {
 	t.Helper()

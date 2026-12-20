@@ -88,7 +88,7 @@ func TestMakeThisComputerTheHubWithTheSheet(t *testing.T) {
 	a.handle(NetworkNewHubGo{Sheet: "Recovery sheet for Home\nRecovery code: " + l.code.String() + "\n"})
 	waitAll(t, "the new sheet", func() bool { return a.st.Network.Sheet != nil }, a, b)
 	s := a.st.Network.Sheet
-	if strings.Contains(s.Text, l.code.String()) || !strings.Contains(s.Text, a.st.Network.Code) || !strings.Contains(s.Text, "127.0.0.1, UDP port") {
+	if strings.Contains(s.Text, l.code.String()) || !strings.Contains(s.Text, a.st.Network.Code) || !strings.Contains(s.Text, "Hub address: 127.0.0.1\nUDP port: ") {
 		t.Errorf("the new sheet says %q", s.Text)
 	}
 	if !a.hub.srv.Owned() || a.st.Network.Hub == nil || !a.st.Network.Hub.Runs || !a.hubKept().On || a.st.Network.NewHub != nil {

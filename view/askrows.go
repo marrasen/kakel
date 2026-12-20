@@ -236,6 +236,11 @@ func (m *askPart) build(rows []app.AskRow, open bool) bool {
 		}
 		c := widget.NewCheckbox(r.Label)
 		c.Detail, c.Disabled = r.Detail, r.Fixed
+		if r.Warn != "" {
+			w := widget.NewLabel(r.Warn)
+			w.Color = widget.ToastWarningInk
+			c.Below = w
+		}
 		c.SetChecked(r.Ticked, nil)
 		row := &askRow{AskRow: r, box: c}
 		m.rows = append(m.rows, row)
