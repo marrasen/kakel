@@ -77,6 +77,8 @@ type Options struct {
 	// acceptHub asks about the new hub that waits for a yes here, and
 	// exits.
 	acceptHub bool
+	// leaveNetwork has this server leave its network, and exits.
+	leaveNetwork bool
 }
 
 // errLinkRefused says kakel was started for a link it does not open. It
@@ -175,6 +177,8 @@ func ParseOptions(args []string) (Options, error) {
 		"print again the line that claims the hub kakel -serve -hub runs here, kakelhub1., and exit: it stays good until it is used")
 	fs.BoolVar(&o.acceptHub, "network-accept-hub", false,
 		"show the new hub of your network that waits for a yes on this computer, ask whether you made it, and exit")
+	fs.BoolVar(&o.leaveNetwork, "network-leave", false,
+		"have this server leave its network: it says what is deleted here, asks first, and exits")
 	o.serve.flags(fs)
 	if err := fs.Parse(args); err != nil {
 		return o, err
@@ -475,6 +479,11 @@ func AcceptHubAsked(args []string) bool {
 	return len(args) > 0 && (args[0] == "-network-accept-hub" || args[0] == "--network-accept-hub")
 }
 
+// NetworkLeaveAsked is HubClaimAsked for kakel -network-leave.
+func NetworkLeaveAsked(args []string) bool {
+	return len(args) > 0 && (args[0] == "-network-leave" || args[0] == "--network-leave")
+}
+
 // Quits says the command line only ends the kakel running, and opens
 // nothing when none is.
 func (o Options) Quits() bool { return o.quit }
@@ -486,6 +495,10 @@ func (o Options) PrintsHubClaim() bool { return o.hubClaim }
 // AcceptsHub says kakel only asks about a new hub, for
 // kakel -network-accept-hub.
 func (o Options) AcceptsHub() bool { return o.acceptHub }
+
+// LeavesNetwork says kakel only has this server leave its network, for
+// kakel -network-leave.
+func (o Options) LeavesNetwork() bool { return o.leaveNetwork }
 
 // ShowStats says to log how the window draws, each second.
 func (o Options) ShowStats() bool { return o.stats }

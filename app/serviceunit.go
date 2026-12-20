@@ -100,9 +100,16 @@ func installService(ctx context.Context, out io.Writer, opts Options, args []str
 	if err := allowKeyFiles(s.allowedAt, opts.serve.allow); err != nil {
 		return err
 	}
+	saidLinger := false
+	linger := func() {
+		if !saidLinger {
+			saidLinger = true
+			sayLinger(out, s)
+		}
+	}
 	if opts.networkJoin != "" {
 		// It waits until somebody lets this computer in.
-		if err := joinAtInstall(ctx, out, s.root, opts.networkJoin); err != nil {
+		if err := joinAtInstall(ctx, out, s.root, opts.networkJoin, linger); err != nil {
 			return err
 		}
 	}
@@ -122,7 +129,7 @@ func installService(ctx context.Context, out io.Writer, opts Options, args []str
 			err = fmt.Errorf("systemctl --user %s: %w", strings.Join(step, " "), withSaid(err, said))
 			_, _ = fmt.Fprintf(out, "\nIt didn't start. To start it, now and with the computer:\n\n"+
 				"  systemctl --user daemon-reload\n  systemctl --user enable --now %s\n\n", name)
-			sayLinger(out, s)
+			linger()
 			// Why is said, and logged, once: as kakel ends with it.
 			return fmt.Errorf("kakel -serve -install: the service is written, but didn't start: %w", err)
 		}
@@ -133,7 +140,7 @@ func installService(ctx context.Context, out io.Writer, opts Options, args []str
 		return fmt.Errorf("kakel -serve -install: the service is written, but it ended as it started: %s", why)
 	}
 	_, _ = fmt.Fprintf(out, "Started it, and it starts with the computer.\n\n")
-	sayLinger(out, s)
+	linger()
 	if opts.serve.hub != 0 {
 		for _, say := range firewallCheck(ctx, opts.serve.hub, opts.serve.hubTCP) {
 			_, _ = fmt.Fprintf(out, "%s\n\n", say)
@@ -215,7 +222,7 @@ func sayLinger(out io.Writer, s serviceSetup) {
 	if err != nil {
 		log.Printf("kakel -serve -install: couldn't tell whether the service keeps running after you log out: %v", err)
 	}
-	_, _ = fmt.Fprintf(out, "It stops when you log out. To keep it running, type this once:\n\n  %s\n\n", sysunit.Linger)
+	_, _ = fmt.Fprintf(out, "The service stops when you log out. To keep it running, type this once:\n\n  %s\n\n", sysunit.Linger)
 }
 
 // withSaid adds what a command said to its error.

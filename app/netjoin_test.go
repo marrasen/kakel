@@ -595,3 +595,97 @@ func TestTheWordsBesideAnotherQuestion(t *testing.T) {
 		})
 	}
 }
+
+// The computer that made the invite, with the hub on it, is off as the join is
+// cancelled, so it isn't told. Back on, its hub takes the same invite once more. The
+// computer that joins then must not show words that its question doesn't have: to the
+// user that says somebody is in between.
+func TestTheSameInviteAfterACancelTheHubMissed(t *testing.T) {
+	a, b := wordsJoin(t, NetworkJoin{Passphrase: "four small boats", Use: true})
+	was := netmember.WithdrawFor(time.Nanosecond) // it doesn't hear of it later either
+	t.Cleanup(func() { netmember.WithdrawFor(was) })
+	link := b.net.info.Joining.Invite
+	netEnds(a)
+	b.handle(NetworkCancelJoin{})
+	waitAll(t, "the cancel", func() bool { return b.net.m == nil && !b.net.leaving }, b)
+	c := stepsAgain(t, a)
+	c.secrets = a.secrets
+	waitAll(t, "the question again", func() bool { return asksToLetIn(c) }, c, b)
+	for end := time.Now().Add(15 * time.Second); !b.st.Network.Joining && time.Now().Before(end); {
+		b.handle(NetworkJoin{Invite: link, Use: true})
+		waitAll(t, "an answer", func() bool { return b.net.busy == "" }, c, b)
+		if strings.Contains(b.st.Network.Problem, "used already") {
+			return // refused in words: that is fine
+		}
+	}
+	if !b.st.Network.Joining {
+		t.Fatalf("it can't join: %s", b.st.Network.Problem)
+	}
+	end := time.Now().Add(10 * joinAskEvery)
+	waitAll(t, "a moment", func() bool { return time.Now().After(end) }, c, b)
+	words := b.st.Network.Join.Words
+	for _, w := range letInAsked(c).Words {
+		if w == words {
+			return
+		}
+	}
+	t.Errorf("the one that joins shows %q, and the other asks about %q", words, letInAsked(c).Words)
+}
+
+// The hub is away for a moment as the join is cancelled, as while kakel starts again
+// there. That holds nobody up here, and the other computer hears of it once it is back.
+func TestACancelWaitsForTheHub(t *testing.T) {
+	a, b := wordsJoin(t, NetworkJoin{Passphrase: "four small boats", Use: true})
+	netEnds(a)
+	began := time.Now()
+	b.handle(NetworkCancelJoin{})
+	waitAll(t, "the cancel", func() bool { return b.net.m == nil && !b.net.leaving }, b)
+	if took := time.Since(began); took > 3*time.Second {
+		t.Errorf("it is cancelled here after %s", took)
+	}
+	told := b.join.told
+	select {
+	case <-told.over:
+		t.Fatal("it gave up telling the other at once")
+	default:
+	}
+	c := stepsAgain(t, a)
+	c.secrets = a.secrets
+	waitAll(t, "the other one to hear of it", func() bool { return isOver(told) }, c, b)
+	waitAll(t, "the question to go", func() bool { return !asksToLetIn(c) && len(invitesOnDisk(t, c)) == 0 }, c, b)
+	for _, n := range b.st.Notices {
+		if strings.Contains(n.Title, "cancelled here") {
+			t.Errorf("it says that the other may still ask: %s", n.Body)
+		}
+	}
+}
+
+func isOver(w *withdrawing) bool {
+	select {
+	case <-w.over:
+		return true
+	default:
+		return false
+	}
+}
+
+// Telling of a cancelled join ends as a new join starts, and as kakel does.
+func TestTellingOfACancelEnds(t *testing.T) {
+	was := netmember.WithdrawFor(time.Hour)
+	t.Cleanup(func() { netmember.WithdrawFor(was) })
+	for how, ends := range map[string]func(a, b *app, link string){
+		"a new join":       func(_, b *app, link string) { b.handle(NetworkJoin{Invite: link, Use: true}) },
+		"the end of kakel": func(_, b *app, _ string) { b.join.told.end() },
+	} {
+		t.Run(how, func(t *testing.T) {
+			a, b := wordsJoin(t, NetworkJoin{Passphrase: "four small boats", Use: true})
+			link := b.net.info.Joining.Invite
+			netEnds(a)
+			b.handle(NetworkCancelJoin{})
+			waitAll(t, "the cancel", func() bool { return b.net.m == nil && !b.net.leaving }, b)
+			told := b.join.told
+			ends(a, b, link)
+			waitAll(t, "it to end", func() bool { return isOver(told) }, b)
+		})
+	}
+}

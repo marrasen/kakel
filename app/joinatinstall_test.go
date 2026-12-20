@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/marrasen/kakel/internal/keyseal"
+	"github.com/marrasen/kakel/internal/sysunit"
 	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/network"
@@ -91,7 +92,7 @@ func TestInstallWaitsToBeLetIn(t *testing.T) {
 	}
 	// Once more, it joins nothing.
 	var again bytes.Buffer
-	if err := joinAtInstall(t.Context(), &again, root, l.invite(t, network.RoleServer).Link); err != nil || !strings.Contains(again.String(), "not needed again") {
+	if err := joinAtInstall(t.Context(), &again, root, l.invite(t, network.RoleServer).Link, func() {}); err != nil || !strings.Contains(again.String(), "not needed again") {
 		t.Fatalf("again: %v, %q", err, again.String())
 	}
 }
@@ -354,4 +355,123 @@ func TestServeStoppedKeepsTheJoin(t *testing.T) {
 	}
 	must(t, l.approve(t.Context(), e.Enrolment))
 	waitFor(t, b, "it to be in", func() bool { return b.st.Network.In })
+}
+
+// The SSH connection ended while an install waited, and the install goes on, as it is
+// meant to. The user logs in again, makes a new invite and runs the command with that.
+// The first install hears that its own join is over, and must leave the second's alone:
+// both are in the same folder, as it is the same network.
+func TestAnInstallLeftWaitingLeavesTheNextJoinAlone(t *testing.T) {
+	l := startNetLaptop(t)
+	was := joinAskEvery
+	joinAskEvery = 2 * time.Second // as kakel has it, and not as the tests do
+	t.Cleanup(func() { joinAskEvery = was })
+	root, units := testhome.Dir(t), t.TempDir()
+	first := l.invite(t, network.RoleServer)
+	out, gone := installing(t.Context(), t, root, units, first.Link)
+	saysSoon(t, out, "Waiting to be let in")
+
+	second := l.invite(t, network.RoleServer)
+	said, done := installing(t.Context(), t, root, units, second.Link)
+	saysSoon(t, said, "Waiting to be let in")
+	e := l.asked(t, second)
+	select {
+	case err := <-gone:
+		if said := out.String(); err == nil || !strings.Contains(said, "The join of Home ended here") || strings.Contains(said, "said no") {
+			t.Errorf("the first install ends with %v, and says:\n%s", err, said)
+		}
+	case <-time.After(20 * time.Second):
+		t.Error("the first install waits still")
+	}
+	if m, err := netmember.Find(root); m == nil {
+		t.Errorf("the join that waits now is gone from disk, with its keys (%v)", err)
+	}
+	if err := l.approve(t.Context(), e.Enrolment); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		t.Logf("the second install ends with: %v", err)
+	case <-time.After(20 * time.Second):
+		t.Error("let in, the second install still waits")
+	}
+	m, err := netmember.Find(root)
+	r, rerr := l.m.Roster()
+	must(t, rerr)
+	_, listed := r.Device(e.Device.ID)
+	if m == nil || !m.Joined() || !unitIn(units) {
+		t.Errorf("the network lists this computer: %v. Here its keys are there: %v (%v), and the service: %v\n%s",
+			listed, m != nil, err, unitIn(units), said.String())
+	}
+}
+
+// The first invite runs out after the next join took its place: that one is left alone
+// too.
+func TestAJoinThatRanOutLeavesTheNextOneAlone(t *testing.T) {
+	l := startNetLaptop(t)
+	root := testhome.Dir(t)
+	first, err := joinOnServer(t.Context(), io.Discard, root, l.invite(t, network.RoleServer).Link)
+	must(t, err)
+	second, err := joinOnServer(t.Context(), io.Discard, root, l.invite(t, network.RoleServer).Link)
+	must(t, err)
+	for _, st := range []netmember.JoinStand{netmember.JoinRanOut, netmember.JoinRefused} {
+		if !joinEnded(first, &st) || st != netmember.JoinReplaced {
+			t.Errorf("the first one's join stands as %v", st)
+		}
+	}
+	if st, err := first.StandOfJoin(t.Context(), time.Now().Add(48*time.Hour)); st != netmember.JoinReplaced || err != nil {
+		t.Errorf("long after its invite ran out: %v, %v", st, err)
+	}
+	if m, err := netmember.Find(root); m == nil || m.Joining().Words != second.Joining().Words {
+		t.Fatalf("the second join is gone (%v)", err)
+	}
+	st := netmember.JoinRanOut
+	if !joinEnded(second, &st) || st != netmember.JoinRanOut {
+		t.Errorf("its own join stands as %v", st)
+	}
+	if m, err := netmember.Find(root); m != nil || err != nil {
+		t.Errorf("its own join is left: %v", err)
+	}
+}
+
+// Where the user's services stop at logout, the one sudo line that keeps them running
+// has to be said before the install waits: it goes on without its SSH connection, and
+// nobody reads what it prints after that.
+func TestWhatKeepsTheServiceRunningIsSaidBeforeTheWait(t *testing.T) {
+	l := startNetLaptop(t)
+	root, units := testhome.Dir(t), t.TempDir()
+	inv := l.invite(t, network.RoleServer)
+	out, done := installing(t.Context(), t, root, units, inv.Link)
+	saysSoon(t, out, "Waiting to be let in")
+	read := out.String() // and here the SSH connection ends
+	e := l.asked(t, inv)
+	must(t, l.approve(t.Context(), e.Enrolment))
+	must(t, <-done)
+	if after := out.String()[len(read):]; strings.Contains(after, sysunit.Linger) && !strings.Contains(read, sysunit.Linger) {
+		t.Errorf("only after the wait does it say:\n%s", after)
+	}
+	if n := strings.Count(out.String(), sysunit.Linger); n != 1 {
+		t.Errorf("it says it %d times:\n%s", n, out.String())
+	}
+}
+
+// A server let in by a network that isn't the user's is told to leave it, and how. The
+// right invite must not be waved off as not needed,
+// with the service then set up in the wrong network.
+func TestAServerInTheWrongNetworkIsNotToldThatAllIsWell(t *testing.T) {
+	theirs, mine := startNetLaptop(t), startNetLaptop(t)
+	root, units := testhome.Dir(t), t.TempDir()
+	inv := theirs.invite(t, network.RoleServer)
+	out, done := installing(t.Context(), t, root, units, inv.Link)
+	must(t, theirs.approve(t.Context(), theirs.asked(t, inv).Enrolment))
+	must(t, <-done)
+	if !strings.Contains(out.String(), "leave the network: type kakel -network-leave") {
+		t.Fatalf("it says:\n%s", out.String())
+	}
+	out, done = installing(t.Context(), t, root, units, mine.invite(t, network.RoleServer).Link)
+	if err := <-done; err == nil {
+		t.Errorf("with an invite to another network, the server stays where it is, and says:\n%s", out.String())
+	} else if said := err.Error(); !strings.Contains(said, "in the network Home") || !strings.Contains(said, "another network, also called Home") || !strings.Contains(said, "kakel -network-leave") {
+		t.Errorf("it says: %s", said)
+	}
 }

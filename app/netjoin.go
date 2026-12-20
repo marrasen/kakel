@@ -143,6 +143,8 @@ type joinHere struct {
 	// typed says that kakel -serve was given the invite, so that it ends when
 	// nobody lets it in.
 	typed bool
+	// told is the last cancelled join, that the other computer is told of still.
+	told *withdrawing
 }
 
 // joinFresh is what Join a network starts with: as Create does.
@@ -349,7 +351,10 @@ func (a *app) joinMake(root string, req netmember.JoinRequest, nl relay.NetworkL
 	asking, stop := context.WithCancel(a.ctx)
 	a.join.stop = stop
 	var m *netmember.Member
+	before := a.join.told
+	a.join.told = nil
 	a.netStep(func(ctx context.Context) (err error) {
+		before.end()
 		ctx, cancel := context.WithCancel(ctx)
 		defer cancel()
 		defer context.AfterFunc(asking, cancel)()
@@ -536,18 +541,54 @@ func (a *app) networkCancelJoin() {
 	}
 	a.netDrop()
 	a.joinOver(m.Told().AdminItem)
-	ctx := a.ctx
-	var told error
-	a.netForget(m, func() { told = m.Withdraw(ctx) }, func(err error) {
+	a.netForget(m, nil, func(err error) {
 		if err != nil {
 			a.failed("Couldn't forget the join", err.Error())
 		}
-		if told != nil {
-			log.Printf("network: cancel the join: %v", told)
+	})
+	a.joinWithdraw(m)
+}
+
+// joinWithdraw tells the computer that was asked that the join of m is cancelled. It
+// goes on trying for a while beside all else, as the hub may be away for a moment, and
+// says so when nobody was told. A new join ends it (joinMake), and so does the end of
+// kakel.
+func (a *app) joinWithdraw(m *netmember.Member) {
+	a.join.told.end()
+	ctx, stop := context.WithCancel(a.ctx)
+	w := &withdrawing{stop: stop, over: make(chan struct{})}
+	a.join.told = w
+	go func() {
+		defer stop()
+		err := m.KeepWithdrawing(ctx)
+		close(w.over)
+		if err == nil {
+			return
+		}
+		log.Printf("network: cancel the join: %v", err)
+		if ctx.Err() != nil {
+			// A new join asks there now: what it says goes for that one.
+			return
+		}
+		a.toLoop(func() {
 			a.notify("The join is cancelled here", "The other computer may still ask about this one. Choose "+noneOfThese+
 				" or Refuse there. If it let this computer in already, remove it there.", "")
-		}
-	})
+		})
+	}()
+}
+
+// withdrawing is a cancelled join that the other computer is still to hear of.
+type withdrawing struct {
+	stop context.CancelFunc
+	over chan struct{}
+}
+
+// end stops it, and waits until it is over.
+func (w *withdrawing) end() {
+	if w != nil {
+		w.stop()
+		<-w.over
+	}
 }
 
 // dropAdminItem takes an admin key made for a join that never happened out of
@@ -591,10 +632,7 @@ func (a *app) netAwaitApproval(ctx context.Context, m *netmember.Member) {
 		}
 		a.net.mu.Lock()
 		st, err := m.StandOfJoin(ctx, time.Now())
-		over := st == netmember.JoinRefused || st == netmember.JoinRanOut
-		if over {
-			_ = m.Leave()
-		}
+		over := joinEnded(m, &st)
 		a.net.mu.Unlock()
 		if err != nil {
 			log.Printf("network: waiting to be let in: %v", err)
@@ -610,6 +648,24 @@ func (a *app) netAwaitApproval(ctx context.Context, m *netmember.Member) {
 	}
 }
 
+// joinEnded reports whether the join of m ended with nobody letting this computer in,
+// as st says, and removes it then. Nothing but this very join is removed: one in its
+// place is another kakel's on this computer, and st says so then.
+func joinEnded(m *netmember.Member, st *netmember.JoinStand) bool {
+	switch *st {
+	case netmember.JoinRefused, netmember.JoinRanOut, netmember.JoinReplaced:
+	default:
+		return false
+	}
+	err := m.Leave()
+	if errors.Is(err, netmember.ErrNotOurs) {
+		*st = netmember.JoinReplaced
+	} else if err != nil {
+		log.Printf("network: forget the join: %v", err)
+	}
+	return true
+}
+
 // netLetIn goes on in the network m, which let this kakel in.
 func (a *app) netLetIn(m *netmember.Member) {
 	if a.net.m != m {
@@ -620,7 +676,7 @@ func (a *app) netLetIn(m *netmember.Member) {
 		// Nobody was asked what to share, as this join is of an older kakel.
 		a.netsh.offer = "join"
 	}
-	a.sayServedNetwork("\n%s let this computer in. It is there as %s.\n%s\n", inSentence(to), m.Told().DeviceName, notLetInThere)
+	a.sayServedNetwork("\n%s let this computer in. It is there as %s.\n%s\n", inSentence(to), m.Told().DeviceName, notLetInServer)
 	a.netTake(m)
 	a.worked("This computer is in "+to, "The others list it as "+m.Told().DeviceName+". "+notLetInThere, "")
 	a.joinThrough()
@@ -631,6 +687,9 @@ func (a *app) netLetIn(m *netmember.Member) {
 // invite was swapped on its way for one to a network of somebody else's
 // (network/joinwords.go).
 const notLetInThere = "If you didn't let it in just now, leave the network."
+
+// notLetInServer is notLetInThere on a server, which has no page to leave it on.
+const notLetInServer = "If you didn't let it in just now, leave the network: type " + leaveCommand + " here."
 
 // netNotLetIn ends the join of m, which nobody let in.
 func (a *app) netNotLetIn(m *netmember.Member, st netmember.JoinStand) {
@@ -651,6 +710,8 @@ func (a *app) netNotLetIn(m *netmember.Member, st netmember.JoinStand) {
 	a.sayServedNetwork("\n%s. %s\n", title, why)
 	if a.net.serveWhenIn && a.join.typed && a.serving.server == nil {
 		a.stopWith = fmt.Errorf("-network-join: %s", lowerFirst(title))
+	} else if st == netmember.JoinReplaced {
+		a.netReplaced()
 	}
 	a.showNetwork()
 }
@@ -660,7 +721,11 @@ func inSentence(name string) string { return capital(name) }
 
 // notLetInWords says how a join ended that nobody said yes to, and what to do.
 func notLetInWords(i netmember.Info, st netmember.JoinStand) (title, why string) {
-	if st == netmember.JoinRanOut {
+	switch st {
+	case netmember.JoinReplaced:
+		return "The join of " + netName(i) + " ended here",
+			"Another kakel on this computer gave it up, or joins with a newer invite."
+	case netmember.JoinRanOut:
 		return "The invite ran out before anybody let this computer in",
 			"Make a new invite on a computer that is in the network, and answer there when it asks."
 	}
@@ -954,7 +1019,10 @@ func (a *app) netApprove(m *netmember.Member, e netmember.Asking, name string, e
 // this computer in: here, where the user is, rather than in the journal. With an
 // error nobody did, and nothing of the join is left. In the network already, it
 // says so and joins nothing.
-func joinAtInstall(ctx context.Context, out io.Writer, root, invite string) error {
+//
+// waits is called before it waits: kakel goes on as its SSH connection ends, and what
+// it prints then is read by nobody.
+func joinAtInstall(ctx context.Context, out io.Writer, root, invite string, waits func()) error {
 	if err := netmember.DropHalfJoined(root, time.Now()); err != nil {
 		log.Printf("network: remove what a join cut short left: %v", err)
 	}
@@ -962,24 +1030,24 @@ func joinAtInstall(ctx context.Context, out io.Writer, root, invite string) erro
 	if err != nil || m.Joined() {
 		return err
 	}
+	waits()
 	sayWaiting(out, m, "Ctrl+C cancels it.")
 	for sleepFor(ctx, joinAskEvery) {
 		st, err := m.StandOfJoin(ctx, time.Now())
 		if err != nil {
 			log.Printf("network: waiting to be let in: %v", err)
 		}
-		switch st {
-		case netmember.JoinIn:
-			_, _ = fmt.Fprintf(out, "\n%s let this computer in. It is there as %s.\n%s\n\n", inSentence(netName(m.Told())), m.Told().DeviceName, notLetInThere)
+		if st == netmember.JoinIn {
+			_, _ = fmt.Fprintf(out, "\n%s let this computer in. It is there as %s.\n%s\n\n", inSentence(netName(m.Told())), m.Told().DeviceName, notLetInServer)
 			return nil
-		case netmember.JoinRefused, netmember.JoinRanOut:
-			if err := m.Leave(); err != nil {
-				log.Printf("network: forget the join: %v", err)
-			}
+		}
+		if joinEnded(m, &st) {
 			title, why := notLetInWords(m.Told(), st)
 			_, _ = fmt.Fprintf(out, "\n%s. %s\n\n", title, why)
-			return fmt.Errorf("-network-join: nobody let this computer in, so no service was set up")
-		case netmember.JoinWaits:
+			if st == netmember.JoinReplaced {
+				return errors.New("-network-join: this join ended here, so this command set up no service")
+			}
+			return errors.New("-network-join: nobody let this computer in, so no service was set up")
 		}
 	}
 	// Stopped, as with Ctrl+C: the other computer is told. Somebody may have said
@@ -998,7 +1066,7 @@ func joinAtInstall(ctx context.Context, out io.Writer, root, invite string) erro
 	was := in()
 	var told error
 	if !was {
-		told = m.Withdraw(back)
+		told = m.KeepWithdrawing(back)
 		was = in()
 	}
 	if was {
@@ -1038,18 +1106,19 @@ func joinOnServer(ctx context.Context, out io.Writer, root, invite string) (*net
 			}
 			_, _ = fmt.Fprintf(out, "An earlier join of %s is given up for this one.\n", netName(m.Told()))
 			log.Printf("network: an earlier join of %s is given up for a new one", netName(m.Told()))
-			if err := m.Withdraw(ctx); err != nil {
-				log.Printf("network: cancel the earlier join: %v", err)
-			}
+			// Removed first: a kakel that still waits with it sees that it was
+			// given up here, and not that somebody said no.
 			if err := m.Leave(); err != nil {
 				return nil, fmt.Errorf("-network-join: %w", err)
+			}
+			if err := m.Withdraw(ctx); err != nil {
+				log.Printf("network: cancel the earlier join: %v", err)
 			}
 			m = nil
 		}
 	}
 	if m != nil {
-		_, _ = fmt.Fprintf(out, "kakel is in the network %s already: -network-join is not needed again.\n", netName(m.Told()))
-		return m, nil
+		return m, inAlready(out, m, invite)
 	}
 	// A server holds no admin key: an invite for a laptop or desktop is
 	// refused with words saying so.
@@ -1062,6 +1131,27 @@ func joinOnServer(ctx context.Context, out io.Writer, root, invite string) (*net
 		return nil, fmt.Errorf("-network-join: %w", joinFailed(err, to))
 	}
 	return m, nil
+}
+
+// inAlready answers -network-join on a computer that is in the network m: an invite to
+// the same one isn't needed, and one to another is an error that says how to get there.
+func inAlready(out io.Writer, m *netmember.Member, invite string) error {
+	here := netName(m.Told())
+	// One that ran out tells its network too.
+	if nl, inv, err := netmember.ReadInvite(invite, time.Unix(0, 0)); err == nil && inv.Network != m.Told().Network {
+		to := "another network"
+		switch name := cleanName(nl.Name, 40); name {
+		case "":
+		case cleanName(m.Told().Name, 40):
+			to += ", also called " + name
+		default:
+			to += ", " + name
+		}
+		return fmt.Errorf("-network-join: this computer is in the network %s, and the invite is to %s. "+
+			"To go there, type %s here first, and then this command again", here, to, leaveCommand)
+	}
+	_, _ = fmt.Fprintf(out, "kakel is in the network %s already: -network-join is not needed again. To leave that network, type %s.\n", here, leaveCommand)
+	return nil
 }
 
 // readsOnServer says why a server can't join with invite, nil when it may.
@@ -1095,8 +1185,7 @@ func (a *app) joinNetworkHeadless(invite string) error {
 	out := a.serveOut()
 	if m := a.net.m; m != nil && (m.Joined() || sameInvite(m, invite)) {
 		if m.Joined() {
-			_, _ = fmt.Fprintf(out, "kakel is in the network %s already: -network-join is not needed again.\n", netName(m.Told()))
-			return nil
+			return inAlready(out, m, invite)
 		}
 		a.join.typed = true
 		sayWaiting(out, m, waitsOn)

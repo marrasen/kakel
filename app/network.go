@@ -793,6 +793,9 @@ func (a *app) netTake(m *netmember.Member) {
 	go a.netHubAsks(ctx, m, hubAskSoon, hubAskOften)
 	a.net.tell = make(chan struct{}, 1)
 	go a.netTellWatch(ctx, m, a.net.tell)
+	if m.Info.Role == network.RoleServer {
+		go a.netHereWatch(ctx, m)
+	}
 	// What it knows before a relay answers: its own copy.
 	go a.netLocal(m)
 	a.netKakels()

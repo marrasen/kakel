@@ -476,6 +476,11 @@ func (a *app) netForget(m *netmember.Member, also func(), done func(err error)) 
 	a.net.leaving = true
 	a.netStep(func(context.Context) error {
 		err := m.Leave()
+		if errors.Is(err, netmember.ErrNotOurs) {
+			// Nothing of m is left here.
+			log.Printf("network: leave %s: %v", netName(m.Told()), err)
+			err = nil
+		}
 		if also != nil {
 			also()
 		}
