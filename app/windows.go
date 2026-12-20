@@ -387,14 +387,17 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 		// stops with it.
 		stop := func() bool { return true }
 		if err == nil {
-			stop = context.AfterFunc(dctx, func() { _ = win.Close() })
+			// Its own name for it: win is nil once the connection is given
+			// up, and what runs beside this may look only after that.
+			w := win
+			stop = context.AfterFunc(dctx, func() { _ = w.Close() })
 			// Two kakels of one network meeting say which roster each
 			// holds, and the newer goes over. Only a kakel whose host key
 			// the roster pinned hears it: any other server may say it is
 			// in this network, and is told nothing.
 			if isKakel {
 				go func() {
-					if _, _, err := win.MeetNetwork(peer); err != nil {
+					if _, _, err := w.MeetNetwork(peer); err != nil {
 						log.Printf("network: meeting the kakel %s: %v", called, err)
 					}
 				}()
