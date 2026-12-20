@@ -27,6 +27,10 @@ const (
 	oldWaitsAfter = time.Hour
 )
 
+// deafFor is how long after its invite ran out a join is kept while a relay
+// that may know of a yes doesn't answer.
+const deafFor = 24 * time.Hour
+
 // refusedAfter is how many times in a row the relay must say that the invite is
 // closed, with this kakel not in the roster, before the join counts as refused.
 // The one that lets it in closes the invite too, a moment after.
@@ -87,12 +91,17 @@ func (m *Member) StandOfJoin(ctx context.Context, now time.Time) (JoinStand, err
 		// Let in, and only its key is on the way.
 		return JoinWaits, err
 	}
-	if m.GaveUp(now) {
-		return JoinRanOut, nil
-	}
 	j := m.Joining()
 	if j == nil {
 		return JoinIn, nil
+	}
+	if m.GaveUp(now) {
+		// Somebody may have said yes while this kakel was off, and it can't
+		// hear of it now.
+		if now.Before(time.Unix(j.Expires, 0).Add(deafFor)) && !m.knownNowhere(ctx) {
+			return JoinWaits, err
+		}
+		return JoinRanOut, nil
 	}
 	inv, bad := network.ParseInvite(j.Invite)
 	if bad != nil {
@@ -104,7 +113,7 @@ func (m *Member) StandOfJoin(ctx context.Context, now time.Time) (JoinStand, err
 		each, cancel := context.WithTimeout(ctx, answerWithin)
 		var asked error
 		if len(m.Joining().Sealed) > 0 {
-			if asked = c.SendEnrolment(each, inv.ID(), j.Sealed); asked == nil || isStatus(asked, http.StatusConflict) {
+			if asked = c.SendEnrolment(each, inv.ID(), j.Sealed); asked == nil || relay.AnsweredStatus(asked) == http.StatusConflict {
 				asked = m.sent()
 			}
 		} else {
@@ -115,7 +124,7 @@ func (m *Member) StandOfJoin(ctx context.Context, now time.Time) (JoinStand, err
 		if ctx.Err() != nil {
 			return JoinWaits, err
 		}
-		closed = closed || isStatus(asked, http.StatusGone)
+		closed = closed || relay.AnsweredStatus(asked) == http.StatusGone
 	}
 	if !closed {
 		m.closedSeen = 0
@@ -127,13 +136,23 @@ func (m *Member) StandOfJoin(ctx context.Context, now time.Time) (JoinStand, err
 	return JoinRefused, nil
 }
 
-func isStatus(err error, status int) bool {
-	var ref *relay.NetRefusedError
-	if errors.As(err, &ref) {
-		return ref.Status == status
+// knownNowhere reports whether every relay answers, and none knows this kakel.
+func (m *Member) knownNowhere(ctx context.Context) bool {
+	rls, err := m.Relays()
+	if err != nil {
+		return false
 	}
-	var st *relay.NetStatusError
-	return errors.As(err, &st) && st.Status == status
+	for _, rl := range rls {
+		c := m.ClientOf(rl)
+		each, cancel := context.WithTimeout(ctx, answerWithin)
+		_, err := c.Rosters(each, 0)
+		cancel()
+		c.Close()
+		if !unknownKey(err) {
+			return false
+		}
+	}
+	return true
 }
 
 // sent notes that the enrolment is on a relay.

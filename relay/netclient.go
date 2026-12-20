@@ -479,6 +479,24 @@ func cutShort(err error) bool {
 		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) || connResetOS(err)
 }
 
+// AnsweredStatus is the HTTP status that a network relay answered with, for an
+// error of a NetworkClient that is such an answer, and 0 for any other.
+func AnsweredStatus(err error) int {
+	var ref *NetRefusedError
+	if errors.As(err, &ref) {
+		return ref.Status
+	}
+	var st *NetStatusError
+	if errors.As(err, &st) {
+		return st.Status
+	}
+	var a answered
+	if errors.As(err, &a) {
+		return a.status
+	}
+	return 0
+}
+
 // KeyRefused reports whether err is the network relay turning away the
 // key the client signs in with: in the TLS handshake (a bad certificate
 // alert, or the connection cut once the handshake passed, before the

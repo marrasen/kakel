@@ -308,7 +308,7 @@ func (m *Member) sealedFor(ctx context.Context, id string) ([]byte, error) {
 		if len(got) > 0 {
 			sealed = got
 		}
-		back = back || isStatus(err, http.StatusGone)
+		back = back || relay.AnsweredStatus(err) == http.StatusGone
 		return err
 	})
 	if back {
@@ -700,16 +700,15 @@ func Join(ctx context.Context, root string, req JoinRequest, now time.Time) (*Me
 		// It may have come through with the answer lost.
 		back, cancel := context.WithTimeout(context.WithoutCancel(ctx), answerWithin)
 		defer cancel()
-		if !isStatus(err, http.StatusConflict) {
+		if relay.AnsweredStatus(err) != http.StatusConflict {
 			_ = withdraw(back, inv)
 		}
 		_ = m.Leave()
-		var ref *relay.NetRefusedError
-		if ctx.Err() == nil && !errors.As(err, &ref) && !unknownKey(err) {
-			return nil, &NoAnswerError{Invite: inv, Err: err}
-		}
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
+		}
+		if relay.AnsweredStatus(err) == 0 && !unknownKey(err) {
+			return nil, &NoAnswerError{Invite: inv, Err: err}
 		}
 		return nil, joinWords(err, inv)
 	}
@@ -732,7 +731,7 @@ func parseLink(s string) (relay.NetworkLink, error) {
 			return l, err
 		}
 		if err != nil {
-			return l, errors.New("that is not an invite: paste the whole kakel://network link")
+			return l, errors.New("that is not an invite: copy the whole line, which starts with kakel://network")
 		}
 		return l, nil
 	}
@@ -743,31 +742,31 @@ func parseLink(s string) (relay.NetworkLink, error) {
 func inviteWords(err error) error {
 	switch {
 	case errors.Is(err, network.ErrInviteExpired):
-		return errors.New("this invite ran out: an invite is good for 15 minutes. Ask for a new one")
+		return errors.New("this invite ran out: an invite is good for 15 minutes. Make a new one on a computer that is in the network")
 	case errors.Is(err, network.ErrInviteUsed):
-		return errors.New("this invite was used already: each invite lets one kakel in. Ask for a new one")
+		return errors.New("this invite was used already: each invite lets one computer in. If that wasn't you, choose None of these where it asks. Then make a new one")
 	case errors.Is(err, network.ErrNewerInvite), errors.Is(err, relay.ErrNewerLink):
 		return errors.New("this invite needs a newer kakel: update kakel, then use the invite again")
 	case errors.Is(err, network.ErrNotInvite):
-		return errors.New("that is not an invite: paste the whole kakel://network link")
+		return errors.New("that is not an invite: copy the whole line, which starts with kakel://network")
 	}
 	return err
 }
 
 // errInviteClosed says the kakel that made the invite closed it.
-var errInviteClosed = errors.New("this invite was closed by the kakel that made it. Ask for a new one")
+var errInviteClosed = errors.New("this invite was closed where it was made. Make a new one there")
 
 // joinWords says why the relay turned a join away.
 func joinWords(err error, inv network.Invite) error {
 	var ref *relay.NetRefusedError
 	switch {
-	case errors.As(err, &ref) && ref.Status == http.StatusConflict:
+	case relay.AnsweredStatus(err) == http.StatusConflict:
 		return inviteWords(network.ErrInviteUsed)
 	case errors.As(err, &ref) && ref.Status == http.StatusGone && ref.Why == relay.InviteUsed:
 		return inviteWords(network.ErrInviteUsed)
 	case errors.As(err, &ref) && ref.Status == http.StatusGone && ref.Why == relay.InviteClosed:
 		return errInviteClosed
-	case errors.As(err, &ref) && ref.Status == http.StatusNotFound:
+	case relay.AnsweredStatus(err) == http.StatusNotFound:
 		return ErrInviteGone
 	case inv.Expired(time.Now()):
 		return inviteWords(network.ErrInviteExpired)

@@ -109,6 +109,22 @@ func TestAJoinRunsOut(t *testing.T) {
 	}
 }
 
+// With the relay away as the invite runs out, somebody may have said yes
+// unheard: the join is kept for a day.
+func TestAJoinThatCantHearIsKeptForADay(t *testing.T) {
+	tr := startRelay(t)
+	laptop, _, _ := create(t, tr)
+	k, inv, _ := asks(t, laptop, "cabin")
+	end := time.Unix(inv.Invite.Expires, 0)
+	tr.stop()
+	if st := standOf(t, k, end.Add(waitsAfter+time.Second)); st != JoinWaits {
+		t.Errorf("a yes may have come unheard, and it stands as %v", st)
+	}
+	if st := standOf(t, k, end.Add(deafFor+time.Second)); st != JoinRanOut {
+		t.Errorf("a day after: %v", st)
+	}
+}
+
 // Cancelled on the computer that joins, it is asked about no more, and can't be
 // let in.
 func TestACancelledJoinIsTakenBack(t *testing.T) {

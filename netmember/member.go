@@ -55,7 +55,7 @@ const InviteLasts = 15 * time.Minute
 // Errors a person reads, each a whole sentence.
 var (
 	// ErrInviteGone says the relay no longer lets the invite in.
-	ErrInviteGone = errors.New("the relay doesn't know this invite: it was used already, closed, or ran out. Ask for a new one")
+	ErrInviteGone = errors.New("the hub doesn't know this invite: it was used already or closed, or the hub was started again since. Make a new one")
 	// ErrEmptyRelay says a relay holds no roster to recover from.
 	ErrEmptyRelay = errors.New("the relay holds no roster yet: start a kakel of yours that has a copy, so it hands the relay its copy, then try again")
 	// ErrNoVouch says the relay holds no vouch for the recovery code.

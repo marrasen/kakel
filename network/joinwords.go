@@ -86,3 +86,18 @@ func OtherWords(words string, n int) ([]string, error) {
 	}
 	return out, nil
 }
+
+// Shuffled is 0 to n-1 in an order nobody can tell ahead.
+func Shuffled(n int) ([]int, error) {
+	out := make([]int, n)
+	for i := range out {
+		at, err := rand.Int(rand.Reader, big.NewInt(int64(i+1)))
+		if err != nil {
+			return nil, err
+		}
+		j := int(at.Int64())
+		out[i] = out[j]
+		out[j] = i
+	}
+	return out, nil
+}
