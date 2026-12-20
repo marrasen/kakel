@@ -1136,15 +1136,7 @@ func (a *app) recoverSign(r *netmember.Rescue, req netmember.RescueSign) {
 			}
 			return err
 		}
-		if srv == nil {
-			return nil
-		}
-		if now, err := m.Roster(); err == nil {
-			if own := now.RelayByPin(srv.Pin()); own != nil {
-				a.hubOnLoopback(m, *own, port)
-				hubErr = m.FoundHub(srv)
-			}
-		}
+		hubErr = a.recoverFound(m, srv, port)
 		return nil
 	}, func(err error) {
 		a.net.busy = ""
@@ -1176,6 +1168,25 @@ func (a *app) recoverSign(r *netmember.Rescue, req netmember.RescueSign) {
 		a.netProblem(recoverForm, nil)
 		a.recoverDone(m, out.Lost, hubErr, req.Look.Top != nil && !hasHub(req.Look.Top))
 	})
+}
+
+// recoverFound gives the hub srv, which runs here on port, the network that m
+// was recovered with, when that names it. Until then it turns everybody away. It
+// runs off the program's goroutine.
+func (a *app) recoverFound(m *netmember.Member, srv *relay.NetworkServer, port int) error {
+	if srv == nil || srv.Owned() {
+		return nil
+	}
+	now, err := m.Roster()
+	if err != nil {
+		return err
+	}
+	own := now.RelayByPin(srv.Pin())
+	if own == nil {
+		return nil
+	}
+	a.hubOnLoopback(m, *own, port)
+	return m.FoundHub(srv)
 }
 
 // recoverHubOn notes, off the program's goroutine, that this computer is the hub
@@ -1261,9 +1272,14 @@ func (a *app) recoverGoOn(root string) {
 	var m *netmember.Member
 	var items []string
 	stand := netmember.RescueNone
+	// Given up in this run of kakel, its hub may run here still.
+	srv, port := a.hub.srv, a.hub.port
+	var hubErr error
 	a.netStep(func(ctx context.Context) (err error) {
 		stand = netmember.HowRescue(root)
-		m, items, err = netmember.ResumeRescue(ctx, root)
+		if m, items, err = netmember.ResumeRescue(ctx, root); err == nil && m != nil {
+			hubErr = a.recoverFound(m, srv, port)
+		}
 		return err
 	}, func(err error) {
 		a.net.busy = ""
@@ -1286,7 +1302,10 @@ func (a *app) recoverGoOn(root string) {
 			if a.net.form == recoverForm {
 				a.netProblem(recoverForm, nil)
 			}
-			a.recoverDone(m, netmember.Lost{}, nil, false)
+			if a.hub.srv != nil {
+				a.hub.keptRead = false
+			}
+			a.recoverDone(m, netmember.Lost{}, hubErr, false)
 		case err != nil:
 			a.failed("Couldn't go on with the recovery", reason(err))
 		default:
