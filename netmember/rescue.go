@@ -267,6 +267,10 @@ func (r *Rescue) begin(c network.Copy) error {
 		if err == nil {
 			err = m.Store.PutVouch(c.Vouch.Version, c.Vouch.Sig)
 		}
+		if err == nil {
+			// So that the next start finds it, when kakel stops here.
+			err = m.Save()
+		}
 		if err != nil {
 			m.abandon()
 			return err
@@ -405,8 +409,9 @@ func (r *Rescue) TakeRelay(ctx context.Context, rl network.Relay, door []byte) e
 // takeFrom reads the roster the code vouched for, the versions after, and the
 // data keys wrapped for the code, at typed. The other relays the roster lists
 // may hold versions that one lacks, as one that was away when the last change
-// was made, or the newest data key: each is asked too. The records are for the
-// network's kakels alone, so they come once this one is in.
+// was made, or the newest data key: each is asked too, and for the records,
+// which say who is who. An older relay gives those to the network's kakels
+// alone: they come once this one is in.
 //
 // waits has a relay that holds nothing waited for, as one that lost its roster
 // is given it back by the first kakel that calls it.
@@ -437,6 +442,7 @@ func (r *Rescue) takeFrom(ctx context.Context, typed network.Relay, door []byte,
 		ways.door = newest.DoorKey
 	}
 	keys := map[uint64][]byte{}
+	var held []network.Copy
 	addKeys := func(rl network.Relay) error {
 		each, cancel := context.WithTimeout(ctx, answerWithin)
 		defer cancel()
@@ -450,6 +456,11 @@ func (r *Rescue) takeFrom(ctx context.Context, typed network.Relay, door []byte,
 			if keys[k.Epoch] == nil && len(k.Recovery) > 0 {
 				keys[k.Epoch] = k.Recovery
 			}
+		}
+		if rs, err := readRecords(ctx, c); err != nil {
+			log.Printf("network: recover: %s didn't hand over the records, which come once this computer is in: %v", rl.Where(), err)
+		} else {
+			held = append(held, rs)
 		}
 		return nil
 	}
@@ -494,16 +505,43 @@ func (r *Rescue) takeFrom(ctx context.Context, typed network.Relay, door []byte,
 		return errors.Join(append([]error{errors.New("none of the network's hubs and relays holds its newest data key for the recovery code, so the config can't be opened")}, keyErrs...)...)
 	}
 	c := network.Copy{Rosters: pull.Rosters, Vouch: *pull.Vouch, Keys: keys}
+	if len(held) > 0 {
+		c.Heads, c.Records = held[0].Heads, held[0].Records
+	}
 	if err := r.takeWhole(c, RescueFrom{Where: src.Where()}, "relay "+string(typed.Pin)); err != nil {
 		return err
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.m != nil && len(held) > 1 {
+		for _, more := range held[1:] {
+			for _, s := range r.m.mergeCopy(more, r.again) {
+				log.Printf("network: recover: %s", s)
+			}
+		}
+	}
 	if rl := newest.RelayByPin(typed.Pin); rl != nil && rl.Hub != nil && r.m != nil {
 		// Where it answered, as the roster may not know it.
 		r.m.SetHubAt(rl.Address, append([]string{typed.Address}, r.m.HubAt(rl.Address)...))
 	}
 	return nil
+}
+
+// readRecords reads every record and head that the relay c reaches holds.
+func readRecords(ctx context.Context, c *relay.NetworkClient) (out network.Copy, err error) {
+	for since := uint64(0); ; {
+		each, cancel := context.WithTimeout(ctx, answerWithin)
+		p, err := c.Records(each, since)
+		cancel()
+		if err != nil {
+			return out, err
+		}
+		out.Records, out.Heads = append(out.Records, p.Records...), append(out.Heads, p.Heads...)
+		if !p.More || p.Revision <= since {
+			return out, nil
+		}
+		since = p.Revision
+	}
 }
 
 // Old is the address of the hub whose place this computer takes, "" for none:

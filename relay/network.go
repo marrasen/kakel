@@ -818,11 +818,13 @@ func (s *NetworkServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// What a caller who is not a device may do: read the roster, and on
 	// an empty relay push the first; send the enrolment for its invite.
-	// The holder of the recovery code also pushes a roster and reads the
-	// wrapped keys, to take the network back.
+	// The holder of the recovery code also pushes a roster, and reads the
+	// wrapped keys and the records, to take the network back: the code opens
+	// them, and its user has to see who is who before they sign who stays.
 	if !c.isDevice() {
 		switch {
 		case door == netRoster && (r.Method == http.MethodGet || (c.stranger || c.recovery) && r.Method == http.MethodPut):
+		case door == netRecords && c.recovery && r.Method == http.MethodGet:
 		case door == netKeys && c.recovery && (r.Method == http.MethodGet || r.Method == http.MethodPut):
 		case door == netEnrol && c.invite != "" && arg == c.invite && r.Method == http.MethodPost:
 		default:

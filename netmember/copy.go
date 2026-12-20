@@ -227,7 +227,10 @@ func (m *Member) SheetSaved(facts network.SheetFacts) error {
 		if bytes.Equal(was.Key, rec.Key) && len(was.Differs(facts)) == 0 {
 			return nil
 		}
-		rec.Unknown = was.Unknown
+		if len(was.Unknown) > 0 {
+			// Read with none, it is empty, which doesn't marshal.
+			rec.Unknown = was.Unknown
+		}
 	}
 	body, err := json.Marshal(rec)
 	if err != nil {
@@ -256,6 +259,9 @@ type SheetAge struct {
 	// Unknown says that kakel doesn't know what the sheet says: an older kakel
 	// made it, or nobody said yet that they have it on paper.
 	Unknown bool
+	// Replaced says, with Unknown, that the sheet kakel knows of was replaced,
+	// and nobody said yet that the new one is on paper.
+	Replaced bool
 	// Old are the facts on it that aren't so any more.
 	Old []network.SheetFact
 }
@@ -272,7 +278,36 @@ func (m *Member) Sheet() SheetAge {
 	}
 	rec, ok := m.sheetRecord()
 	if !ok || !bytes.Equal(rec.Key, r.RecoveryKey) {
-		return SheetAge{Unknown: true}
+		return SheetAge{Unknown: true, Replaced: ok}
 	}
 	return SheetAge{Old: rec.Differs(now)}
+}
+
+// sheetToldFile keeps which old sheet the user was told of here.
+const sheetToldFile = "sheettold.json"
+
+// SayOldSheet reports whether its user is to be told that their sheet is old,
+// or that kakel doesn't know what it says: once for each time what it should
+// say changes.
+func (m *Member) SayOldSheet() bool {
+	r, err := m.Roster()
+	if err != nil {
+		return false
+	}
+	now, err := m.SheetFacts()
+	if err != nil {
+		return false
+	}
+	b, err := json.Marshal(network.SheetRecord{SheetFacts: now, Key: r.RecoveryKey})
+	if err != nil {
+		return false
+	}
+	path := filepath.Join(m.Dir, sheetToldFile)
+	if was, err := os.ReadFile(path); err == nil && bytes.Equal(was, b) {
+		return false
+	}
+	if err := writeWhole(path, b); err != nil {
+		log.Printf("network: keep that the user was told of the old recovery sheet: %v", err)
+	}
+	return true
 }
