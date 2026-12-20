@@ -898,6 +898,16 @@ const peekWithin = 5 * time.Second
 // answers, as a dead address next to it takes all of peekWithin, and the
 // channel closes after the last. The caller reads them all, or ends ctx.
 func PeekHubs(ctx context.Context, ats []string, doorKey []byte) <-chan HubShown {
+	return peekHubs(ctx, ats, doorKey, false)
+}
+
+// PeekEveryHub is PeekHubs that tells of a certificate at each address that
+// shows it: a copy of a hub, as one restored from a disk, shows the same.
+func PeekEveryHub(ctx context.Context, ats []string, doorKey []byte) <-chan HubShown {
+	return peekHubs(ctx, ats, doorKey, true)
+}
+
+func peekHubs(ctx context.Context, ats []string, doorKey []byte, every bool) <-chan HubShown {
 	out := make(chan HubShown)
 	door, err := newHubDoor(doorKey)
 	if err != nil {
@@ -916,7 +926,7 @@ func PeekHubs(ctx context.Context, ats []string, doorKey []byte) <-chan HubShown
 		again := slices.ContainsFunc(pins, func(p []byte) bool { return bytes.Equal(p, got.Pin) })
 		pins = append(pins, got.Pin)
 		mu.Unlock()
-		if again {
+		if again && !every {
 			return
 		}
 		select {
