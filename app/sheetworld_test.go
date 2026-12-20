@@ -951,7 +951,13 @@ func (w *world) ends(was *network.Roster, last signed) {
 	for _, n := range w.desk.net.m.News(was, nil) {
 		if title, _ := w.desk.newsWords(n); n.By != w.desk.net.info.Device && !n.Follows && !n.Here {
 			_, rest, _ := strings.Cut(title, " ")
-			if !strings.Contains(logged, title) && !strings.Contains(logged, rest) {
+			// Of two with one name, one is told of by its key while it is in,
+			// and by its ID once it is out.
+			in := title
+			if len(n.Device.DeviceKey) > 0 {
+				in = strings.Replace(title, "("+netmember.Nameless(n.Device.ID)+")", "(key "+startOfKey(n.Device)+")", 1)
+			}
+			if !strings.Contains(logged, title) && !strings.Contains(logged, rest) && !strings.Contains(logged, in) {
 				fails("nobody is told: %q", title)
 			}
 		}
