@@ -1536,6 +1536,12 @@ func (w *Window) servers(saved []remote.Host) {
 		w.menus[i] = withAccessKeys(m, n-5, n-4, n-3, n-2, n-1)
 		w.publishBar()
 	}
+	if w.palette.IsOpen() {
+		// Its list stays as it is while something is looked for in it: what
+		// it has found are places in the list, and would be other commands
+		// in another. Opened, it is made again.
+		return
+	}
 	// First every machine by name, the latest used first, the saved
 	// servers not connected to as well, as the launcher has them: one
 	// line each, with what opens on it as chips, a terminal and a

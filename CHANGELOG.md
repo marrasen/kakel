@@ -81,6 +81,8 @@ older kakel lacks the hub's door key.
 - **A card says when the hub can't be reached**, as *Can't reach the hub, last
   seen 18:40*, and no longer only when the kakel was last seen, as if it were
   off: nobody can know that then. One you are connected to counts as online.
+- All Commands no longer shows, and runs, another command than the one found
+  when a machine came or went while it was open.
 
 ## v0.12.2-beta.32
 

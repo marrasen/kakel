@@ -10,6 +10,7 @@ import (
 	"github.com/marrasen/kakel/remote"
 	"github.com/marrasen/kakel/settings"
 
+	"github.com/marrasen/gunim/access"
 	"github.com/marrasen/gunim/match"
 	"github.com/marrasen/gunim/widget"
 )
@@ -233,5 +234,51 @@ func TestTheOldNamesOfRemoteAccessFindIt(t *testing.T) {
 		} else if got := win.palette.Items[found[0].Index].Title; got != want {
 			t.Errorf("%q finds %q first, want %q", q, got, want)
 		}
+	}
+}
+
+// The list doesn't change under a palette that is open: what it has found
+// stays what it shows, and Enter runs that, though a machine came meanwhile.
+func TestThePaletteKeepsWhatItFoundWhileMachinesCome(t *testing.T) {
+	win, _, publish := windowStage(t)
+	st := twoPanes("p1", nil)
+	publish(st)
+	win.run("palette.open", lastUI)
+	settle()
+	win.palette.SetQuery("Go to Machines", lastUI)
+	shown := func() string {
+		var out []string
+		var walk func(n *access.Node)
+		walk = func(n *access.Node) {
+			if n == nil {
+				return
+			}
+			if n.Info.Name == "Go to Machines" || n.Info.Name == "Find in Scrollback" {
+				out = append(out, n.Info.Name)
+			}
+			for _, c := range n.Children {
+				walk(c)
+			}
+		}
+		lastWindow.Offscreen()
+		walk(lastWindow.Access().Root)
+		return strings.Join(out, ", ")
+	}
+	settle()
+	if got := shown(); got != "Go to Machines" {
+		t.Fatalf("the palette shows %q", got)
+	}
+	n := len(win.palette.Items)
+	st.Saved = []remote.Host{{ID: "s1", Name: "picard", Address: "picard.example"}}
+	st.Connected = []machines.ID{"s1"}
+	publish(st)
+	settle()
+	if got := shown(); got != "Go to Machines" {
+		t.Errorf("a server saved meanwhile, the palette shows %q", got)
+	}
+	win.palette.Close(lastUI)
+	win.run("palette.open", lastUI)
+	if len(win.palette.Items) <= n {
+		t.Errorf("opened again, it lists %d, as before the server came", len(win.palette.Items))
 	}
 }
