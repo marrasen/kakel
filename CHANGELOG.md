@@ -52,6 +52,12 @@ older kakel lacks the hub's door key.
 
 ### Changed
 
+- **Tunnels come back by themselves.** A tunnel or SOCKS proxy with
+  **Connect automatically** ticked comes back when the connection to its
+  server drops, as when a VPN goes down or the computer sleeps. kakel
+  connects to the server again and opens the tunnel in the same row. Before,
+  only connections to another kakel came back. See USAGE.md › "Tunnels come
+  back too".
 - **Add a kakel…** is **Add a computer…** now.
 - When only your own network may use this computer, it is shared again when
   kakel starts, without asking.
@@ -65,6 +71,9 @@ older kakel lacks the hub's door key.
 
 ### Fixed
 
+- A tunnel to a machine reached through another kakel, with **Connect
+  automatically** ticked, opens over that machine when the kakel connects. It
+  opened over the kakel's own machine instead.
 - Somebody you refused the moment they connected sometimes saw only a lost
   connection. Now they are told that they were refused.
 

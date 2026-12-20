@@ -457,7 +457,7 @@ func (a *app) clearFinished() {
 		}
 	}
 	for _, t := range slices.Clone(a.st.Tunnels) {
-		if !t.Live {
+		if !t.Live && !t.Reconnecting {
 			_ = a.closeTunnel(t.ID)
 		}
 	}

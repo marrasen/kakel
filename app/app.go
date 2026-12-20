@@ -670,6 +670,9 @@ type (
 		// a connection nobody here asked for, whose questions would
 		// wait on a screen nobody is at.
 		NoAsk bool
+		// back is the rejoin a connection made again by itself is for,
+		// which is given up once that one is.
+		back *rejoin
 	}
 	// SaveServer saves a server, in place of the one named Under when
 	// that is set. Shell is the ID of the profile its new terminal runs,
@@ -717,8 +720,10 @@ type app struct {
 	heldMu   sync.Mutex
 	held     []*hold.Pane
 	heldGone bool
-	// rejoins are the dropped connections to kakels of the user's own being made again, by the machine.
-	rejoins map[machines.ID]*rejoin
+	// rejoins are the dropped connections being made again by themselves, by the machine: to kakels of the user's own,
+	// and to servers with tunnels that connect automatically. rejoinTries are the tries a server's last one took.
+	rejoins     map[machines.ID]*rejoin
+	rejoinTries map[machines.ID]int
 	// kakelAsked are the windows on kakels of the network asked for and
 	// not there yet, and tabsComing the kakels whose tabs are being opened
 	// here.
@@ -1182,6 +1187,7 @@ func newApp(c gunim.Client, sh *screen.Shells) *app {
 		saying:       map[string]string{},
 		openedFor:    map[string]bool{},
 		rejoins:      map[machines.ID]*rejoin{},
+		rejoinTries:  map[machines.ID]int{},
 		kakelAsked:   map[machines.ID]*kakelAsk{},
 		tabsComing:   map[machines.ID]*tabsComing{},
 		dropWaits:    map[string]bool{},

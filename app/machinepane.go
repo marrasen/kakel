@@ -382,5 +382,6 @@ func (a *app) forgetTunnel(t settings.SavedTunnel) error {
 		return err
 	}
 	a.st.SavedTunnels = a.settings.Tunnels()
+	a.tunnelsStillWait()
 	return nil
 }

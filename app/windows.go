@@ -708,6 +708,7 @@ func (a *app) windowGone(name machines.ID, w *machines.Window, why error) {
 			text += "\n\n" + lostWords(why)
 		}
 		a.problem()
+		a.tunnelsNotBack(name)
 		again := ConnectWindow{Addr: w.Addr, KeyFile: w.KeyFile, ID: name, Via: w.Via, ViaSet: true}
 		ctx, cancel := context.WithCancel(a.ctx)
 		a.withdrawLost(name)
@@ -735,6 +736,7 @@ func (a *app) windowGone(name machines.ID, w *machines.Window, why error) {
 		return
 	}
 	a.keptDropped(name, true)
+	a.tunnelsNotBack(name)
 	// Panes still waiting to show their panes there again end with it
 	a.giveUpRejoin(name)
 	logLine(a.machines.Get(name).Log, "", "disconnected")

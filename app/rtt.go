@@ -63,12 +63,15 @@ func (a *app) pingAll() {
 			case ans = <-got:
 			case <-time.After(pingPatience):
 				a.events <- func() { a.pinged(id, conn, 0, true) }
-				ans = <-got
+				select {
+				case ans = <-got:
+				case <-time.After(silentFor):
+					a.events <- func() { a.unanswered(id, conn) }
+					ans = <-got
+				}
 			}
 			a.events <- func() {
-				if m := a.machines.At(id); m.Conn == conn {
-					m.Pinging = false
-				}
+				a.machines.At(id).Pinging = false
 				a.pinged(id, conn, ans.rtt, ans.err != nil)
 			}
 		}()

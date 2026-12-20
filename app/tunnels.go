@@ -8,6 +8,7 @@ import (
 	"net"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/marrasen/kakel/screen"
@@ -39,6 +40,9 @@ type Tunnel struct {
 	// Live is set while it forwards, and Watching while its traffic is
 	// written into its account.
 	Live, Watching bool
+	// Reconnecting says it stopped with its connection, and opens again
+	// once that is made again.
+	Reconnecting bool
 	// Pane is the pane showing its account, or "".
 	Pane string
 	// Meter counts what goes through it, for the sidebar to draw.
@@ -49,6 +53,8 @@ type Tunnel struct {
 	// Account is what it has written of itself, and of its traffic while
 	// it is watched, for its page to show.
 	Account *logs.Lines
+	// opened is the tunnel as it was asked for.
+	opened remote.Tunnel
 }
 
 // Called is what the tunnel is called: its saved name, or else its Label.
@@ -173,17 +179,37 @@ func (a *app) openTunnel(in OpenTunnel) error {
 			return err
 		}
 	}
-	a.tunnelSeq++
-	id := "t" + strconv.Itoa(a.tunnelSeq)
+	as := tunnel.Saved(a.keptAs(in.Machine), a.serverID(in.Machine), t)
+	if i := slices.IndexFunc(a.st.SavedTunnels, as.Same); i >= 0 {
+		as.Name = a.st.SavedTunnels[i].Name
+	}
+	// One that stopped opens again in its own row, its account going on.
+	was := slices.IndexFunc(a.st.Tunnels, func(t Tunnel) bool { return !t.Live && t.Machine == in.Machine && t.As.Same(as) })
+	id, pane := "", ""
 	open := tunnel.New()
+	if was >= 0 {
+		id, pane = a.st.Tunnels[was].ID, a.st.Tunnels[was].Pane
+		open = a.tunnels[id].Again()
+	} else {
+		a.tunnelSeq++
+		id = "t" + strconv.Itoa(a.tunnelSeq)
+	}
 	cfg := remote.TunnelConfig{
 		Tunnel: t,
 		Count:  open.Counter(),
 		OnError: func(err error) {
-			a.events <- func() { a.tunnelFailed(id, err) }
+			a.events <- func() {
+				if a.tunnels[id] == open {
+					a.tunnelFailed(id, err)
+				}
+			}
 		},
 		OnStopped: func(err error) {
-			a.events <- func() { _ = a.tunnelStopped(id, "stopped: "+err.Error(), err) }
+			a.events <- func() {
+				if a.tunnels[id] == open {
+					_ = a.tunnelStopped(id, "stopped: "+err.Error(), err)
+				}
+			}
 		},
 	}
 	var f *remote.Forwarder
@@ -203,12 +229,13 @@ func (a *app) openTunnel(in OpenTunnel) error {
 	a.tunnels[id] = open
 	label := open.Label()
 	open.Say("opened " + label + " over " + a.machines.Name(in.Machine))
-	as := tunnel.Saved(a.keptAs(in.Machine), a.serverID(in.Machine), t)
-	if i := slices.IndexFunc(a.st.SavedTunnels, as.Same); i >= 0 {
-		as.Name = a.st.SavedTunnels[i].Name
+	row := Tunnel{ID: id, Machine: in.Machine, Label: label, Note: open.Note(), Live: true, Meter: open.Meter(), As: as, Account: open.Account(), Pane: pane, opened: t}
+	a.st.Tunnels = slices.Clone(a.st.Tunnels)
+	if was >= 0 {
+		a.st.Tunnels[was] = row
+	} else {
+		a.st.Tunnels = append(a.st.Tunnels, row)
 	}
-	row := Tunnel{ID: id, Machine: in.Machine, Label: label, Note: open.Note(), Live: true, Meter: open.Meter(), As: as, Account: open.Account()}
-	a.st.Tunnels = append(slices.Clone(a.st.Tunnels), row)
 	a.worked("Tunnel open", row.Called()+", over "+a.machines.Name(in.Machine), "")
 	a.tickTunnels()
 	return nil
@@ -252,7 +279,12 @@ func (a *app) closeTunnel(id string) error {
 		err = open.Close()
 	}
 	if i := a.tunnelIndex(id); i >= 0 {
+		machine, _, far := a.st.Tunnels[i].Machine.Far()
+		if !far {
+			machine = a.st.Tunnels[i].Machine
+		}
 		a.st.Tunnels = slices.Delete(slices.Clone(a.st.Tunnels), i, i+1)
+		a.stopIdleRejoin(machine)
 	}
 	return err
 }
@@ -324,7 +356,8 @@ func (a *app) tellWindowsTunnels() {
 // window's taking those to the machines beyond it along. A
 // local one listens here, which the far end going does nothing to, so
 // each is closed. A connection let go of on purpose takes its tunnels'
-// rows with it; one that dropped leaves them, stopped, until cleared.
+// rows with it; one that dropped leaves them, stopped, until cleared or
+// opened again. Those that connect automatically wait for that.
 func (a *app) tunnelsDiedOn(machine machines.ID, letGo bool) error {
 	var errs []error
 	for _, t := range slices.Clone(a.st.Tunnels) {
@@ -334,9 +367,17 @@ func (a *app) tunnelsDiedOn(machine machines.ID, letGo bool) error {
 			errs = append(errs, a.closeTunnel(t.ID))
 		case t.Live:
 			errs = append(errs, a.tunnelStopped(t.ID, "stopped: the connection closed", nil))
+			if a.autoTunnel(t) {
+				a.setTunnel(t.ID, func(t *Tunnel) { t.Reconnecting, t.Note = true, "reconnecting" })
+			}
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// autoTunnel reports whether t is saved to connect automatically.
+func (a *app) autoTunnel(t Tunnel) bool {
+	return slices.ContainsFunc(a.st.SavedTunnels, func(s settings.SavedTunnel) bool { return s.Auto && s.Same(t.As) })
 }
 
 // watchTunnel starts or stops writing a tunnel's traffic down.
@@ -471,9 +512,16 @@ func (a *app) editTunnel(in EditTunnel) error {
 				a.setTunnel(t.ID, func(t *Tunnel) { t.As.Name = now.Name })
 			}
 		}
+		a.tunnelsStillWait()
 		return nil
 	}
 	for _, t := range a.st.Tunnels {
+		if t.Reconnecting && t.As.Same(in.Was) {
+			// It opens as it is now once its machine is back.
+			a.setTunnel(t.ID, func(t *Tunnel) { t.As = now })
+			a.tunnelsStillWait()
+			return nil
+		}
 		if t.Live && t.As.Same(in.Was) {
 			if err := a.closeTunnel(t.ID); err != nil {
 				return err
@@ -482,6 +530,18 @@ func (a *app) editTunnel(in EditTunnel) error {
 		}
 	}
 	return nil
+}
+
+// tunnelsStillWait has each tunnel waiting for its connection say it
+// stopped, where it no longer connects automatically, and stops
+// connecting to a server again that none waits for.
+func (a *app) tunnelsStillWait() {
+	for _, t := range slices.Clone(a.st.Tunnels) {
+		if t.Reconnecting && !a.autoTunnel(t) {
+			a.setTunnel(t.ID, func(t *Tunnel) { t.Reconnecting, t.Note = false, "stopped" })
+			a.stopIdleRejoin(t.Machine)
+		}
+	}
 }
 
 // reachable reports whether a tunnel can be opened over m now: a
@@ -499,23 +559,32 @@ func (a *app) reachable(m machines.ID) bool {
 }
 
 // openAutoTunnels opens the tunnels saved to open by themselves over m,
-// as m connects. One that cannot open says why, and the rest go on.
+// as m connects, with those to the machines beyond a window. One that
+// cannot open says why, and the rest go on. One that was open as its
+// connection dropped opens with nothing asked: it was agreed to.
 func (a *app) openAutoTunnels(m machines.ID) {
 	for _, saved := range a.st.SavedTunnels {
-		if !saved.Auto || !(saved.HostID == string(m) || saved.HostID == "" && saved.Host == a.keptAs(m)) {
+		host, _, _ := strings.Cut(saved.Host, KeptFarSep)
+		if !saved.Auto || !(saved.HostID == string(m) || saved.HostID == "" && host == a.keptAs(m)) {
 			continue
 		}
 		if slices.ContainsFunc(a.st.Tunnels, func(t Tunnel) bool { return t.Live && t.As.Same(saved) }) {
 			continue
 		}
 		t, err := tunnel.Read(saved)
+		over := m
+		if err == nil && strings.Contains(saved.Host, KeptFarSep) {
+			over, err = a.machineNow(saved.Host, saved.HostID)
+		}
 		if err == nil {
-			err = a.openTunnel(OpenTunnel{Machine: m, Tunnel: t, Keep: true, Saved: true})
+			agreed := slices.ContainsFunc(a.st.Tunnels, func(o Tunnel) bool { return !o.Live && o.Machine == over && o.opened == t })
+			err = a.openTunnel(OpenTunnel{Machine: over, Tunnel: t, Keep: true, Saved: true, Sure: agreed})
 		}
 		if err != nil {
 			a.failed("Couldn't open the tunnel "+saved.Listen, err.Error())
 		}
 	}
+	a.tunnelsNotBack(m)
 }
 
 // saveTunnel puts saved on the saved list.
