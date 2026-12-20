@@ -1,6 +1,7 @@
 package app
 
 import (
+	"log"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -492,13 +493,17 @@ func TestSetAsideWithASilentHubSaysNothingOfTheKeyring(t *testing.T) {
 	}
 }
 
-// writeAgain writes the file, and on Windows tries again for a moment while
-// another program, as a virus scanner, has it open.
+// writeAgain writes the file, and on Windows tries again for up to ten seconds
+// while another program has it open: Windows Defender may scan a file kakel
+// just wrote for seconds on a busy computer.
 func writeAgain(at string, b []byte) error {
+	start := time.Now()
 	err := os.WriteFile(at, b, 0o600)
-	for end := time.Now().Add(renameOverFor); err != nil && runtime.GOOS == "windows" && time.Now().Before(end); {
-		time.Sleep(20 * time.Millisecond)
-		err = os.WriteFile(at, b, 0o600)
+	for err != nil && runtime.GOOS == "windows" && time.Since(start) < 10*time.Second {
+		time.Sleep(50 * time.Millisecond)
+		if err = os.WriteFile(at, b, 0o600); err == nil {
+			log.Printf("test: %s could be written only after %v", at, time.Since(start).Round(time.Millisecond))
+		}
 	}
 	return err
 }
