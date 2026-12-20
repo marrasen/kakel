@@ -118,6 +118,12 @@ type Joining struct {
 	// Expires is when the invite runs out, in Unix seconds: nobody can
 	// open the enrolment after it.
 	Expires int64 `json:"expires"`
+	// Words are the four words that the computer asking shows too
+	// (network.Invite.JoinWords), "" where that one doesn't know them.
+	Words string `json:"words,omitempty"`
+	// Sealed is the enrolment until it is on a relay: a kakel that ends
+	// before that sends it at its next start.
+	Sealed []byte `json:"sealed,omitempty"`
 }
 
 // Keys are this kakel's own private keys in one network.
@@ -239,6 +245,9 @@ type Member struct {
 	// its hash.
 	heardMu sync.Mutex
 	heard   map[string]time.Time
+	// closedSeen counts the times in a row that the invite of a join was
+	// closed (StandOfJoin, which one goroutine calls).
+	closedSeen int
 	// usedMu guards used, the hashes of the versions this kakel signed with
 	// the recovery code since it started.
 	usedMu sync.Mutex

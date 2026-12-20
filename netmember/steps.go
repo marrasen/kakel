@@ -276,9 +276,30 @@ func (m *Member) CloseInvite(ctx context.Context, id string) error {
 // Enrolment fetches the enrolment sent for the invite id and opens it,
 // which uses the invite up. It is false while none has been sent.
 func (m *Member) Enrolment(ctx context.Context, id string, now time.Time) (network.Enrolment, bool, error) {
+	e, sealed, err := m.enrolment(ctx, id, now)
+	return e, err == nil && sealed != nil, err
+}
+
+// enrolment is Enrolment with what was sent, nil while nothing has been.
+func (m *Member) enrolment(ctx context.Context, id string, now time.Time) (network.Enrolment, []byte, error) {
+	sealed, err := m.sealedFor(ctx, id)
+	if sealed == nil {
+		return network.Enrolment{}, nil, err
+	}
+	e, err := m.Store.Enrol(id, sealed, now)
+	if err != nil {
+		return network.Enrolment{}, nil, err
+	}
+	return e, sealed, nil
+}
+
+// sealedFor is what a kakel sent for the invite id, nil while nothing has
+// been. With ErrWithdrawn it took it back.
+func (m *Member) sealedFor(ctx context.Context, id string) ([]byte, error) {
 	// The kakel joining sent it to the first relay that answered it:
 	// any of them.
 	var sealed []byte
+	back := false
 	err := m.eachRelay(ctx, answerWithin, func(ctx context.Context, c *relay.NetworkClient) error {
 		if len(sealed) > 0 {
 			return nil
@@ -287,16 +308,16 @@ func (m *Member) Enrolment(ctx context.Context, id string, now time.Time) (netwo
 		if len(got) > 0 {
 			sealed = got
 		}
+		back = back || isStatus(err, http.StatusGone)
 		return err
 	})
-	if len(sealed) == 0 {
-		return network.Enrolment{}, false, err
+	if back {
+		return nil, ErrWithdrawn
 	}
-	e, err := m.Store.Enrol(id, sealed, now)
-	if err != nil {
-		return network.Enrolment{}, false, err
+	if len(sealed) > 0 {
+		return sealed, nil
 	}
-	return e, true, nil
+	return nil, err
 }
 
 // beforeApprovePush, when a test sets it, runs between signing an
@@ -310,7 +331,8 @@ const approveTries = 4
 // Approve adds the kakel that sent e to the roster, signed with admin,
 // this kakel's admin key, and an admin's own admin key to the roster's
 // admins; it wraps the data key for it, and closes its invite. It is
-// only ever called after the user compared fingerprints.
+// only ever called after the user picked the words that the other shows, or
+// compared fingerprints.
 //
 // When another admin pushed a version first, it fetches that one and
 // signs again on top of it, a few times. When the relay doesn't take
@@ -565,8 +587,9 @@ var ErrServerInvite = errors.New("this invite is for a laptop or desktop. A serv
 // Join starts joining the network an invite link is to: it checks the
 // invite with the relay, makes this kakel's keys, keeps them, and sends
 // them to the kakel that made the invite, through the relay, with the
-// admin key's public half for a laptop or desktop. It then waits for
-// approval: see Approved. A late or used invite is refused with a
+// admin key's public half for a laptop or desktop. It then waits to be let
+// in: see StandOfJoin. With NoAnswerError nothing the invite names answered, and
+// nothing is kept. A late or used invite is refused with a
 // sentence saying which.
 func Join(ctx context.Context, root string, req JoinRequest, now time.Time) (*Member, error) {
 	nl, inv, err := ReadInvite(req.Link, now)
@@ -595,7 +618,7 @@ func Join(ctx context.Context, root string, req JoinRequest, now time.Time) (*Me
 	var errs []error
 	var refusal error
 	for _, rl := range inv.Relays {
-		c := hubClient(rl, inv.EnrolKey(), inv.DoorKey, inv.LANOf(rl.Address), false, nil)
+		c := inviteClient(rl, inv)
 		each, cancel := context.WithTimeout(ctx, answerWithin)
 		p, err := c.Rosters(each, 0)
 		cancel()
@@ -607,7 +630,7 @@ func Join(ctx context.Context, root string, req JoinRequest, now time.Time) (*Me
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if notHere(err) {
+		if unknownKey(err) {
 			if refusal == nil {
 				refusal = err
 			}
@@ -623,7 +646,7 @@ func Join(ctx context.Context, root string, req JoinRequest, now time.Time) (*Me
 		if refusal != nil && len(errs) == 0 {
 			return nil, joinWords(refusal, inv)
 		}
-		return nil, joinWords(errors.Join(errs...), inv)
+		return nil, &NoAnswerError{Invite: inv, Err: errors.Join(errs...)}
 	}
 	defer ic.Close()
 	var trusted *network.Roster
@@ -646,11 +669,16 @@ func Join(ctx context.Context, root string, req JoinRequest, now time.Time) (*Me
 	if err != nil {
 		return nil, err
 	}
-	m, err := start(root, Info{Network: inv.Network, Name: nl.Name, Device: dev.ID, DeviceName: deviceName, Role: inv.Role,
-		AdminItem: item, Joining: &Joining{Invite: inv.String(), Expires: inv.Expires}}, keys)
+	words, err := inv.JoinWords(nl.Invite, sealed)
 	if err != nil {
 		return nil, err
 	}
+	m, err := start(root, Info{Network: inv.Network, Name: nl.Name, Device: dev.ID, DeviceName: deviceName, Role: inv.Role,
+		AdminItem: item, Joining: &Joining{Invite: nl.Invite, Expires: inv.Expires}}, keys)
+	if err != nil {
+		return nil, err
+	}
+	m.Info.Joining.Words, m.Info.Joining.Sealed = words, sealed
 	if err := m.Store.StartRoster(first, trusted); err != nil {
 		m.abandon()
 		return nil, err
@@ -658,13 +686,32 @@ func Join(ctx context.Context, root string, req JoinRequest, now time.Time) (*Me
 	for _, l := range inv.HubLAN {
 		m.SetHubLAN(l.Relay, l.Addrs)
 	}
-	if err := ic.SendEnrolment(ctx, inv.ID(), sealed); err != nil {
-		m.abandon()
-		return nil, joinWords(err, inv)
-	}
+	// In its place before it is sent: a kakel that ends now still has the
+	// keys that the other one is asked to let in.
 	if err := m.settle(); err != nil {
 		m.abandon()
 		return nil, err
+	}
+	err = ic.SendEnrolment(ctx, inv.ID(), sealed)
+	if err == nil {
+		err = m.sent()
+	}
+	if err != nil {
+		// It may have come through with the answer lost.
+		back, cancel := context.WithTimeout(context.WithoutCancel(ctx), answerWithin)
+		defer cancel()
+		if !isStatus(err, http.StatusConflict) {
+			_ = withdraw(back, inv)
+		}
+		_ = m.Leave()
+		var ref *relay.NetRefusedError
+		if ctx.Err() == nil && !errors.As(err, &ref) && !unknownKey(err) {
+			return nil, &NoAnswerError{Invite: inv, Err: err}
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, joinWords(err, inv)
 	}
 	return m, nil
 }
@@ -803,12 +850,19 @@ func (m *Member) Approved(ctx context.Context) (bool, error) {
 }
 
 // GaveUp reports whether a join has waited so long nobody will approve
-// it: an hour past the invite's end. A kakel the roster lists already
+// it: a little past the invite's end. A kakel the roster lists already
 // never gives up: it is in, and only waits for its key, which an admin
 // kakel sends on its next refresh.
 func (m *Member) GaveUp(now time.Time) bool {
 	j := m.Joining()
-	if j == nil || !now.After(time.Unix(j.Expires, 0).Add(time.Hour)) {
+	if j == nil {
+		return false
+	}
+	after := waitsAfter
+	if j.Words == "" {
+		after = oldWaitsAfter
+	}
+	if !now.After(time.Unix(j.Expires, 0).Add(after)) {
 		return false
 	}
 	_, in := m.Device()
