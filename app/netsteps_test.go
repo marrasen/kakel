@@ -53,6 +53,12 @@ func stepsAgain(t *testing.T, a *app) *app {
 	t.Helper()
 	_ = a.stopServing()
 	a.hubClose()
+	if a.net.stop != nil {
+		// Its last step goes on to its end, and may write its files.
+		a.net.stop()
+		a.net.mu.Lock()
+		a.net.mu.Unlock() //nolint:staticcheck // only waited for
+	}
 	b, _ := freshApp(t)
 	b.networkAt, b.secretsAt, b.settings = a.networkAt, a.secretsAt, a.settings
 	b.traySet = (&fakeTray{}).tray()
