@@ -56,8 +56,8 @@ func nothingStages() []nothingStage {
 	return []nothingStage{
 		{name: "networks", what: "each computer has a network of its own, and only a forwarded port gets in", on: true,
 			real: (*newcomer).networks},
-		{name: "make", what: "the desktop makes the network, as its hub, and one UDP port is forwarded", needs: []int{460, 461, 462, 466},
-			real: (*newcomer).make, standIn: (*newcomer).makeToday},
+		{name: "make", what: "the desktop makes the network, as its hub, and one UDP port is forwarded", needs: []int{460, 461, 462, 466}, on: true,
+			real: (*newcomer).make},
 		{name: "laptop", what: "the laptop joins at home, and windows open both ways", needs: []int{462, 467},
 			real: (*newcomer).laptopJoins, standIn: (*newcomer).laptopJoinsToday},
 		{name: "cabin", what: "kakel -serve joins from behind another router, and the first computer opens a window there", needs: []int{462, 466, 467},
@@ -188,7 +188,7 @@ func nothingInside(t *testing.T, share string) {
 	}
 	net := newHomeNet(t, share)
 	w := &world{t: t, exe: os.Getenv("KAKEL_E2E_EXE"), xvfb: xvfb, displays: map[string]string{}, on: net.on}
-	d := &newcomer{day: &day{w: w, t: t, skip: map[int]bool{}, answersPassphrase: true}, net: net, everyone: map[string]bool{}, rawSeen: map[string][]string{}}
+	d := &newcomer{day: &day{w: w, t: t, skip: map[int]bool{}, answersPassphrase: true}, net: net, everyone: map[string]bool{}, alone: map[string]bool{}, rawSeen: map[string][]string{}}
 	stages := nothingStages()
 	early := map[string]bool{}
 	for f := range strings.FieldsFuncSeq(os.Getenv("KAKEL_E2E_NOTHING_ON"), func(r rune) bool { return r == ',' || r == ' ' }) {
@@ -302,6 +302,9 @@ type newcomer struct {
 	// everyone are the computers, by home folder, whose kakel the others
 	// may use: Everything is on there, which listens at 127.0.0.1:2222.
 	everyone map[string]bool
+	// alone are those of them that only the network's own computers may use,
+	// as the steps have it.
+	alone map[string]bool
 	// rawSeen are the notices naming a kakel by an ID seen so far, by
 	// the home folder of the kakel that showed them.
 	rawSeen map[string][]string
@@ -752,23 +755,27 @@ func (d *newcomer) make() {
 	k := d.desktop
 	const at = "#466"
 	np := d.networkPane(k, d.dw)
-	d.needs(k, np, at, "what a network is for", saying("Your computers, together."))
-	d.needs(k, np, at, "Join one", named("button", "Join one"))
-	d.needs(k, np, at, "Recover one", named("button", "Recover one"))
-	d.click(k, np, at, "Make a network", named("button", "Make a network"))
+	d.needs(k, np, at, "what a network is for", saying("Your computers, together"))
+	d.needs(k, np, at, "Join a network", named("button", "Join a network"))
+	d.needs(k, np, at, "Recover a network", named("button", "Recover a network"))
+	d.click(k, np, at, "Create a network", named("button", "Create a network"))
 
 	// Step 1, Name
 	d.needs(k, np, at, "the name, filled in", func(n node) bool { return n.shown() && n.Role == "text field" && n.Value == networkName })
 	d.next(k, np, at)
 
-	// Step 2, Where do your computers meet?
+	// Step 2, Hub
 	d.needs(k, np, at, "the question where they meet", saying("Where do your computers meet?"))
 	d.needs(k, np, at, "This computer, picked", checked("This computer", true))
-	d.needs(k, np, at, "Start kakel when I sign in, ticked", checked("Start kakel when I sign in", true))
+	// The kakel the test runs isn't installed, so it can't start by itself,
+	// and says so.
+	d.needs(k, np, at, "Start kakel when I sign in, not to be ticked", func(n node) bool {
+		return checked("Start kakel when I sign in", false)(n) && n.Disabled
+	})
 	d.needs(k, np, at, "Keep this computer awake, ticked", checked("Keep this computer awake", true))
 	d.next(k, np, at)
 
-	// Step 3, Away from home: what the page says goes into the router
+	// Step 3, Router: what the page says goes into the router
 	d.needs(k, np, at, "the protocol, UDP", func(n node) bool { return n.shown() && n.Name == "UDP" })
 	d.needs(k, np, at, "this computer's address", saying("192.168.1.20"))
 	d.needs(k, np, at, "Open the router's page", named("button", "Open the router's page"))
@@ -782,18 +789,24 @@ func (d *newcomer) make() {
 		return true
 	})
 	d.net.forward("udp", port, d.desktopHome)
-	d.typeInto(k, np, at, "the address the router shows", field("address your router shows"), homeAddr)
-	d.typeInto(k, np, at, "the home's name", field("home's name on the internet"), homeName)
+	d.typeInto(k, np, at, "the address the router shows", field("Address, as"), homeAddr)
+	d.needs(k, np, at, "that it can work", saying("This is a public address"))
 	d.next(k, np, at)
 
-	// Step 4, What to share, with a passphrase first, as there is none yet
+	// Step 4, Address
+	d.typeInto(k, np, at, "the home's name", field("Name, as home.example.com"), homeName)
+	d.needs(k, np, at, "that the name leads home", saying(homeName+" leads to "+homeAddr))
+	d.next(k, np, at)
+
+	// Step 5, Passphrase, as there is none yet, and step 6, Share
 	d.passphraseAsked(k, np, at)
 	d.whatToShare(k, np, at, sharedMachine)
+	d.click(k, np, at, "Create", named("button", "Create"))
 
-	// Step 5, Your way back in
+	// Step 7, Recovery
 	d.keepSheet(k, np, at)
 
-	// Step 6, Done
+	// What is next
 	d.needs(k, np, at, "that Home is ready", saying(networkName+" is ready"))
 	d.needs(k, np, at, "that nobody came in yet", saying("Nobody has come in from outside yet"))
 	d.needs(k, np, at, "Add a computer…", named("button", "Add a computer…"))
@@ -803,8 +816,16 @@ func (d *newcomer) make() {
 		}
 		return ""
 	})
+	d.awaitNet(k, at, "the others let in", longest, func() string {
+		if sv := k.state().Serving; !sv.On {
+			return fmt.Sprintf("serving %+v", sv)
+		}
+		return ""
+	})
 	d.setHub(hub{home: d.desktopHome, port: port})
 	d.asksNothing(k, at)
+	d.click(k, np, at, "Close", named("button", "Close"))
+	d.back(k)
 	d.strangersGetNoAnswer(d.doorKey(d.desktopHome), d.copyNetwork(k))
 }
 
@@ -846,7 +867,8 @@ func (d *newcomer) passphraseAsked(k *kakel, win, issue string) {
 
 // whatToShare goes through What to share as it is filled in: the other
 // computers may use this one, and the passwords stay here. The servers
-// saved on k, machines, are offered each with a tick, and are ticked.
+// saved on k, machines, are offered each with a tick, and are ticked. What
+// goes on from there is the caller's.
 func (d *newcomer) whatToShare(k *kakel, win, issue string, machines ...string) {
 	d.t.Helper()
 	d.needs(k, win, issue, "Let my other computers use this one, on", checked("Let my other computers use this one", true))
@@ -860,8 +882,7 @@ func (d *newcomer) whatToShare(k *kakel, win, issue string, machines ...string) 
 		}
 		k.find(win, m+" ticked", checked(m, true))
 	}
-	d.next(k, win, issue)
-	d.everyone[k.home] = true
+	d.everyone[k.home], d.alone[k.home] = true, true
 	if k.home == d.hub.home {
 		d.setHub(d.hub)
 	}
@@ -871,37 +892,12 @@ func (d *newcomer) whatToShare(k *kakel, win, issue string, machines ...string) 
 // where home is, beside the code.
 func (d *newcomer) keepSheet(k *kakel, win, issue string) {
 	d.t.Helper()
-	d.sheet = d.copies(k, win, issue, "Copy")
+	d.needs(k, win, issue, "Save a backup…", named("button", "Save a backup…"))
+	d.paper, d.code = d.keepsPaper(k, win, d.code)
+	d.sheet = d.paper
 	if !strings.Contains(d.sheet, homeName) {
 		d.t.Fatalf("step %d: the recovery sheet doesn't say %s (%s): %q", d.n, homeName, issue, d.sheet)
 	}
-	d.needs(k, win, issue, "Save a backup…", named("button", "Save a backup…"))
-	d.click(k, win, issue, "I have it on paper", checked("I have it on paper", false))
-	d.next(k, win, issue)
-}
-
-// makeToday is make with today's pages: the desktop's kakel makes the
-// network on today's Create form, with This computer as the hub (#462),
-// and one UDP port is forwarded to it. From here on no stage may use
-// TCP. The step-by-step pages are #466's.
-func (d *newcomer) makeToday() {
-	d.t.Helper()
-	d.startDesktop()
-	d.createHere(d.desktop, d.dw, homeName)
-	port := 0
-	d.awaitNet(d.desktop, "#462", "the hub running", longest, func() string {
-		if port = d.desktop.state().Network.HubPort; port == 0 {
-			return "it runs none"
-		}
-		return ""
-	})
-	if port < 20000 || port > 32000 {
-		d.t.Fatalf("step %d: the hub runs on UDP port %d, not one from 20000 to 32000 (#462)", d.n, port)
-	}
-	d.net.forward("udp", port, d.desktopHome)
-	d.setHub(hub{home: d.desktopHome, port: port})
-	d.back(d.desktop)
-	d.strangersGetNoAnswer(d.doorKey(d.desktopHome), d.copyNetwork(d.desktop))
 }
 
 // doorKey is the door key of the hub on the computer at home
@@ -951,11 +947,14 @@ func (d *newcomer) everythingOn(k *kakel, win string) {
 }
 
 // everythingAgain says yes to the question today's kakel asks as it
-// starts, where Everything was on as it closed.
+// starts, where Everything was on as it closed. Where only the network's own
+// computers come in, as the steps have it, nothing is asked.
 func (d *newcomer) everythingAgain(k *kakel) {
 	d.t.Helper()
-	win, _ := k.findAny("the question whether to turn Everything on again", saying("Turn on the Everything share again?"))
-	k.click(win, "Turn On", named("button", "Turn On"))
+	if !d.alone[k.home] {
+		win, _ := k.findAny("the question whether to turn Everything on again", saying("Turn on the Everything share again?"))
+		k.click(win, "Turn On", named("button", "Turn On"))
+	}
 	k.await("Everything on again", func() string {
 		if st := k.state(); !st.Serving.On || len(st.Asks) > 0 {
 			return fmt.Sprintf("serving %+v, asks %+v", st.Serving, st.Asks)
@@ -1017,6 +1016,7 @@ func (d *newcomer) joinsWith(by, k *kakel, win, line string, devices int) {
 	d.next(k, np, at)
 	d.passphraseAsked(k, np, at)
 	d.whatToShare(k, np, at)
+	d.next(k, np, at)
 	d.needs(k, np, at, "four words", func(n node) bool { return n.shown() && fourWords.MatchString(n.Name) })
 	d.letIn(by, filepath.Base(k.home), func(words string) bool {
 		return len(k.findAll(np, func(n node) bool { return n.shown() && n.Name == words })) > 0
@@ -1047,9 +1047,6 @@ func (d *newcomer) laptopJoinsToday() {
 	invite := d.inviteFrom(d.desktop, d.dw, "Laptop or desktop")
 	d.startLaptop()
 	d.joinBy(d.desktop, d.laptop, d.lw, invite, 2)
-	// Today's switch refuses while there is nobody to let in, so the
-	// first computer's goes on now too.
-	d.everythingOn(d.desktop, d.dw)
 	d.everythingOn(d.laptop, d.lw)
 	d.bothWays()
 }
@@ -1664,11 +1661,7 @@ func (d *newcomer) newHub() {
 	_ = d.desktop.cmd.Process.Kill()
 	<-d.desktop.done
 	d.net.unplug(d.desktopHome)
-	old := d.sheet
-	if old == "" {
-		// Made on today's Create form.
-		old = d.paper
-	}
+	old, spent := d.sheet, d.code
 	np := d.networkPane(l, d.lw)
 	// A dead hub is silent: the laptop knows after QUIC's 30 s.
 	d.awaitNet(l, at, "the laptop to say the desktop can't be reached", longest, func() string {
@@ -1685,7 +1678,7 @@ func (d *newcomer) newHub() {
 	// changes the port it sends from would go on calling the dead one.
 	d.net.forward("udp", d.hub.port, d.laptopHome)
 	d.keepSheet(l, np, at)
-	if d.sheet == old || strings.Contains(d.sheet, d.code) {
+	if d.sheet == old || strings.Contains(d.sheet, spent) {
 		d.t.Fatalf("step %d: the recovery sheet is the old one, and its code is spent (%s)", d.n, at)
 	}
 	d.setHub(hub{home: d.laptopHome, port: d.hub.port})
@@ -1713,10 +1706,8 @@ func (d *newcomer) newHub() {
 		}
 		return ""
 	})
-	// Killed, not closed, it asks first whether to share again.
-	if _, asks := d.desktop.anyShows(saying("Turn on the Everything share again?"), 5*time.Second); asks {
-		d.everythingAgain(d.desktop)
-	}
+	// Killed, not closed, it lets the others in again by itself.
+	d.everythingAgain(d.desktop)
 	d.opens(d.desktop, d.dw, robinCabin)
 }
 

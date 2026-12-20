@@ -450,41 +450,64 @@ func (d *day) createOnLaptop() {
 // keeps the recovery code it showed.
 func (d *day) createOn(l *kakel, win string) {
 	d.t.Helper()
-	np := d.networkPane(l, win)
-	d.click(l, np, "#349", "Create a network", named("button", "Create a network"))
-	d.click(l, np, "#462", "A relay or hub elsewhere", named("radio button", "A relay or hub elsewhere"))
-	d.typeInto(l, np, "#349", "the relay's address", starting("text field", "The hub's line"), d.relay.addr)
-	d.typeInto(l, np, "#349", "the network's name", starting("text field", "Name"), networkName)
+	np := d.stepsNamed(l, win)
+	d.click(l, np, "#466", "Another computer of mine", named("radio button", "Another computer of mine"))
+	d.click(l, np, "#466", "I run an older kakel -relay there", starting("button", "I run an older kakel -relay there"))
+	d.typeInto(l, np, "#349", "the relay's address", starting("text field", "The relay's address"), d.relay.addr)
 	d.typeInto(l, np, "#349", "the relay's fingerprint", starting("text field", "Fingerprint"), d.relay.pin)
 	d.typeInto(l, np, "#349", "the relay's claim token", starting("text field", "Claim"), d.relay.claim)
 	// The fingerprint the relay printed, as the pane shows it to check
 	d.needs(l, np, "#349", "the relay's fingerprint "+d.relay.pin, func(n node) bool {
 		return n.shown() && (strings.Contains(n.Name, d.relay.pin) || strings.Contains(n.Value, d.relay.pin))
 	})
+	d.goesOn(l, np)
 	d.created(l, np)
 }
 
 // createHere has l create the network with its own computer as the hub,
-// reached from elsewhere at the public name host, from its window win,
-// and keeps the recovery code it showed (#462).
+// reached from elsewhere at host, from its window win, and keeps the recovery
+// code it showed (#462, #466).
 func (d *day) createHere(l *kakel, win, host string) {
 	d.t.Helper()
-	const at = "#462"
-	np := d.networkPane(l, win)
-	d.click(l, np, "#349", "Create a network", named("button", "Create a network"))
-	here := func(n node) bool { return named("radio button", "This computer")(n) }
-	if n := d.needs(l, np, at, "This computer", here); !n.Checked {
-		d.click(l, np, at, "This computer", here)
+	const at = "#466"
+	np := d.stepsNamed(l, win)
+	ticked := func(role, name string) match {
+		return func(n node) bool { return n.shown() && n.Role == role && strings.HasPrefix(n.Name, name) && n.Checked }
 	}
-	d.typeInto(l, np, "#349", "the network's name", starting("text field", "Name"), networkName)
-	d.typeInto(l, np, at, "the home's public name", starting("text field", "Your home's public name"), host)
-	d.needs(l, np, at, "Keep this computer awake, ticked", func(n node) bool {
-		return n.shown() && n.Role == "checkbox" && strings.HasPrefix(n.Name, "Keep this computer awake") && n.Checked
-	})
+	d.needs(l, np, at, "This computer, picked", ticked("radio button", "This computer"))
+	d.needs(l, np, at, "Keep this computer awake, ticked", ticked("checkbox", "Keep this computer awake"))
+	d.goesOn(l, np)
 	d.needs(l, np, at, "the UDP port to forward", func(n node) bool {
-		return n.shown() && strings.Contains(n.Name, "your router must forward UDP port ")
+		p, err := strconv.Atoi(n.Name)
+		return err == nil && n.shown() && p >= 20000 && p <= 32000
 	})
+	d.typeInto(l, np, at, "the address the router shows", starting("text field", "Address, as"), "203.0.113.10")
+	d.goesOn(l, np)
+	d.typeInto(l, np, at, "the home's name", starting("text field", "Name, as home.example.com"), host)
+	d.goesOn(l, np)
 	d.created(l, np)
+}
+
+// stepsNamed opens Create a network on l, from its window win, and goes on from
+// the first step with the network's name. It is the window that shows the steps.
+func (d *day) stepsNamed(l *kakel, win string) string {
+	d.t.Helper()
+	const at = "#466"
+	np := d.networkPane(l, win)
+	d.click(l, np, at, "Create a network", named("button", "Create a network"))
+	// The name Home is filled in, and picked, so that typing puts another there.
+	d.needs(l, np, at, "the name "+networkName, func(n node) bool {
+		return starting("text field", "Name, as Home")(n) && n.Value == networkName
+	})
+	d.goesOn(l, np)
+	d.needs(l, np, at, "where the computers meet", named("radio button", "This computer"))
+	return np
+}
+
+// goesOn clicks Next in the steps, and waits for the step to leave.
+func (d *day) goesOn(l *kakel, np string) {
+	d.t.Helper()
+	d.click(l, np, "#466", "Next", func(n node) bool { return named("button", "Next")(n) && !n.Disabled })
 }
 
 // recoveryCode finds the code on a recovery sheet.
@@ -559,12 +582,30 @@ func (d *day) saysWhoStays(k *kakel, np string, gone ...string) {
 	d.vaultIfAsked(k)
 }
 
-// created clicks Create on the Create form np of l, and goes through
-// what follows: the secrets, the recovery code, and the offer to share.
+// created goes through what follows the hub in the steps: the secrets'
+// passphrase, what to share, which is nothing, Create, the recovery sheet, and
+// the page that says what is next.
 func (d *day) created(l *kakel, np string) {
 	d.t.Helper()
-	d.click(l, np, "#349", "Create", named("button", "Create"))
-	d.vaultIfAsked(l)
+	const at = "#466"
+	for _, f := range []string{"Passphrase", "Passphrase again"} {
+		// What is typed there isn't told to a screen reader, nor here.
+		d.click(l, np, at, f, named("text field", f))
+		l.typeIn(np, vaultPassword)
+	}
+	d.goesOn(l, np)
+	// Nothing is shared: a day turns Everything on and shares the machine
+	// itself, in steps of its own.
+	for _, name := range []string{"Let my other computers use this one", sharedMachine} {
+		box := func(on bool) match {
+			return func(n node) bool {
+				return n.shown() && n.Role == "checkbox" && strings.HasPrefix(n.Name, name) && n.Checked == on
+			}
+		}
+		d.click(l, np, at, name+", ticked", box(true))
+		d.needs(l, np, at, name+", not ticked", box(false))
+	}
+	d.click(l, np, at, "Create", named("button", "Create"))
 	d.paper, d.code = d.keepsPaper(l, np, "")
 	d.awaitNet(l, "#349", "the network made, this kakel its admin", 30*time.Second, func() string {
 		n := l.state().Network
@@ -573,19 +614,11 @@ func (d *day) created(l *kakel, np string) {
 		}
 		return ""
 	})
-	// Made, the network offers to share the machines saved here (#353):
-	// Not Now, so step 6 shares picard from its gear.
-	if win, ok := l.anyShows(named("button", "Share Ticked"), 30*time.Second); ok {
-		l.click(win, "Not Now", named("button", "Not Now"))
-		l.await("the offer to share closed", func() string {
-			if l.shows(win, named("button", "Share Ticked"), 0) {
-				return "it still asks"
-			}
-			return ""
-		})
-	} else {
-		d.t.Fatalf("step %d: #353: %s didn't offer to share %s once the network was made", d.n, l.name, sharedMachine)
-	}
+	d.needs(l, np, at, "that the network is made", func(n node) bool {
+		return n.shown() && strings.HasPrefix(n.Name, networkName+" is ")
+	})
+	d.click(l, np, at, "Close", named("button", "Close"))
+	d.needs(l, np, at, "the page of the network", named("button", "Replace this kakel's keys…"))
 }
 
 // agentWithKey starts an ssh-agent for the computer at home, with a new
@@ -787,7 +820,7 @@ func (d *day) vaultIfAsked(k *kakel) bool {
 	return true
 }
 
-// invite has the laptop make a one-use invite with Add a kakel… in
+// invite has the laptop make a one-use invite with Add a computer… in
 // Settings › Network (#349), for a kakel of the kind named as the page
 // names it ("Laptop or desktop" or "Server"), and returns it as Copy
 // copied it.
@@ -801,7 +834,7 @@ func (d *day) inviteFrom(l *kakel, win, kind string) string {
 	d.t.Helper()
 	np := d.networkPane(l, win)
 	before := l.state().Copied
-	d.click(l, np, "#349", "Add a kakel…", named("button", "Add a kakel…"))
+	d.click(l, np, "#349", "Add a computer…", named("button", "Add a computer…"))
 	d.vaultIfAsked(l)
 	link := func(n node) bool { return n.shown() && strings.HasPrefix(n.Name, "kakel://network?") }
 	first := d.needs(l, np, "#349", "the invite", link)
