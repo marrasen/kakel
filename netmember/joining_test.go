@@ -5,6 +5,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -602,5 +603,56 @@ func TestTheQuestionWaitsForARelayThatKnowsTheInvite(t *testing.T) {
 	}
 	if !laptop.TakenBack(ctxOf(t), inv.Invite.ID()) {
 		t.Error("cancelled, and the question stays")
+	}
+}
+
+// An invite that was used before a relay started anew is used there afterwards too: it
+// takes no other join, whose words nobody would be asked about.
+func TestAUsedInviteIsUsedAfterARestartToo(t *testing.T) {
+	r := startRelay(t)
+	laptop, _, _ := create(t, r)
+	_, inv, _ := asks(t, laptop, "cabin")
+	r.stop()
+	r.again(t)
+	if _, ok, err := laptop.Asked(ctxOf(t), inv.Invite, time.Now()); err != nil || !ok {
+		t.Fatalf("it asks nothing: %v, %v", ok, err)
+	}
+	if _, err := Join(ctxOf(t), t.TempDir(), JoinRequest{Link: inv.Link, DeviceName: "other"}, time.Now()); !errors.Is(err, network.ErrInviteUsed) && (err == nil || !strings.Contains(err.Error(), "used")) {
+		t.Errorf("another join with it: %v", err)
+	}
+}
+
+// A join may only be given up by who made it: another that took its place, in the same
+// folder, stays.
+func TestAJoinLeavesTheNextOneAlone(t *testing.T) {
+	laptop, _, _ := create(t, startRelay(t))
+	first, _, _ := asks(t, laptop, "cabin")
+	if st := standOf(t, first, time.Now()); st != JoinWaits || !first.Here() {
+		t.Fatalf("it stands as %v", st)
+	}
+	root := filepath.Dir(filepath.Dir(first.Dir))
+	if err := first.Leave(); err != nil {
+		t.Fatal(err)
+	}
+	inv, err := laptop.Invite(ctxOf(t), network.RoleServer, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := Join(ctxOf(t), root, JoinRequest{Link: inv.Link, DeviceName: "cabin"}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.Dir != first.Dir {
+		t.Fatalf("not in the same folder: %s, %s", next.Dir, first.Dir)
+	}
+	if st := standOf(t, first, time.Now().Add(100*time.Hour)); st != JoinReplaced {
+		t.Errorf("the first stands as %v", st)
+	}
+	if err := first.Leave(); !errors.Is(err, ErrNotOurs) {
+		t.Errorf("the first takes the next away: %v", err)
+	}
+	first.sent()
+	if m, err := Find(root); m == nil || m.Told().Folder != next.Told().Folder {
+		t.Errorf("the next one is gone or changed: %v", err)
 	}
 }

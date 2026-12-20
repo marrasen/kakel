@@ -103,6 +103,9 @@ type Info struct {
 	ServeKey string `json:"serveKey,omitempty"`
 	ServeSig string `json:"serveSig,omitempty"`
 	CodeHash string `json:"codeHash,omitempty"`
+	// Folder is this copy's own mark, made anew with each folder: two joins of one
+	// network are told apart by it (folder.go). One of an older kakel has none.
+	Folder string `json:"folder,omitempty"`
 	// Joining is set while this kakel waits for the kakel that made the
 	// invite to approve it.
 	Joining *Joining `json:"joining,omitempty"`
@@ -347,6 +350,7 @@ func start(root string, info Info, keys Keys) (*Member, error) {
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		return nil, err
 	}
+	info.Folder = network.NewID()
 	m := &Member{Dir: dir, Info: info, Keys: keys}
 	raw, err := keys.encode()
 	if err != nil {
@@ -397,29 +401,6 @@ var moveFolder = os.Rename
 
 // abandon takes away a folder start made, keys and all.
 func (m *Member) abandon() { _ = drop(m.Dir, m.Info.Network) }
-
-// drop removes a network's folder and its key in the keyring.
-func drop(dir, network string) error {
-	if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	_ = keyseal.Remove(filepath.Join(dir, keysFile), keyID(network))
-	_ = keyseal.Remove(filepath.Join(dir, nextKeysFile), nextKeyID(network))
-	_ = keyseal.Remove(filepath.Join(dir, oldKeysFile), oldKeyID(network))
-	_ = keyseal.Remove(filepath.Join(dir, rotationFile), rotationID(network))
-	_ = keyseal.Remove(filepath.Join(dir, codeFile), codeID(network))
-	// A sync on its way may write a file as the folder goes.
-	err := os.RemoveAll(dir)
-	for try := 0; err != nil && try < 3; try++ {
-		time.Sleep(20 * time.Millisecond)
-		err = os.RemoveAll(dir)
-	}
-	return err
-}
-
-// Leave takes this kakel's copy of the network away, its keys with it.
-// It does not take the kakel out of the roster: an admin kakel does.
-func (m *Member) Leave() error { return drop(m.Dir, m.Info.Network) }
 
 // Save writes member.json.
 func (m *Member) Save() error {

@@ -69,6 +69,9 @@ const (
 	JoinRefused
 	// JoinRanOut says that nobody answered while the invite was good.
 	JoinRanOut
+	// JoinReplaced says that this join is no longer here: another kakel on this
+	// computer gave it up, or put a newer one in its place.
+	JoinReplaced
 )
 
 // inviteClient is a client of the relay rl with the invite's own key.
@@ -84,9 +87,24 @@ func unknownKey(err error) bool { return notHere(err) || relay.KeyRefused(err) }
 // ended before it was sent. An error is something a person should know of, and
 // the join still stands as it says.
 func (m *Member) StandOfJoin(ctx context.Context, now time.Time) (JoinStand, error) {
+	if !m.Here() {
+		return JoinReplaced, nil
+	}
+	st, err := m.standOfJoin(ctx, now)
+	if (st == JoinRefused || st == JoinRanOut) && !m.Here() {
+		// Why it was closed is then that it was given up here.
+		return JoinReplaced, nil
+	}
+	return st, err
+}
+
+func (m *Member) standOfJoin(ctx context.Context, now time.Time) (JoinStand, error) {
 	in, err := m.Approved(ctx)
 	if in {
 		return JoinIn, err
+	}
+	if errors.Is(err, ErrNotOurs) {
+		return JoinReplaced, nil
 	}
 	if _, listed := m.Device(); listed {
 		// Let in, and only its key is on the way.
@@ -175,7 +193,7 @@ func (m *Member) sent() {
 			i.Joining = &j
 		}
 	})
-	if err := m.Save(); err != nil {
+	if err := m.ours(m.Save); err != nil {
 		log.Printf("network: note that the join is sent: %v", err)
 	}
 }
@@ -204,6 +222,11 @@ func withdraw(ctx context.Context, inv network.Invite) error {
 		err := c.CloseInvite(each, inv.ID())
 		cancel()
 		c.Close()
+		if ref, ok := errors.AsType[*relay.NetRefusedError](err); ok && (ref.Why == relay.InviteClosed || ref.Why == relay.InviteWithdrawn) {
+			// Closed, or taken back already: nobody is asked any more. One that is
+			// used up may have been said yes to.
+			err = nil
+		}
 		did = did || err == nil
 		if err != nil {
 			errs = append(errs, err)
@@ -245,8 +268,8 @@ func (m *Member) TakenBack(ctx context.Context, id string) bool {
 	return errors.Is(err, ErrWithdrawn)
 }
 
-// DropHalfJoined removes what a kakel that ended in the middle of joining or
-// making a network left behind. It was never a network, and no other kakel knows
+// DropHalfJoined removes what a kakel that ended in the middle of joining,
+// making or leaving a network left behind. It was never a network, and no other kakel knows
 // its keys. A recovery cut short isn't touched, and neither is one that may be
 // going on now.
 func DropHalfJoined(root string, now time.Time) error {
@@ -259,6 +282,11 @@ func DropHalfJoined(root string, now time.Time) error {
 	}
 	var errs []error
 	for _, e := range entries {
+		if e.IsDir() && strings.HasPrefix(e.Name(), ".") && strings.HasSuffix(e.Name(), goneSuffix) {
+			// kakel ended as this went.
+			errs = append(errs, removeFolder(filepath.Join(Base(root), e.Name())))
+			continue
+		}
 		id, isNew := strings.CutSuffix(strings.TrimPrefix(e.Name(), "."), ".new")
 		if !e.IsDir() || !isNew || !network.ValidID(id) {
 			continue

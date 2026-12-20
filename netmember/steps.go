@@ -339,9 +339,10 @@ func (m *Member) sealedFor(ctx context.Context, id string) ([]byte, error) {
 		}
 		back = back || relay.AnsweredStatus(err) == http.StatusGone
 		if relay.AnsweredStatus(err) == http.StatusNotFound {
-			if inv, held := m.heldInvite(id); held {
-				return c.OpenInvite(ctx, inv.EnrolKey().Public().(ed25519.PublicKey), time.Unix(inv.Expires, 0))
-			}
+			return m.openAgain(ctx, c, id, err)
+		}
+		if err == nil && len(got) == 0 {
+			return m.useAgain(ctx, c, id)
 		}
 		return err
 	})
@@ -354,14 +355,42 @@ func (m *Member) sealedFor(ctx context.Context, id string) ([]byte, error) {
 	return nil, err
 }
 
-// heldInvite is the invite id while nobody has answered it.
-func (m *Member) heldInvite(id string) (network.Invite, bool) {
+// openAgain tells the relay of c, which doesn't know the invite id, of it once more,
+// while nobody has answered it. unknown is returned for one that isn't held.
+func (m *Member) openAgain(ctx context.Context, c *relay.NetworkClient, id string, unknown error) error {
 	now := time.Now()
 	inv, err := m.Store.Invite(id, now)
 	if errors.Is(err, network.ErrInviteUsed) {
 		inv, err = m.Store.UsedInvite(id, now)
 	}
-	return inv, err == nil
+	if err != nil {
+		return unknown
+	}
+	if err := c.OpenInvite(ctx, inv.EnrolKey().Public().(ed25519.PublicKey), time.Unix(inv.Expires, 0)); err != nil {
+		return err
+	}
+	return m.useAgain(ctx, c, id)
+}
+
+// useAgain gives the relay of c, where nothing came for the invite id, what came for it
+// before, when something did. Used here, it is used there too then. Else it would let
+// somebody send another join, whose words this kakel never asks about.
+func (m *Member) useAgain(ctx context.Context, c *relay.NetworkClient, id string) error {
+	now := time.Now()
+	inv, err := m.Store.UsedInvite(id, now)
+	if err != nil {
+		return nil
+	}
+	_, was, err := m.Store.EnrolAgain(id, now)
+	if err != nil {
+		return nil
+	}
+	ic := m.clientAs(m.relayAt(c.Addr, c.Pin), inv.EnrolKey())
+	defer ic.Close()
+	if err := ic.SendEnrolment(ctx, id, was); err != nil && relay.AnsweredStatus(err) != http.StatusConflict {
+		return err
+	}
+	return nil
 }
 
 // beforeApprovePush, when a test sets it, runs between signing an
@@ -817,7 +846,7 @@ func joinWords(err error, inv network.Invite) error {
 	switch {
 	case relay.AnsweredStatus(err) == http.StatusConflict:
 		return inviteWords(network.ErrInviteUsed)
-	case errors.As(err, &ref) && ref.Status == http.StatusGone && ref.Why == relay.InviteUsed:
+	case errors.As(err, &ref) && ref.Status == http.StatusGone && (ref.Why == relay.InviteUsed || ref.Why == relay.InviteWithdrawn):
 		return inviteWords(network.ErrInviteUsed)
 	case errors.As(err, &ref) && ref.Status == http.StatusGone && ref.Why == relay.InviteClosed:
 		return errInviteClosed
@@ -892,11 +921,13 @@ func (m *Member) Approved(ctx context.Context) (bool, error) {
 		// In the roster; its key follows a moment after.
 		return false, nil
 	}
-	if err := m.Store.PutWrappedKey(r, kp.Keys[i].Devices[m.Info.Device], m.Keys.Box); err != nil {
-		return false, fmt.Errorf("the data key on the relay doesn't open: %w", err)
-	}
-	m.Change(func(i *Info) { i.Joining = nil })
-	if err := m.Save(); err != nil {
+	if err := m.ours(func() error {
+		if err := m.Store.PutWrappedKey(r, kp.Keys[i].Devices[m.Info.Device], m.Keys.Box); err != nil {
+			return fmt.Errorf("the data key on the relay doesn't open: %w", err)
+		}
+		m.Change(func(i *Info) { i.Joining = nil })
+		return m.Save()
+	}); err != nil {
 		return false, err
 	}
 	_ = m.PushName(ctx)
