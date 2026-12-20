@@ -137,7 +137,9 @@ func (a *app) sheetState() *NetSheet {
 // old, and the code is forgotten.
 func (a *app) sheetKept() {
 	s, ok := a.sheetNow()
+	a.net.codeKept = a.net.code
 	a.net.code, a.net.sheet = "", nil
+	a.stepsOnPaper()
 	if m := a.net.m; m != nil {
 		a.netStep(func(context.Context) error { return m.ForgetNewCode() }, func(err error) {
 			if err != nil {

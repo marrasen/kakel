@@ -866,6 +866,10 @@ func onSays(parts []string) string {
 	return words.UpperFirst(strings.Join(parts, " · "))
 }
 
+// atStartWords say what the answer to "When kakel starts" is about. Ask has nothing
+// to ask where only the network's own computers come in (app serveAgain).
+const atStartWords = "If " + settings.EverythingShare + " was on as kakel last closed. With Ask, it turns on without a question where only your network's computers can come in."
+
 // remotePage is remote access's page: the Everything share, as remote
 // access always was.
 func (p *sharingPane) remotePage() spPage {
@@ -1027,7 +1031,7 @@ func (p *sharingPane) remotePage() spPage {
 	tunnels := widget.NewSwitch("")
 	tunnels.OnChange = counted(&p.edits, func(v bool, u *gunim.UI) gunim.Intent { return app.SetTunnelsConnect{On: v} })
 	options := section("Options", "",
-		settingRow("When kakel starts", "If "+settings.EverythingShare+" was on as kakel last closed.", atStart),
+		settingRow("When kakel starts", atStartWords, atStart),
 		settingRow("Tunnels may connect servers", "A tunnel may connect a saved server that is not connected yet, when that needs nothing asked here.", tunnels))
 
 	offAll.Small = true

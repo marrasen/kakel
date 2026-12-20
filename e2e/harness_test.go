@@ -688,6 +688,25 @@ func inside(m match, box node) match {
 	}
 }
 
+// onCard is the node m picks on the card name of several with the same
+// buttons, wherever the card stands by then: cards move as others grow or go.
+// It is asked of a window's nodes in their order, from the first.
+func onCard(name string, m match) match {
+	card := -1
+	return func(n node) bool {
+		if n.Depth <= card {
+			card = -1
+		}
+		if card < 0 {
+			if named("group", name)(n) {
+				card = n.Depth
+			}
+			return false
+		}
+		return m(n)
+	}
+}
+
 // find waits for window id to show a node m picks, and returns it, the
 // i-th where several do.
 func (k *kakel) find(id, what string, m match) node {

@@ -14,14 +14,6 @@ import (
 	"github.com/marrasen/kakel/internal/quiet"
 )
 
-// hubFirewallAhead is said just before the hub first starts: Windows'
-// firewall asks then whether kakel may take calls, and the answer
-// matters.
-func hubFirewallAhead() string {
-	return "Windows may now ask whether kakel may use networks. Allow it on private networks: " +
-		"without it, your other computers can't reach this one."
-}
-
 // hubFirewallWait is the longest PowerShell may take to answer.
 const hubFirewallWait = 30 * time.Second
 

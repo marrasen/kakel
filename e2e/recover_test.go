@@ -70,7 +70,7 @@ func TestRecoverWhenEverythingIsLost(t *testing.T) {
 		d.saveMachine(home, sharedMachine)
 		d.laptop = w.start("laptop's kakel", home)
 		d.lw = d.laptop.front()
-		d.createHere(d.laptop, d.lw, "localhost")
+		d.createHere(d.laptop, d.lw, "127.0.0.1")
 		d.sharesTheMachine()
 	})
 	d.step(2, "a server joins, and gets all of it", func() {

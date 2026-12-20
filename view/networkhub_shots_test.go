@@ -88,33 +88,11 @@ func TestShotsNetworkHub(t *testing.T) {
 	publish(st)
 	moving("found")
 
-	// Out of a network: the Create form, with a claim line pasted.
+	// Out of a network.
 	st.Network = app.NetworkState{}
 	publish(st)
 	settle()
-	tab.pick(ntCreate, lastUI)
-	pickElsewhere(tab)
-	moving("create")
-	line := "kakel-claim udp=192.168.1.20:51820 port=51820 fingerprint=SHA256:mSpdUgWJFCZfN7RyHDwUnfZY1Sv2zgT3YPtyhmjZgjk door=AAAA token=abcd-efgh"
-	tab.createAddr.SetText(line, lastUI)
-	tab.createAddr.OnChange(line, lastUI)
-	moving("create-line")
-	// A public name typed: the words on what lacking one means fold away.
-	tab.createHost.SetText("home.example.net", lastUI)
-	tab.createHost.OnChange("home.example.net", lastUI)
-	moving("create-line-named")
-	tab.createHost.SetText("", lastUI)
-	tab.createHost.OnChange("", lastUI)
-	moving("create-line-unnamed")
-	tab.createAddr.SetText("", lastUI)
-	tab.createAddr.OnChange("", lastUI)
-	moving("create-apart")
-	// A line that names the public host: no field for it.
-	named := "kakel-claim udp=192.168.1.20:51820 host=home.example.net port=51820 fingerprint=SHA256:mSpdUgWJFCZfN7RyHDwUnfZY1Sv2zgT3YPtyhmjZgjk " +
-		"door=AAAAAAAAAAAAAA== token=abcd-efgh"
-	tab.createAddr.SetText(named, lastUI)
-	tab.createAddr.OnChange(named, lastUI)
-	moving("create-line-host")
+	tab = win.settings.network
 
 	// The Recover page, with its door key field.
 	tab.pick(ntRecover, lastUI)

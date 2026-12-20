@@ -72,6 +72,17 @@ type NetHubHere struct {
 	// Away says a kakel or a phone has come in from out on the
 	// internet: the router forwards the port. Until then it must.
 	Away bool
+	// Away6 says that they came in over IPv6 only, so far: that needs no port
+	// forward, and says nothing of it.
+	Away6 bool
+	// AwayBy is what came in last is called, "" when that isn't known, and
+	// AwayAt when, zero for a hub reached before kakel noted it.
+	AwayBy string
+	AwayAt time.Time
+	// Blocked says that Windows keeps the others out, for a reason in
+	// Firewall. Doubt says what may keep others from finding home.
+	Blocked bool
+	Doubt   NetPhoneLine
 	// NoTray says this desktop has no tray, and TrayOff that kakel's
 	// tray is off: closing kakel's last window then asks whether to
 	// stop the hub.
@@ -145,6 +156,16 @@ type hubHere struct {
 	// differs is what kakel -serve -hub was started with that the network
 	// doesn't have, as last said (hubSayDiffers).
 	differs string
+	// doubt says what may keep others from finding home (hubDoubtLook),
+	// doubtLooks that the home's name is looked up now, doubtLooked when that
+	// last started, and homeLooked when it last ended.
+	doubt                   NetPhoneLine
+	doubtLooks              bool
+	doubtLooked, homeLooked time.Time
+	// homeAt is where the home's name led then, and homeElse when it last was
+	// known to lead elsewhere, or was another name.
+	homeAt   []netip.Addr
+	homeElse time.Time
 }
 
 // hubKept is what the hub keeps of itself, hub.json in its folder: its
@@ -159,6 +180,19 @@ type hubKept struct {
 	// Away says a kakel or a phone came in from out on the internet
 	// once: the router forwards the port.
 	Away bool `json:"away,omitzero"`
+	// Away6 says that one came in over IPv6, which needs no port forward.
+	Away6 bool `json:"away6,omitzero"`
+	// AwayBy is which of them came in last, by ID, "" when that isn't known,
+	// and AwayAt when.
+	AwayBy string    `json:"awayBy,omitempty"`
+	AwayAt time.Time `json:"awayAt,omitzero"`
+	// WAN is the address that the router showed for the internet as the hub
+	// was set up, "" when nobody looked.
+	WAN string `json:"wan,omitempty"`
+	// Proven is the address that the home's name led to as a computer or a
+	// phone last came in by it over IPv4. The provider may change the home's
+	// address, and then WAN is out of date while the name is right.
+	Proven string `json:"proven,omitempty"`
 	// Recover says the folder was made for a recovery, and goes with it when
 	// that is given up.
 	Recover bool `json:"recover,omitzero"`
@@ -374,6 +408,17 @@ func (a *app) hubOpen() error {
 	return nil
 }
 
+// hubPortTaken says that another program has the hub's port, and again what to do
+// once it is closed.
+type hubPortTaken struct {
+	port  int
+	again string
+}
+
+func (e *hubPortTaken) Error() string {
+	return fmt.Sprintf("UDP port %d is in use by another program, or by kakel of another user on this computer. Close it, and %s", e.port, e.again)
+}
+
 func (a *app) hubOpening() error {
 	dir, err := a.hubDir()
 	if err != nil {
@@ -449,11 +494,13 @@ func (a *app) hubOpening() error {
 			if a.net.recover.r != nil {
 				again = "kakel tries again by itself"
 			}
+			if a.net.m == nil && a.net.recover.r == nil {
+				again = "choose Create again"
+			}
 			if a.opts.serve.on {
 				again = "start kakel -serve again, or give -hub another port"
 			}
-			return fail(fmt.Errorf("UDP port %d is in use by another program, or by kakel of another user on this computer. "+
-				"Close it, and %s", port, again))
+			return fail(&hubPortTaken{port: port, again: again})
 		}
 		return fail(fmt.Errorf("couldn't listen on UDP port %d: %w", port, err))
 	}
@@ -914,6 +961,8 @@ func (a *app) hubRuns(m *netmember.Member) {
 		a.hubMoveEnds(m)
 	}
 	a.hubPutsRight()
+	a.hubKnowsHome()
+	a.hubDoubtLook()
 	a.showNetwork()
 }
 
@@ -1063,20 +1112,32 @@ func (a *app) hubForCreate(host string) (rl network.Relay, door []byte, lan, at 
 		}
 		hosts = []string{host}
 	}
-	if say := hubFirewallAhead(); say != "" && a.hub.srv == nil {
-		a.notify("This computer becomes the hub", say, "")
+	// Only the hub of no network is started, or set aside.
+	if err := a.netNone(); err != nil {
+		return rl, nil, nil, nil, "", err
 	}
 	if err := a.hubOpen(); err != nil {
 		return rl, nil, nil, nil, "", err
 	}
-	srv := a.hub.srv
-	if srv.Owned() {
-		// It belongs to a network already: one made here before, and
-		// left. A hub is not handed from one network to another.
+	if a.hub.srv.Owned() {
+		// It belongs to a network already, and this kakel is in none: kakel
+		// closed as it made one, before it kept its copy. A hub is not handed
+		// from one network to another, so a new one starts, on the same port:
+		// it may be forwarded in the router.
+		port := a.hub.port
 		a.hubClose()
-		dir, _ := a.hubDir()
-		return rl, nil, nil, nil, "", fmt.Errorf("this computer's hub belongs to another network still. To start anew, move the folder %s away", dir)
+		a.hubSetAside("")
+		a.hub.planPort = port
+		if err := a.hubOpen(); err != nil {
+			return rl, nil, nil, nil, "", err
+		}
+		if a.hub.srv.Owned() {
+			a.hubClose()
+			dir, _ := a.hubDir()
+			return rl, nil, nil, nil, "", fmt.Errorf("this computer's hub belongs to another network still. To start anew, move the folder %s away", dir)
+		}
 	}
+	srv := a.hub.srv
 	srv.SetHubHosts(hosts)
 	if claim, err = srv.ClaimHere(); err != nil {
 		return rl, nil, nil, nil, "", err
@@ -1223,17 +1284,20 @@ func (a *app) hubState() *NetHubHere {
 		return nil
 	}
 	k := a.hubKept()
-	if a.hub.srv != nil && !k.Away && a.hub.srv.ReachedFromAway() {
-		log.Printf("hub: reached from out on the internet: the router forwards UDP port %d", a.hub.port)
-		a.hubKeep(func(k *hubKept) { k.Away = true })
-		k = a.hubKept()
+	if a.hub.srv != nil {
+		if in, ok := a.hubLastAway(); ok {
+			k = a.hubNotesAway(in)
+			k.AwayAt = in.At
+		}
 	}
 	problem := a.hub.problem
 	if a.hub.srv != nil && a.hub.tcpProblem != "" {
 		problem = a.hub.tcpProblem
 	}
 	h := &NetHubHere{Runs: a.hub.srv != nil, Port: a.hub.port, Problem: problem, Firewall: slices.Clone(a.hub.firewall),
-		Awake: !k.Asleep, TCP: k.TCP, Away: k.Away, Starting: a.hub.starting}
+		Awake: !k.Asleep, TCP: k.TCP, Away: k.Away, Away6: k.Away6 && !k.Away, AwayBy: a.awayName(k.AwayBy), AwayAt: k.AwayAt, Starting: a.hub.starting}
+	h.Blocked = onWindows && h.Runs && len(h.Firewall) > 0
+	h.Doubt = a.hub.doubt
 	h.NoTray = a.traySet.Set == nil || !a.opts.Trays()
 	h.TrayOff = !h.NoTray && a.settings != nil && !a.settings.Tray()
 	if h.Port == 0 {
@@ -1252,6 +1316,93 @@ func (a *app) hubState() *NetHubHere {
 		}
 	}
 	return h
+}
+
+// lastFromAway, reachedFromAway and lastFromAwayBy ask the hub srv who came in from outside.
+// Tests set them, as no test comes from there.
+var (
+	lastFromAway    = (*relay.NetworkServer).LastFromAway
+	reachedFromAway = (*relay.NetworkServer).ReachedFromAway
+	lastFromAwayBy  = (*relay.NetworkServer).LastFromAwayBy
+)
+
+// hubLastAway is who came in last from outside. Some routers send a connection
+// from home to the home's own address back in with that address as the sender. So
+// a visitor counts once the home's name was looked up after they came in: then
+// the hub knows home's own address, and leaves them out if they had it.
+func (a *app) hubLastAway() (relay.AwayIn, bool) {
+	in, ok := lastFromAway(a.hub.srv)
+	if !ok {
+		return in, false
+	}
+	// A look shortly before is as good.
+	if host := a.hubHome(); !canLookUp(host) || in.At.Sub(a.hub.homeLooked) < time.Minute {
+		return in, true
+	}
+	a.hubHomeLook()
+	return in, false
+}
+
+// hubNotesAway keeps that in came in from outside, and gives what is kept: at the
+// first, as another comes in, and else once an hour.
+func (a *app) hubNotesAway(in relay.AwayIn) hubKept {
+	k := a.hubKept()
+	four, proven := reachedFromAway(a.hub.srv), k.Proven
+	if by, ok := lastFromAwayBy(a.hub.srv); ok && by.At.After(a.hub.homeElse) && slices.Contains(publicIn(a.hub.homeAt, false), by.By) {
+		// They called the address that the home's name leads to, and got here. One
+		// that called another address, as the name's old one, says nothing of it.
+		proven = by.By.String()
+	}
+	if (k.Away || !four) && (k.Away6 || !in.V6()) && in.ID == k.AwayBy && in.At.Sub(k.AwayAt) <= time.Hour && proven == k.Proven {
+		return k
+	}
+	if four && !k.Away {
+		log.Printf("hub: reached from out on the internet: the router forwards UDP port %d", a.hub.port)
+	} else if in.V6() && !k.Away6 && !k.Away {
+		log.Printf("hub: reached from out on the internet over IPv6, which says nothing of whether the router forwards UDP port %d", a.hub.port)
+	}
+	a.hubKeep(func(k *hubKept) {
+		k.Away, k.Away6 = k.Away || four, k.Away6 || in.V6()
+		k.AwayBy, k.AwayAt, k.Proven = in.ID, in.At, proven
+	})
+	return a.hubKept()
+}
+
+// hubHome is the home's name or address on the internet, "" for none.
+func (a *app) hubHome() string {
+	if hosts := a.hubHosts(a.net.roster); len(hosts) > 0 {
+		return hosts[0]
+	}
+	return ""
+}
+
+// hubKnowsHome tells the hub home's own addresses on the internet, as far as they
+// are known: what the router showed, and where the home's name leads.
+func (a *app) hubKnowsHome() {
+	if a.hub.srv == nil {
+		return
+	}
+	own := publicIn(a.hub.homeAt, true)
+	if wan := JudgeWAN(a.hubKept().WAN, "", ""); wan.Kind == WANPublic || wan.Kind == WANIPv6 {
+		own = append(own, wan.Addr)
+	}
+	a.hub.srv.SetHomeAddrs(own)
+}
+
+// awayName is what the kakel or phone with the ID id is called, "" for one that
+// the network doesn't list.
+func (a *app) awayName(id string) string {
+	r := a.net.roster
+	if r == nil || id == "" {
+		return ""
+	}
+	if _, ok := r.Device(id); ok {
+		return a.kakelListed(id)
+	}
+	if slices.ContainsFunc(r.Phones, func(p network.Phone) bool { return p.ID == id }) {
+		return a.phoneNameOf(id)
+	}
+	return ""
 }
 
 // hubKeepsKakel reports whether the hub keeps kakel running with no

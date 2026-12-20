@@ -4,6 +4,7 @@ package keyseal
 
 import (
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
@@ -14,6 +15,10 @@ const keychainService = "kakel network key"
 
 // security is macOS' own keychain tool.
 const security = "/usr/bin/security"
+
+// keychainNone is how security ends when the keychain has no such entry: the low
+// byte of errSecItemNotFound.
+const keychainNone = 44
 
 // setKey keeps key in the login keychain. The key goes to security on
 // its standard input, in its interactive mode, so it is never on a
@@ -34,6 +39,9 @@ func setKey(id string, key []byte) error {
 // getKey reads the key setKey kept.
 func getKey(id string) ([]byte, error) {
 	out, err := exec.Command(security, "find-generic-password", "-s", keychainService, "-a", id, "-w").Output()
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == keychainNone {
+		return nil, fmt.Errorf("keychain: %w", errNoKey)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("keychain: %w", err)
 	}

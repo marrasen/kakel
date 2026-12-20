@@ -395,6 +395,7 @@ var errPhoneNoTurn = errors.New("it has too many tests running; try again in a m
 func (a *app) handleNetworkPhones(in any) bool {
 	switch in := in.(type) {
 	case NetworkPhoneAdd:
+		a.stepsPast()
 		a.phoneAdd()
 	case NetworkPhoneHost:
 		a.phoneHost(in.Relay, in.Host)

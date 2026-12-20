@@ -42,9 +42,9 @@ func TestShotsNetwork(t *testing.T) {
 	settle()
 	shot("outside")
 	tab := win.settings.network
-	tab.pick(ntCreate, lastUI)
-	pickElsewhere(tab)
-	moving("create")
+	tab.pick(ntRecover, lastUI)
+	tab.pick("", lastUI)
+	settle()
 	st.Network.Busy = "Creating the network Home…"
 	publish(st)
 	moving("busy")

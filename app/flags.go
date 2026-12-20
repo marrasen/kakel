@@ -159,7 +159,7 @@ func ParseOptions(args []string) (Options, error) {
 		"join the share this link is to, in the Machines pane of the kakel already running if there is one;"+
 			" a link alone on the command line does the same")
 	fs.StringVar(&o.networkJoin, "network-join", "",
-		"join your network of kakels with this invite, a kakel://network link made in Settings › Network › Add a kakel;"+
+		"join your network of kakels with this invite, a kakel://network link made in Settings › Network › Add a computer;"+
 			" with -serve, it prints the device key to check on the kakel that made the invite")
 	fs.BoolVar(&o.quit, "quit", false, "end the kakel running, asking first as Exit does while anything is open")
 	fs.BoolVar(&o.launcher, "launcher", false,

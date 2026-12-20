@@ -909,7 +909,9 @@ type app struct {
 	net   netHere
 	netsh netSharedHere
 	// hub is the hub this kakel runs, for its network.
-	hub       hubHere
+	hub hubHere
+	// steps are Create a network, step by step.
+	steps     stepsHere
 	networkAt string
 	// moving is the program's hold on moving saved kakels to their cards
 	// in the network (#360), and knownWindowsAt where the windows'
@@ -1273,17 +1275,8 @@ func (a *app) run(ctx context.Context) error {
 			}
 			return fmt.Errorf("kakel -serve: %w", err)
 		}
-	case a.settings != nil && a.settings.ServeOn():
-		// Served as it last closed: again as the user said to, or asked.
-		switch a.settings.ServeAtStart() {
-		case settings.ServeAlways:
-			if err := a.startServing(a.servedLast()); err != nil {
-				a.failed("Couldn't turn on "+settings.EverythingShare, err.Error())
-			}
-		case settings.ServeNever:
-		default:
-			go a.offerToServeAgain()
-		}
+	case a.settings != nil && a.settings.ServeOn() && a.serving.server == nil:
+		a.serveAgain()
 	}
 	a.netPortsShut(a.serving.server == nil)
 	a.loadBook()

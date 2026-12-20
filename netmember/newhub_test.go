@@ -39,11 +39,31 @@ func newHubHome(t *testing.T) *hubHome {
 		Claim: h.old.line.Token, Door: h.old.line.Door, LAN: h.old.line.LAN, HubKakel: &kakel, Admin: h.admin}); err != nil {
 		t.Fatal(err)
 	}
+	onPaper(t, h.laptop, h.code)
 	h.desktop, h.admin2 = joinAdmin(t, h.laptop, h.admin, "desktop")
 	// What the invite told of the LAN is where a test's hub answers.
 	h.desktop.SetHubAt(h.oldAddr(), h.old.at)
 	h.syncAll()
 	return h
+}
+
+// onPaper says that the code of the network m made is on paper. Until then m
+// keeps it, also for a kakel started again.
+func onPaper(t *testing.T, m *Member, code network.RecoveryCode) {
+	t.Helper()
+	again, err := Find(filepath.Dir(filepath.Dir(m.Dir)))
+	if err != nil || again == nil {
+		t.Fatalf("started again: %v %v", again, err)
+	}
+	if kept, ok := again.NewCode(); !ok || kept != code {
+		t.Fatal("started again before its sheet was on paper, the network made has no code to show")
+	}
+	if err := m.ForgetNewCode(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := m.NewCode(); ok {
+		t.Fatal("on paper, the code is kept all the same")
+	}
 }
 
 func (h *hubHome) oldAddr() string { return roster(h.t, h.laptop).Relays[0].Address }

@@ -862,6 +862,9 @@ agreed. So each computer keeps that itself:
   yes on one computer is enough: it makes a new key, with the old ones in it, and
   the others follow.
 
+What a user agreed to is in the network's folder, and the vault key in the secrets
+store. So a network that is set aside and put back opens its secrets as before.
+
 The recovery sheet may change all of it, as it may all else. Where somebody
 started anew, it keeps only those let in before that, as it opens all there ever
 was. The others ask again. Its list says on
