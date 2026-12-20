@@ -60,7 +60,8 @@ type CreateRequest struct {
 // kakel fail to keep its copy after that, Create still returns the code
 // with its error, for the caller to show: it is the way back in.
 //
-// The code is shown once, and is never written anywhere by kakel.
+// The code is kept, sealed as the device keys are, until its user says that they
+// have it on paper (NewCode, ForgetNewCode): kakel may close before they saw it.
 func Create(ctx context.Context, root string, req CreateRequest) (*Member, network.RecoveryCode, error) {
 	var none network.RecoveryCode
 	if len(req.Admin) != ed25519.PrivateKeySize {
@@ -142,6 +143,9 @@ func Create(ctx context.Context, root string, req CreateRequest) (*Member, netwo
 	}
 	if err := m.Store.PutWrappedKey(ro, wrapped.Devices[dev.ID], keys.Box); err != nil {
 		return fail(err)
+	}
+	if err := m.keepCode(code.String()); err != nil {
+		return fail(fmt.Errorf("couldn't keep the recovery code until you have it on paper: %w", err))
 	}
 	m.SetHubLAN(req.Relay.Address, req.LAN)
 	if len(req.At) > 0 {
@@ -556,7 +560,7 @@ func ReadInvite(link string, now time.Time) (relay.NetworkLink, network.Invite, 
 
 // ErrServerInvite says a kakel that holds no admin key was handed an
 // invite for a laptop or desktop.
-var ErrServerInvite = errors.New("this invite is for a laptop or desktop. A server joins with an invite for a server: make one with Add a kakel › Server")
+var ErrServerInvite = errors.New("this invite is for a laptop or desktop. A server joins with an invite for a server: make one with Add a computer › Server")
 
 // Join starts joining the network an invite link is to: it checks the
 // invite with the relay, makes this kakel's keys, keeps them, and sends

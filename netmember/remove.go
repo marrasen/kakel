@@ -842,7 +842,8 @@ func (m *Member) keepCode(code string) error {
 	return err
 }
 
-// NewCode is a new recovery code to show: one a removal with the code
+// NewCode is a recovery code to show: the first, of a network made here
+// that nobody said is on paper yet, or one a removal with the code
 // made, whose push lost the relay's answer, and that the relay was
 // found to hold later. It is kept, and handed out again after a
 // restart, until the user saved it (ForgetNewCode): the old code no
