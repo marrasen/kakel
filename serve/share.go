@@ -1120,6 +1120,7 @@ func (s *Server) tell(c *Client, why string) {
 	s.mu.Unlock()
 	switch {
 	case done != nil:
+		s.waitToListen(c)
 		s.GoingTo(c, why)
 		close(done)
 	case wait != nil:

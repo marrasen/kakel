@@ -63,6 +63,11 @@ older kakel lacks the hub's door key.
 - A hub or relay now lets whoever has the recovery code read its sealed
   records, so the list can show names. The code could open them before too.
 
+### Fixed
+
+- Somebody you refused the moment they connected sometimes saw only a lost
+  connection. Now they are told that they were refused.
+
 ## v0.12.2-beta.32
 
 **Your own network, with one UDP port and no relay server.** This is a
