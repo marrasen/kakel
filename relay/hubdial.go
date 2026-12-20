@@ -39,6 +39,9 @@ const (
 	// hubNext is how long after one of the hub's addresses the next is
 	// tried beside it.
 	hubNext = 250 * time.Millisecond
+	// hubLost is how long the tries that lost to a faster address go on, only to
+	// hear the hub and say goodbye (hubTries).
+	hubLost = time.Second
 	// hubBusyWait is how long a kakel waits about before it calls a hub
 	// again that was busy.
 	hubBusyWait = 300 * time.Millisecond
@@ -226,6 +229,11 @@ func (p *HubPool) dial(ctx context.Context, way *HubWay, pin []byte, key ed25519
 		}
 		if l.err != nil {
 			l.release()
+			if !fresh && try == 0 && ctx.Err() == nil {
+				// It was being made before this call, maybe while the hub was
+				// still away, and QUIC asks ever more seldom: one of its own.
+				continue
+			}
 			return nil, l.err
 		}
 		st, err := l.c.OpenStreamSync(ctx)
@@ -361,17 +369,17 @@ func dialHub(ctx context.Context, addrs []string, doorKey, pin []byte, key ed255
 		sock *hubSocket
 		err  error
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	tries := newHubTries(ctx)
+	cfg = tries.quits(cfg)
 	got := make(chan made, len(addrs))
 	for _, addr := range addrs {
 		go func() {
-			ats, err := hubAddrs(ctx, addr)
+			ats, err := hubAddrs(tries.ctx, addr)
 			if err != nil {
 				got <- made{err: err}
 				return
 			}
-			c, sock, err := dialHubAll(ctx, ats, door, pin, cfg, lane)
+			c, sock, err := dialHubAll(tries, ats, door, pin, cfg, lane)
 			got <- made{c, sock, err}
 		}()
 	}
@@ -380,7 +388,6 @@ func dialHub(ctx context.Context, addrs []string, doorKey, pin []byte, key ed255
 		m := <-got
 		if m.err == nil {
 			left := len(addrs) - len(errs) - 1
-			cancel()
 			go func() {
 				for range left {
 					if m := <-got; m.err == nil {
@@ -392,18 +399,78 @@ func dialHub(ctx context.Context, addrs []string, doorKey, pin []byte, key ed255
 		}
 		errs = append(errs, m.err)
 	}
+	tries.stop(nil)
 	return nil, nil, worstOf(errs)
+}
+
+// hubTries are the tries for one connection, at all of the hub's addresses.
+//
+// Once one of them is through, the others aren't dropped: the hub would keep a
+// place for each of those handshakes until it gives up on it, after hubShake, and
+// it has few places for callers from one address (mostShownPer). A kakel that is
+// turned away, and asks again, would soon get no answer at all. So they go on
+// until they hear the hub, for hubLost at most, and then tell it that they end.
+type hubTries struct {
+	ctx  context.Context
+	stop context.CancelCauseFunc
+	// own says that stop follows the caller's context still.
+	own func() bool
+	// over is closed once one is through.
+	over chan struct{}
+	once sync.Once
+}
+
+func newHubTries(ctx context.Context) *hubTries {
+	t := &hubTries{over: make(chan struct{})}
+	t.ctx, t.stop = context.WithCancelCause(context.WithoutCancel(ctx))
+	t.own = context.AfterFunc(ctx, func() { t.stop(context.Cause(ctx)) })
+	return t
+}
+
+// won says that one is through.
+func (t *hubTries) won() {
+	t.once.Do(func() {
+		close(t.over)
+		t.own()
+		time.AfterFunc(hubLost, func() { t.stop(nil) })
+	})
+}
+
+// lost reports whether one is through, so that the others are in vain.
+func (t *hubTries) lost() bool {
+	select {
+	case <-t.over:
+		return true
+	default:
+		return false
+	}
+}
+
+// errHubLate is a try that came second.
+var errHubLate = errors.New("another address of the hub was faster")
+
+// quits is cfg for the tries: one that hears the hub when another is through already
+// ends its handshake there, which tells the hub.
+func (t *hubTries) quits(cfg *tls.Config) *tls.Config {
+	cfg = cfg.Clone()
+	check := cfg.VerifyConnection
+	cfg.VerifyConnection = func(cs tls.ConnectionState) error {
+		if t.lost() {
+			return errHubLate
+		}
+		return check(cs)
+	}
+	return cfg
 }
 
 // dialHubAll makes a QUIC connection to the hub at one of ats, one hubNext
 // after the other, until one shows the right certificate.
-func dialHubAll(ctx context.Context, ats []*net.UDPAddr, door *hubDoor, pin []byte, cfg *tls.Config, lane hubLane) (*quic.Conn, *hubSocket, error) {
+func dialHubAll(tries *hubTries, ats []*net.UDPAddr, door *hubDoor, pin []byte, cfg *tls.Config, lane hubLane) (*quic.Conn, *hubSocket, error) {
 	type made struct {
 		c    *quic.Conn
 		sock *hubSocket
 		err  error
 	}
-	ctx, cancel := context.WithCancel(ctx)
 	got := make(chan made, len(ats))
 	next := time.NewTimer(0)
 	defer next.Stop()
@@ -412,12 +479,16 @@ func dialHubAll(ctx context.Context, ats []*net.UDPAddr, door *hubDoor, pin []by
 	for {
 		select {
 		case <-next.C:
-			if tried < len(ats) {
+			if tries.lost() {
+				if over == tried {
+					return nil, nil, errHubLate
+				}
+			} else if tried < len(ats) {
 				at := ats[tried]
 				tried++
 				next.Reset(hubNext)
 				go func() {
-					c, sock, err := dialHubAt(ctx, at, door, pin, cfg, lane)
+					c, sock, err := dialHubAt(tries, at, door, pin, cfg, lane)
 					got <- made{c, sock, err}
 				}()
 			}
@@ -425,7 +496,7 @@ func dialHubAll(ctx context.Context, ats []*net.UDPAddr, door *hubDoor, pin []by
 			over++
 			if m.err == nil {
 				left := tried - over
-				cancel()
+				tries.won()
 				go func() {
 					for range left {
 						if m := <-got; m.err == nil {
@@ -436,8 +507,7 @@ func dialHubAll(ctx context.Context, ats []*net.UDPAddr, door *hubDoor, pin []by
 				return m.c, m.sock, nil
 			}
 			errs = append(errs, m.err)
-			if over == len(ats) {
-				cancel()
+			if over == len(ats) || over == tried && tries.lost() {
 				return nil, nil, worstOf(errs)
 			}
 			if over == tried {
@@ -507,7 +577,7 @@ func hubAddrs(ctx context.Context, addr string) ([]*net.UDPAddr, error) {
 // dialHubAt makes a connection to the hub at one address. A hub that shows
 // another certificate than the one pinned is asked for that one, once: it
 // may be replacing it.
-func dialHubAt(ctx context.Context, at *net.UDPAddr, door *hubDoor, pin []byte, cfg *tls.Config, lane hubLane) (*quic.Conn, *hubSocket, error) {
+func dialHubAt(tries *hubTries, at *net.UDPAddr, door *hubDoor, pin []byte, cfg *tls.Config, lane hubLane) (*quic.Conn, *hubSocket, error) {
 	// What was wrong with the certificate last shown. QUIC calls back from
 	// a goroutine of its own.
 	var other atomic.Pointer[error]
@@ -515,13 +585,14 @@ func dialHubAt(ctx context.Context, at *net.UDPAddr, door *hubDoor, pin []byte, 
 	check := cfg.VerifyConnection
 	cfg.VerifyConnection = func(cs tls.ConnectionState) error {
 		err := check(cs)
-		if err != nil {
+		if err != nil && !errors.Is(err, errHubLate) {
 			other.Store(&err)
 		}
 		return err
 	}
+	ctx := tries.ctx
 	c, sock, err := dialHubAs(ctx, at, door, cfg, lane)
-	if err != nil && other.Swap(nil) != nil {
+	if err != nil && !tries.lost() && other.Swap(nil) != nil {
 		cfg.ServerName = door.askFor(pin)
 		c, sock, err = dialHubAs(ctx, at, door, cfg, lane)
 	}
