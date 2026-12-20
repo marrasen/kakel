@@ -760,7 +760,7 @@ func (a *app) netAwaitApproval(ctx context.Context, m *netmember.Member) {
 			return
 		case gaveUp:
 			a.events <- func() {
-				a.dropAdminItem(m.Told().AdminItem)
+				a.dropNetItems(append(vaultItems(m.Told()), m.Told().AdminItem)...)
 				if a.net.m == m {
 					a.netDrop()
 					a.netProblem("join", errors.New("nobody approved this kakel within an hour of its invite running out. Ask for a new invite"))
@@ -1571,9 +1571,14 @@ func (a *app) networkJoin(invite string) {
 		if err != nil {
 			return err
 		}
+		vault, item, err := a.vaultKeyMake(v, inv.Network)
+		if err != nil {
+			return errors.Join(err, v.Remove(it.ID))
+		}
 		req.Admin, req.AdminItem = admin.Public().(ed25519.PublicKey), it.ID
+		req.Vault, req.VaultItem = vault.PublicKey(), item
 		join(req, func() {
-			_ = v.Remove(it.ID)
+			a.dropNetItems(it.ID, item)
 			a.showVault()
 		})
 		return nil
@@ -1689,7 +1694,7 @@ func (a *app) networkCancelJoin() {
 		return
 	}
 	a.netDrop()
-	a.dropAdminItem(m.Told().AdminItem)
+	a.dropNetItems(append(vaultItems(m.Told()), m.Told().AdminItem)...)
 	a.netForget(m, nil, func(err error) {
 		if err != nil {
 			a.failed("Couldn't forget the join", err.Error())
@@ -1707,8 +1712,8 @@ func (a *app) vaultOpen() (*secrets.Vault, error) {
 	return v, err
 }
 
-// dropAdminItem takes an admin key made for a join that never happened
-// out of the vault, when the vault opens without asking. Left in, it is
+// dropAdminItem takes an admin key or vault key made for a join that never
+// happened out of the vault, when the vault opens without asking. Left in, it is
 // harmless: no roster names it.
 func (a *app) dropAdminItem(id string) {
 	if id == "" {
@@ -1719,7 +1724,7 @@ func (a *app) dropAdminItem(id string) {
 		err = v.Remove(id)
 	}
 	if err != nil && !errors.Is(err, secrets.ErrNoSuchItem) {
-		log.Printf("network: the admin key made for the join stays in your secrets: %v", err)
+		log.Printf("network: a key that nothing uses stays in your secrets: %v", err)
 		return
 	}
 	a.showVault()

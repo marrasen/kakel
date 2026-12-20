@@ -2,7 +2,9 @@ package netmember
 
 import (
 	"bytes"
+	"cmp"
 	"context"
+	"crypto/ecdh"
 	"crypto/ed25519"
 	"errors"
 	"fmt"
@@ -313,6 +315,9 @@ func (m *Member) groundFor(read []wider, code ed25519.PrivateKey, top, next *net
 // follows reports whether next's content can follow cur at all: the rules that
 // hold for the recovery code too (network.Verify).
 func follows(cur, next *network.Roster) bool {
+	if cur.Secrets != nil && cur.Secrets.Epoch >= network.MaxRevision/2 && next.Secrets != nil {
+		return false
+	}
 	if cur.Epoch >= network.MaxRevision/2 || len(cur.DoorKey) > 0 && len(next.DoorKey) > 0 && !bytes.Equal(cur.DoorKey, next.DoorKey) {
 		return false
 	}
@@ -433,9 +438,22 @@ type SheetUse struct {
 	// Heals asks for a network that went two ways to be settled, and does
 	// nothing when it can't be.
 	Heals bool
+	// Vaults are this kakel's vault keys, when its secrets are open: they open
+	// what the code can't, as keys from before it. None is needed.
+	Vaults []*ecdh.PrivateKey
+	// LetIn is this kakel's vault key, to let it in to the synced secrets: who
+	// has the sheet may open them anyway.
+	LetIn *network.VaultKey
+	// EndSecrets is, on a server, its user's word to go on without the synced
+	// secrets (ErrSecretsServer): syncing is off then, each computer keeps the
+	// items it has, and what only those removed had is lost.
+	EndSecrets bool
 	// Leaves has the new code left to show (NewCode), as Hub and Heals do,
 	// beside Removal.Code.
 	Leaves bool
+
+	// me is the device ID of this kakel.
+	me string
 }
 
 // codeTries is how many times what the sheet signs is made anew, as a hub
@@ -451,12 +469,17 @@ func (m *Member) UseSheet(ctx context.Context, use SheetUse) (out Removal, err e
 	if (use.Heals || len(use.Hub.Pin) > 0) && (m.Info.Role != network.RoleAdmin || !m.Joined()) {
 		return out, ErrHubNotAdmin
 	}
+	use.me = m.Info.Device
 	code := use.Code.AdminKey()
 	m.settleRotation()
 	// Read before the versions under which they counted go.
 	old, err := m.Store.Keyring(m.Keys.Box)
 	if err != nil {
 		return out, err
+	}
+	server := m.Info.Role != network.RoleAdmin
+	if server && top.Secrets != nil && !use.EndSecrets {
+		return out, ErrSecretsServer
 	}
 	puts := len(use.Hub.Pin) > 0
 	rls := slices.DeleteFunc(slices.Clone(top.Relays), func(x network.Relay) bool { return use.Old != "" && x.Address == use.Old })
@@ -513,6 +536,13 @@ func (m *Member) UseSheet(ctx context.Context, use SheetUse) (out Removal, err e
 			next.DoorKey = slices.Clone(g.base.DoorKey)
 		}
 		t.run = g.chain[g.held-1:]
+		if !server {
+			if t.secrets, t.secretsAbove, err = m.sheetSecrets(g, read, append(slices.Clone(use.Vaults), use.Code.BoxKey())); err != nil {
+				return out, err
+			}
+		} else if g.base.Secrets != nil && !use.EndSecrets {
+			return out, ErrSecretsServer
+		}
 		sr, push, err := m.signOff(next, code, g.base.Version, t)
 		if err != nil {
 			return out, err
@@ -583,6 +613,39 @@ func (m *Member) UseSheet(ctx context.Context, use SheetUse) (out Removal, err e
 		m.relaysGone(top, t.after)
 		return out, nil
 	}
+}
+
+// sheetSecrets are the secrets keys that with, the recovery code's box key among
+// them, opens in all that was read and held, so that they go along with the new
+// one: a laptop that doesn't sync opens them for this alone, and keeps none.
+// above is the highest number of one.
+func (m *Member) sheetSecrets(g *ground, read []wider, with []*ecdh.PrivateKey) (ring network.SecretsRing, above uint64, err error) {
+	_, rs, err := m.chain()
+	if err != nil {
+		return nil, 0, err
+	}
+	rs = slices.Clone(rs)
+	open := func(srs []network.SignedRoster) {
+		for _, sr := range srs {
+			if r, err := openSigned(sr); err == nil && r.Network == m.Info.Network {
+				rs = append(rs, r)
+			}
+		}
+	}
+	open(g.chain[g.held:])
+	for _, w := range read {
+		if w.err == nil {
+			open(w.pull.Rosters)
+		}
+	}
+	// What can't open the newest, opens those before it.
+	slices.SortStableFunc(rs, func(a, b *network.Roster) int { return cmp.Compare(a.Version, b.Version) })
+	ring = network.SecretsKeysOf(rs, with...)
+	if s := g.base.Secrets; s != nil && !slices.ContainsFunc(ring.Of(s.Epoch), func(k network.SecretsKey) bool { return bytes.Equal(k.Check(), s.KeyCheck) }) {
+		log.Printf("network: the recovery sheet doesn't open the key %d to the synced secrets, as an older kakel replaced the sheet, or somebody wrote a wrong one: "+
+			"the computers that can open it keep what it opens", s.Epoch)
+	}
+	return ring, secretsAbove(0, rs), nil
 }
 
 // noteGiven keeps who is given what a recovery signed, to ask them after a
@@ -707,6 +770,18 @@ func (use SheetUse) edit(next *network.Roster, t *removing) error {
 	}
 	// Also those of who is put back.
 	next.DropUnknown()
+	if use.EndSecrets {
+		next.Secrets = nil
+	}
+	if use.LetIn != nil && next.Secrets != nil {
+		id := use.me
+		if use.Join != nil {
+			id = use.Join.ID
+		}
+		// The key is made as it is signed.
+		next.Secrets.Readers = append(slices.DeleteFunc(next.Secrets.Readers, func(r network.SecretsReader) bool { return r.Device == id }),
+			network.SecretsReader{Device: id, Vault: *use.LetIn})
+	}
 	return giveKeys(next, t)
 }
 
@@ -868,6 +943,13 @@ func (n News) undone(after *network.Roster, shown map[string]bool) (what string,
 		return fmt.Sprint("names ", n.Kind), after.PhoneNames != (n.Kind == NewsNames)
 	case NewsSheet:
 		return "sheet", false
+	case NewsSecrets:
+		rd, in := after.Secrets.Reader(n.Device.ID)
+		_, stays := after.Device(n.Device.ID)
+		return "secrets " + n.Device.ID + string(n.Vault), stays && (!in || !bytes.Equal(rd.Vault.Key, n.Vault))
+	case NewsSecretsOff:
+		_, in := after.Secrets.Reader(n.Device.ID)
+		return "no secrets " + n.Device.ID, in
 	case NewsOther:
 		return "other", true
 	case NewsPhones, NewsPhonesOff, NewsPhoneKeys:

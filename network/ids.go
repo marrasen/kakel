@@ -59,6 +59,8 @@ const (
 	domainVouch  = "kakel-network-recovery-vouch-v1"
 	// domainHubConsent is signed by a hub's certificate key (HubYes).
 	domainHubConsent = "kakel-network-hub-consent-v1"
+	// domainVaultKey is signed by a device key over its computer's vault key.
+	domainVaultKey = "kakel-network-vault-key-v1"
 )
 
 // message is what is signed: the domain, the network and the data.

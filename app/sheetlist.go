@@ -62,6 +62,10 @@ func (a *app) sheetRows(look netmember.SheetLook, gone string, now time.Time) []
 					r.Label += ", " + roleWords(w.Device.Role)
 				}
 				from("Nobody knows who let it in", "Let in", "Its keys were changed by ")
+				if w.Secrets {
+					say = append(say, "It may open your synced passwords and notes")
+					mark(w.Gave, "Given them by ", hubWhen(w.Gave.At, now))
+				}
 			case netmember.SheetPhone:
 				r.Label = capital(a.phoneWas(w.ID)) + ", a phone"
 				from("Nobody knows who added it", "Added", "New codes from ")
@@ -463,6 +467,10 @@ func (a *app) lostWord(n netmember.News) string {
 		return "An admin key that belongs to none of your computers was changed" + then + "It is as the list says."
 	case netmember.NewsSheet:
 		return "The recovery sheet was replaced" + then
+	case netmember.NewsSecrets:
+		return named + " was given your synced passwords and notes" + then + "Give them to it again."
+	case netmember.NewsSecretsOff:
+		return named + " left your synced passwords and notes" + then + "It may open them still."
 	case netmember.NewsOther:
 		return "Something that this kakel doesn't know was changed" + then + "It is as it was."
 	}

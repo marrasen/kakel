@@ -3,6 +3,7 @@ package netmember
 import (
 	"bytes"
 	"context"
+	"crypto/ecdh"
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
@@ -1177,6 +1178,11 @@ type RescueSign struct {
 	// vault keeps it.
 	Admin     ed25519.PrivateKey
 	AdminItem string
+	// Vault is the public half of the vault key it will have, and VaultItem
+	// where the vault keeps it, so that this computer may open the synced
+	// secrets, as the sheet does. Nil for none: it asks later (AskSecrets).
+	Vault     *ecdh.PublicKey
+	VaultItem string
 	// Hub is the hub on this computer, which takes the place of the one at
 	// Old, or goes beside the others when that is "". Without a pin this
 	// computer is no hub, as another one lives. Door is the door key, for a
@@ -1257,11 +1263,19 @@ func (r *Rescue) Sign(ctx context.Context, req RescueSign) (*Member, Removal, er
 	}
 	me := m.Keys.Line(network.RoleAdmin)
 	me.Admin = req.Admin.Public().(ed25519.PublicKey)
-	m.Change(func(i *Info) { i.AdminItem = req.AdminItem })
+	var letIn *network.VaultKey
+	if req.Vault != nil {
+		vk, err := network.SignVaultKey(m.Info.Network, req.Vault, m.Keys.Device)
+		if err != nil {
+			return nil, none, err
+		}
+		letIn = &vk
+	}
+	m.Change(func(i *Info) { i.AdminItem, i.VaultItem = req.AdminItem, req.VaultItem })
 	if err := m.Save(); err != nil {
 		return nil, none, fmt.Errorf("couldn't keep the recovery, so nothing changed: %w", err)
 	}
-	out, err := m.UseSheet(ctx, SheetUse{Look: req.Look, Code: r.code, Old: req.Old, Hub: req.Hub, Door: req.Door, Join: &me, Leaves: true})
+	out, err := m.UseSheet(ctx, SheetUse{Look: req.Look, Code: r.code, Old: req.Old, Hub: req.Hub, Door: req.Door, Join: &me, LetIn: letIn, Leaves: true})
 	if err != nil {
 		if !errors.Is(err, ErrUnsure) {
 			m.dropRotation()
@@ -1460,11 +1474,11 @@ func standIn(dir string) RescueStand {
 
 // DropRescue throws a recovery away that was signed, with its new recovery
 // code, though a hub may have taken it (ErrRescueKept). It returns the vault's
-// item of its admin key, for the caller to remove.
-func DropRescue(root string) (adminItem string, err error) {
+// items of its admin key and vault key, for the caller to remove.
+func DropRescue(root string) (items []string, err error) {
 	dir := rescueDir(root)
 	if dir == "" {
-		return "", nil
+		return nil, nil
 	}
 	var info Info
 	b, err := os.ReadFile(filepath.Join(dir, memberFile))
@@ -1472,38 +1486,38 @@ func DropRescue(root string) (adminItem string, err error) {
 		err = json.Unmarshal(b, &info)
 	}
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	return info.AdminItem, drop(dir, info.Network)
+	return []string{info.AdminItem, info.VaultItem}, drop(dir, info.Network)
 }
 
 // ResumeRescue goes on with a recovery that kakel stopped in the middle of. It
 // returns the kakel when the recovery stands, and nil when nothing was signed,
-// or no hub took it: then nothing changed, and its folder is gone. AdminItem is
-// the vault's item of its admin key, for the caller to remove then. It fails
-// with ErrRescueWaits when that isn't known yet, and ErrNotKept when it stands
-// and couldn't be written here.
-func ResumeRescue(ctx context.Context, root string) (m *Member, adminItem string, err error) {
+// or no hub took it: then nothing changed, and its folder is gone. Items are
+// the vault's of its admin key and vault key, for the caller to remove then. It
+// fails with ErrRescueWaits when that isn't known yet, and ErrNotKept when it
+// stands and couldn't be written here.
+func ResumeRescue(ctx context.Context, root string) (m *Member, items []string, err error) {
 	dir := rescueDir(root)
 	if dir == "" {
-		return nil, "", nil
+		return nil, nil, nil
 	}
 	if m, err = Open(dir); err != nil {
-		return nil, "", err
+		return nil, nil, err
 	}
-	adminItem = m.Info.AdminItem
+	items = []string{m.Info.AdminItem, m.Info.VaultItem}
 	took, err := m.resumeRescue(ctx)
 	if err != nil {
-		return nil, adminItem, err
+		return nil, items, err
 	}
 	if !took {
 		m.abandon()
-		return nil, adminItem, nil
+		return nil, items, nil
 	}
 	if err := m.rescued(ctx); err != nil {
-		return nil, adminItem, err
+		return nil, items, err
 	}
-	return m, adminItem, nil
+	return m, items, nil
 }
 
 // resumeRescue finds out whether what a recovery signed stands, and keeps it

@@ -413,6 +413,7 @@ func (a *app) removalGo(rm *removal, code *network.RecoveryCode, rekey bool) {
 					return err
 				}
 			}
+			req.Vault, req.OldVaults = a.netVaultKeys(v)
 			var fresh []phoneNew
 			if rekey {
 				if fresh, err = a.phonesFreshFor(v, phones, names); err != nil {

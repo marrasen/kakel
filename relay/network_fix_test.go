@@ -100,7 +100,7 @@ func TestOnlyTheInvitesKeySendsItsEnrolment(t *testing.T) {
 		t.Fatal("a device sent the enrolment for another's invite")
 	}
 	joiner := newNetMember(t, network.RoleServer)
-	sealed, err := inv.Enrol("nas", joiner.dev, joiner.key, nil)
+	sealed, err := inv.Enrol("nas", joiner.dev, joiner.key, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

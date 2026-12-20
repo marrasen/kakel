@@ -1,0 +1,552 @@
+package netmember
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdh"
+	"crypto/ed25519"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"log"
+	"maps"
+	"slices"
+	"time"
+
+	"github.com/marrasen/kakel/network"
+)
+
+// Who may open the synced secrets (review/network-from-nothing-plan.md, "Who
+// can open them"; network/secrets.go has the rules). Nothing in the app turns
+// syncing on yet. This is what the records of the secrets (#473) and the pages
+// (#474) call:
+//
+//   - A laptop or desktop has a vault key: a secrets.VaultKey item in its own
+//     secrets store, named in Info.VaultItem. A join makes one (JoinRequest),
+//     and one that joined before makes it as its user turns syncing on
+//     (SetVaultItem). Who opens the store reads it and the admin key, and hands
+//     both over as Unlocked.
+//   - SecretsNow says, also while the store is locked, whether syncing is on,
+//     and who is let in.
+//   - TurnOnSecrets starts it. On a second computer it fails with ErrSecretsOn:
+//     that one asks (AskSecrets), shows the four words, and one that is let in
+//     lists the question (SecretsAsks), shows the same words, and says yes
+//     (GiveSecrets). Who joins now is let in as it is approved
+//     (ApproveWithSecrets).
+//   - TurnOffSecrets takes this computer out.
+//   - MendSecrets makes the new key that is due. Call it at each unlock, after
+//     each sync while the store is open, and before anything is sealed. It
+//     costs nothing when none is.
+//   - SecretsKeys gives the keys: seal with the first one only while it returns
+//     no error, and open with any of them. A record sealed with an older key is
+//     to be sealed again with the newest (#473).
+//   - Remove, ReplaceKeysWith, UseSheet and Rescue.Sign do their part of it by
+//     themselves, given the vault key.
+//
+// Each of these is one version of the roster, which has the wrapped keys in it.
+// So there is no half-done change to keep: one that was cut short is in the
+// network, or it isn't, and the same call again goes on from there.
+
+// Errors about the synced secrets, for the user.
+var (
+	// ErrSecretsOff says that nobody syncs any.
+	ErrSecretsOff = errors.New("passwords and notes aren't synced in this network")
+	// ErrSecretsOn says that syncing was turned on before, on another computer:
+	// this one has to ask to be let in.
+	ErrSecretsOn = errors.New("your other computers sync their passwords and notes already: ask one of them to let this one in")
+	// ErrNotReader says that this computer isn't let in.
+	ErrNotReader = errors.New("this computer isn't let in to the synced passwords and notes yet")
+	// ErrSecretsClosed says that this computer is let in, and that the key put
+	// there for it doesn't open: it asks again.
+	ErrSecretsClosed = errors.New("the key to the synced passwords and notes doesn't open on this computer: ask another one to let it in again")
+	// ErrSecretsDue says that a new key has to be made before anything is sealed
+	// (MendSecrets).
+	ErrSecretsDue = errors.New("a computer left the synced passwords and notes, and they have no new key yet")
+	// ErrSecretsServer says that the recovery sheet can't be used on a server
+	// now, as it would have to open the secrets there.
+	ErrSecretsServer = errors.New("your passwords and notes are synced, and a server may not open them. " +
+		"Use the recovery sheet on a laptop or desktop of the network, or recover the network on a new computer")
+	// ErrNoVaultKey says that a kakel that joins brought no vault key.
+	ErrNoVaultKey = errors.New("that computer's kakel is older and can't sync passwords and notes yet: update it, and it asks itself")
+
+	errSecretsRole  = errors.New("only a laptop or desktop syncs passwords and notes")
+	errNoVaultGiven = errors.New("this computer's vault key is needed for that: unlock the secrets first")
+)
+
+// Unlocked is what an open secrets store gives: this kakel's admin key and its
+// vault key. Old are vault keys it had before (Info.OldVaultItems), which may
+// open earlier secrets keys.
+type Unlocked struct {
+	Admin ed25519.PrivateKey
+	Vault *ecdh.PrivateKey
+	Old   []*ecdh.PrivateKey
+}
+
+// vaults are the vault keys of u, the newest first.
+func (u Unlocked) vaults() []*ecdh.PrivateKey {
+	if u.Vault == nil {
+		return u.Old
+	}
+	return append([]*ecdh.PrivateKey{u.Vault}, u.Old...)
+}
+
+// SecretsStand is how it stands with the synced secrets.
+type SecretsStand struct {
+	// On says that somebody syncs them.
+	On bool
+	// Here says that this kakel is let in, and Readers are all that are, by
+	// their device IDs.
+	Here    bool
+	Readers []string
+	// Due says that a new key is due: the next one let in that is unlocked makes
+	// it (MendSecrets).
+	Due bool
+	// Orphaned says that they are sealed, and that nobody who could open them is
+	// left but whoever has the recovery sheet.
+	Orphaned bool
+}
+
+// SecretsNow says how it stands, with the store locked too.
+func (m *Member) SecretsNow() SecretsStand {
+	var out SecretsStand
+	r, err := m.Roster()
+	if err != nil || r.Secrets == nil {
+		return out
+	}
+	for _, rd := range r.SecretsReaders() {
+		out.Readers = append(out.Readers, rd.Device)
+	}
+	out.Here = slices.Contains(out.Readers, m.Info.Device)
+	out.On, out.Orphaned = len(out.Readers) > 0, len(out.Readers) == 0
+	out.Due = out.On && r.SecretsDue()
+	return out
+}
+
+// SetVaultItem notes the secrets store's item that holds this kakel's vault
+// key. Call it before the key is used.
+func (m *Member) SetVaultItem(item string) error {
+	m.Change(func(i *Info) {
+		if i.VaultItem != "" && i.VaultItem != item {
+			i.OldVaultItems = append(slices.Clone(i.OldVaultItems), i.VaultItem)
+		}
+		i.VaultItem = item
+	})
+	return m.Save()
+}
+
+// SecretsKeys are the secrets keys that u opens, the newest first. What is
+// sealed, is sealed with the first, and only when the error is nil: else the
+// ring has the earlier ones, to open with.
+func (m *Member) SecretsKeys(u Unlocked) (network.SecretsRing, error) {
+	r, err := m.Roster()
+	if err != nil {
+		return nil, err
+	}
+	ring, err := m.secretsRing(r, u.vaults())
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case r.Secrets == nil:
+		return ring, ErrSecretsOff
+	case !m.readsIn(r):
+		return ring, ErrNotReader
+	case u.Vault == nil:
+		return ring, errNoVaultGiven
+	}
+	if _, err := network.SecretsKeyOf(r, u.Vault); err != nil {
+		return ring, ErrSecretsClosed
+	}
+	if r.SecretsDue() {
+		return ring, ErrSecretsDue
+	}
+	return ring, nil
+}
+
+// secretsRing is what with opens in the versions held, and in r.
+func (m *Member) secretsRing(r *network.Roster, with []*ecdh.PrivateKey) (network.SecretsRing, error) {
+	_, rs, err := m.chain()
+	if err != nil {
+		return nil, err
+	}
+	return network.SecretsKeysOf(append(slices.Clone(rs), r), with...), nil
+}
+
+// readsIn reports whether this kakel is let in in r.
+func (m *Member) readsIn(r *network.Roster) bool {
+	return slices.ContainsFunc(r.SecretsReaders(), func(rd network.SecretsReader) bool { return rd.Device == m.Info.Device })
+}
+
+// secretsStep checks what each change takes.
+func (m *Member) secretsStep(u Unlocked) error {
+	switch {
+	case !m.Joined():
+		return errors.New("this kakel is not in the network yet")
+	case m.Info.Role != network.RoleAdmin:
+		return errSecretsRole
+	case len(u.Admin) != ed25519.PrivateKeySize:
+		return ErrNoSigner
+	case u.Vault == nil:
+		return errNoVaultGiven
+	}
+	return nil
+}
+
+// changeSecrets is changeRoster for a change of who opens the secrets.
+func (m *Member) changeSecrets(ctx context.Context, u Unlocked, edit func(next *network.Roster) (bool, error)) (bool, error) {
+	if err := m.secretsStep(u); err != nil {
+		return false, err
+	}
+	after, err := m.changeRoster(ctx, u.Admin, nil, edit)
+	return after != nil && err == nil, err
+}
+
+// VaultKeyOf is the public half of vault, signed as this kakel's own.
+func (m *Member) VaultKeyOf(vault *ecdh.PrivateKey) (network.VaultKey, error) {
+	return network.SignVaultKey(m.Info.Network, vault.PublicKey(), m.Keys.Device)
+}
+
+// TurnOnSecrets lets this computer in as the first, with a new secrets key. Of
+// two that do it at once one is first, and the other is told ErrSecretsOn, as is
+// any later one: it asks then (AskSecrets). Where syncing was on before, the
+// keys that this computer can open from then go along, and where nobody is left
+// who can open them, those before stay for the recovery sheet alone. Called
+// again it does nothing.
+func (m *Member) TurnOnSecrets(ctx context.Context, u Unlocked) error {
+	_, err := m.changeSecrets(ctx, u, func(next *network.Roster) (bool, error) {
+		if m.readsIn(next) {
+			return false, nil
+		}
+		if len(next.SecretsReaders()) > 0 {
+			return false, ErrSecretsOn
+		}
+		vk, err := m.VaultKeyOf(u.Vault)
+		if err != nil {
+			return false, err
+		}
+		ring, err := m.secretsRing(next, u.vaults())
+		if err != nil {
+			return false, err
+		}
+		above := uint64(0)
+		if next.Secrets == nil {
+			_, rs, err := m.chain()
+			if err != nil {
+				return false, err
+			}
+			above = secretsAbove(0, rs)
+		}
+		_, err = network.NewSecrets(next, []network.SecretsReader{{Device: m.Info.Device, Vault: vk}}, ring, above)
+		return err == nil, err
+	})
+	return err
+}
+
+// secretsAbove is the highest number of a secrets key in rs, or above. One so
+// high that none would be left counts for nothing, as a thief's does.
+func secretsAbove(above uint64, rs []*network.Roster) uint64 {
+	for _, r := range rs {
+		if r.Secrets != nil && r.Secrets.Epoch < network.MaxRevision/2 {
+			above = max(above, r.Secrets.Epoch)
+		}
+	}
+	return above
+}
+
+// TurnOffSecrets takes this computer out: its items stay its own. The others
+// need a new key then, which the next one of them that is unlocked makes: this
+// one would know it. The last one out turns syncing off for the network.
+func (m *Member) TurnOffSecrets(ctx context.Context, u Unlocked) error {
+	_, err := m.changeSecrets(ctx, u, func(next *network.Roster) (bool, error) {
+		if !m.readsIn(next) {
+			return false, nil
+		}
+		if len(next.SecretsReaders()) == 1 {
+			next.Secrets = nil
+		} else {
+			next.DropSecretsReaders(m.Info.Device)
+		}
+		return true, nil
+	})
+	return err
+}
+
+// MendSecrets makes the new key that is due, when this kakel is let in, and
+// reports whether it did. Of several that do it at once one is first, and the
+// others find it made.
+func (m *Member) MendSecrets(ctx context.Context, u Unlocked) (bool, error) {
+	r, err := m.Roster()
+	if err != nil {
+		return false, err
+	}
+	m.settleAsk(r, u.Vault)
+	if !m.readsIn(r) || !r.SecretsDue() {
+		return false, nil
+	}
+	did, err := m.changeSecrets(ctx, u, func(next *network.Roster) (bool, error) {
+		if !m.readsIn(next) || !next.SecretsDue() {
+			return false, nil
+		}
+		return true, m.newSecrets(next, u.vaults())
+	})
+	if did {
+		log.Printf("network: the synced secrets have a new key, as a computer left them, or a new recovery sheet was made")
+	}
+	return did, err
+}
+
+// newSecrets gives next a new secrets key for those that are let in now, and
+// for its recovery code. vaults, this kakel's, have to open the one before.
+func (m *Member) newSecrets(next *network.Roster, vaults []*ecdh.PrivateKey) error {
+	if len(vaults) == 0 {
+		return errNoVaultGiven
+	}
+	if _, err := network.SecretsKeyOf(next, vaults[0]); err != nil {
+		return ErrSecretsClosed
+	}
+	ring, err := m.secretsRing(next, vaults)
+	if err != nil {
+		return err
+	}
+	_, err = network.NewSecrets(next, next.SecretsReaders(), ring, 0)
+	return err
+}
+
+// secretsGone is the part of a removal about the secrets, once next doesn't
+// list who goes: a new key when one that could open them is among those and
+// this kakel can make it, and else the word that it is due.
+func (m *Member) secretsGone(next *network.Roster, u Unlocked) {
+	if !next.SecretsDue() {
+		return
+	}
+	if u.Vault != nil && m.readsIn(next) {
+		err := m.newSecrets(next, u.vaults())
+		if err == nil {
+			return
+		}
+		log.Printf("network: couldn't make the new key to the synced secrets, so another computer does: %v", err)
+	}
+	next.DropSecretsReaders()
+}
+
+// GiveSecrets lets the laptop or desktop device open the synced secrets with
+// vault, the key whose four words its user compared (SecretsAsk), or whose
+// computer they let in before. Only one that is let in itself can, with its
+// store open.
+func (m *Member) GiveSecrets(ctx context.Context, u Unlocked, device string, vault network.VaultKey) error {
+	_, err := m.changeSecrets(ctx, u, func(next *network.Roster) (bool, error) {
+		rd, in := next.Secrets.Reader(device)
+		if in && bytes.Equal(rd.Vault.Key, vault.Key) && !slices.ContainsFunc(m.SecretsAsks(), func(a SecretsAsk) bool { return a.Device == device }) {
+			return false, nil
+		}
+		return true, m.letIn(next, u, device, vault)
+	})
+	return err
+}
+
+// letIn lets device in in next.
+func (m *Member) letIn(next *network.Roster, u Unlocked, device string, vault network.VaultKey) error {
+	switch {
+	case next.Secrets == nil:
+		return ErrSecretsOff
+	case !m.readsIn(next):
+		return ErrNotReader
+	}
+	if next.SecretsDue() {
+		if err := m.newSecrets(next, u.vaults()); err != nil {
+			return err
+		}
+	}
+	key, err := network.SecretsKeyOf(next, u.Vault)
+	if err != nil {
+		return ErrSecretsClosed
+	}
+	return network.LetInSecrets(next, key, device, vault)
+}
+
+// ApproveWithSecrets is Approve for a laptop or desktop that is let in to the
+// synced secrets too, in the same step: what its user compared before they let
+// it in covers its vault key. It fails before anything is signed when this
+// kakel can't give them.
+func (m *Member) ApproveWithSecrets(ctx context.Context, e network.Enrolment, u Unlocked) error {
+	if err := m.secretsStep(u); err != nil {
+		return err
+	}
+	if e.Vault == nil {
+		return ErrNoVaultKey
+	}
+	if err := m.approve(ctx, e, u.Admin, func(next *network.Roster) error { return m.letIn(next, u, e.Device.ID, *e.Vault) }); err != nil {
+		return err
+	}
+	r, err := m.Roster()
+	if err != nil {
+		return err
+	}
+	if _, in := r.Secrets.Reader(e.Device.ID); in {
+		return nil
+	}
+	// It was in the network before, as another computer let it in meanwhile.
+	return m.GiveSecrets(ctx, u, e.Device.ID, *e.Vault)
+}
+
+// knowVaultKey keeps the vault key of a computer that its user let in here, so
+// that it needs no four words when it asks for the secrets later.
+func (m *Member) knowVaultKey(e network.Enrolment) {
+	if e.Vault == nil || e.Device.Role != network.RoleAdmin {
+		return
+	}
+	m.Change(func(i *Info) {
+		i.VaultKeys = maps.Clone(i.VaultKeys)
+		if i.VaultKeys == nil {
+			i.VaultKeys = map[string][]byte{}
+		}
+		i.VaultKeys[e.Device.ID] = slices.Clone(e.Vault.Key)
+	})
+	if err := m.Save(); err != nil {
+		log.Printf("network: keep the vault key of the kakel let in: %v", err)
+	}
+}
+
+// VaultAsk is a laptop's or desktop's question to be let in to the synced
+// secrets, in its device record.
+type VaultAsk struct {
+	Vault network.VaultKey `json:"vault"`
+	// Nonce is made for each question, so nobody can look for a key with the
+	// same words before it is asked.
+	Nonce []byte `json:"nonce"`
+	// At is when it was asked, in Unix seconds.
+	At int64 `json:"at"`
+	// Closed says that it is let in, and can't open its key.
+	Closed bool `json:"closed,omitzero"`
+}
+
+// words are the four words that both computers show for the question.
+func (a VaultAsk) words(networkID, device string) string {
+	return network.FourWords("let in to the synced secrets", []byte(networkID), []byte(device), a.Vault.Key, a.Nonce)
+}
+
+// AskSecrets has this kakel ask the others to let it in, with its vault key,
+// and returns the four words to show until one of them says yes (SecretsNow).
+// Asked again it is the same question, unless the key is another.
+func (m *Member) AskSecrets(ctx context.Context, vault *ecdh.PrivateKey) (words string, err error) {
+	switch {
+	case !m.Joined():
+		return "", errors.New("this kakel is not in the network yet")
+	case m.Info.Role != network.RoleAdmin:
+		return "", errSecretsRole
+	case vault == nil:
+		return "", errNoVaultGiven
+	}
+	if _, err := m.Pull(ctx); err != nil {
+		log.Printf("network: ask to be let in to the synced secrets, from the roster held: %v", err)
+	}
+	r, err := m.Roster()
+	if err != nil {
+		return "", err
+	}
+	if len(r.SecretsReaders()) == 0 {
+		return "", ErrSecretsOff
+	}
+	closed := false
+	if m.readsIn(r) {
+		if _, err := network.SecretsKeyOf(r, vault); err == nil {
+			return "", nil
+		}
+		closed = true
+	}
+	a := m.Told().SecretsAsk
+	if a == nil || !bytes.Equal(a.Vault.Key, vault.PublicKey().Bytes()) || a.Closed != closed {
+		vk, err := m.VaultKeyOf(vault)
+		if err != nil {
+			return "", err
+		}
+		a = &VaultAsk{Vault: vk, Nonce: make([]byte, 16), At: time.Now().Unix(), Closed: closed}
+		if _, err := rand.Read(a.Nonce); err != nil {
+			return "", fmt.Errorf("make the question: %w", err)
+		}
+	}
+	if err := m.sayAsk(a); err != nil {
+		return "", err
+	}
+	if err := m.SyncAll(ctx); err != nil {
+		return "", err
+	}
+	return a.words(m.Info.Network, m.Info.Device), nil
+}
+
+// StopAsking takes the question back.
+func (m *Member) StopAsking(ctx context.Context) error {
+	if m.Told().SecretsAsk == nil {
+		return nil
+	}
+	if err := m.sayAsk(nil); err != nil {
+		return err
+	}
+	return m.SyncAll(ctx)
+}
+
+func (m *Member) sayAsk(a *VaultAsk) error {
+	m.Change(func(i *Info) { i.SecretsAsk = a })
+	return m.writeDevice()
+}
+
+// settleAsk ends the question once vault opens the key: the next sync sends it.
+func (m *Member) settleAsk(r *network.Roster, vault *ecdh.PrivateKey) {
+	a := m.Told().SecretsAsk
+	if a == nil || vault == nil || !m.readsIn(r) {
+		return
+	}
+	if _, err := network.SecretsKeyOf(r, vault); err != nil {
+		return
+	}
+	if err := m.sayAsk(nil); err != nil {
+		log.Printf("network: take back the question to be let in to the synced secrets: %v", err)
+	}
+}
+
+// SecretsAsk is a computer that asks to be let in.
+type SecretsAsk struct {
+	// Device is who asks, and Vault the key it asks with: what GiveSecrets
+	// takes, once its user compared Words.
+	Device string
+	Vault  network.VaultKey
+	At     time.Time
+	// Known says that its user let that computer in on this one, and compared
+	// this key then: no words are needed.
+	Known bool
+	// Another says that it showed another vault key before, here or to the
+	// network. The question says then: if you did not just do this, remove it.
+	Another bool
+
+	words func() string
+}
+
+// Words are the four words to show beside those on the other screen. It takes a
+// moment, so it isn't for the goroutine that draws.
+func (a SecretsAsk) Words() string { return a.words() }
+
+// SecretsAsks are the computers that ask to be let in, when this one could say
+// yes. A server is never among them.
+func (m *Member) SecretsAsks() []SecretsAsk {
+	r, err := m.Roster()
+	if err != nil || !m.readsIn(r) {
+		return nil
+	}
+	known := m.Told().VaultKeys
+	var out []SecretsAsk
+	for id, b := range m.devices() {
+		d, in := r.Device(id)
+		if a := b.SecretsAsk; a != nil && in && a.Vault.Check(r.Network, d) == nil {
+			rd, reads := r.Secrets.Reader(id)
+			if reads && bytes.Equal(rd.Vault.Key, a.Vault.Key) && !a.Closed {
+				continue
+			}
+			had, before := known[id]
+			out = append(out, SecretsAsk{Device: id, Vault: a.Vault, At: time.Unix(a.At, 0), Known: before && bytes.Equal(had, a.Vault.Key),
+				Another: reads && !bytes.Equal(rd.Vault.Key, a.Vault.Key) || before && !bytes.Equal(had, a.Vault.Key),
+				words:   func() string { return a.words(r.Network, id) }})
+		}
+	}
+	slices.SortFunc(out, func(a, b SecretsAsk) int { return a.At.Compare(b.At) })
+	return out
+}

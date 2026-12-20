@@ -48,6 +48,11 @@ const (
 	NewsLine
 	// NewsSheet is a recovery sheet in place of the old one.
 	NewsSheet
+	// NewsSecrets is a laptop or desktop that may open the synced secrets now, or
+	// with another vault key, and NewsSecretsOff one that may not any more, and
+	// is still in the network: Device, and Vault is its key.
+	NewsSecrets
+	NewsSecretsOff
 	// NewsOther is something that this kakel doesn't know, as a newer one wrote
 	// it.
 	NewsOther
@@ -68,6 +73,7 @@ type News struct {
 	Was    string
 	Phones []string
 	Key    ed25519.PublicKey
+	Vault  []byte
 	// Addrs are the phones' addresses it is about, and AddrsWas what each was.
 	Addrs, AddrsWas []network.PhoneAddr
 	// Follows says that it only goes with another change of the same version,
@@ -291,6 +297,7 @@ func news(was, now, from *network.Roster, signer ed25519.PublicKey, same map[str
 		}
 	}
 	addrsNews(was, now, len(network.HubEdits(was, now)) > 0, say)
+	secretsNews(was, now, old, fresh, say)
 	told := len(out) > 0
 	otherNews(was, now, say)
 	for i := range out {

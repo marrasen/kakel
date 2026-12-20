@@ -3,6 +3,7 @@ package netmember
 import (
 	"bytes"
 	"context"
+	"crypto/ecdh"
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
@@ -121,6 +122,16 @@ type RemoveRequest struct {
 	// their records say this kakel keeps them. Only a laptop or desktop
 	// gives them. A phone no longer in the roster is left out.
 	PhoneKeys map[string][]byte
+	// Vault is this kakel's vault key, and OldVaults those it had before
+	// (Unlocked), when its secrets are open and it has one. With it the synced
+	// secrets get their new key in the same step. Without it the roster says
+	// that the new key is due, and the next computer that can makes it
+	// (MendSecrets).
+	Vault     *ecdh.PrivateKey
+	OldVaults []*ecdh.PrivateKey
+	// EndSecrets is, with the code on a server, the user's word that the synced
+	// secrets aren't to be kept for the new recovery sheet (SheetUse).
+	EndSecrets bool
 }
 
 // Removal is what Remove did.
@@ -211,7 +222,8 @@ func (m *Member) Remove(ctx context.Context, req RemoveRequest) (out Removal, er
 			return out, ErrNotListed
 		}
 		look.Drop(slices.Concat([]string{req.Device}, req.Also, req.Relays)...)
-		return m.UseSheet(ctx, SheetUse{Look: look, Code: *req.Code, Device: req.Device, PhoneKeys: req.PhoneKeys})
+		return m.UseSheet(ctx, SheetUse{Look: look, Code: *req.Code, Device: req.Device, PhoneKeys: req.PhoneKeys,
+			Vaults: Unlocked{Vault: req.Vault, Old: req.OldVaults}.vaults(), EndSecrets: req.EndSecrets})
 	}
 	// The first relay that answers takes the change; the others are
 	// given it once it stands (spread).
@@ -381,6 +393,10 @@ type removing struct {
 	key   network.DataKey
 	fresh network.RecoveryCode
 	old   network.Keyring
+	// secrets are the secrets keys up to now that the code, or a vault key,
+	// opened, and secretsAbove the highest number seen of one.
+	secrets      network.SecretsRing
+	secretsAbove uint64
 	// since is the revision the relay's records were read up to before.
 	since    uint64
 	problems []string
@@ -420,6 +436,7 @@ func (m *Member) takeOff(next *network.Roster, t *removing, pub ed25519.PublicKe
 	if next.AdminDevices() == 0 {
 		return ErrLastAdmin
 	}
+	m.secretsGone(next, Unlocked{Vault: t.req.Vault, Old: t.req.OldVaults})
 	return nil
 }
 
@@ -437,6 +454,12 @@ func (m *Member) signOff(next network.Roster, signer ed25519.PrivateKey, base ui
 		}
 		next.RecoveryKey = t.fresh.AdminKey().Public().(ed25519.PublicKey)
 		next.RecoveryBoxKey = t.fresh.BoxKey().PublicKey().Bytes()
+		if next.Secrets != nil {
+			// In the same version, so there is never a code that opens nothing.
+			if _, err := network.NewSecrets(&next, next.SecretsReaders(), t.secrets, t.secretsAbove); err != nil {
+				return network.SignedRoster{}, none, err
+			}
+		}
 	}
 	if t.key, err = network.NewEpoch(&next); err != nil {
 		return network.SignedRoster{}, none, err

@@ -20,6 +20,11 @@
 //     one up, so nobody else can add a device and nothing can go back.
 //     The epoch never goes down, and the key check changes only with
 //     it. Only the recovery key may change the recovery keys.
+//   - Secrets: who may open the synced passwords and notes. It is in
+//     the roster too: the secrets key's epoch and check value, the
+//     vault key of each laptop and desktop let in, and the secrets key
+//     wrapped for each and for the recovery code. A server never is.
+//     See secrets.go, and netmember/secrets.go for how it is used.
 //   - First rosters: Verify needs a roster held. A kakel's first comes
 //     from Trust (the hash an invite carries), Recover (the recovery
 //     code) or Sign (making the network); a roster that only signs

@@ -3,6 +3,7 @@ package netmember
 import (
 	"bytes"
 	"context"
+	"crypto/ecdh"
 	"crypto/ed25519"
 	"errors"
 	"fmt"
@@ -45,7 +46,30 @@ var ErrServerKeys = errors.New("a server can't sign the roster to replace its ke
 // it says what went wrong after. On ErrUnsure the new keys and newItem
 // are kept, and a later refresh finishes the replacement or lets it go
 // (TakeLeftovers).
+//
+// A kakel with a vault key replaces that too: see ReplaceKeysWith.
 func (m *Member) ReplaceKeys(ctx context.Context, admin, newAdmin ed25519.PrivateKey, newItem string) (bool, error) {
+	return m.ReplaceKeysWith(ctx, KeyReplacement{Unlocked: Unlocked{Admin: admin}, Admin: newAdmin, AdminItem: newItem})
+}
+
+// KeyReplacement is what replacing a kakel's keys takes.
+type KeyReplacement struct {
+	// Unlocked are the admin key and the vault key now.
+	Unlocked
+	// Admin and Vault are those that take their place, and AdminItem and
+	// VaultItem where the vault keeps them already. Without a new vault key this
+	// kakel is let in to the synced secrets no more, and asks again.
+	Admin     ed25519.PrivateKey
+	AdminItem string
+	Vault     *ecdh.PrivateKey
+	VaultItem string
+}
+
+// ReplaceKeysWith is ReplaceKeys with a new vault key too. In the same version
+// of the roster the new one is let in in place of the old, with a new secrets
+// key that the old one doesn't open.
+func (m *Member) ReplaceKeysWith(ctx context.Context, req KeyReplacement) (bool, error) {
+	admin, newAdmin, newItem := req.Unlocked.Admin, req.Admin, req.AdminItem
 	if !m.Joined() {
 		return false, errors.New("this kakel is not in the network yet")
 	}
@@ -98,6 +122,9 @@ func (m *Member) ReplaceKeys(ctx context.Context, admin, newAdmin ed25519.Privat
 			}
 		}
 		m.tidyAdmins(&next, newPub)
+		if err := m.replaceVault(before, &next, req, keys); err != nil {
+			return false, err
+		}
 		key, err := network.NewEpoch(&next)
 		if err != nil {
 			return false, err
@@ -119,7 +146,10 @@ func (m *Member) ReplaceKeys(ctx context.Context, admin, newAdmin ed25519.Privat
 			// the vault too.
 			m.Change(func(i *Info) { i.DropAdminItems = append(slices.Clone(i.DropAdminItems), old) })
 		}
-		m.Change(func(i *Info) { i.NextAdminItem = newItem })
+		if old := m.Info.NextVaultItem; old != "" && old != req.VaultItem {
+			m.Change(func(i *Info) { i.DropAdminItems = append(slices.Clone(i.DropAdminItems), old) })
+		}
+		m.Change(func(i *Info) { i.NextAdminItem, i.NextVaultItem = newItem, req.VaultItem })
 		if err := m.Save(); err != nil {
 			m.dropNextKeys()
 			return false, err
@@ -163,7 +193,7 @@ func (m *Member) ReplaceKeys(ctx context.Context, admin, newAdmin ed25519.Privat
 					return false, err
 				}
 				m.letNextKeysGo()
-				m.Change(func(i *Info) { i.NextAdminItem = "" })
+				m.Change(func(i *Info) { i.NextAdminItem, i.NextVaultItem = "", "" })
 				if again {
 					continue
 				}
@@ -173,6 +203,34 @@ func (m *Member) ReplaceKeys(ctx context.Context, admin, newAdmin ed25519.Privat
 		defer nc.Close()
 		return true, m.useNewKeys(ctx, nc, before, after, sr, keys, key)
 	}
+}
+
+// replaceVault puts this kakel's new vault key in next, as the line of keys,
+// where before let the old one in. When the old one doesn't open the secrets
+// key, the new one is made by another computer, and this one asks again.
+func (m *Member) replaceVault(before, next *network.Roster, req KeyReplacement, keys Keys) error {
+	if next.Secrets == nil {
+		return nil
+	}
+	if m.readsIn(before) && req.Vault != nil && req.Unlocked.Vault != nil {
+		_, err := network.SecretsKeyOf(before, req.Unlocked.Vault)
+		if err == nil {
+			ring, err := m.secretsRing(before, req.vaults())
+			if err != nil {
+				return err
+			}
+			vk, err := network.SignVaultKey(next.Network, req.Vault.PublicKey(), keys.Device)
+			if err != nil {
+				return err
+			}
+			readers := append(next.SecretsReaders(), network.SecretsReader{Device: keys.Line(network.RoleAdmin).ID, Vault: vk})
+			_, err = network.NewSecrets(next, readers, ring, 0)
+			return err
+		}
+		log.Printf("network: this kakel's vault key doesn't open the synced secrets, so the new one isn't let in until another computer says yes: %v", err)
+	}
+	next.DropSecretsReaders()
+	return nil
 }
 
 // useNewKeys carries on once the relay holds sr, the roster version
@@ -238,11 +296,14 @@ func (m *Member) dropNextKeys() {
 // the program to remove (Leftovers).
 func (m *Member) letNextKeysGo() {
 	m.dropNextKeys()
-	if m.Info.NextAdminItem != "" {
-		m.Change(func(i *Info) {
-			i.DropAdminItems, i.NextAdminItem = append(slices.Clone(i.DropAdminItems), i.NextAdminItem), ""
-		})
-	}
+	m.Change(func(i *Info) {
+		for _, item := range []string{i.NextAdminItem, i.NextVaultItem} {
+			if item != "" {
+				i.DropAdminItems = append(slices.Clone(i.DropAdminItems), item)
+			}
+		}
+		i.NextAdminItem, i.NextVaultItem = "", ""
+	})
 	_ = m.Save()
 }
 
@@ -252,8 +313,8 @@ type Leftovers struct {
 	// KeysReplaced says this kakel moved to its new keys: it is served
 	// and reached again with them.
 	KeysReplaced bool
-	// DropAdminItems are vault items of admin keys the roster no longer
-	// names, or never will, to remove.
+	// DropAdminItems are vault items of admin keys and vault keys the roster
+	// no longer names, or never will, to remove.
 	DropAdminItems []string
 	// Code is a new recovery code to show until the user saved it
 	// (ForgetNewCode); HasCode says there is one.
@@ -318,6 +379,7 @@ func (m *Member) swapKeys(k Keys) error {
 	if err != nil {
 		return fmt.Errorf("the roster names this kakel's new keys, but they couldn't be kept: %w", err)
 	}
+	dropVault := m.vaultDone(k.Line(m.Info.Role).ID)
 	m.Keys, m.KeysHow = k, how
 	m.Change(func(i *Info) {
 		i.Device = k.Line(i.Role).ID
@@ -329,12 +391,37 @@ func (m *Member) swapKeys(k Keys) error {
 			}
 			i.AdminItem, i.NextAdminItem = i.NextAdminItem, ""
 		}
+		i.SecretsAsk = nil
+		if i.NextVaultItem != "" {
+			if old := i.VaultItem; old != "" && dropVault {
+				i.DropAdminItems = append(slices.Clone(i.DropAdminItems), old)
+			} else if old != "" {
+				i.OldVaultItems = append(slices.Clone(i.OldVaultItems), old)
+			}
+			i.VaultItem, i.NextVaultItem = i.NextVaultItem, ""
+		}
 	})
 	if err := m.Save(); err != nil {
 		return err
 	}
 	m.dropNextKeys()
 	return nil
+}
+
+// vaultDone reports whether this kakel's old vault key opens nothing that the
+// new one, of the device ID now, doesn't: it goes then. When in doubt it stays.
+func (m *Member) vaultDone(now string) bool {
+	if m.Store == nil {
+		return false // Open finishes a replacement before it opens the store.
+	}
+	_, rs, err := m.chain()
+	if err != nil || len(rs) == 0 {
+		return false
+	}
+	if _, in := rs[len(rs)-1].Secrets.Reader(now); in {
+		return true
+	}
+	return !slices.ContainsFunc(rs, func(r *network.Roster) bool { _, in := r.Secrets.Reader(m.Info.Device); return in })
 }
 
 // moveOwn moves the own records of old, this kakel's device ID before

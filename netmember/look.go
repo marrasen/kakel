@@ -69,6 +69,10 @@ type SheetRow struct {
 	// took it off. With
 	// In, Off is somebody on another side.
 	LetIn, Changed, Off SheetBy
+	// Secrets says that it may open the synced secrets, and stays so when it is
+	// kept, and Gave who let it, or changed that last.
+	Secrets bool
+	Gave    SheetBy
 	// Doubt is, in a recovery, why it is in the network and isn't ticked: the
 	// kakel that another side took off, this one or the one that it came
 	// through, "" for no doubt.
@@ -372,8 +376,10 @@ func (m *Member) lookHeld() (SheetLook, error) {
 	out.Top, out.FromStart = top, rs[0].Version == 1
 	out.Split, out.Parted = m.Split()
 	past := m.pastOf(held, rs)
+	reads := top.SecretsReaders()
 	for _, d := range top.Devices {
-		out.Rows = append(out.Rows, SheetRow{ID: d.ID, Kind: SheetKakel, Device: d, In: true, Keep: true, Fixed: d.ID == m.Info.Device, LetIn: past.letIn[d.ID], Changed: past.changed[d.ID]})
+		out.Rows = append(out.Rows, SheetRow{Gave: past.secrets[d.ID],
+			Secrets: slices.ContainsFunc(reads, func(r network.SecretsReader) bool { return r.Device == d.ID }), ID: d.ID, Kind: SheetKakel, Device: d, In: true, Keep: true, Fixed: d.ID == m.Info.Device, LetIn: past.letIn[d.ID], Changed: past.changed[d.ID]})
 	}
 	for _, p := range top.Phones {
 		out.Rows = append(out.Rows, SheetRow{ID: p.ID, Kind: SheetPhone, Phone: p, In: true, Keep: true, LetIn: past.letIn[p.ID], Changed: past.changed[p.ID]})
@@ -459,6 +465,8 @@ func addrRowID(a network.PhoneAddr) string { return "phone address " + addrKey(a
 // ID, a hub's pin, an admin key, or the ID of an address' row.
 type past struct {
 	letIn, changed map[string]SheetBy
+	// secrets is who said last whether a kakel may open the synced secrets.
+	secrets map[string]SheetBy
 	// off are the rows of those taken off lately and not let in again, since
 	// the recovery sheet was used last: what that signed, its user saw.
 	off []SheetRow
@@ -466,7 +474,7 @@ type past struct {
 
 // pastOf reads the versions held, opened as rs.
 func (m *Member) pastOf(held []network.SignedRoster, rs []*network.Roster) past {
-	out := past{letIn: map[string]SheetBy{}, changed: map[string]SheetBy{}}
+	out := past{letIn: map[string]SheetBy{}, changed: map[string]SheetBy{}, secrets: map[string]SheetBy{}}
 	same := sameKakels(rs, held)
 	// This kakel heard each version after the one that let it in as it was
 	// handed on. Those before came all at once, whenever they were signed.
@@ -562,6 +570,8 @@ func (m *Member) pastOf(held []network.SignedRoster, rs []*network.Roster) past 
 				}
 			case NewsLine, NewsKeys:
 				out.changed[id] = by
+			case NewsSecrets, NewsSecretsOff:
+				out.secrets[id] = by
 			case NewsAddrs, NewsAddrsChanged, NewsAddrsOff:
 				for j, pa := range n.Addrs {
 					id := addrRowID(pa)
