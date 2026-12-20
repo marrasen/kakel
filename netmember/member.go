@@ -265,7 +265,7 @@ func Find(root string) (*Member, error) {
 // Open opens the network kept in dir.
 func Open(dir string) (*Member, error) {
 	m := &Member{Dir: dir}
-	b, err := os.ReadFile(filepath.Join(dir, memberFile))
+	b, err := readShared(filepath.Join(dir, memberFile))
 	if err != nil {
 		return nil, err
 	}

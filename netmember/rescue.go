@@ -1405,7 +1405,7 @@ func rescueDir(root string) string {
 		}
 		dir := filepath.Join(Base(root), e.Name())
 		var info Info
-		if b, err := os.ReadFile(filepath.Join(dir, memberFile)); err == nil && json.Unmarshal(b, &info) == nil && info.Recovering {
+		if b, err := readShared(filepath.Join(dir, memberFile)); err == nil && json.Unmarshal(b, &info) == nil && info.Recovering {
 			return dir
 		}
 	}
@@ -1442,7 +1442,7 @@ func standIn(dir string) RescueStand {
 		return RescueNone
 	}
 	var info Info
-	b, err := os.ReadFile(filepath.Join(dir, memberFile))
+	b, err := readShared(filepath.Join(dir, memberFile))
 	if err == nil {
 		err = json.Unmarshal(b, &info)
 	}
@@ -1470,7 +1470,7 @@ func DropRescue(root string) (adminItem string, err error) {
 		return "", nil
 	}
 	var info Info
-	b, err := os.ReadFile(filepath.Join(dir, memberFile))
+	b, err := readShared(filepath.Join(dir, memberFile))
 	if err == nil {
 		err = json.Unmarshal(b, &info)
 	}
