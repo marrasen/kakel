@@ -681,6 +681,28 @@ has nothing to open today. Two sources are added:
   in a cloud folder. The page says how old the last one is, and that
   what came later isn't in it.
 
+A hub or relay that still runs gives the network too. Four rules keep a
+stolen computer from using that:
+
+- **All are asked at once**, and have 15 seconds together, at most 16 hubs and
+  64 relays. A newer list is followed on twice. Those that were in the network
+  first go first, as a thief's come last. Who doesn't answer is named over the list.
+- **What a hub's row says is what is signed.** Which hubs run is settled as the
+  list is made. If the one that gave the network is silent by then, kakel shows
+  no list: its user tries again, or says that it is gone for good. If it falls
+  silent later, nothing is signed.
+- **The version number turns nobody away**, as whoever signs picks it. A
+  computer is turned away only when its newest version is one of those held and
+  the newest of these doesn't name it. Otherwise it is the other side of a
+  split. In a recovery the list then has nothing ticked that either side
+  removed, nor what came through that since they parted. A thief can have good
+  computers stand unticked so, but not in silence: the row says who did it.
+- **A hub of an older kakel** gives its records only once the new computer is
+  in. Leaving it out would lose them, so it isn't offered, and needs a second yes.
+
+What was signed counts as signed from the moment it is written until the folder
+is in its place, and one function says which it is (`HowRescue`).
+
 ### A second hub
 
 Today's **Add a relay…** becomes **Add a hub…**, on a server, with the
@@ -866,7 +888,7 @@ beat the other. So these are the promises, which
 - **C. The sheet signs exactly the list that was shown**, with the user's own
   ticks. The question lists the whole network as it will be: every computer,
   hub and phone, each with a tick to keep it. All are ticked but the computer
-  that is removed. Every address the phones open has a row too, and so has
+  that is removed and, in a recovery, what another side of the network removed. Every address the phones open has a row too, and so has
   going by name. A row says who let that one in when it was the computer
   that is removed, somebody who came in through it, or a key nobody knows,
   and when, if that is truly known. Those who were removed lately are listed

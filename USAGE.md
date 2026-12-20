@@ -2553,6 +2553,9 @@ only with the old sheet: save a new one.
    this computer becomes the hub: at the address on your sheet, also when the
    network says another. Untick what is lost or stolen, and click **Recover the
    network**. Until then nothing has changed.
+   A computer that was removed may go on with a list of its own. Then the list
+   says that the network went two ways. What one side removed isn't ticked, nor
+   what came through it, and the row says who removed it. Tick what you still have.
 5. The old code is used up. Put the new recovery sheet on paper, and destroy
    the old one. The computers that are left follow by themselves, with no
    question. Your phones need new codes: choose **Show the codes again…**
@@ -2561,13 +2564,19 @@ only with the old sheet: save a new one.
 If a hub or relay of the network still runs, kakel finds it with the sheet
 and recovers through it, and it stays your hub. Only a hub that your network
 names counts, and the newest list that anybody has. Untick that hub in the list,
-and this computer takes its place. A sheet of an older
+and this computer takes its place. When the list says that it has to stay
+ticked now, its row says why, and what to do later. If it doesn't answer as you
+click **Next**, kakel asks: turn it on and **Try again**, or say that **It is
+gone for good**. Then this computer takes its place, and the list says so. A
+sheet of an older
 kakel doesn't say where the relay is: click **My relay still runs…** and type
 its address and fingerprint. For one on UDP alone, give its UDP port in the
 address, as `home.example.net:51820`, and its door key: `kakel -relay` keeps
 it in `door_key` in its `-dir`. An older relay gives the computers' names only
 once this computer is in the network. Then the list says so, and you can leave
-all ticked, and remove the lost ones afterwards.
+all ticked, and remove the lost ones afterwards. Keep that hub or relay ticked
+too: without it the names and the shared machines are lost. Move the hub
+afterwards.
 
 **A network with only a relay** comes back through that relay, or from a backup
 file. If the relay is gone, the computers that are left don't find the new one
@@ -2581,6 +2590,9 @@ What can go wrong:
   **Cancel** to correct them: what you typed is still there.
 - **The sheet was replaced by a newer one.** A computer that calls proves so,
   and hands over nothing. Look for the newer sheet.
+- **It takes long.** kakel asks all hubs and relays at once, and gives them 15
+  seconds. **Cancel** works meanwhile. Those that don't answer are named over
+  the list.
 - **The UDP port is in use** on this computer. Close what uses it, and kakel
   tries again.
 - **A computer doesn't come.** Update kakel on it, and see that it is on. A
@@ -2591,8 +2603,9 @@ What can go wrong:
 - **The hub doesn't say whether it took the recovery.** kakel keeps what you
   signed, with the new sheet, and asks until every hub that was given it has
   answered.
-- **The computer's disk is full** just as the network is kept. kakel says so,
-  and keeps what you signed for another try.
+- **The computer's disk is full** just as the network is kept, or another
+  program has a file of kakel's open. kakel says so, and keeps what you signed,
+  with the new sheet, for another try. **Cancel** doesn't throw it away.
 - **You opened an old backup.** What changed after it is lost, unless a
   computer that is left knows it. Computers that joined later must join again.
 
