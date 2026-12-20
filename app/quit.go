@@ -107,6 +107,7 @@ func (a *app) leave() {
 func (a *app) closeAll() {
 	if !a.gone {
 		a.endErr = a.keepReconnect()
+		a.saysWaiting()
 	}
 	// The holder keeps its shells: kakel lets go of them, and does not end them
 	a.letHeldGo()

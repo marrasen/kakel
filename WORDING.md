@@ -209,6 +209,12 @@ notice or in the Window Log (*The relay at \<where\> holds back…*,
 one the roster no longer lists is *the hub*. Add a phone calls it by its
 name in the network, as *home*.
 
+While no hub or relay can be reached, a kakel's card says *Can't reach the
+hub, last seen 18:40*, or *not seen yet* in the place of the time; with
+relays too, *the hub or the relay*. The foot of Machines says *The hub can't
+be reached: working from this kakel's copy*. Two kakels of one name are told
+apart in the news of the network: *robin-laptop (key SHA256:…)*.
+
 **Create a network** goes through steps: **Name**, **Hub**, **Router**,
 **Address**, **Passphrase**, **Share** and **Recovery**, then a page titled
 *\<network\> is ready*, or *is created* while its hub is off or blocked. Their

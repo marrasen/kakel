@@ -345,7 +345,7 @@ func TestMoveTheHubHereInTheApp(t *testing.T) {
 		t.Error("the move is still under way")
 	}
 	by := desk.net.names[lap.net.info.Device]
-	if n := lastSaid(desk, "is Home's hub now"); by == "" || n.Title != by+" is Home's hub now" || !strings.Contains(n.Body, "Signed by "+by+".") {
+	if n := lastSaid(desk, "is Home's hub now"); by == "" || n.Title != by+" is Home's hub now" || !strings.Contains(n.Body, "Signed by "+desk.kakelTold(lap.net.info.Device)+".") {
 		t.Errorf("the desktop doesn't say who moved the hub: %+v", desk.st.Notices)
 	}
 }
@@ -530,7 +530,7 @@ func TestEachChangeOfTheHubsIsSaid(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	by := lap.net.names[desk.net.info.Device]
+	name, by := lap.net.names[desk.net.info.Device], lap.kakelTold(desk.net.info.Device)
 	step := func(edit func(*network.Roster)) {
 		t.Helper()
 		// Each on its own here, not as a flood of them (tellNews).
@@ -572,7 +572,7 @@ func TestEachChangeOfTheHubsIsSaid(t *testing.T) {
 		step(func(r *network.Roster) { r.Relays[1] = before })
 	}
 	step(func(r *network.Roster) { r.Relays = r.Relays[1:] })
-	if n := lastSaid(lap, "is no longer a hub of Home"); n.Title != by+" is no longer a hub of Home" || !strings.Contains(n.Body, "Signed by "+by+".") {
+	if n := lastSaid(lap, "is no longer a hub of Home"); n.Title != name+" is no longer a hub of Home" || !strings.Contains(n.Body, "Signed by "+by+".") {
 		t.Errorf("a hub dropped is said as %+v", n)
 	}
 	// Two versions are held before the first is taken in: each is said once.

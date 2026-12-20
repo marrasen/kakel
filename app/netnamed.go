@@ -22,25 +22,38 @@ import (
 // nameWait is how long what names a kakel waits for its name; a variable so a test can change it.
 var nameWait = 15 * time.Second
 
-// namesWaited is what waits for the names of the kakels ids.
+// namesWaited is what waits for the names of the kakels ids. over says it has waited long enough, and news that it is
+// the network's, which is said in the order it happened: it waits for the news before it too.
 type namesWaited struct {
-	ids   []string
-	say   func()
-	timer *time.Timer
+	ids        []string
+	say        func()
+	timer      *time.Timer
+	over, news bool
 }
 
 // onceNamed runs say once the names of the kakels ids are known: now where they are, as they come, or after nameWait,
 // with the words for a kakel whose name isn't known. An ID that is "" is no kakel.
-func (a *app) onceNamed(ids []string, say func()) {
-	if a.named(ids) {
-		say()
-		return
+func (a *app) onceNamed(ids []string, say func()) { a.waitNamed(&namesWaited{ids: ids, say: say}) }
+
+// newsOnceNamed is onceNamed for news of the network, said after the news before it. It reports whether it waits.
+func (a *app) newsOnceNamed(ids []string, say func()) bool {
+	return a.waitNamed(&namesWaited{ids: ids, say: say, news: true})
+}
+
+// waitNamed has w said now, or once it can be, and reports whether it waits.
+func (a *app) waitNamed(w *namesWaited) bool {
+	if a.named(w.ids) && (!w.news || !slices.ContainsFunc(a.net.unnamed, func(o *namesWaited) bool { return o.news })) {
+		w.say()
+		return false
 	}
-	w := &namesWaited{ids: ids, say: say}
 	w.timer = time.AfterFunc(nameWait, func() {
-		a.toLoop(func() { a.sayNamed(func(have *namesWaited) bool { return have == w }) })
+		a.toLoop(func() {
+			w.over = true
+			a.sayNamed(false)
+		})
 	})
 	a.net.unnamed = append(a.net.unnamed, w)
+	return true
 }
 
 // named reports whether the names of all the kakels ids are known.
@@ -48,11 +61,13 @@ func (a *app) named(ids []string) bool {
 	return !slices.ContainsFunc(ids, func(id string) bool { return id != "" && a.newsName(id) == "" })
 }
 
-// sayNamed says what waits for names that ready picks, in the order it came.
-func (a *app) sayNamed(ready func(*namesWaited) bool) {
+// sayNamed says what waited for names that are known now, or long enough, or all of it, in the order it came.
+func (a *app) sayNamed(all bool) {
 	var now []*namesWaited
+	held := false
 	a.net.unnamed = slices.DeleteFunc(a.net.unnamed, func(w *namesWaited) bool {
-		if !ready(w) {
+		if !all && (w.news && held || !w.over && !a.named(w.ids)) {
+			held = held || w.news
 			return false
 		}
 		w.timer.Stop()
@@ -102,7 +117,7 @@ func (a *app) namesHeard() {
 		a.showNetwork()
 		a.showWindows()
 	}
-	a.sayNamed(func(w *namesWaited) bool { return a.named(w.ids) })
+	a.sayNamed(false)
 }
 
 // connectingTitle is the title of the pane with the log of a connection to the machine called name.
@@ -160,10 +175,12 @@ func (a *app) clientFrom(c *serve.Client) string {
 	return c.Addr
 }
 
-// saysWaiting writes what waits for names to the Window Log with the words it has, as kakel leaves.
+// saysWaiting says what waits for names with the words it has, as kakel ends: in the Window Log, as nobody may see its
+// notice any more. News of the network said so isn't noted as told, and is told again as kakel next starts.
 func (a *app) saysWaiting() {
+	a.net.ending = true
 	if n := len(a.net.unnamed); n > 0 {
 		log.Printf("network: %d notices still waited for a name", n)
 	}
-	a.sayNamed(func(*namesWaited) bool { return true })
+	a.sayNamed(true)
 }

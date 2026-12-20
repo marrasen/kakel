@@ -1477,7 +1477,10 @@ out.
 When the hub can't be reached, kakel says: *No answer over UDP: the
 hub is off, its port is not forwarded to it, or this network blocks
 UDP. kakel can't tell which from here.* It says so on the relay's row
-in Settings › Network › Relays, and in the Window Log. Some networks,
+in Settings › Network › Relays, and in the Window Log. The cards of your
+other kakels in Machines then say *Can't reach the hub, last seen 18:40*,
+since nothing tells whether they are on. One you are connected to at home
+still says that it is online. Some networks,
 as at hotels and some offices, let no UDP out. There, a hub that keeps
 its TCP port still works; one on UDP alone does not, until you are on
 another network.
@@ -2794,7 +2797,8 @@ opens the server's tabs again. A server that isn't there yet, as after a
 power cut, is connected to once it is: until then its card says that
 the connection is lost, and no notice comes for each try. One you
 disconnected stays off, and one you removed from your network is never
-connected to again.
+connected to again. A new address, key or **Through** you save for it in
+Machines is used from the next try on.
 
 **When the connection drops.** Close the lid or lose the network, and
 the laptop's kakel connects again by itself. Nothing asks first. It
@@ -2811,7 +2815,9 @@ start takes them up again.
 
 Some sign-ins need you. The server's key may have changed, your key may
 need its passphrase, or the server may no longer let your key in. Then
-kakel stops trying and says why. The panes end and offer Reconnect.
+kakel stops trying and says why. A kakel of your own network that doesn't
+let your key in is tried on, at most a minute apart: after a restart it may
+not have turned Everything on yet. The panes end and offer Reconnect.
 Choose it in any of them to sign in, and every pane shows its shell
 again.
 

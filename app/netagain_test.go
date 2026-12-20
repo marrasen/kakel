@@ -2,12 +2,17 @@ package app
 
 import (
 	"bytes"
+	"crypto/ed25519"
+	"encoding/pem"
 	"net"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 
 	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/machines"
@@ -372,4 +377,289 @@ func TestWhatToConnectToAgainIsKeptAsItChanges(t *testing.T) {
 	if got := desk.settings.Reconnect(); len(got) != 0 {
 		t.Errorf("disconnected, kept %v", got)
 	}
+}
+
+// savedOff is b with a kakel in Machines, at an address, that was connected as kakel last ended.
+func savedOff(t *testing.T, b *app, addr, keyFile string) machines.ID {
+	t.Helper()
+	host, _, err := net.SplitHostPort(addr)
+	must(t, err)
+	must(t, b.book.Put(remote.Host{Name: "tower", Address: host, Port: portAt(t, addr), Window: true, Identities: []string{keyFile}}, ""))
+	b.st.Saved = b.book.Hosts()
+	h, _ := b.book.Lookup("tower")
+	must(t, b.settings.PutReconnect([]string{h.ID}))
+	return machines.ID(h.ID)
+}
+
+func portAt(t *testing.T, addr string) int {
+	t.Helper()
+	a, err := net.ResolveTCPAddr("tcp", addr)
+	must(t, err)
+	return a.Port
+}
+
+// As kakel starts with the computer, its question for the key's passphrase is up as Wi-Fi or a VPN comes up. The user
+// goes on typing: the question stays.
+func TestTheQuestionAtStartOutlivesTheNetworkChanging(t *testing.T) {
+	a, b, keyFile := ownApps(t)
+	connectOwn(t, a, b, keyFile, 1)
+	id := b.st.Panes[0].Machine
+	must(t, b.disconnectWindow(id))
+	pumpBoth(t, a, b, "the connection to go", func() bool { return b.machines.Get(id).Window == nil })
+	b.remove(b.st.Panes[0].ID)
+	// The key has a passphrase
+	raw, err := os.ReadFile(keyFile)
+	must(t, err)
+	key, err := ssh.ParseRawPrivateKey(raw)
+	must(t, err)
+	block, err := ssh.MarshalPrivateKeyWithPassphrase(*key.(*ed25519.PrivateKey), "", []byte("open sesame"))
+	must(t, err)
+	must(t, os.WriteFile(keyFile, pem.EncodeToMemory(block), 0o600))
+
+	must(t, b.settings.PutReconnect([]string{string(id)}))
+	b.st.Asks, b.st.Notices = nil, nil
+	b.reconnectAtStart()
+	pumpBoth(t, a, b, "the question for the passphrase", func() bool { return len(b.st.Asks) > 0 })
+	ask := b.st.Asks[0].ID
+	// As watchWake says that the addresses changed
+	b.wokeFor(id, b.rejoins[id])
+	end := time.Now().Add(2 * time.Second)
+	pumpBoth(t, a, b, "a moment", func() bool { return time.Now().After(end) })
+	if !slices.ContainsFunc(b.st.Asks, func(q Ask) bool { return q.ID == ask }) {
+		t.Fatalf("the network changed, and the question the user was answering is gone; the questions are %+v and the notices %+v", b.st.Asks, b.st.Notices)
+	}
+	b.handle(AskAnswered{ID: ask, Yes: true, Answers: []string{"open sesame"}})
+	pumpBoth(t, a, b, "it connected, once the question was answered", func() bool { return b.machines.Get(id).Window != nil })
+	noFailures(t, b)
+}
+
+// The network changes while the first try is on its way, as Wi-Fi comes up, before it got to ask: the next one asks.
+func TestWhatTheFirstTryWouldHaveAskedIsAskedByTheNext(t *testing.T) {
+	_, b, keyFile := ownApps(t)
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	must(t, err)
+	t.Cleanup(func() { _ = l.Close() })
+	id := savedOff(t, b, l.Addr().String(), keyFile)
+	b.reconnectAtStart()
+	b.wokeFor(id, b.rejoins[id])
+	r := b.rejoins[id]
+	waitFor(t, b, "the next try", func() bool { return !r.soon && r.trying })
+	if !r.asks || len(b.st.Notices) > 0 {
+		t.Errorf("the next try may ask: %v, and it said %+v", r.asks, b.st.Notices)
+	}
+}
+
+// The other kakel turned the key away, and the tries stopped. Another key file is typed in Machines: it is tried.
+func TestANewKeyFileInMachinesIsTriedThoughTheTriesStopped(t *testing.T) {
+	a, b, good := ownApps(t)
+	connectOwn(t, a, b, good, 1)
+	id := b.st.Panes[0].Machine
+	must(t, b.disconnectWindow(id))
+	pumpBoth(t, a, b, "the connection to go", func() bool { return b.machines.Get(id).Window == nil })
+	b.remove(b.st.Panes[0].ID)
+	_, other, err := ed25519.GenerateKey(nil)
+	must(t, err)
+	block, err := ssh.MarshalPrivateKey(other, "")
+	must(t, err)
+	wrong := filepath.Join(testhome.Dir(t), "wrong_key")
+	must(t, os.WriteFile(wrong, pem.EncodeToMemory(block), 0o600))
+	h, _ := b.machines.Saved(id)
+	h.Identities = []string{wrong}
+	must(t, b.book.Put(h, h.Name))
+	must(t, b.settings.PutReconnect([]string{string(id)}))
+	b.reconnectAtStart()
+	pumpBoth(t, a, b, "the tries to stop", func() bool { r := b.rejoins[id]; return r != nil && r.stuck })
+	h.Identities = []string{good}
+	must(t, b.saveServer(SaveServer{Host: h, Under: h.Name}))
+	pumpBoth(t, a, b, "it connected with the new key", func() bool { return b.machines.Get(id).Window != nil && len(b.st.Panes) == 1 })
+}
+
+// The other kakel comes back an hour later with no tabs. A shell opens there, and the keyboard stays where the user
+// types.
+func TestAServerBackWithNoTabsDoesNotTakeTheKeyboard(t *testing.T) {
+	_, srv, desk, id := deskKeeping(t)
+	endKakel(t, desk)
+	endKakel(t, srv)
+	desk = startAgain(t, desk)
+	desk.reconnectAtStart()
+	must(t, desk.open("", Placement{}))
+	mine := desk.st.Focus
+	moment(t, 2*time.Second, desk)
+	if desk.st.Focus != mine || desk.machines.Get(id).Window != nil {
+		t.Fatal("nothing to show: connected already")
+	}
+	srv = startServerAgain(t, srv)
+	waitAll(t, "a tab on the server", func() bool { return len(runsOn(desk, id)) == 1 }, srv, desk)
+	if desk.st.Focus != mine {
+		t.Errorf("the user typed in %s, and the keyboard went to %s, a shell on the server", mine, desk.st.Focus)
+	}
+}
+
+// The address of a kakel that is waited for is changed in Machines, as it has a new one: it is connected to there.
+func TestANewAddressInMachinesIsTried(t *testing.T) {
+	a, b, keyFile := ownApps(t)
+	connectOwn(t, a, b, keyFile, 1)
+	id := b.st.Panes[0].Machine
+	good := a.st.Serving.Addr
+	must(t, b.disconnectWindow(id))
+	pumpBoth(t, a, b, "the connection to go", func() bool { return b.machines.Get(id).Window == nil })
+	b.remove(b.st.Panes[0].ID)
+	// Where it was before: nobody is there
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	must(t, err)
+	old := portAt(t, l.Addr().String())
+	must(t, l.Close())
+	h, _ := b.machines.Saved(id)
+	h.Port = old
+	must(t, b.book.Put(h, h.Name))
+	must(t, b.settings.PutReconnect([]string{string(id)}))
+	b.reconnectAtStart()
+	pumpBoth(t, a, b, "the first try to fail", func() bool { r := b.rejoins[id]; return r != nil && r.tries > 0 && !r.trying })
+	h.Port = portAt(t, good)
+	must(t, b.saveServer(SaveServer{Host: h, Under: h.Name}))
+	end := time.Now().Add(8 * time.Second)
+	pumpBoth(t, a, b, "a connection to the new address, or 8 seconds", func() bool {
+		return b.machines.Get(id).Window != nil || time.Now().After(end)
+	})
+	if b.machines.Get(id).Window == nil {
+		t.Errorf("its address is %s now, and after 8 seconds kakel still tries %s", good, b.rejoins[id].again.Addr)
+	}
+}
+
+// The user clicks a kakel that is off while a quiet try of it is under way, which at a computer that is switched off
+// is most of the time. It fails, and they are told.
+func TestAClickDuringAQuietTrySaysWhyItFailed(t *testing.T) {
+	_, b, keyFile := ownApps(t)
+	// Takes connections, and says nothing, until it is closed
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	must(t, err)
+	var held []net.Conn
+	came := make(chan net.Conn, 16)
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			came <- c
+		}
+	}()
+	id := savedOff(t, b, l.Addr().String(), keyFile)
+	b.reconnectAtStart()
+	held = append(held, <-came)
+	must(t, l.Close())
+	b.handle(OpenOn{Machine: id})
+	for _, c := range held {
+		_ = c.Close()
+	}
+	waitFor(t, b, "the try to fail", func() bool { r := b.rejoins[id]; return r != nil && r.tries > 0 })
+	moment(t, 5*time.Second, b)
+	if len(b.st.Notices) == 0 {
+		t.Errorf("the user clicked + on its card, it failed, and nothing says so; its panes are %+v", b.st.Panes)
+	}
+}
+
+// A disconnect as a try succeeds: the connection the user turned off doesn't come up.
+func TestADisconnectAsATrySucceedsCounts(t *testing.T) {
+	_, srv, desk, id := deskKeeping(t)
+	for _, c := range srv.serving.clients {
+		_ = c.Close()
+	}
+	waitAll(t, "the desktop to try again", func() bool { return desk.rejoins[id] != nil && desk.rejoins[id].trying }, srv, desk)
+	// It gets through, and the program's goroutine is busy meanwhile
+	waitAll(t, "the desktop in at the server", func() bool { return len(srv.serving.clients) == 1 }, srv)
+	time.Sleep(500 * time.Millisecond)
+	if desk.machines.Get(id).Window != nil {
+		t.Fatal("connected already, so this shows nothing")
+	}
+	must(t, desk.disconnect(id))
+	moment(t, 2*time.Second, srv, desk)
+	if desk.machines.Get(id).Window != nil {
+		t.Error("disconnected by the user, it is connected")
+	}
+}
+
+// The other kakel starts again, lending keys to servers, and asks its user whether to turn Everything on. Until they
+// answer it turns this one away. It is connected to once they said yes, and nothing says that it no longer lets this
+// one in.
+func TestAKakelThatOnlyLendsKeysYetIsTriedOn(t *testing.T) {
+	_, srv, desk, id := deskKeeping(t)
+	desk.st.Notices = nil
+	endKakel(t, srv)
+	waitAll(t, "the desktop to wait", func() bool { return desk.rejoins[id] != nil }, desk)
+	srv = startAgain(t, srv)
+	// As it does while it lends a key to a server kakel, and Everything is off
+	waitAll(t, "the server to know its network", func() bool { return srv.net.roster != nil && srv.net.reached }, srv)
+	srv.netLendServe(true)
+	if srv.net.lend.server == nil {
+		t.Fatal("it lends nothing, so this shows nothing")
+	}
+	moment(t, 6*time.Second, srv, desk)
+	for _, n := range desk.st.Notices {
+		if strings.HasPrefix(n.Title, "Couldn't") {
+			t.Errorf("it said %q: %s", n.Title, n.Body)
+		}
+	}
+	// Turn On
+	must(t, srv.serveNetworkOnly())
+	end := time.Now().Add(15 * time.Second)
+	waitAll(t, "a connection, or 15 seconds", func() bool { return desk.machines.Get(id).Window != nil || time.Now().After(end) }, srv, desk)
+	if desk.machines.Get(id).Window == nil {
+		t.Error("Everything is on there again, and this kakel never connects")
+	}
+}
+
+// A list that can't be written, as on a full or read-only disk, is said once as it changes, and written once it can be.
+func TestAListThatCantBeWrittenIsTriedAgain(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes anywhere")
+	}
+	was := keepAgainAfter
+	keepAgainAfter = 200 * time.Millisecond
+	t.Cleanup(func() { keepAgainAfter = was })
+	_, b, keyFile := ownApps(t)
+	dir := filepath.Dir(b.settings.Path())
+	id := savedOff(t, b, "127.0.0.1:1", keyFile)
+	b.reconnectAtStart()
+	b.publish()
+	must(t, os.Chmod(dir, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	b.st.Notices = nil
+	must(t, b.disconnect(id))
+	for range 5 {
+		b.publish()
+	}
+	if n := len(b.st.Notices); n != 1 {
+		t.Errorf("it said %d times that the list can't be kept: %+v", n, b.st.Notices)
+	}
+	must(t, os.Chmod(dir, 0o700))
+	b.publish()
+	waitFor(t, b, "the list to be right, with nothing changed", func() bool { return len(b.settings.Reconnect()) == 0 })
+	if n := len(b.st.Notices); n != 1 {
+		t.Errorf("it said %d times that the list can't be kept: %+v", n, b.st.Notices)
+	}
+}
+
+// The other kakel is back and its connection drops again at once, as while it starts. Its tab opens once it is back
+// for good, and no notice says that it couldn't.
+func TestADropAsTheFirstShellOpensIsTriedAgain(t *testing.T) {
+	_, srv, desk, id := deskKeeping(t)
+	endKakel(t, desk)
+	endKakel(t, srv)
+	desk = startAgain(t, desk)
+	desk.reconnectAtStart()
+	srv = startServerAgain(t, srv)
+	// It has no tab, so a shell is asked for
+	waitAll(t, "a shell on its way", func() bool {
+		w := desk.machines.Get(id).Window
+		return w != nil && desk.tabsComing[id] != nil && closed(w.Serve.Listed())
+	}, srv, desk)
+	dropAll(srv)
+	waitAll(t, "the desktop to see it drop", func() bool { return desk.rejoins[id] != nil && desk.machines.Get(id).Window == nil }, srv, desk)
+	waitAll(t, "the desktop connected again", func() bool { return desk.machines.Get(id).Window != nil }, srv, desk)
+	moment(t, 3*time.Second, srv, desk)
+	if n := len(runsOn(desk, id)); n != 1 {
+		t.Errorf("connected again, it shows %d tabs there, want one", n)
+	}
+	noFailures(t, desk)
 }

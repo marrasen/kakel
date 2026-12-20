@@ -131,8 +131,11 @@ func badgeOf(name string) string {
 	return strings.ToUpper(string(b))
 }
 
-// localWho is this computer's user@host, as a card says it.
-func localWho() string {
+// localWho is this computer's user@host, as a card says it; a variable so a
+// picture can show another's.
+var localWho = readLocalWho
+
+func readLocalWho() string {
 	host, _ := os.Hostname()
 	name := ""
 	if u, err := user.Current(); err == nil {

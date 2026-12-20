@@ -602,20 +602,30 @@ func (a *app) netSeenWatch(ctx context.Context) {
 	}
 }
 
-// netSeenNow notes, on the program's goroutine, the kakels online as
-// seen now, and writes seen.json if any is: on seenEvery and as kakel
+// netSeenNow notes, on the program's goroutine, the kakels online, and
+// those connected to with no hub in reach, as seen now, and writes seen.json if any is: on seenEvery and as kakel
 // quits.
 func (a *app) netSeenNow() {
 	now := time.Now()
 	any := false
+	saw := func(id string) {
+		if a.net.seen == nil {
+			a.net.seen = map[string]time.Time{}
+		}
+		a.net.seen[id] = now
+		any = true
+	}
 	for id, on := range a.net.online {
 		if on {
-			if a.net.seen == nil {
-				a.net.seen = map[string]time.Time{}
-			}
-			a.net.seen[id] = now
-			any = true
+			saw(id)
 		}
+	}
+	if a.machines != nil {
+		a.machines.Each(func(name machines.ID, m *machines.Machine) {
+			if device, ok := name.NetDevice(); ok && m.Window != nil {
+				saw(device)
+			}
+		})
 	}
 	if any {
 		a.netSaveSeen()

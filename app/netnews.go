@@ -5,6 +5,7 @@ import (
 	"log"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/marrasen/kakel/netmember"
@@ -52,7 +53,12 @@ func newsOfPhones(n netmember.News) bool {
 // was done on this computer is said where it was done.
 func (a *app) netChanged(was, now *network.Roster) {
 	m := a.net.m
-	if m == nil || was == nil || now == nil || was.Network != now.Network {
+	if m == nil || now == nil {
+		return
+	}
+	// Noted once all of it is said
+	defer a.newsTold(now)
+	if was == nil || was.Network != now.Network {
 		return
 	}
 	flood := map[string]bool{}
@@ -80,7 +86,63 @@ func (a *app) netChanged(was, now *network.Roster) {
 	}
 }
 
+// newsTold notes that the user was told of every change up to now, once what
+// waits for a name before it is said: kakel ending before that tells it as it
+// starts again (newsMissed).
+func (a *app) newsTold(now *network.Roster) {
+	m := a.net.m
+	if m == nil || now == nil || !m.Joined() {
+		return
+	}
+	a.newsOnceNamed(nil, func() {
+		if a.net.m != m || a.net.ending || slices.Equal(a.net.told, now.Hash()) {
+			return
+		}
+		a.netNames()
+		if err := m.KeepNewsTold(now, a.net.gone); err != nil {
+			if err.Error() != a.net.toldErr {
+				log.Printf("network: couldn't keep which of its news were told, so they may be told again: %v", err)
+			}
+			a.net.toldErr = err.Error()
+			return
+		}
+		a.net.told, a.net.toldErr = now.Hash(), ""
+	})
+}
+
+// newsMissed tells, as kakel starts, the news of the network that kakel ended
+// before it told of. A kakel that never noted what it told, as an older one,
+// starts from what it holds.
+func (a *app) newsMissed() {
+	m, now := a.net.m, a.net.roster
+	if m == nil || now == nil || !m.Joined() {
+		return
+	}
+	was, names, err := m.NewsTold()
+	if err != nil {
+		log.Printf("network: which of its news were told can't be read: %v", err)
+	}
+	if was != nil {
+		if a.net.gone == nil {
+			a.net.gone = map[string]string{}
+		}
+		for id, name := range names {
+			if a.net.gone[id] == "" {
+				a.net.gone[id] = name
+			}
+		}
+		if slices.Equal(was.Hash(), now.Hash()) {
+			a.net.told = now.Hash()
+			return
+		}
+		log.Printf("network: kakel ended before it told of every change of the network, from version %d to %d", was.Version, now.Version)
+	}
+	a.netChanged(was, now)
+}
+
 // sayNews has say hear the words of n, once the kakels they name have names.
+// While that waits, the Window Log has them already, with what is known now:
+// kakel may be ended any moment.
 func (a *app) sayNews(n netmember.News, say func(title, body string)) {
 	ids := []string{n.By}
 	if n.Device.ID != "" {
@@ -96,13 +158,16 @@ func (a *app) sayNews(n netmember.News, say func(title, body string)) {
 	}
 	in := a.net.info.Network
 	title, body := a.newsWords(n)
-	a.onceNamed(ids, func() {
+	first, more := title, body
+	if a.newsOnceNamed(ids, func() {
 		// Out of that network meanwhile, what it is called now is not known
 		if a.net.info.Network == in {
 			title, body = a.newsWords(n)
 		}
 		say(title, body)
-	})
+	}) {
+		log.Printf("network: %s. %s", first, more)
+	}
 }
 
 // tellNews says one change in a notice, or, when there are too many of them,
@@ -145,7 +210,35 @@ func (a *app) newsBy(n netmember.News) string {
 	if n.By == "" {
 		return ""
 	}
-	return a.kakelCalled(n.By)
+	return a.kakelTold(n.By)
+}
+
+// kakelTold is kakelCalled for the news: where another of the network's
+// kakels has the same name, with the start of its device key, as its page
+// under Sharing shows it. A thief may call a computer what one of the user's
+// is called.
+func (a *app) kakelTold(id string) string {
+	name := a.kakelCalled(id)
+	r := a.net.roster
+	if r == nil || !slices.ContainsFunc(r.Devices, func(d network.Device) bool { return d.ID != id && sameCalled(a.newsName(d.ID), name) }) {
+		return name
+	}
+	if d, in := r.Device(id); in {
+		return name + " (key " + startOfKey(d) + ")"
+	}
+	return name + " (" + netmember.Nameless(id) + ")"
+}
+
+// sameCalled reports whether two names look the same to a person at a
+// glance.
+func sameCalled(a, b string) bool {
+	return strings.EqualFold(strings.Join(strings.Fields(a), " "), strings.Join(strings.Fields(b), " "))
+}
+
+// startOfKey is the start of d's device key as a person compares it.
+func startOfKey(d network.Device) string {
+	s := d.Fingerprint()
+	return s[:min(len(s), 19)] + "…"
 }
 
 // newsName is what the kakel id is called, or was, "" when that isn't known.
@@ -157,7 +250,13 @@ func (a *app) newsName(id string) string {
 func (a *app) newsWords(n netmember.News) (title, body string) {
 	netw := hubNetName(a.net.info.Name)
 	hub := func() string { return a.hubCalledFirst(n.Hub) }
-	name := func() string { return a.kakelListed(n.Device.ID) }
+	name := func() string {
+		s := a.kakelTold(n.Device.ID)
+		if a.newsName(n.Device.ID) == "" {
+			s = capital(s)
+		}
+		return s
+	}
 	var phones []string
 	for _, id := range n.Phones {
 		s := a.phoneNameOf(id)

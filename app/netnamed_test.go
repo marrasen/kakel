@@ -1,9 +1,13 @@
 package app
 
 import (
+	"io"
+	"log"
 	"maps"
+	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -175,7 +179,8 @@ func TestTheNewsOfAKakelLetInWaitsForItsName(t *testing.T) {
 	waitAll(t, "the news of it", func() bool {
 		return slices.ContainsFunc(desk.st.Notices, func(n Notice) bool { return strings.HasSuffix(n.Title, in) })
 	}, srv, desk, third)
-	if want := desk.net.names[third.net.info.Device]; want == "" || !titled(desk, want+in) {
+	// The server has the same name, this computer's, so it is told apart
+	if want := desk.kakelTold(third.net.info.Device); desk.net.names[third.net.info.Device] == "" || !titled(desk, want+in) {
 		t.Errorf("no notice that %q%s: %+v", want, in, desk.st.Notices)
 	}
 	noIDs(t, desk)
@@ -208,5 +213,177 @@ func TestTheNameOnTheCardIsTheOneSaid(t *testing.T) {
 	waitAll(t, "the connection gone", func() bool { return len(srv.serving.clients) == 0 }, srv, desk)
 	if who := srv.netAllowed().Names(); !slices.ContainsFunc(who, func(s string) bool { return strings.Contains(s, "The big one") }) {
 		t.Errorf("who may come in is %v", who)
+	}
+}
+
+// logged has the Window Log written to what it returns until t ends.
+func logged(t *testing.T) *logHeard {
+	t.Helper()
+	out := &logHeard{}
+	log.SetOutput(io.MultiWriter(out, os.Stderr))
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	return out
+}
+
+type logHeard struct{ s atomic.Value }
+
+func (b *logHeard) Write(p []byte) (int, error) {
+	b.s.Store(b.String() + string(p))
+	return len(p), nil
+}
+
+func (b *logHeard) String() string { s, _ := b.s.Load().(string); return s }
+
+// letInWithNoName has desk hear that another computer was let in, by another of the user's, with no name known yet.
+func letInWithNoName(t *testing.T, l netLaptop, srv, desk *app) (said *logHeard) {
+	t.Helper()
+	was, third := desk.net.roster, netApp(t)
+	l.joined(t, third, network.RoleServer, srv, desk)
+	device := third.net.info.Device
+	waitAll(t, "the desktop to know it", func() bool { _, in := desk.net.roster.Device(device); return in }, srv, desk, third)
+	forgetName(desk, device)
+	desk.net.unnamed = nil
+	said = logged(t)
+	desk.netChanged(was, desk.net.roster)
+	if len(desk.net.unnamed) != 1 && !strings.Contains(said.String(), "was let into") {
+		t.Fatal("there is no news of it, so this shows nothing")
+	}
+	return said
+}
+
+// Who was let in is in the Window Log at once, with the name or without: kakel may be killed, or lose its power, in
+// the 15 seconds that the notice waits.
+func TestWhoWasLetInIsLoggedAtOnce(t *testing.T) {
+	l, srv, desk := deskOnServer(t)
+	said := letInWithNoName(t, l, srv, desk)
+	if !strings.Contains(said.String(), "was let into") {
+		t.Errorf("let in, the Window Log says nothing of it; %d notices wait for a name", len(desk.net.unnamed))
+	}
+}
+
+// Stopped from outside, as by SIGTERM when the user logs out, kakel loses what waited for a name: that way out
+// doesn't go through leave.
+func TestWhoWasLetInIsNotLostAtSIGTERM(t *testing.T) {
+	l, srv, desk := deskOnServer(t)
+	said := letInWithNoName(t, l, srv, desk)
+	_ = desk.stoppedFromOutside()
+	if !strings.Contains(said.String(), "was let into") {
+		t.Error("stopped, the Window Log never said who was let in")
+	}
+	if len(desk.net.unnamed) != 0 {
+		t.Errorf("stopped, %d still wait", len(desk.net.unnamed))
+	}
+}
+
+// Kakel ends before its user was told who was let in, by a crash or by being stopped: they are told as it starts
+// again, with the name, and no more after that.
+func TestNewsNotToldYetIsToldAsKakelStartsAgain(t *testing.T) {
+	for how, end := range map[string]func(desk *app){
+		"a crash": func(*app) {},
+		"SIGTERM": func(desk *app) { _ = desk.stoppedFromOutside() },
+		"Exit":    func(desk *app) { desk.saysWaiting() },
+	} {
+		t.Run(how, func(t *testing.T) {
+			was := nameWait
+			nameWait = time.Hour
+			t.Cleanup(func() { nameWait = was })
+			l, srv, desk := deskOnServer(t)
+			third := netApp(t)
+			l.joined(t, third, network.RoleServer, srv)
+			device := third.net.info.Device
+			in := func(a *app) (n int) {
+				for _, no := range a.st.Notices {
+					if strings.Contains(no.Title, "was let into") {
+						n++
+					}
+				}
+				return n
+			}
+			// The roster comes here, and the name doesn't yet
+			before := desk.net.roster
+			var now *network.Roster
+			var names map[string]string
+			waitAll(t, "the roster with it in the copy here", func() bool {
+				r, err := desk.net.m.Roster()
+				must(t, err)
+				now, names = r, desk.net.m.Names()
+				_, in := r.Device(device)
+				return in && names[device] != ""
+			}, srv, third)
+			if desk.net.roster != before {
+				t.Fatal("it was told already, so this shows nothing")
+			}
+			delete(names, device)
+			desk.netKnows(now, names)
+			if in(desk) != 0 || len(desk.net.unnamed) == 0 {
+				t.Fatalf("it didn't wait for the name: %+v", desk.st.Notices)
+			}
+			end(desk)
+			endKakel(t, desk)
+
+			desk = startAgain(t, desk)
+			waitAll(t, "the news of it", func() bool { return in(desk) > 0 }, srv, desk)
+			moment(t, time.Second, srv, desk)
+			if in(desk) != 1 {
+				t.Errorf("it said %+v", desk.st.Notices)
+			}
+			noIDs(t, desk)
+			endKakel(t, desk)
+			desk = startAgain(t, desk)
+			moment(t, time.Second, srv, desk)
+			if in(desk) != 0 {
+				t.Errorf("told already, it said again %+v", desk.st.Notices)
+			}
+		})
+	}
+}
+
+// A kakel with no name that connects and is gone before nameWait is over was here, and the user is told: it only has
+// to give no name and be quick to go unseen.
+func TestAQuickVisitWithNoNameIsTold(t *testing.T) {
+	was := nameWait
+	nameWait = time.Second
+	t.Cleanup(func() { nameWait = was })
+	_, srv, desk, id := deskKeeping(t)
+	must(t, desk.disconnect(id))
+	waitAll(t, "the connection gone", func() bool { return len(srv.serving.clients) == 0 }, srv, desk)
+	srv.st.Notices = nil
+	forgetName(srv, desk.net.info.Device)
+	desk.handle(OpenKakel{Device: srv.net.info.Device})
+	waitAll(t, "the desktop in again", func() bool { return len(srv.serving.clients) == 1 && desk.machines.Get(id).Window != nil }, srv, desk)
+	must(t, desk.disconnect(id))
+	waitAll(t, "the connection gone", func() bool { return len(srv.serving.clients) == 0 }, srv, desk)
+	moment(t, 2*time.Second, srv, desk)
+	if !slices.ContainsFunc(srv.st.Notices, func(n Notice) bool { return strings.HasSuffix(n.Title, " connected") }) {
+		t.Errorf("a kakel connected and went, and the notices are %+v", srv.st.Notices)
+	}
+}
+
+// News of the network comes in the order it happened, whoever has a name.
+func TestNewsComesInOrder(t *testing.T) {
+	_, srv, desk := deskOnServer(t)
+	nobody := strings.Repeat("5a3ff085", 4)
+	var said []string
+	desk.sayNews(netmember.News{Kind: netmember.NewsLetIn, Device: network.Device{ID: nobody}, By: srv.net.info.Device}, func(title, _ string) { said = append(said, title) })
+	desk.sayNews(netmember.News{Kind: netmember.NewsRemoved, Device: network.Device{ID: srv.net.info.Device}, By: desk.net.info.Device}, func(title, _ string) { said = append(said, title) })
+	desk.saysWaiting()
+	if len(said) != 2 || !strings.Contains(said[0], "was let into") {
+		t.Errorf("one was let in and then one removed, and it was said as %q", said)
+	}
+}
+
+// A computer let in that calls itself what one of the user's is called is told apart in the notice.
+func TestALookalikeLetInIsToldApart(t *testing.T) {
+	_, srv, desk := deskOnServer(t)
+	other, mine := strings.Repeat("5a3ff085", 4), srv.net.info.Device
+	names := maps.Clone(desk.net.names)
+	names[other] = names[mine]
+	desk.net.names = names
+	said := func(device string) (title string) {
+		desk.sayNews(netmember.News{Kind: netmember.NewsLetIn, Device: network.Device{ID: device}, By: mine}, func(s, _ string) { title = s })
+		return title
+	}
+	if a, b := said(other), said(mine); a == b {
+		t.Errorf("two computers are both told of as %q", a)
 	}
 }

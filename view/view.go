@@ -159,6 +159,9 @@ type Window struct {
 	// them, and netRelay the host of its relay.
 	kakels   []app.NetDevice
 	netRelay string
+	// netAway names what the kakels meet at while it can't be reached
+	// (app.NetworkState.Away).
+	netAway string
 	// netIn says this kakel is in a network; netShown are the machines
 	// its other kakels show, netShowing its own it shows them, and netLeft
 	// what removed kakels left (#354).
@@ -2298,6 +2301,7 @@ func (w *Window) Update(st app.State, u *gunim.UI) {
 	rows = joinedRows(rows, all, app.Share{Panes: st.AgentPanes()}, st.Joined)
 	// The kakels of the network, each with a card, connected or not.
 	w.kakels, w.netRelay = st.Network.Devices, relayHostOf(firstReached(st.Network))
+	w.netAway = st.Network.Away
 	w.netShares, w.netName = st.Network.Shares, st.Network.Name
 	w.netIn, w.netShown, w.netShowing, w.netLeft = st.Network.In, st.Network.Shown, st.Network.Showing, st.Network.Left
 	rows = kakelRows(rows, st.Network.Devices)

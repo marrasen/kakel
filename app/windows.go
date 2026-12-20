@@ -101,6 +101,20 @@ type (
 	}
 )
 
+// windowDial is a connection to another kakel on its way: how what comes of it
+// is told, which a user who asks for it meanwhile changes.
+type windowDial struct {
+	// quiet, inPlace and logPane are as reachWindow has them for who asked
+	// first. byUser says the user asked for it.
+	quiet, inPlace, byUser bool
+	logPane                string
+	// asking counts the questions it has up, which its user may be answering.
+	asking atomic.Int32
+}
+
+// dialAsking is the key of a connection's windowDial in its context.
+type dialAsking struct{}
+
 // KnownWindowsFile is where the host keys of the windows connected to
 // are kept.
 const KnownWindowsFile = "known_windows"
@@ -265,7 +279,17 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 		return fmt.Errorf("already connected to %s", a.machines.Name(name))
 	case a.machines.Get(name).Dialing != nil:
 		// On its way already: that connection is the one asked for, and
-		// whoever asked hears how it went.
+		// whoever asked hears how it went. A quiet try that the user asks
+		// for meanwhile is theirs, and says how it went.
+		if d := a.dials[name]; d != nil && !quiet && !in.NoAsk && !d.byUser {
+			d.quiet, d.inPlace, d.byUser = false, in.InPlace, true
+			if !in.InPlace {
+				d.logPane = a.watchDial(name)
+			}
+			if then == nil {
+				then = func(error) {}
+			}
+		}
 		if then != nil {
 			a.machines.At(name).Waiters = append(a.machines.At(name).Waiters,
 				a.orAsking(in.NoAsk, func() error { return a.reachWindow(in, quiet, then) }, then))
@@ -327,6 +351,12 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 	if in.NoAsk {
 		dctx = context.WithValue(dctx, noAsking{}, true)
 	}
+	dial := &windowDial{quiet: quiet, inPlace: in.InPlace, byUser: !quiet && !in.NoAsk}
+	dctx = context.WithValue(dctx, dialAsking{}, dial)
+	if a.dials == nil {
+		a.dials = map[machines.ID]*windowDial{}
+	}
+	a.dials[name] = dial
 	a.machines.At(name).Dialing = cancel
 	acct := a.dialLog(name)
 	shown := relay.Shown(addr)
@@ -334,9 +364,8 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 		shown = a.machines.Name(name)
 	}
 	logLine(acct, "", "connecting to the kakel at "+shown)
-	logPane := ""
 	if !quiet && !in.InPlace {
-		logPane = a.watchDial(name)
+		dial.logPane = a.watchDial(name)
 	}
 	began := time.Now()
 	kept := &signIns{}
@@ -439,15 +468,29 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 			win, err = nil, context.Canceled
 		}
 		a.events <- func() {
+			if err == nil && dctx.Err() != nil {
+				// Given up on as it came in, before this ran
+				late := win
+				go func() { _ = late.Close() }()
+				win, err = nil, context.Canceled
+			}
 			a.machines.At(name).Dialing = nil
+			if a.dials[name] == dial {
+				delete(a.dials, name)
+			}
+			logPane := dial.logPane
 			cancel()
 			a.showStatus()
 			// Whoever asked for it again waits on this one.
 			waiting := a.machines.Get(name).Waiters
 			a.machines.At(name).Waiters = nil
+			dialLog := ""
 			defer func() {
 				for _, w := range waiting {
 					w(err)
+				}
+				if d := a.dials[name]; d != nil && d.logPane == "" {
+					d.logPane = dialLog
 				}
 				if then != nil {
 					then(err)
@@ -462,8 +505,11 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 					a.closePane(logPane)
 				}
 				switch {
-				case quiet || errors.Is(err, errDeclined) || errors.Is(err, context.Canceled):
-				case in.InPlace:
+				case dial.quiet || errors.Is(err, errDeclined) || errors.Is(err, context.Canceled):
+				case in.NoAsk && errors.Is(err, errNoAsking):
+					// Whoever asked for it meanwhile has it tried again, with what it has to ask, its log still up
+					dialLog = logPane
+				case dial.inPlace:
 					a.post(Notice{Kind: NoticeFailed, Title: "Couldn't connect to the kakel at " + named(), Body: err.Error(),
 						Action: "Show Log", On: ShowMachine{Machine: name, Row: MachineRowLog}})
 					a.problem()
@@ -508,7 +554,7 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 				a.showServing()
 			}
 			a.keepSignIns(kept)
-			if !quiet {
+			if !dial.quiet {
 				a.done()
 			}
 			if askErr != nil && (sharedAs != "" || a.mshares[name] != nil) {
@@ -668,6 +714,14 @@ func (a *app) windowGone(name machines.ID, w *machines.Window, why error) {
 	a.machines.At(name).Window = nil
 	a.machineShareGone(name, w)
 	if a.machines.IsKakel(name) {
+		// It was there until now, also where no hub saw it
+		if device, ok := name.NetDevice(); ok && a.net.m != nil {
+			if a.net.seen == nil {
+				a.net.seen = map[string]time.Time{}
+			}
+			a.net.seen[device] = time.Now()
+			a.netSaveSeen()
+		}
 		a.showNetwork()
 	}
 	// The servers reached through it go with it: let go of with it
@@ -1054,8 +1108,10 @@ func (a *app) openThroughHow(window machines.ID, key string, cmd command, id, ti
 				if len(cmd.argv) > 0 {
 					what = "Couldn't run " + joinLine(cmd.argv) + " on "
 				}
-				a.failed(what+a.machines.Name(on), err.Error())
-				a.stayIfEmpty()
+				if !at.unsaid {
+					a.failed(what+a.machines.Name(on), err.Error())
+					a.stayIfEmpty()
+				}
 				then("", err)
 				return
 			}
@@ -1064,7 +1120,11 @@ func (a *app) openThroughHow(window machines.ID, key string, cmd command, id, ti
 				// calls it, which can come a moment after the pane.
 				a.naming[id] = window
 			}
-			a.addPane(a.paneOn(on, Pane{ID: id, Title: title, Command: len(cmd.argv) > 0}), screen.Open(sess, a.palette, a.windowHooks(id, window, on, key)), at)
+			add := a.addPane
+			if at.quiet {
+				add = a.addPaneQuietly
+			}
+			add(a.paneOn(on, Pane{ID: id, Title: title, Command: len(cmd.argv) > 0}), screen.Open(sess, a.palette, a.windowHooks(id, window, on, key)), at)
 			added = true
 			a.bindFar(w, far.ID, id)
 			a.showWindows()

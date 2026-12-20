@@ -791,9 +791,8 @@ func (a *app) clientCame(c *serve.Client) {
 			}
 			title, body := who()+" connected", "From "+a.clientFrom(c)+". "+what
 			if !slices.Contains(a.serving.clients, c) {
-				// Gone again before its name came
-				log.Printf("%s: %s", title, body)
-				return
+				// It was here all the same, and giving no name must not hide that
+				body += " It has disconnected again."
 			}
 			a.notify(title, body, "")
 		})

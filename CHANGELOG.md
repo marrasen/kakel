@@ -75,6 +75,12 @@ older kakel lacks the hub's door key.
 - **Notices call a kakel by its name**, as on its card, and not by an ID such
   as `net:8c29…`. So do titles, rows and the list of who is in. When a new
   kakel's name isn't known yet, the notice waits for it a moment. (#483)
+- What changed in your network is no longer lost when kakel ends before it
+  said so: it says it at the next start. Two computers with the same name are
+  told apart by the start of their key.
+- **A card says when the hub can't be reached**, as *Can't reach the hub, last
+  seen 18:40*, and no longer only when the kakel was last seen, as if it were
+  off: nobody can know that then. One you are connected to counts as online.
 
 ## v0.12.2-beta.32
 

@@ -27,7 +27,8 @@ import (
 // network, under YOUR KAKELS, above the folders: each a card with its
 // name and badge, a dot on the badge's corner that is green while the
 // kakel is online and fades to grey as it goes away, "last seen 3 h
-// ago" once it has, and a chip saying the path to it. Its first button,
+// ago" once it has, or that the hub can't be reached while nobody can say,
+// and a chip saying the path to it. Its first button,
 // Open Window, opens a window on it, through the network relay, by
 // roster: no code and no fingerprint.
 
@@ -81,7 +82,23 @@ func (w *Window) kakelCard(m machines.ID, d app.NetDevice, now time.Time) cardIn
 		}
 	}
 	c.sub = role + " · " + seenWords(d, now)
+	if w.netAway != "" && !d.Online {
+		// Nobody can tell whether it is online: why, in the place of what
+		// kind it is, which its badge shows.
+		c.sub = awayWords(w.netAway, d, now)
+	}
 	return c
+}
+
+// awayWords says, of the kakel d, that what the kakels meet at, away,
+// can't be reached, and when d was last seen: by the clock, as that moment
+// stays while nothing new is heard.
+func awayWords(away string, d app.NetDevice, now time.Time) string {
+	s := "Can't reach " + away
+	if d.Seen.IsZero() {
+		return s + ", not seen yet"
+	}
+	return s + ", last seen " + clockAt(d.Seen, now)
 }
 
 // seenWords says whether the kakel d is online, or when it was last

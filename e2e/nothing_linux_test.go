@@ -544,6 +544,12 @@ func saying(text string) match {
 	}
 }
 
+// describedAs is something whose line under its name says text, as a card
+// in Machines.
+func describedAs(text string) match {
+	return func(n node) bool { return n.shown() && strings.Contains(n.Desc, text) }
+}
+
 // field is a text field whose name says text.
 func field(text string) match {
 	return func(n node) bool { return n.Role == "text field" && saying(text)(n) }
@@ -1400,8 +1406,8 @@ func (d *newcomer) restart() {
 	// The bad days: "The desktop is off". The laptop, away at the office,
 	// says so on the cards, and when it last saw the hub.
 	d.laptop.command(d.lw, "Go to Machines")
-	if !d.laptop.shows(d.lw, saying("Can't reach the hub, last seen "), longest) {
-		d.needs(d.laptop, d.lw, "#462", "\"Can't reach the hub, last seen …\" on the cards, with the hub off", saying("Can't reach the hub, last seen "))
+	if away := describedAs("Can't reach the hub, last seen "); !d.laptop.shows(d.lw, away, longest) {
+		d.needs(d.laptop, d.lw, "#462", "\"Can't reach the hub, last seen …\" on the cards, with the hub off", away)
 	}
 	d.startDeskAgain()
 	d.everythingAgain(d.desktop)

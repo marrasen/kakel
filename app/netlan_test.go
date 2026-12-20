@@ -378,6 +378,27 @@ func TestDirectOnlyAtHome(t *testing.T) {
 		return d.Path == "direct" && d.Via == at
 	}, srv, desk)
 
+	// With the relay gone, it is there all the same, and says so as long as
+	// the connection holds. What it was last seen is when that went.
+	for addr, st := range desk.net.stays {
+		st.cancel()
+		desk.netReached(desk.net.m, addr, false, nil)
+	}
+	waitAll(t, "the desktop to know that the relay is out of reach", func() bool { return desk.st.Network.Away == "the relay" }, desk)
+	if d, _ := device(desk, "server"); !d.Online {
+		t.Error("connected to on the LAN, it isn't online")
+	}
+	gone := time.Now()
+	if err := desk.disconnect(id); err != nil {
+		t.Fatal(err)
+	}
+	waitAll(t, "the connection to go", func() bool { return desk.machines.Get(id).Window == nil }, desk)
+	if d, _ := device(desk, "server"); d.Online || d.Seen.Before(gone) {
+		t.Errorf("gone, with no relay in reach, it is online: %v, last seen %v, before it went at %v", d.Online, d.Seen, gone)
+	}
+	clear(desk.net.stays)
+	desk.netStays(desk.net.m)
+
 	srv.handle(NetworkHome{On: false})
 	waitAll(t, "the server to stop listening", func() bool { return srv.net.lan.way == nil }, srv, desk)
 	if c, err := net.DialTimeout("tcp", at, 2*time.Second); err == nil {

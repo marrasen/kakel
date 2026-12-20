@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/relay"
@@ -146,9 +147,31 @@ func (a *app) openTabsOf(name machines.ID, win int, front bool, done func()) {
 	}
 	all := ownTabs(w.Serve.Opens(), w.Serve.Layout())
 	if !a.ownWindow(name, w) || len(all) == 0 {
-		if err := a.openThen(name, Placement{Win: win}, func(string, error) { done() }); err != nil {
+		failed := func(err error) {
 			a.failed("Couldn't open a shell on "+a.machines.Name(name), err.Error())
+			a.stayIfEmpty()
 			done()
+		}
+		if err := a.openThen(name, Placement{Win: win, quiet: !front, unsaid: true}, func(_ string, err error) {
+			if err == nil {
+				done()
+				return
+			}
+			// Failed as the connection dropped, it opens once that is made again
+			a.afterGone(w, func() {
+				r := a.rejoins[name]
+				switch {
+				case a.machines.Get(name).Window == w || r == nil:
+					failed(err)
+				case r.start:
+					// Its tabs open with it
+					done()
+				default:
+					a.afterShown(r, func() { a.openTabsOf(name, win, false, done) }, done)
+				}
+			})
+		}); err != nil {
+			failed(err)
 		}
 		return
 	}
@@ -239,14 +262,35 @@ func (a *app) keepReconnect() error {
 	}
 	a.keptReconnect = ids
 	if err := a.settings.PutReconnect(ids); err != nil {
-		a.keep("the kakels to connect to again", err)
+		if a.keepingAgain == nil {
+			a.keep("the kakels to connect to again", err)
+		} else {
+			log.Printf("the kakels to connect to again still can't be kept: %v", err)
+			a.keepingAgain.Stop()
+		}
+		a.keepingAgain = time.AfterFunc(keepAgainAfter, func() {
+			a.toLoop(func() {
+				if !a.gone {
+					_ = a.keepReconnect()
+				}
+			})
+		})
 		return fmt.Errorf("keep the kakels to connect to again: %w", err)
+	}
+	if a.keepingAgain != nil {
+		a.keepingAgain.Stop()
+		a.keepingAgain = nil
+		log.Printf("the kakels to connect to again are kept now")
 	}
 	return nil
 }
 
+// keepAgainAfter is how long after the list of them couldn't be written, as on a full disk, it is tried again; a
+// variable so a test can change it.
+var keepAgainAfter = time.Minute
+
 // reconnectMoved keeps what to connect to again as it changes, so it is right also after a power cut, with nobody
-// quitting kakel. One that couldn't be written is tried again at the next change.
+// quitting kakel. One that couldn't be written is tried again at the next change, and every keepAgainAfter.
 func (a *app) reconnectMoved() {
 	if a.settings == nil || !a.keepsReconnect || a.gone {
 		return
