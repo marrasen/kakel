@@ -19,6 +19,8 @@ import (
 // netLaptop is a network made on another kakel, with a relay of its own
 // on a port, and that kakel's admin key, to make invites and approve.
 type netLaptop struct {
+	// of is the kakel that m is in use by, nil for none.
+	of    *app
 	m     *netmember.Member
 	admin ed25519.PrivateKey
 	code  network.RecoveryCode
@@ -71,11 +73,35 @@ func startNetLaptopBehind(t *testing.T, behind func(addr string) string) netLapt
 
 func (l netLaptop) invite(t *testing.T, role network.Role) netmember.Invited {
 	t.Helper()
-	inv, err := l.m.Invite(t.Context(), role, time.Now())
-	if err != nil {
+	var inv netmember.Invited
+	if err := l.turn(t.Context(), func(ctx context.Context) (err error) {
+		inv, err = l.m.Invite(ctx, role, time.Now())
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	return inv
+}
+
+// turn runs do while no step of l's own kakel uses its network, as each of
+// that kakel's steps does.
+func (l netLaptop) turn(ctx context.Context, do func(ctx context.Context) error) error {
+	if l.of == nil {
+		return do(ctx)
+	}
+	return l.of.net.mu.DoNow(ctx, do)
+}
+
+func (l netLaptop) enrolment(ctx context.Context, id string) (e network.Enrolment, ok bool, err error) {
+	err = l.turn(ctx, func(ctx context.Context) (err error) {
+		e, ok, err = l.m.Enrolment(ctx, id, time.Now())
+		return err
+	})
+	return e, ok, err
+}
+
+func (l netLaptop) approve(ctx context.Context, e network.Enrolment) error {
+	return l.turn(ctx, func(ctx context.Context) error { return l.m.Approve(ctx, e, l.admin) })
 }
 
 // netApp is the program side of a kakel with an SSH key and no network.
@@ -158,14 +184,14 @@ func TestAJoiningLaptopGetsItsOwnAdminKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e, ok, err := l.m.Enrolment(t.Context(), inv.Invite.ID(), time.Now())
+	e, ok, err := l.enrolment(t.Context(), inv.Invite.ID())
 	if err != nil || !ok {
 		t.Fatalf("no enrolment: %v, %v", ok, err)
 	}
 	if !e.Admin.Equal(own.Public()) {
 		t.Fatal("the enrolment carries another admin key than the one in the secrets")
 	}
-	if err := l.m.Approve(t.Context(), e, l.admin); err != nil {
+	if err := l.approve(t.Context(), e); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, a, "the approval", func() bool { return a.st.Network.In })
@@ -316,7 +342,7 @@ func TestTheLauncherJoinsANetwork(t *testing.T) {
 	}
 	answer(t, a, "No secrets yet", true)
 	waitFor(t, a, "the join", func() bool { return a.st.Network.Joining })
-	if _, ok, err := l.m.Enrolment(t.Context(), inv.Invite.ID(), time.Now()); err != nil || !ok {
+	if _, ok, err := l.enrolment(t.Context(), inv.Invite.ID()); err != nil || !ok {
 		t.Fatalf("the laptop has no enrolment from the launcher's join: %v, %v", ok, err)
 	}
 

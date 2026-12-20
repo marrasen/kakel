@@ -228,8 +228,8 @@ func TestTheStoreTellsARecoveryFork(t *testing.T) {
 		{"one the code signed", byCode, true, 1},
 		{"one an admin signed", byAdmin, false, 1},
 	} {
-		parent, fork, err := s.RecoveryFork(c.sr)
-		if err != nil || fork != c.fork || (fork && parent != c.parent) {
+		parent, run, err := s.RecoveryFork(c.sr)
+		if fork := len(run) > 0; err != nil || fork != c.fork || (fork && parent != c.parent) {
 			t.Errorf("%s: %d, %v, %v", c.what, parent, fork, err)
 		}
 	}
@@ -347,6 +347,63 @@ func TestTheNewestRosterCostsTheSameWhateverTheHistory(t *testing.T) {
 	t.Logf("7 versions: %.0f allocations; 100: %.0f", few, many)
 	if many > 1.2*few {
 		t.Errorf("at 100 versions the newest takes %.0f allocations, at 7 %.0f", many, few)
+	}
+}
+
+// A version more costs the same however many are held: it is checked against
+// the newest, and none of the others is read again.
+func TestAVersionMoreReadsNoOther(t *testing.T) {
+	n := newNet(t)
+	s, err := OpenStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.StartRoster(n.v1, n.r1); err != nil {
+		t.Fatal(err)
+	}
+	var signed []SignedRoster
+	for r := n.r1; len(signed) < 4; {
+		sr, after := next(t, r, n.adminA, nil)
+		signed, r = append(signed, sr), after
+	}
+	for _, sr := range signed[:3] {
+		if err := s.PutRoster(sr); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := s.Roster(); err != nil {
+		t.Fatal(err)
+	}
+	// Whoever reads version 2 again now fails.
+	if err := os.WriteFile(s.path(dirRoster, rosterName(2)), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, run, err := s.RecoveryFork(signed[3]); run != nil || err != nil {
+		t.Errorf("asking whether the next one is a fork: %v, %v", run, err)
+	}
+	if err := s.PutRoster(signed[3]); err != nil {
+		t.Errorf("the next one: %v", err)
+	}
+	if err := s.PutRoster(signed[3]); err != nil {
+		t.Errorf("the newest again: %v", err)
+	}
+	if err := s.PutRoster(signed[1]); !errors.Is(err, ErrOlder) {
+		t.Errorf("one held already: %v", err)
+	}
+	if err := s.PutEarlier(signed[1]); !errors.Is(err, ErrUntrusted) {
+		t.Errorf("one held already, as an earlier one: %v", err)
+	}
+	if r, _, err := s.Roster(); err != nil || r.Version != 5 {
+		t.Errorf("the newest is %+v, %v", r, err)
+	}
+	// Nor do those who ask for all of them at every change: what a change
+	// costs doesn't grow with the versions.
+	if held, rs, err := s.Chain(); err != nil || len(held) != 5 || len(rs) != 5 || rs[0].Version != 1 || rs[4].Version != 5 {
+		t.Errorf("all of them: %d and %d, %v", len(held), len(rs), err)
+	}
+	// The damage is found by what reads them all.
+	if _, err := s.Rosters(0); err == nil {
+		t.Error("the damaged version isn't found")
 	}
 }
 

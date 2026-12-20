@@ -59,9 +59,10 @@ func (h *fakeHold) Stop() {
 func withFakeAwake(t *testing.T) *fakeAwake {
 	t.Helper()
 	f := &fakeAwake{}
-	was, wasAfter, wasBattery := awakeStart, hubFirewallAfter, hasBattery
+	was, wasAfter, wasBattery, wasFirst := awakeStart, hubFirewallAfter, hasBattery, hubAskFirst
+	hubAskFirst = 300 * time.Millisecond
 	awakeStart, hubFirewallAfter, hasBattery = f.start, []time.Duration{time.Millisecond}, func() bool { return false }
-	t.Cleanup(func() { awakeStart, hubFirewallAfter, hasBattery = was, wasAfter, wasBattery })
+	t.Cleanup(func() { awakeStart, hubFirewallAfter, hasBattery, hubAskFirst = was, wasAfter, wasBattery, wasFirst })
 	return f
 }
 
@@ -206,11 +207,31 @@ func TestTheHubStopsAndStartsAgain(t *testing.T) {
 	}
 	_ = c.Close()
 	a.handle(NetworkHub{On: true})
+	waitFor(t, a, "the hub on again", func() bool { return a.hub.srv != nil })
 	if a.hub.srv == nil || a.hub.port != port || string(a.hub.srv.Pin()) != string(pin) {
 		t.Fatalf("on again, the hub runs %v on port %d", a.hub.srv != nil, a.hub.port)
 	}
 	if !loadHubKept(dir).On {
 		t.Error("on again, the hub isn't kept on")
+	}
+}
+
+// Turned off while it still asks for a newer roster, the hub does not
+// start, and stays off.
+func TestAHubTurnedOffAsItStartsStaysOff(t *testing.T) {
+	a, _ := hubApp(t)
+	dir, _ := a.hubDir()
+	a.handle(NetworkHub{On: false})
+	answer(t, a, "Stop the hub?", true)
+	waitFor(t, a, "the hub stopped", func() bool { return a.hub.srv == nil })
+	a.handle(NetworkHub{On: true})
+	if !a.hub.starting {
+		t.Fatal("the hub doesn't ask first")
+	}
+	a.handle(NetworkHub{On: false})
+	waitFor(t, a, "the asking over", func() bool { return !a.hub.starting })
+	if a.hub.srv != nil || loadHubKept(dir).On {
+		t.Fatal("turned off as it asked, the hub started anyway")
 	}
 }
 
@@ -252,6 +273,7 @@ func TestAHubPortInUseIsSaid(t *testing.T) {
 	}
 	defer func() { _ = taken.Close() }()
 	a.handle(NetworkHub{On: true})
+	waitFor(t, a, "the hub's start tried", func() bool { return a.hub.problem != "" && !a.hub.starting })
 	if a.hub.srv != nil {
 		t.Fatal("the hub started on a port in use")
 	}
@@ -364,9 +386,7 @@ func TestATakenTCPPortIsSaid(t *testing.T) {
 	answer(t, a, "Stop the hub?", true)
 	waitFor(t, a, "the hub stopped", func() bool { return a.hub.srv == nil })
 	a.handle(NetworkHub{On: true})
-	if a.hub.srv == nil {
-		t.Fatal("the hub didn't start on UDP")
-	}
+	waitFor(t, a, "the hub on UDP", func() bool { return a.hub.srv != nil && !a.hub.starting })
 	if h := a.st.Network.Hub; h == nil || !strings.HasPrefix(h.Problem, want) {
 		t.Fatalf("the page says %+v", h)
 	}
@@ -398,8 +418,9 @@ func TestTCPOffEndsItsConnections(t *testing.T) {
 	}
 }
 
-// Out of the network, the hub's folder is set aside: a new network made
-// with this computer as its hub then gets a hub of its own.
+// Removed by another kakel, this one sets its hub's folder aside, and says
+// where: a new network made with this computer as its hub, at once, gets a hub
+// of its own.
 func TestLeftTheNetworkMakesAnotherAsItsHub(t *testing.T) {
 	withFakeAwake(t)
 	a, _ := hubApp(t)
@@ -416,7 +437,9 @@ func TestLeftTheNetworkMakesAnotherAsItsHub(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(filepath.Dir(dir), "hub-left-"+old, hubLockFile)); err != nil {
 		t.Fatalf("the hub's folder isn't set aside: %v", err)
 	}
-	waitFor(t, a, "the network gone", func() bool { a.showNetwork(); return !a.st.Network.In && a.st.Network.HubPlan != nil })
+	if a.st.Network.In || a.st.Network.HubPlan == nil {
+		t.Fatalf("out of the network, the page says %+v", a.st.Network)
+	}
 	a.handle(NetworkCreate{Name: "Cabin", Here: true, Awake: true})
 	waitFor(t, a, "the new network made", func() bool { return a.st.Network.In || a.st.Network.Problem != "" })
 	if p := a.st.Network.Problem; p != "" {
@@ -424,6 +447,9 @@ func TestLeftTheNetworkMakesAnotherAsItsHub(t *testing.T) {
 	}
 	if a.hub.srv == nil || !a.hub.srv.Owned() || string(a.hub.srv.Pin()) == string(oldPin) {
 		t.Fatal("the new network has no hub of its own")
+	}
+	if n := lastSaid(a, "This kakel was removed from Home"); !strings.Contains(n.Body, "hub-left-"+old) {
+		t.Errorf("the notice doesn't name the hub's folder: %+v", n)
 	}
 }
 

@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/marrasen/kakel/internal/keyseal"
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/relay"
 )
@@ -31,9 +30,6 @@ func startServerHub(t *testing.T) *serverHub {
 	if os.Geteuid() == 0 {
 		t.Skip("the relay's WireGuard must run as a normal user")
 	}
-	was := keyseal.Off
-	keyseal.Off = true
-	t.Cleanup(func() { keyseal.Off = was })
 	dir := t.TempDir()
 	c, err := relay.KeptHubClaim(dir)
 	if err != nil {

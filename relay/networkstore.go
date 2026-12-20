@@ -50,6 +50,10 @@ var errFull = errors.New("the network relay holds as much as it takes")
 type rosterFile struct {
 	Rosters []network.SignedRoster `json:"rosters"`
 	Vouch   *network.RecoveryVouch `json:"vouch,omitempty"`
+	// Left are devices that only versions dropped since listed.
+	Left []leftOut `json:"left,omitempty"`
+	// Told are RosterPull's.
+	Told []string `json:"told,omitempty"`
 }
 
 // rosters is the chain the relay serves: every version it was given,
@@ -59,6 +63,8 @@ type rosters struct {
 	signed []network.SignedRoster
 	opened []*network.Roster
 	vouch  *network.RecoveryVouch
+	left   []leftOut
+	told   []string
 	size   int
 }
 
@@ -121,19 +127,21 @@ func readRosters(path string) (*rosters, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	return &rosters{signed: f.Rosters, opened: opened, vouch: f.Vouch, size: len(b)}, nil
+	return &rosters{signed: f.Rosters, opened: opened, vouch: f.Vouch, left: f.Left, told: f.Told, size: len(b)}, nil
 }
 
 // encode is roster.json's bytes for rs.
 func (rs *rosters) encode() ([]byte, error) {
-	return json.Marshal(rosterFile{Rosters: rs.signed, Vouch: rs.vouch})
+	return json.Marshal(rosterFile{Rosters: rs.signed, Vouch: rs.vouch, Left: rs.left, Told: rs.told})
 }
 
 // fit is roster.json's bytes for rs, at most most of them. When they
 // come to more, the oldest versions go until they fit, but never the
 // vouched version, those after it or the newest: a kakel that is behind
-// still finds the version it holds while there is room. errFull says
-// they do not fit even so.
+// still finds the version it holds while there is room. With the code's
+// version pushed comes the new code's vouch for it, so everything before
+// it may go: that always fits, as the devices noted with it are bounded too
+// (leaveOut). errFull says they do not fit even so.
 func (rs *rosters) fit(most int) ([]byte, error) {
 	body, err := rs.encode()
 	if err != nil || len(body) <= most {
@@ -145,23 +153,28 @@ func (rs *rosters) fit(most int) ([]byte, error) {
 			keep = i
 		}
 	}
-	over, drop := len(body)-most, 0
-	for drop < keep && over > 0 {
-		b, err := json.Marshal(rs.signed[drop])
-		if err != nil {
+	// Noting the devices of those that go takes room too, so it may take
+	// another round. Each round begins from what rs was, to note them all.
+	was := *rs
+	for drop, over := 0, len(body)-most; over > 0; over = len(body) - most {
+		for over > 0 {
+			if drop >= keep {
+				return nil, errFull
+			}
+			b, err := json.Marshal(was.signed[drop])
+			if err != nil {
+				return nil, err
+			}
+			over -= len(b) + 1
+			drop++
+		}
+		rs.signed, rs.opened, rs.left = was.signed[drop:], was.opened[drop:], was.left
+		rs.leaveOut(nil, was.opened[:drop], was.signed[:drop])
+		if body, err = rs.encode(); err != nil {
 			return nil, err
 		}
-		over -= len(b) + 1
-		drop++
 	}
-	if over > 0 {
-		return nil, errFull
-	}
-	rs.signed, rs.opened = rs.signed[drop:], rs.opened[drop:]
-	if body, err = rs.encode(); err == nil && len(body) > most {
-		return nil, errFull
-	}
-	return body, err
+	return body, nil
 }
 
 // writeWhole puts body at path in one step: a crash leaves the old file

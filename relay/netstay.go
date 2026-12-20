@@ -42,6 +42,10 @@ type NetStay struct {
 	// addrs in the tunnel leads to, to answer with c.AnswerPorts. With
 	// Asked nil the question is refused.
 	Asked func(c *NetworkClient, ticket, phone string, addrs []string, behind <-chan struct{})
+	// Down is told as soon as an open socket is gone, while Opened or
+	// Event may still work on what came before. Lost follows. It may be
+	// nil.
+	Down func()
 	// Lost is told each time the socket is lost or could not be opened,
 	// and why.
 	Lost func(err error)
@@ -150,6 +154,9 @@ func (s *NetStay) once1(ctx context.Context) error {
 			return ctx.Err()
 		}
 		if err != nil {
+			if s.Down != nil {
+				s.Down()
+			}
 			return err
 		}
 		switch {

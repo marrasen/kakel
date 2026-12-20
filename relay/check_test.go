@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -172,6 +173,72 @@ func fakeRelay(t *testing.T, h http.HandlerFunc) (addr string, pin []byte) {
 	go func() { _ = srv.Serve(ln) }()
 	t.Cleanup(func() { _ = srv.Close() })
 	return ln.Addr().String(), sum[:]
+}
+
+// lostAlert is a connection on which a TLS alert is lost when the caller has
+// already sent more, as on Windows: the close is a reset then.
+type lostAlert struct {
+	net.Conn
+	refused atomic.Bool
+	resets  *atomic.Int64
+}
+
+func (c *lostAlert) Write(p []byte) (int, error) {
+	if c.refused.Load() {
+		_ = c.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+		if n, _ := c.Read(make([]byte, 1)); n > 0 {
+			c.resets.Add(1)
+			_ = c.Conn.(*net.TCPConn).SetLinger(0)
+			_ = c.Close()
+			return 0, net.ErrClosed
+		}
+	}
+	return c.Conn.Write(p)
+}
+
+// A relay that turns the key away while the request is coming in closes with a
+// reset. The check still says that the relay is claimed.
+func TestCheckSaysClaimedWhenTheAlertIsLost(t *testing.T) {
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := keyCert(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(cert.Certificate[0])
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	var resets atomic.Int64
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				c := &lostAlert{Conn: conn, resets: &resets}
+				cfg := kakelsOnly(func(ed25519.PublicKey) bool { c.refused.Store(true); return false })
+				cfg.Certificates, cfg.NextProtos = []tls.Certificate{cert}, []string{"http/1.1"}
+				_ = tls.Server(c, cfg).HandshakeContext(context.Background())
+				_ = c.Close()
+			}()
+		}
+	}()
+	// The request may come in with the end of the handshake, and is read with
+	// it then: no alert is lost, so check again.
+	for i := 0; resets.Load() == 0; i++ {
+		if i == 50 {
+			t.Fatal("no alert was lost, so the test shows nothing")
+		}
+		if r := CheckNetworkRelay(ctx(t), ln.Addr().String(), sum[:]); r.State != CheckClaimed {
+			t.Fatalf("it says %v: %v", r.State, r.Err)
+		}
+	}
 }
 
 func TestCheckSaysClaimedOnlyWhenTurnedAway(t *testing.T) {

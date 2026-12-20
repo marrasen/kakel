@@ -142,12 +142,50 @@ func (m *Member) SetHubHostFirst(ctx context.Context, admin ed25519.PrivateKey, 
 		}
 		hosts := append([]string{host}, slices.DeleteFunc(slices.Clone(h.Hosts), func(x string) bool { return x == host })...)
 		if len(hosts) > network.MostHubHosts {
+			if h.Device != m.Info.Device {
+				return false, fmt.Errorf("the hub has %d names or addresses already, as many as it may, and only the computer that runs it takes one away", network.MostHubHosts)
+			}
 			hosts = hosts[:network.MostHubHosts]
 		}
 		h.Hosts = hosts
 		return true, nil
 	})
 	return err
+}
+
+// PutHubRight writes into the roster how this kakel's own hub, whose
+// certificate is pin, really runs: on port, and with key for phones. A
+// wrong port or key there cuts everybody else off from a hub that runs, and
+// this kakel is the one that knows. The hub says yes to it. A hub with no
+// key for phones in the roster gets none here. A key that changes changes in
+// every address that names it too, as in ChangeRelayWireGuard.
+func (m *Member) PutHubRight(ctx context.Context, admin ed25519.PrivateKey, pin []byte, port int, key []byte) error {
+	if !m.Joined() || m.Info.Role != network.RoleAdmin {
+		return errHubAdmin
+	}
+	var addr string
+	newKey := false
+	_, err := m.changeRoster(ctx, admin, nil, func(next *network.Roster) (bool, error) {
+		rl := next.RelayByPin(pin)
+		if rl == nil || rl.Hub == nil || rl.Hub.Device != m.Info.Device {
+			return false, errors.New("the roster doesn't name this computer's hub any more")
+		}
+		addr = rl.Address
+		wg := rl.WireGuard
+		newKey = wg != nil && len(key) > 0 && !bytes.Equal(wg.Key, key)
+		if rl.Hub.Port == port && (wg == nil || wg.Port == port) {
+			return false, nil
+		}
+		rl.Hub.Port = port
+		if wg != nil {
+			wg.Port = port
+		}
+		return true, nil
+	})
+	if err != nil || !newKey {
+		return err
+	}
+	return m.ChangeRelayWireGuard(ctx, admin, addr, key, port)
 }
 
 // TryHubAt reaches the hub of rl at at alone, host:port, over UDP: nil

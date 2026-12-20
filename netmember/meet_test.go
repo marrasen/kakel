@@ -135,7 +135,7 @@ func TestARemovedKakelIsRefusedAtOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	next := cur.Next()
-	next.Devices = slices.DeleteFunc(next.Devices, func(d network.Device) bool { return d.ID == desktop.Info.Device })
+	next.Drop(desktop.Info.Device)
 	sr, _, err := network.Sign(next, admin)
 	if err != nil {
 		t.Fatal(err)

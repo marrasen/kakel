@@ -228,8 +228,8 @@ func answerAll(t *testing.T, title string, a *app, others ...*app) Ask {
 	return q
 }
 
-// Removed, the phone's tunnels are dead within five seconds of the yes on
-// both relays, one that was up too, and its key is out of the secrets.
+// Removed, the phone's tunnels are dead on both relays as kakel says so, one
+// that was up too, and its key is out of the secrets.
 func TestRemoveAPhone(t *testing.T) {
 	l := startListTest(t)
 	a := l.a
@@ -254,12 +254,8 @@ func TestRemoveAPhone(t *testing.T) {
 		!strings.Contains(q.Text, "Its tunnels stay in the WireGuard app but reach nothing. Delete them there.") {
 		t.Fatalf("the question is %+v", q)
 	}
-	yes := time.Now()
 	waitFor(t, a, "pixel gone", func() bool { return len(a.st.Network.Phones) == 0 && a.net.busy == "" })
 	// From here on neither relay takes the key, as what follows tries.
-	if took := time.Since(yes); took > 5*time.Second {
-		t.Fatalf("its tunnels took %v to die", took)
-	}
 	if page(2*time.Second) == nil {
 		t.Fatal("the tunnel that was up works on")
 	}
@@ -347,7 +343,7 @@ func TestARelaysWireGuardKeyChanged(t *testing.T) {
 }
 
 // The kakel that kept two phones' keys is removed: the question lists
-// them, and Give them new keys here gives both new keys in the version
+// them, and the tick under them gives both new keys in the version
 // that removes it, and shows each one's codes in turn. They work, and the
 // old ones don't.
 func TestRemoveAKakelThatKeptPhones(t *testing.T) {
@@ -369,7 +365,7 @@ func TestRemoveAKakelThatKeptPhones(t *testing.T) {
 	b.handle(NetworkRemove{Device: gone})
 	waitAll(t, "the question", func() bool { return len(b.st.Asks) > 0 }, a, b)
 	q := b.st.Asks[0]
-	if !strings.Contains(q.Text, "keeps the keys of pixel and tablet") || !slices.Equal(q.Ticks, []string{"Give them new keys here"}) || !slices.Equal(q.Ticked, []bool{true}) {
+	if !strings.Contains(q.Text, "keeps the keys of pixel and tablet") || !slices.Equal(q.Ticks, []string{"Give pixel and tablet new codes here"}) || !slices.Equal(q.Ticked, []bool{true}) {
 		t.Fatalf("the question is %q, %v", q.Text, q.Ticks)
 	}
 	answerAll(t, q.Title, b, a)

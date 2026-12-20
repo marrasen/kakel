@@ -89,7 +89,8 @@ func main() {
 	// there; the installed one goes on.
 	// kakel -serve runs on a server with no screen, and is never installed so.
 	// Nor is one asked only which version it is, or for its hub's line.
-	if !app.ServeAsked(os.Args[1:]) && !app.VersionAsked(os.Args[1:]) && !app.HubClaimAsked(os.Args[1:]) {
+	if !app.ServeAsked(os.Args[1:]) && !app.VersionAsked(os.Args[1:]) && !app.HubClaimAsked(os.Args[1:]) &&
+		!app.AcceptHubAsked(os.Args[1:]) {
 		install.Run(app.Installer())
 	}
 	err := run()
@@ -172,11 +173,14 @@ func run() error {
 	if alone, err := app.RunAlone(ctx, opts); alone {
 		return err
 	}
-	if opts.PrintsHubClaim() || opts.InstallsService() {
+	if opts.PrintsHubClaim() || opts.AcceptsHub() || opts.InstallsService() {
 		quiet.ToParentConsole()
 	}
 	if opts.PrintsHubClaim() {
 		return app.PrintHubClaim(os.Stdout)
+	}
+	if opts.AcceptsHub() {
+		return app.AcceptHub(os.Stdin, os.Stdout)
 	}
 	if opts.InstallsService() {
 		return app.InstallService(os.Stdout, opts, os.Args[1:])

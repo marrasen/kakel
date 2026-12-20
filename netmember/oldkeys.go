@@ -103,7 +103,7 @@ func (m *Member) keepOldKey(old ed25519.PrivateKey) error {
 	if rls, err := m.Relays(); err == nil {
 		for _, rl := range rls {
 			if !slices.Contains(m.Info.OldKeysFor, rl.Address) {
-				m.Info.OldKeysFor = append(m.Info.OldKeysFor, rl.Address)
+				m.Change(func(i *Info) { i.OldKeysFor = append(slices.Clone(i.OldKeysFor), rl.Address) })
 			}
 		}
 	}
@@ -113,12 +113,12 @@ func (m *Member) keepOldKey(old ed25519.PrivateKey) error {
 // OldKeysFor are the relays in the roster not yet known to let this
 // kakel's new keys in, after a key replacement: each still lets the old
 // device key in until it is reached.
-func (m *Member) OldKeysFor() []string { return slices.Clone(m.Info.OldKeysFor) }
+func (m *Member) OldKeysFor() []string { return slices.Clone(m.Told().OldKeysFor) }
 
 // dropOldKeys forgets the old device keys keepOldKey kept.
 func (m *Member) dropOldKeys() {
 	_ = keyseal.Remove(filepath.Join(m.Dir, oldKeysFile), oldKeyID(m.Info.Network))
-	m.Info.OldKeysFor = nil
+	m.Change(func(i *Info) { i.OldKeysFor = nil })
 }
 
 // letsNewKeysIn notes that the relay at addr let the keys in use in:
@@ -133,10 +133,11 @@ func (m *Member) letsNewKeysIn(addr string) {
 		return
 	}
 	was := len(m.Info.OldKeysFor)
-	m.Info.OldKeysFor = slices.DeleteFunc(m.Info.OldKeysFor, func(a string) bool {
+	left := slices.DeleteFunc(slices.Clone(m.Info.OldKeysFor), func(a string) bool {
 		// A relay taken off the roster waits for nothing.
 		return a == addr || !slices.ContainsFunc(rls, func(rl network.Relay) bool { return rl.Address == a })
 	})
+	m.Change(func(i *Info) { i.OldKeysFor = left })
 	if len(m.Info.OldKeysFor) == was {
 		return
 	}

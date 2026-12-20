@@ -7,6 +7,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/netip"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -36,6 +37,36 @@ type udpWay struct {
 	toHub, fromHub func([]byte) bool
 	longest        int
 	count          int
+	// marks are the marks of drained that came.
+	marks int
+}
+
+// wayMark is a datagram that the router keeps for itself (drained).
+const wayMark = "the router's own mark"
+
+// drained waits until the router read all that the hub sent before: what is on
+// this computer comes in the order it was sent.
+func (w *udpWay) drained() {
+	w.t.Helper()
+	w.mu.Lock()
+	outs, want := slices.Clone(w.all), w.marks+len(w.all)
+	w.mu.Unlock()
+	for _, c := range outs {
+		if _, err := w.in.WriteToUDPAddrPort([]byte(wayMark), c.LocalAddr().(*net.UDPAddr).AddrPort()); err != nil {
+			w.t.Fatal(err)
+		}
+	}
+	for start := time.Now(); ; time.Sleep(time.Millisecond) {
+		w.mu.Lock()
+		came := w.marks
+		w.mu.Unlock()
+		if came >= want {
+			return
+		}
+		if time.Since(start) > 10*time.Second {
+			w.t.Fatalf("the router read %d marks of %d", came, want)
+		}
+	}
 }
 
 func newUDPWay(t *testing.T, to netip.AddrPort) *udpWay {
@@ -112,6 +143,10 @@ func (w *udpWay) out(from netip.AddrPort) *net.UDPConn {
 func (w *udpWay) pass(way int, d []byte) (time.Time, bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if string(d) == wayMark {
+		w.marks++
+		return time.Time{}, false
+	}
 	w.longest = max(w.longest, len(d))
 	w.count++
 	see := w.toHub

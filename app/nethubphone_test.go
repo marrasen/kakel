@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -35,7 +36,13 @@ func startHubLaptop(t *testing.T) netLaptop {
 	}
 	t.Cleanup(func() { _ = s.Close() })
 	door := relay.NewDoorKey()
-	bound, err := s.StartHub("127.0.0.1:0", door)
+	// As a real hub's: a port the system gives nobody by itself. One of those
+	// may be another program's once this hub is stopped, as a test does.
+	port, err := pickHubPort()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound, err := s.StartHub("127.0.0.1:"+strconv.Itoa(port), door)
 	if err != nil {
 		t.Fatal(err)
 	}

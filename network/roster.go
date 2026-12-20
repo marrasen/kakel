@@ -176,6 +176,10 @@ type SignedRoster struct {
 	Data   []byte            `json:"data"`
 	Signer ed25519.PublicKey `json:"signer"`
 	Sig    []byte            `json:"sig"`
+	// Yes is the word of the hub this version takes off, made once it took
+	// the version, so it isn't among the bytes signed (hubchange.go). Two
+	// versions are the same when their Data is.
+	Yes *HubYes `json:"hubYes,omitzero"`
 }
 
 // Hash is what the next version names as Prev. It is set on a roster
@@ -268,7 +272,11 @@ func (r *Roster) clone() *Roster {
 
 // clone is a copy of s that shares nothing with it.
 func (s SignedRoster) clone() SignedRoster {
-	return SignedRoster{Data: slices.Clone(s.Data), Signer: slices.Clone(s.Signer), Sig: slices.Clone(s.Sig)}
+	c := SignedRoster{Data: slices.Clone(s.Data), Signer: slices.Clone(s.Signer), Sig: slices.Clone(s.Sig)}
+	if s.Yes != nil {
+		c.Yes = &HubYes{Cert: slices.Clone(s.Yes.Cert), Sig: slices.Clone(s.Yes.Sig)}
+	}
+	return c
 }
 
 // Drop takes the device id off r, a roster being edited, and its admin

@@ -156,7 +156,9 @@ func JoinOwnHub(ctx context.Context, root string, h OwnHub) (*Member, error) {
 		m.abandon()
 		return nil, err
 	}
-	if _, err := m.keepPulled(pull); err != nil {
+	// Its own hub took them with the claim token this kakel made: the
+	// versions before the one that names the hub are no news to ask about.
+	if _, _, err := m.kept(m.Store.PutRun(pull.Rosters, nil)); err != nil {
 		m.abandon()
 		return nil, err
 	}
@@ -256,14 +258,13 @@ func (m *Member) AddHub(ctx context.Context, l relay.HubLine, admin ed25519.Priv
 			if _, in := next.Device(kakel.ID); !in {
 				next.Devices = append(next.Devices, kakel)
 			}
-			if i := slices.IndexFunc(next.Relays, byPin); i >= 0 {
+			if slices.ContainsFunc(next.Relays, byPin) {
 				// Cut off before, and the hub started anew since, as with
-				// another -hub-name: the entry keeps its address.
-				rl.Address = next.Relays[i].Address
-				next.Relays[i] = rl
-			} else {
-				next.Relays = append(next.Relays, rl)
+				// another -hub-name. It says yes to that once it holds the
+				// network, below.
+				return len(next.Devices) > len(r.Devices)
 			}
+			next.Relays = append(next.Relays, rl)
 			return true
 		}); err != nil {
 			return err
@@ -282,6 +283,9 @@ func (m *Member) AddHub(ctx context.Context, l relay.HubLine, admin ed25519.Priv
 		return fmt.Errorf("the roster lists the hub at %s now, but it didn't take the network: %w. "+
 			"Add it again with the same line", rl.Where(), hubLineWords(err, rl))
 	}
+	if err := m.hubFollowsLine(ctx, rl, kakel.ID, admin); err != nil {
+		return fmt.Errorf("the hub at %s is in the network, but the network still says it is reached as before: %w", rl.Where(), hubLineWords(err, rl))
+	}
 	// From here on it knocks with the network's door key, as every kakel
 	// does.
 	nc := m.clientAs(rl, m.Keys.Device)
@@ -293,6 +297,40 @@ func (m *Member) AddHub(ctx context.Context, l relay.HubLine, admin ed25519.Priv
 		return fmt.Errorf("the hub at %s holds the network, but not its keys yet; they go on the next sync: %w", rl.Where(), err)
 	}
 	return nil
+}
+
+// hubFollowsLine makes the entry of the hub rl, which holds the network
+// now, say how its line has it, when it was started anew after AddHub named
+// it and was cut off. The hub says yes to that itself, reached as the line
+// says. The names it had stay after its new ones: it gives none up for
+// another kakel.
+func (m *Member) hubFollowsLine(ctx context.Context, rl network.Relay, kakel string, admin ed25519.PrivateKey) error {
+	r, err := m.Roster()
+	if err != nil || hubListed(r, rl, kakel) {
+		return err
+	}
+	was := m.HubAt(rl.Address)
+	m.SetHubAt(rl.Address, slices.Concat(was, rl.HubAddrs()))
+	defer m.SetHubAt(rl.Address, was)
+	return m.changeRelays(ctx, admin, nil, func(next *network.Roster) bool {
+		i := slices.IndexFunc(next.Relays, func(x network.Relay) bool { return bytes.Equal(x.Pin, rl.Pin) })
+		if i < 0 || hubListed(next, rl, kakel) {
+			return false
+		}
+		set := next.Relays[i]
+		h := *rl.Hub
+		if set.Hub != nil {
+			h.Moves, h.Unknown = set.Hub.Moves, set.Hub.Unknown
+			for _, n := range set.Hub.Hosts {
+				if !slices.Contains(h.Hosts, n) {
+					h.Hosts = append(slices.Clone(h.Hosts), n)
+				}
+			}
+		}
+		set.Hub, set.WireGuard = &h, rl.WireGuard
+		next.Relays[i] = set
+		return true
+	})
 }
 
 // hubListed reports whether r names the hub rl as it is now, its Address

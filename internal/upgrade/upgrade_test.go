@@ -1,6 +1,7 @@
 package upgrade_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
@@ -91,8 +92,8 @@ func TestNetworkMovesToUDPAlone(t *testing.T) {
 	if !strings.Contains(said.Roster, `"hub":`) || !strings.Contains(said.Roster, `"doorKey":`) {
 		t.Fatalf("the old laptop's roster lacks the hub:\n%s", said.Roster)
 	}
-	wgKey := make([]byte, 32)
-	wgKey[0] = 9
+	// The relay's own, as it knows its key and refuses another.
+	wgKey := info.Key
 	old(t, nil, "wireguard", rootA, base64.StdEncoding.EncodeToString(wgKey), strconv.Itoa(udpPort))
 	syncAll(t, b)
 	now, err := b.Roster()
@@ -103,7 +104,7 @@ func TestNetworkMovesToUDPAlone(t *testing.T) {
 	if h.Hub == nil || h.Hub.Port != udpPort || !h.Hub.TCP || len(now.DoorKey) != network.DoorKeySize {
 		t.Fatalf("after the old laptop's change: %+v, door key %d bytes", h.Hub, len(now.DoorKey))
 	}
-	if h.WireGuard == nil || h.WireGuard.Key[0] != 9 {
+	if h.WireGuard == nil || !bytes.Equal(h.WireGuard.Key, wgKey) {
 		t.Errorf("the old laptop's own change is lost: %+v", h.WireGuard)
 	}
 

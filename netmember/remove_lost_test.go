@@ -289,21 +289,33 @@ func TestQuitMidKeyReplacementStaysIn(t *testing.T) {
 // Removing a server from a network made before admin keys were tied to
 // devices keeps every admin key: the desktop is still an admin.
 func TestRemovingKeepsAdminKeysTiedToNoDevice(t *testing.T) {
-	laptop, desktop, server, admin := threeKakels(t)
-	ctx := ctxOf(t)
-	// Untie every admin key, as a roster from before.
-	before, _ := laptop.Roster()
-	next := before.Next()
-	for i := range next.Devices {
-		next.Devices[i].Admin = nil
-	}
-	sr, _, err := network.Sign(next, admin)
-	if err != nil {
+	laptop, code, admin := create(t, startRelay(t))
+	joinAdmin(t, laptop, admin, "desktop")
+	server := join(t, laptop, admin, network.RoleServer, "server")
+	if _, err := laptop.Pull(ctxOf(t)); err != nil {
 		t.Fatal(err)
 	}
-	c, _ := laptop.Client()
-	defer c.Close()
-	if _, err := c.PushRosters(ctx, relay.RosterPush{Base: before.Version, Rosters: []network.SignedRoster{sr}}); err != nil {
+	// Untie every admin key, as a roster from before. Only the recovery sheet
+	// can: an admin key that did would leave one that belongs to nobody.
+	before, _ := laptop.Roster()
+	untie := func(key ed25519.PrivateKey) error {
+		next := before.Next()
+		for i := range next.Devices {
+			next.Devices[i].Admin = nil
+		}
+		sr, _, err := network.Sign(next, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, _ := laptop.Client()
+		defer c.Close()
+		_, err = c.PushRosters(ctxOf(t), relay.RosterPush{Base: before.Version, Rosters: []network.SignedRoster{sr}})
+		return err
+	}
+	if err := untie(admin); err == nil {
+		t.Fatal("the relay took a version with an admin key that belongs to no computer")
+	}
+	if err := untie(code.AdminKey()); err != nil {
 		t.Fatal(err)
 	}
 	syncOK(t, laptop)
@@ -319,7 +331,6 @@ func TestRemovingKeepsAdminKeysTiedToNoDevice(t *testing.T) {
 			t.Fatalf("an admin key tied to no device was dropped: %d of %d left", len(after.Admins), n)
 		}
 	}
-	_ = desktop
 }
 
 // A kakel off while it was removed asks the relay, which refuses it,

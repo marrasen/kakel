@@ -143,7 +143,7 @@ func (a *app) vault() (*secrets.Vault, error) {
 		return nil, err
 	}
 	a.secrets = v
-	go a.lockWhenUnused()
+	go a.lockWhenUnused(a.ctx)
 	return v, nil
 }
 
@@ -792,17 +792,17 @@ func (a *app) kindOfPane(id string) string {
 //
 // The look is made on the program's own goroutine, as a.secrets is
 // replaced when a vault is created.
-func (a *app) lockWhenUnused() {
+func (a *app) lockWhenUnused(ctx context.Context) {
 	tick := time.NewTicker(lockLooks)
 	defer tick.Stop()
 	for {
 		select {
-		case <-a.ctx.Done():
+		case <-ctx.Done():
 			return
 		case <-tick.C:
 		}
 		select {
-		case <-a.ctx.Done():
+		case <-ctx.Done():
 			return
 		case a.events <- a.lockIfUnused:
 		}

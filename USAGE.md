@@ -1625,6 +1625,147 @@ The hub keeps its files in `hub` in kakel's private folder: its key,
 door key, WireGuard key and the network it holds. Back them up with
 the rest.
 
+### Another computer as the hub
+
+Settings › Network › **Hub** says which computer is the hub. A laptop or
+desktop can take its place there. Afterwards, forward the UDP port on
+your router to the new hub, and no longer to the old one. The new hub
+keeps the old one's port and public name.
+
+**The hub still runs.** On the computer that is to be the hub, click
+**Move the hub here…**. The old hub says yes to the change, so nobody is
+asked anything. Your computers find the new hub by themselves, and your
+phones keep their codes. The old hub stops and deletes its hub folder.
+If kakel is closed halfway, the move goes on when it starts again.
+
+**The hub is dead, stolen or gone.** On another laptop or desktop, click
+**Make this computer the hub**.
+
+1. It waits for your other computers to call, and lists those it has
+   *not heard from*. If one of these removed a computer lately, that
+   computer could get back in. Wait for them, or go on.
+2. Paste or type your recovery sheet, or only its code, and click
+   **Next**. That shows your other computers that it is you.
+3. The code is used up, and you get a **new recovery sheet**. Put it on
+   paper, and destroy the old one. Somebody with an old sheet could fool
+   a computer that has been away since before you replaced it.
+4. If the old hub was stolen, or won't come back, click **Remove …
+   from the network…** there.
+5. Your phones need new codes: the old hub's key went with it. Choose
+   **Show the codes again…** from each phone's menu.
+
+**I don't have the sheet** goes on without it. That works only when no other
+hub or relay of the network runs, as one of those takes a new hub only with
+the sheet. Then your other computers
+can't tell that it is you. Each laptop and desktop asks *Did you do
+this?*, about a minute after it finds the new hub. Say Yes there. On each
+server, run
+
+    kakel -network-accept-hub
+
+It shows the new hub and asks for yes or no. Until then that computer
+can't reach the new hub. If you did not do this, say No: somebody may
+have one of your computers. The computer then keeps to the old hub. You
+can still change a No on the same page, or with the same command.
+
+A computer that was off finds the new hub when it starts. At home it
+finds it by a search on the LAN, with no change on the router. If it
+can't read the old hub, and the sheet was used, it may first try for an
+hour. That is an hour with kakel running: a restart doesn't start it
+anew.
+
+**An old hub that wakes up** looks for a newer network before it serves.
+Your other computers also tell it. When it learns that another took its
+place, it stops, says so, and sets its hub folder aside. On a server,
+start `kakel -serve` without `-hub` from then on.
+
+**Removing the hub's computer.** Remove from network… on its card offers
+to give the network another hub first.
+
+**Taking one of several hubs off.** Click **Remove** on its row under
+Relays. A hub that runs says yes itself, and nobody is asked anything. A
+dead one can't: the question then shows a field for your recovery sheet,
+and you get a new sheet. It can't be done without the sheet, so that nobody
+does it with a computer of yours they took.
+
+**You hear of every change.** Each of your other laptops and desktops shows
+a notice, with which computer signed it, when:
+
+- a computer is let in, removed, or gets new keys;
+- the phones are taken off, or get new codes;
+- a hub or relay is added, taken off, moved, replaced, or gets another
+  address or port;
+- an admin key is added that belongs to none of your computers.
+
+The Window Log keeps them all. Many changes at once become one notice. If
+that wasn't you, remove that computer from the network.
+
+**The hub says itself how it is reached.** Your other computers and a relay
+refuse a change of its port, names or key for phones that the hub didn't say
+yes to, unless your recovery sheet signed it. If the network is wrong about it
+all the same, the computer that runs the hub puts it right by itself, and says
+so in a notice. If its secrets are locked, it asks you to unlock them first.
+
+**A stolen laptop is yours until you remove it.** If it is on, and its
+secrets open, it can do what you can. With **Everything** on, it can also
+work on your other computers as you, and so have a hub there say yes.
+Remove it from the network at once, from any other laptop or desktop. Until
+then it can disturb the network: remove a computer, take the phones off, or
+fill a hub. You are told of each, and your recovery sheet puts it right.
+
+**Remove from network…** removes that computer. If it let others in, they are
+listed at the top, and none is ticked: your old laptop may have let in every
+other one. Tick those you don't know. A hub, or a computer that runs one,
+goes only with your recovery sheet, so ticking one asks for that.
+
+**Your recovery sheet always removes it**, at the first try, while one hub
+answers. If the admin key alone doesn't do it, the same question shows a
+field for the sheet within half a minute, and under it everything in your
+network:
+
+- Ticked stays, and the rest is removed. After it, your network is exactly
+  that list.
+- *Look at these first* has what the removed computer let in, and any admin
+  key that belongs to none of your computers. Untick what isn't yours. If two
+  laptops were stolen, untick the other one too: one use of the sheet
+  removes both.
+- *Not in the network now* has those that were removed lately. Tick one to
+  put it back. One that heard of its removal has deleted its keys, so it says
+  that it needs a new invite.
+- An address that your phones open has a row too, with the computer it goes
+  to. If somebody changed it, the row says who, and another row puts it back
+  as it was.
+- Settings that this version of kakel doesn't know are left out, and the
+  list says so when there are any.
+
+Your other computers follow the sheet at once, also when somebody changes the
+network at the same moment. Whatever somebody does while you read the list
+isn't in it. If that was one of your own computers, kakel says afterwards what
+to do again. A computer that came in meanwhile is out, says so, and can join
+again with a new invite. If you use the sheet on two computers at once, the
+second says that the sheet was used, and shows the list again: the new sheet
+works there.
+
+**Your network went two ways.** Two computers may change the network
+while neither hears of the other, as when each becomes the hub. Neither
+change can win by itself, so some computers follow the one and some the
+other. Settings › Network then says so, with what the other side removed
+or let in. On a computer of the side you want to keep, paste your
+recovery sheet and click **Keep this computer's side**. kakel shows who
+stays, as when the sheet removes a computer: what the other side changed is
+marked. Untick what isn't yours, or was stolen, and click **Settle it**. The
+other side follows, and you get a new sheet. If the sheet was already used on
+one side after they parted, that side wins by itself. Only if it was used on
+both can it settle nothing. Then have each computer of the other side leave
+the network, with **Leave…** in Settings › Network, and join again with a new
+invite.
+
+A computer running an older kakel can't check who named a new hub.
+Update your computers before you move or replace the hub. A network relay
+that runs v0.12.2-beta.31 or older loses the old hub's yes. Your computers
+wait a minute for it to come another way before they ask. If one still asks
+*Did you do this?* after a move of yours, say Yes there.
+
 ## Your kakel network
 
 Your kakels can form a network of their own: a laptop, a desktop and a
@@ -2303,9 +2444,9 @@ key back.
   codes again, choose **Give it a new key…** on another laptop or desktop
   of your network, which keeps the key from then on.
 - **You remove that kakel from the network.** The question names its
-  phones and has a tick, **Give them new keys here**. Leave it ticked: the
+  phones and has a tick, **Give pixel new codes here**. Leave it ticked: the
   old keys, which that kakel still holds, stop working, and kakel shows the
-  new codes to scan. If the recovery code signs the removal there is no
+  new codes to scan. If this kakel holds no admin key, there is no
   tick: give each phone a new key after.
 
 **A relay's WireGuard key** is the file `wireguard_key` in its `-dir`. Back
@@ -2336,7 +2477,18 @@ key reads what phones send through it.
   leaves the shared machines, and a forwarded agent no longer answers
   it. Replace any key carried to it, as above. Removing the last laptop
   or desktop, or removing from a kakel with no admin key, asks for the
-  recovery code. A new code replaces it, shown once.
+  recovery code. A new code replaces it, shown once. The question also
+  lists the computers and hubs that this one let in. None is ticked: tick
+  those that go with it.
+- **Leave…** in Settings › Network › This kakel takes this kakel out of its
+  network, here only: it removes the kakel's own copy and its keys, the
+  admin key and phone keys in your secrets, and the hub on this computer,
+  after asking. No hub or relay needs to answer. Use it when the relay
+  refuses this kakel and nobody can remove it. What couldn't be removed is
+  named afterwards, as keys in secrets that are locked. Your other kakels
+  still list it, so remove it there too. To come back, join with a new
+  invite. When the last computer leaves with the only hub, the network ends:
+  the question says so, and your recovery sheet can't bring it back.
 - **Replace this kakel's keys…** in Settings › Network › This kakel
   makes new keys for this kakel, and a new admin key, and signs them
   into the roster. The old ones are refused from then on, and the

@@ -157,7 +157,11 @@ func PromptSize(q app.Ask, th theme.Theme) geom.Size {
 			lines := float32(min(strings.Count(q.Text, "\n")+1, mostPromptLines))
 			rows = append(rows, lines*widget.MonoFont.Get(l).Layout("M", style(size), inner).LineHeight)
 		} else {
-			rows = append(rows, high(face, q.Text, size, fieldW))
+			across := fieldW
+			if q.Wide {
+				across = inner
+			}
+			rows = append(rows, high(face, q.Text, size, across))
 		}
 	}
 	for _, line := range q.Small {

@@ -500,15 +500,85 @@ hub. The kakel would take it, and then refuse the real one for good
 wherever it comes, is taken by itself only when one of these also signed
 it:
 
-- **the old hub's certificate key**, in a planned move, or
+- **the old hub's certificate key**, in a planned move. The hub is given
+  the whole signed version, checks and keeps it, and only then signs its
+  hash. So no yes exists for a version it didn't take: a yes that a
+  laptop got before it was removed would else have made it the hub later.
+  Asked again for the same version, it gives the same yes, as its answer
+  may have been lost. The yes travels beside the version.
 - **the recovery code**, when the old hub is gone.
+
+Only the hub that goes may say yes for itself: another hub or relay of
+the network can't. A hub gives its yes to a version that takes its
+certificate off, to its own kakel, as when that replaces its keys, and to any
+laptop or desktop for a version that says of it what is true: it knows its
+own port, names and key for phones. So a new public name or TCP switched on
+from another computer works as before, and a stolen laptop can't say that
+the hub is somewhere else, or turn its phones away.
+
+**One place says how big a change is** (`network.HubEdits`). It compares
+the old and the new entry of each hub in full. Each hub speaks for itself: any
+change of its entry is a big one, and needs its own yes or the recovery code.
+So is a plain relay that becomes the hub of a computer. Small is only a
+change of a plain relay that stays one at its address, as when it gets UDP,
+and a hub or relay added. What the hub accepts, what the kakels ask and what
+the notices say all go by that.
+
+**No hub or relay keeps what a kakel would ask about** (`network.Keeps`). A
+version that changes a hub without its yes or the code is refused by every
+hub and relay of this release. Otherwise a stolen laptop could leave one
+there, and after the user's No that relay would refuse everything signed
+later: also the removal of the laptop. The exception is a laptop's or
+desktop's own hub, which goes when that kakel is removed. They also refuse a
+version in which one admin key changes another kakel's line or key, skips a
+data key, lists two relays at one address, or adds an admin key that belongs
+to no computer. A dead hub goes only with the
+code then, unless it was the only one.
+
+**A relay that went another way is passed over.** An older relay may still
+hold such a version. A removal then goes through the next hub or relay that
+doesn't, and says which one was left behind and what to do.
+
+**A version handed over at home goes to the hub first**, when one answers. The
+kakel takes it only if the hub does. So a stolen laptop can't give the laptop
+one version and the hub another, which would cut the laptop off from a hub
+that runs. With no hub that answers, kakels at home hand versions on as before.
+
+**The hub's own kakel puts it right.** It always tries its hub on loopback at
+the port it really runs on. When the roster has another port or key for
+phones, it signs the right one by itself, with a notice and a line in the log.
+
+What all this promises, and what a stolen laptop can still do, is under
+*Security, said plainly*.
 
 Without either it waits. A laptop or desktop asks: *robin-laptop says it
 is Home's new hub. Did you do this?* A server goes on waiting, and
 `kakel -network-accept-hub` there shows the same question. A No leaves
-the roster as it was. The same goes for a version that adds a second hub
-or changes a hub's addresses, unless it came from a hub the kakel
-already knows.
+the roster as it was. The same goes for a version that takes a hub off,
+with another in its place or not: a living one has to say yes itself,
+and a dead one goes with the code. Taking a plain relay off works as before.
+It goes too for a version that adds a second hub, unless it came from a hub
+the kakel already knows.
+
+Versions by one computer about one hub are one question, and its minute runs
+from the first. So a stolen computer can't hide a question, or put it off, by
+signing more.
+
+**Nothing of this is silent.** A stolen laptop that isn't removed yet,
+with its secrets open, acts as the owner: it can move a living hub, or add
+its own. That is accepted. But each kakel says in a notice, and in its
+log, when a hub is added, taken off, moved or replaced, and which kakel
+signed it, also when the steps come one at a time. A new address or port
+is said too.
+
+A kakel waits a minute before it asks about a hub nobody vouched for. An
+older relay drops the old hub's yes, and it may come another way meanwhile.
+Until then, as until a Yes, the kakel keeps to the old hub.
+
+**Finding it at home.** The search on the LAN asks for any hub with the
+network's door key, as the old one's certificate is gone. The addresses
+in the laptops' and desktops' own device records are tried too, at the
+hub's port. What answers is checked as above.
 
 WireGuard has no such step. So phones need a new code after a dead hub,
 but not after a planned move, where the old hub hands its WireGuard key
@@ -518,8 +588,10 @@ over.
 changes, the new one copies the roster, the records and the WireGuard
 key over the encrypted connection between the two kakels, the roster
 names the new one with `Moves` one higher, and the old hub signs that
-version too. Then it stops and deletes its hub folder, and the port
-forward is pointed at the new one.
+version's hash once it holds it. Then it stops and deletes its hub folder, and the port
+forward is pointed at the new one. It waits for the new one to read what it
+holds, 24 hours at most in all, also over a restart. A hub that was replaced
+with the sheet said yes to nothing, so it waits for nobody.
 
 **Make this computer the hub**, with the old one dead, stolen or gone.
 Today nothing in the roster can change when no relay answers
@@ -556,8 +628,25 @@ sheet who also answers at the home's name can fool a kakel that has been
 away since before the sheet was replaced. So the page says: *Destroy the
 old sheet.*
 
-**A kakel that took a false version** comes back the same way: a version
-signed with the recovery code wins there too.
+The hour goes on after a restart. Only the time kakel runs counts, as it
+can't try while it is off. Each version that waits has an hour of its own:
+one sheet used on two computers gives two, and they may be heard in turn.
+The first whose hour is over counts, and rules the other out.
+
+**A kakel that took a false version** comes back the same way. Each side
+holds a version the other doesn't follow, and says so in a notice and on
+the page. A version signed with the recovery code goes at the height
+where the two parted, not on top of one side, so both take it by the
+rules above. What it signs is a list the user is shown first, as for every
+use of the sheet (*Security, said plainly*, C). It starts as the side it is
+signed on, and what the other side removed or let in is marked: kakel doesn't
+mix the two by itself, as one may be a thief's. The longest list of the other
+side's versions is kept, as a kakel that is behind hands over a shorter one.
+What either side does while the list is read isn't in what is signed, and is
+told after. There is one limit. A version the recovery code signed is
+never dropped, so once either side holds one from after they parted, the
+code can't settle it, and those on the side to give up leave and join
+again.
 
 **The old hub wakes up.** Before it serves, a hub asks the home's name,
 the kakels on the LAN and its own kakel for a newer roster. If one names
@@ -755,6 +844,102 @@ What the hub learns is how many there are, their rough sizes and when
 each changes. Contents are padded to 256 bytes, 1, 4, 16 or 64 KiB.
 
 ## Security, said plainly
+
+The user's admin key and a thief's are equal: no rule lets the one always
+beat the other. So these are the promises, which
+`TestWhateverAStolenLaptopPushes` plays with versions made at random:
+
+- **A. A hub says yes itself.** An admin key alone can't make anyone take
+  another computer for the hub, nor change a hub's entry, without that hub's
+  real yes.
+- **B. One use of the recovery sheet wins, at the first try.** It can always
+  remove stolen computers, several at once, and take a hub off, while one live
+  hub is reached. It doesn't matter how many thieves there are, how many
+  admin keys they have, or what they pushed, filled, added or keep pushing.
+  The one exception: the sheet was used on another computer since the list
+  was shown. Its code is spent then, and the question says so and shows the
+  list again. The admin key alone works in the ordinary case. When it
+  doesn't, the same question offers the field for the sheet within half a
+  minute. It says that somebody may be working against it only when others
+  did change the network first.
+- **C. The sheet signs exactly the list that was shown**, with the user's own
+  ticks. The question lists the whole network as it will be: every computer,
+  hub and phone, each with a tick to keep it. All are ticked but the computer
+  that is removed. Every address the phones open has a row too, and so has
+  going by name. A row says who let that one in when it was the computer
+  that is removed, somebody who came in through it, or a key nobody knows,
+  and when, if that is truly known. Those who were removed lately are listed
+  too, unticked, with who removed them, and a tick puts them back. One that
+  was told of its removal has dropped its keys. Its hub says so, and the row
+  says that it needs a new invite. Only a hub that stays in the list is
+  believed about that. An address that somebody changed has a
+  second row, which puts it back as it was. What anybody signed
+  after the list was made, good or bad, isn't in what the sheet signs. What
+  is gone by that is named afterwards, with what to do again: *robin-office
+  was let in while you were looking. Invite it again.* A hub that couldn't be
+  asked is named over the list. After the sheet the only admin keys left are
+  those of the computers kept. An admin key that belongs to no computer has a
+  row of its own, and goes unless the user keeps it.
+  Settings that this version of kakel doesn't know can't be shown, so the
+  sheet leaves them out, and the list says so. A change with an admin key
+  carries them on.
+- **D. No silent change.** The user's other laptops and desktops tell, with
+  who signed it, when a computer is let in or removed or has other keys, when
+  the phones are added, taken off or get new codes, when an address they open
+  is added, removed or changed, when a hub or relay is added or changed, and
+  when an admin key is added that belongs to no computer. Each is one line.
+  Many at once become one notice, and all are in the log. Setting up phones
+  accuses nobody: only sixty separate changes by one computer in ten minutes
+  do. `TestEveryFieldOfTheRosterIsShownAndTold` goes through every field of
+  the roster, and fails when one is neither in the list, told, nor named as
+  harmless with the reason.
+- **E. Everybody follows the sheet.** The *content* it signs is the list that
+  was shown. It is signed *on top of the newest version* the hubs hold, as the
+  next ordinary one, so every computer takes it by its next ordinary sync,
+  one with v0.12.2-beta.31 too. One that is behind passes over the versions
+  in between that it would refuse, and acts on none of them: what the code
+  signs settles all before it. If the network really went two ways, the side
+  with the code's version wins, whatever the numbers are. A hub says the hash
+  of its newest version at each sync, so a computer on the other side finds
+  out without connecting again. `TestTheSheetHoldsForEverybody` plays whole
+  networks with thieves at random, and asks every computer at the end.
+- **F. Nobody is left outside without knowing.** A computer that was removed
+  or dropped is told, with the version that proves it, and can join again with
+  a new invite. A hub keeps who was only in versions that are gone. And every
+  computer can leave its network by itself, with nobody there to answer.
+
+**Why no thief is faster than the sheet.** Who proves to have the recovery
+code, by signing in with its key, may ask a hub to hold other pushes back for
+five seconds, twenty at the most, while it reads the newest version and signs
+on top. Nobody else can ask for that. A relay of v0.12.2-beta.31 or older
+doesn't know it. There kakel reads once more just before it pushes, and signs
+again up to five times when a newer version came. Then it pushes all the same:
+the relay takes the code's version over one that an admin key signed beside
+it, and the members that followed the other find out as they sync.
+
+**No admin key without a computer.** Every network made by a release ties each
+admin key to the computer that has it (`Device.Admin`, since 13 December
+2026, before v0.12.2-beta.31). So hubs, relays and kakels of this release
+refuse a version that adds one tied to none, or unties one, unless the
+recovery code signed it. Only a network made by an unreleased build before
+that can have one for a good reason: it works on as before, and the row for
+the key names the computers it may belong to. An older relay or kakel still
+takes such a version. That is why it is told, and why the sheet drops it.
+
+**Removing with the admin key alone** removes the one computer, and nobody
+else by itself. Those it let in are a part of the question of their own, at
+the top, where it is in view. They are **not** ticked, for an old laptop has
+often let in all the others. *When* is said only if it is truly known: a
+computer gets every earlier version as it joins, and the date of those on
+its disk is the day it joined. Ticking a hub, or a computer that runs one,
+asks for the sheet, and unticking it takes that back. The notice afterwards
+names every computer that was removed.
+
+**What is left:** until it is removed, a thief with an admin key can disturb
+the network: cut off a laptop, take the phones off, fill a hub. Each is
+told, and one use of the sheet puts the network as the user ticks it. A
+computer that the thief removed, and that stays away, may have to be invited
+again.
 
 - **A stolen laptop, until it is removed, can use your other computers
   as you**, also while its secrets are locked. Its device key opens

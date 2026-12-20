@@ -139,9 +139,16 @@ func TestPicardWithoutTheAddressesDoesNotMeanTheyAreGone(t *testing.T) {
 	a.handle(NetworkPhoneDone{})
 	c.proxy.setCut(false)
 	a.netWake()
+	// Asked with this kakel's own key, so seldom: a relay lets one key ask ten
+	// times a second, and refuses the kakel too when the test asks more.
+	var asked time.Time
 	waitFor(t, a, "both relays to hold one version without them", func() bool {
+		if a.net.phoneFor.note != nil || time.Since(asked) < 500*time.Millisecond {
+			return false
+		}
+		asked = time.Now()
 		h, p := c.rosterOn(c.proxy.to, c.homePin), c.rosterOn(c.picard, c.picardPin)
-		return h != nil && p != nil && slices.Equal(h.Hash(), p.Hash()) && len(h.PhoneAddrs) == 0 && a.net.phoneFor.note == nil
+		return h != nil && p != nil && slices.Equal(h.Hash(), p.Hash()) && len(h.PhoneAddrs) == 0
 	})
 	c.nothingLeft(t)
 }
@@ -300,6 +307,10 @@ func TestStoppedPartwayItIsTakenBackAtTheNextStart(t *testing.T) {
 			ctx, stop := context.WithCancel(a.ctx)
 			t.Cleanup(stop)
 			a.ctx = ctx
+			// The answer is held back, or the phone is added by the time this
+			// looks.
+			signed, on := make(chan struct{}), make(chan struct{})
+			c.whenSigned(func() { close(signed); <-on })
 			a.handle(NetworkPhoneNext{Step: 0, Name: "pixel"})
 			waitFor(t, a, at, func() bool {
 				switch own, err := a.net.m.OwnPorts(); at {
@@ -308,9 +319,16 @@ func TestStoppedPartwayItIsTakenBackAtTheNextStart(t *testing.T) {
 				case "the addresses are given":
 					return c.homeAddrs() == 2
 				}
-				return c.onHome() == 1
+				select {
+				case <-signed:
+					return true
+				default:
+					return false
+				}
 			})
 			stop()
+			c.proxy.setBefore(nil)
+			close(on)
 			b := again(t, a)
 			c.phoneTest.a = b
 			waitFor(t, b, "the port to be offered no more", func() bool { return c.offersT3(t) })

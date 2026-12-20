@@ -83,7 +83,7 @@ func TestAPromptFitsItsQuestion(t *testing.T) {
 	if len(all) == 0 {
 		t.Fatal("no theme to draw in")
 	}
-	for _, q := range []app.Ask{
+	for _, q := range append(slices.Clone(hubAsks), []app.Ask{
 		signIn,
 		{ID: 1, Title: "Sign in to me@srv", Icon: "log-in", Text: "Invalid password.", Prompts: []string{"Password"}, Secret: []bool{true},
 			Yes: "Sign in", Also: "Save this password in the secrets", Saved: []string{"one", "two"}},
@@ -105,7 +105,7 @@ func TestAPromptFitsItsQuestion(t *testing.T) {
 		{ID: 8, Title: "kakel crashed", Yes: "Close", Plain: true, Actions: []string{"Copy", "Report on GitHub"}, Preformatted: true,
 			Text:  "panic: runtime error: index out of range [9] with length 9\n\ngoroutine 166 [running]:" + strings.Repeat("\ngithub.com/marrasen/gunim/widget.(*Form).Layout(…)\n\tgithub.com/marrasen/gunim@v0.0.0/widget/form.go:77", 40),
 			Small: []string{"kakel v0.12.2-beta.8, started 13:04 on 29 October, stopped saying this. All of it is in C:\\Users\\me\\AppData\\Local\\kakel\\crash.log."}},
-	} {
+	}...) {
 		for _, th := range all {
 			p, _, ui := promptStage(t, q, th)
 			size := PromptSize(q, th.Theme)

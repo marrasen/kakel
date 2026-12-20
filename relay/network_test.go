@@ -183,6 +183,14 @@ func ctx(t *testing.T) context.Context {
 	return c
 }
 
+// longCtx is for a push or a pull of many megabytes: with the race detector on
+// a busy computer it takes far longer than ctx gives.
+func longCtx(t *testing.T) context.Context {
+	c, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	t.Cleanup(cancel)
+	return c
+}
+
 // silent dials the relay, sends what hello writes, and reports how many
 // bytes came back before the relay closed the connection.
 func silent(t *testing.T, addr string, hello func(net.Conn)) int {

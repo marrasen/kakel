@@ -4,6 +4,7 @@ package relay
 
 import (
 	"bufio"
+	"crypto/ed25519"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -134,9 +135,13 @@ func (n *wgNet) echo(req *WGRequest) {
 
 // push signs the version after the last pushed, edited by edit, and
 // pushes it.
-func (n *wgNet) push(edit func(*network.Roster)) {
+func (n *wgNet) push(edit func(*network.Roster)) { n.t.Helper(); n.pushBy(n.admin, edit) }
+
+// pushBy is push signed with key: the recovery code's, for what an admin
+// key alone can't change, as a relay's address.
+func (n *wgNet) pushBy(key ed25519.PrivateKey, edit func(*network.Roster)) {
 	n.t.Helper()
-	v, r := n.next(n.cur, n.admin, edit)
+	v, r := n.next(n.cur, key, edit)
 	if _, err := n.client(n.laptop.key).PushRosters(ctx(n.t), RosterPush{Base: n.cur.Version, Rosters: []network.SignedRoster{v}}); err != nil {
 		n.t.Fatal(err)
 	}

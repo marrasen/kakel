@@ -262,7 +262,7 @@ func phoneAsks() []app.Ask {
 			Text: "It runs WireGuard with another key than the network has for it, so no phone gets in by it. That is so after its folder was lost or replaced. " +
 				"If you didn't change anything on it, find out why first: whoever holds the new key reads what phones send through it.\n\n" +
 				"With the new key in the network, each phone needs its picard code again: pixel (codes on this kakel) and tablet (codes on desktop). Their other tunnels work on."},
-		{Title: "Remove laptop from Home?", Yes: "Remove", No: "Cancel", Danger: true, Ticks: []string{"Give them new keys here"}, Ticked: []bool{true},
+		{Title: "Remove laptop from Home?", Yes: "Remove", No: "Cancel", Danger: true, Ticks: []string{"Give pixel and tablet new codes here"}, Ticked: []bool{true},
 			Text: "Until now laptop could read your network's shared settings: the machines, their addresses, users, folders and host keys. It may have copied any of that.\n\n" +
 				"Laptop keeps the keys of pixel and tablet, and whoever has laptop can use them. With new keys, the old ones stop working as laptop goes, and kakel shows the new codes after, to scan.",
 			Facts: []app.AskFact{{Label: "Device key", Name: "SHA256:Lp7xQ2…", Note: "laptop, a laptop or desktop"}}},

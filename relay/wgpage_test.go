@@ -83,7 +83,7 @@ func newPageNet(t *testing.T) *pageNet {
 	_, n.picardKey = wgKey(t)
 	pin := make([]byte, 32)
 	_, _ = rand.Read(pin)
-	n.push(func(r *network.Roster) {
+	n.pushBy(n.code.AdminKey(), func(r *network.Roster) {
 		r.Relays[0].Address = "home.example.net:7443"
 		r.Relays = append(r.Relays, network.Relay{Address: "picard.example.net:7443", Pin: pin,
 			WireGuard: &network.RelayWG{Key: n.picardKey[:], Port: 51820}})
