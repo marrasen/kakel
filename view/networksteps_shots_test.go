@@ -267,7 +267,7 @@ func TestShotsNetworkSteps(t *testing.T) {
 	publish(st)
 	moving("26-cant-be-read-still")
 	st.Network.Busy = "Waiting for your answer…"
-	q := app.AsideQuestion(netmember.AsideLook{Dir: "x"}, "x", "/home/robin/.local/share/kakel/network-aside-20260102-030405")
+	q := app.AsideQuestion(netmember.AsideLook{Dir: "x"}, "x", "/home/robin/.local/share/kakel/network-aside-20260102-030405", true)
 	q.ID = 91
 	st.Asks = []app.Ask{q}
 	publish(st)

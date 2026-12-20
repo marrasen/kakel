@@ -312,6 +312,8 @@ type netHere struct {
 	keptAgain   *time.Timer
 	// keptSaid is what was last said about it in a notice.
 	keptSaid string
+	// keptStuck says that kakel doesn't go on with it by itself.
+	keptStuck bool
 	// print is this kakel's device key as shown, taken with info: while the
 	// keys are replaced, the member's own may not be read here.
 	print    string

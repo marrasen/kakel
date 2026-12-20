@@ -84,8 +84,12 @@ func TestANetworkThatCanNeverBeReadIsSetAside(t *testing.T) {
 			before := filesIn(t, root)
 
 			q := asksAside(t, b)
-			for _, want := range []string{"unlock the system keyring", "Try again", "Lost here:", "this computer's place", "was the network's hub",
-				"Not lost:", "your other computers keep the network", "recovery sheet", "another computer", "Nothing is deleted"} {
+			first := "unlock the system keyring"
+			if what != "keys lost" {
+				first = "Choose Try again first"
+			}
+			for _, want := range []string{first, "Try again", "Lost here:", "this computer's place", "was the network's hub",
+				"Not lost:", "any other computers in the network keep it", "recovery sheet", "only computer", "Nothing is deleted"} {
 				if !strings.Contains(q.Text, want) {
 					t.Errorf("the question doesn't say %q:\n%s", want, q.Text)
 				}
@@ -353,5 +357,118 @@ func TestASignedRecoveryThatWaitsCanBeSetAside(t *testing.T) {
 	waitAll(t, "the network", func() bool { return c.net.m != nil && c.net.busy == "" }, c, w.box)
 	if n := c.st.Network; n.Name != "Home" || n.Sheet == nil {
 		t.Errorf("put back, it is in %q, with the sheet %v", n.Name, n.Sheet)
+	}
+}
+
+// putBackAsWritten does steps 2 and 3 of USAGE.md's "To put it back", word for
+// word, and fails where they don't say what to do.
+func putBackAsWritten(t *testing.T, root, aside string) {
+	t.Helper()
+	// "Delete the folder network beside network-aside-… if it is empty": os.Remove
+	// fails when it isn't.
+	must(t, os.Remove(filepath.Join(root, "network")))
+	if fileThere(filepath.Join(root, "hub")) {
+		t.Error("a hub is in the way still")
+		must(t, os.Rename(filepath.Join(root, "hub"), filepath.Join(root, "hub-away")))
+	}
+	in, err := os.ReadDir(aside)
+	must(t, err)
+	for _, e := range in {
+		must(t, os.Rename(filepath.Join(aside, e.Name()), filepath.Join(root, e.Name())))
+	}
+}
+
+// Another network is created after the set-aside, with its hub here, and left. Then
+// the old one is put back as USAGE.md says, word for word.
+func TestANetworkIsPutBackAfterAnother(t *testing.T) {
+	a, _, pin := atHome(t)
+	port := a.hub.port
+	unlock := locksKeys(t, a)
+	b := stepsAgain(t, a)
+	setsAside(t, b)
+	in := asidesOf(b.networkAt)
+	if len(in) != 1 {
+		t.Fatal(in)
+	}
+
+	b.handle(NetworkStepsOpen{})
+	next(b, same)
+	next(b, same)
+	next(b, func(d *NetDraft) { d.WAN = "8.8.4.4" })
+	next(b, func(d *NetDraft) { d.Host = "home.example.com" })
+	if s := b.st.Network.Steps; s.At == StepPassphrase {
+		next(b, same)
+	}
+	wantStep(t, b, StepShare)
+	b.handle(NetworkStepsCreate{Draft: b.st.Network.Steps.Draft, Passphrase: "four small boats"})
+	waitFor(t, b, "the sheet", func() bool {
+		if len(b.st.Asks) > 0 {
+			// The secrets are there already, and locked.
+			b.handle(AskAnswered{ID: b.st.Asks[0].ID, Yes: true, Answers: []string{"four small boats"}})
+		}
+		return b.st.Network.Sheet != nil
+	})
+	if b.hub.port != port {
+		t.Errorf("the new hub has port %d, and the router leads %d here", b.hub.port, port)
+	}
+	onPaperNow(t, b)
+	b.handle(NetworkStepsClose{})
+	leaveNow(t, b)
+	waitFor(t, b, "to be out", func() bool { return b.net.m == nil && b.net.busy == "" && !b.net.leaving })
+	netEnds(b)
+	putBackAsWritten(t, b.networkAt, in[0])
+	unlock()
+	c := stepsAgain(t, b)
+	if !c.st.Network.In {
+		t.Fatalf("put back, it isn't open: %q", c.st.Network.Unread)
+	}
+	waitFor(t, c, "the hub", func() bool { return c.hub.srv != nil })
+	if string(c.hub.srv.Pin()) != string(pin) {
+		t.Error("another hub")
+	}
+}
+
+// A recovery that was signed waits, as the keyring is locked. Its user clicks
+// Recover a network once more. kakel asks nobody by itself then, so the question
+// may not say so: who waits as it says waits for ever, and who gives up loses the
+// only new sheet, which Try again would have saved.
+func TestGiveUpSaysTheKeyringIsLocked(t *testing.T) {
+	w, a, _ := waitingRecovery(t)
+	b := wakes(t, a)
+	if !b.st.Network.KeptKeyring {
+		t.Fatal("it isn't the keyring")
+	}
+	b.handle(NetworkRecover{Code: w.sheet})
+	waitFor(t, b, "the question", func() bool { return len(b.st.Asks) > 0 })
+	q := b.st.Asks[0]
+	if strings.Contains(q.Text, "by itself") || !strings.Contains(q.Text, "keyring") {
+		t.Errorf("with the keyring locked the question is %q:\n%s", q.Title, q.Text)
+	}
+}
+
+// The network has this one computer alone. Then no other computer keeps it, and
+// its sheet alone can't bring it back, as Leave says too. The question may not say
+// that they do.
+func TestTheOnlyComputerSetAsideIsPromisedNothing(t *testing.T) {
+	a, _, _ := atHome(t)
+	_ = locksKeys(t, a)
+	b := stepsAgain(t, a)
+	q := asksAside(t, b)
+	for _, no := range []string{"your other computers keep the network", "With your recovery sheet you can recover it here"} {
+		if strings.Contains(q.Text, no) {
+			t.Errorf("the network has no other computer, and the question says %q", no)
+		}
+	}
+}
+
+// The hub that was given the recovery doesn't answer, and the keyring is open. To
+// unlock it is no help, so the question may not say that it is.
+func TestSetAsideWithASilentHubSaysNothingOfTheKeyring(t *testing.T) {
+	_, a, _ := waitingRecovery(t)
+	b := wakes(t, a)
+	// As recoverGoOn leaves it for netmember.ErrRescueWaits.
+	b.net.kept, b.net.keptKeyring = "The recovery was signed, and it isn't known whether it was taken: the hub doesn't answer.", false
+	if q := asksAside(t, b); strings.Contains(q.Text, "Try this first: unlock the system keyring") {
+		t.Errorf("the hub is silent, and the question says:\n%s", q.Text)
 	}
 }

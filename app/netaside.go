@@ -58,6 +58,7 @@ func (a *app) netAsideSaid(to string) {
 
 // netKeeps notes why a recovery that was signed waits here, nil once it doesn't.
 func (a *app) netKeeps(err error) {
+	a.net.keptStuck = false
 	if err == nil {
 		a.net.kept, a.net.keptKeyring = "", false
 		return
@@ -107,7 +108,7 @@ func (a *app) networkSetAside() {
 	hub := asideHub(root, filepath.Join(root, "hub"), l)
 	to := netmember.AsideTo(root, time.Now())
 	a.net.busy = "Waiting for your answer…"
-	q := AsideQuestion(l, hub, to)
+	q := AsideQuestion(l, hub, to, a.net.unreadKeyring || a.net.keptKeyring)
 	go func() {
 		ans, err := a.ask(a.ctx, q)
 		a.toLoop(func() {
@@ -126,19 +127,22 @@ func (a *app) networkSetAside() {
 }
 
 // AsideQuestion asks whether to set l aside, with the hub's folder hub, into the
-// folder to.
-func AsideQuestion(l netmember.AsideLook, hub, to string) Ask {
+// folder to. keyring says that the system keyring may only be locked.
+func AsideQuestion(l netmember.AsideLook, hub, to string, keyring bool) Ask {
 	q := Ask{Title: "Set this network aside?", Yes: "Set aside", Danger: true, Wide: true,
 		Facts: []AskFact{{Label: "Moved to", Name: to}}}
 	if hub != "" {
 		q.Facts[0].Note = "With the folder of the hub on this computer."
 	}
-	first := "Try this first: unlock the system keyring, or sign out and in again, and choose Try again. Then nothing is lost."
+	first := "Choose Try again first. If it works, nothing is lost."
+	if keyring {
+		first = "Try this first: unlock the system keyring, or sign out and in again, and choose Try again. Then nothing is lost."
+	}
 	if l.Rescue {
 		q.Title = "Set this recovery aside?"
-		q.Text = first + " kakel goes on with the recovery by itself then.\n\n" +
+		q.Text = first + "\n\n" +
 			"Lost here: the network that you recovered, and its new recovery sheet, which is only in this folder. If your hub took the recovery, the sheet you have is used up.\n\n" +
-			"Not lost: your other computers keep the network, and one of them can add this one again. Nothing is deleted, as the folder is only moved."
+			"Not lost: any other computers in the network keep it, and one of them can add this one again. Nothing is deleted, as the folder is only moved."
 		return q
 	}
 	lost := "this computer's place in the network, and changes it hasn't sent to your other computers yet."
@@ -149,8 +153,9 @@ func AsideQuestion(l netmember.AsideLook, hub, to string) Ask {
 		lost += " This computer was the network's hub: your other computers can't meet from different places until there is a hub again."
 	}
 	q.Text = first + "\n\nLost here: " + lost + "\n\n" +
-		"Not lost: your other computers keep the network, and what is shared in it. With your recovery sheet you can recover it here, and another computer of yours can add this one again. " +
-		"Nothing is deleted, as the folder is only moved."
+		"Not lost: any other computers in the network keep it, and what is shared in it. One of them can add this one again, or you recover it here with your recovery sheet. " +
+		"Nothing is deleted, as the folder is only moved.\n\n" +
+		"Is this the network's only computer? Then your recovery sheet can't bring it back without a backup file."
 	return q
 }
 

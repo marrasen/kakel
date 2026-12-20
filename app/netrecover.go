@@ -415,6 +415,19 @@ func (a *app) recoverKeptAsk(in NetworkRecover, stand netmember.RescueStand) {
 			"The sheet you have is used up, and the new recovery sheet is only here. Give it up, and nobody has that sheet any more. " +
 			"To keep it, see that the disk has room, and that no other program has kakel's folder open. Then wait a moment."
 	}
+	if a.net.keptStuck {
+		again := "Choose Try again in Settings › Network first. If it works, nothing is lost. "
+		if a.net.keptKeyring {
+			again = "Unlock the system keyring, or sign out and in again, and choose Try again in Settings › Network. Then nothing is lost. "
+		}
+		used := "If your hub took the recovery, the sheet you have is used up, and"
+		if stand == netmember.RescueTaken {
+			used = "The sheet you have is used up, and"
+		}
+		text = "You recovered a network on this computer before, and kakel can't go on with that now. " + a.net.kept + "\n\n" +
+			again + "If that never works, choose Set aside… there, which keeps the folder.\n\n" +
+			used + " the new recovery sheet is only here. Give it up, and nobody has that sheet any more."
+	}
 	id := uint64(0)
 	id = a.askStays(Ask{Title: "Give up the recovery that was signed?", Yes: "Give it up", Danger: true, Text: text}, func(ans AskAnswered) {
 		if ans.Ticking {
@@ -1336,6 +1349,7 @@ func (a *app) recoverGoOn(root string) {
 			// As while the keyring is locked: nobody but its user can say when that
 			// is over.
 			a.netKeeps(err)
+			a.net.keptStuck = true
 			if a.net.keptSaid != a.net.kept {
 				a.net.keptSaid = a.net.kept
 				a.failed("Couldn't go on with the recovery", a.net.kept+

@@ -1838,7 +1838,8 @@ What you lose here is this computer's place in the network, and changes that it
 hadn't sent yet. If it was the hub, your other computers can't meet from
 different places until there is a hub again. They keep the network. Let one of
 them add this computer again, or recover the network here with your recovery
-sheet: see [Everything is lost](#everything-is-lost).
+sheet: see [Everything is lost](#everything-is-lost). If this was the network's
+only computer, the sheet can't bring it back without a backup file.
 
 A recovery that you signed, and that kakel can't go on with, is said on the same
 page: *A recovery that you signed waits on this computer*. **Try again** and
