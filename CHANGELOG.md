@@ -117,6 +117,9 @@ you have to a hub.
 
 ### Fixed
 
+- **`kakel -relay -check` on Windows.** It could say that the check did not
+  finish, for a relay that belongs to a network. It says that the relay is
+  claimed now.
 - **Open Window goes to a tab that runs.** With a tab left from a
   connection that ended, **Open Window** on one of your computers went to
   that dead tab, even with a live one open beside it.
