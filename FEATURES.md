@@ -147,7 +147,8 @@ The whole list. The [README](README.md) has the short version.
   roster says which kakels are yours; only a laptop or desktop with the
   admin key changes it, and the relay stores your shared config as
   ciphertext it cannot read. Create the network in Settings › Network,
-  add a kakel with a one-time invite you approve, and every kakel shows
+  add a computer with a one-time invite and four words that both
+  screens show, and every kakel shows
   the others as cards under Your kakels, opened with no code and no
   fingerprint. On a home network they connect directly. A machine can
   be shared with every kakel, or shown by one kakel that reaches it
@@ -162,11 +163,14 @@ The whole list. The [README](README.md) has the short version.
   answers your kakels alone.
 - **Joining your network, every way.** An invite is a
   `kakel://network` link, a QR code and one line of text, all on one
-  page. A new kakel joins in Settings › Network › Join a network, by
-  pasting the invite into the launcher (*Join Home*), with `kakel
-  -network-join`, or, on a server, `kakel -serve -network-join`, which
-  `-install` can start while it writes the unit. A spent invite says
-  whether it was used or closed.
+  page. A new computer joins on one page: the invite, a passphrase for
+  its secrets and what it shares. The launcher (*Join Home*), a link and
+  `kakel -network-join` open that page filled in. On a server, `kakel
+  -serve -install -network-join` does it all, and `kakel -network-leave`
+  takes it out of its network again. You pick the four words
+  that the new computer shows among three sets, and a wrong pick lets
+  nobody in. Either computer can restart meanwhile, and goes on where it
+  was. A spent invite says whether it was used or closed.
 - **More than one network relay.** Settings › Network › Relays adds a
   relay with its claim token, replaces a relay's certificate and removes
   one. Your kakels try the relays in order, and so does `kakel

@@ -624,6 +624,10 @@ func (a *app) netLANHome(on bool) {
 	a.showNetwork()
 }
 
+// lanExplains says that the first listen brings a question of the system's firewall,
+// as on Windows. Tests set it.
+var lanExplains = runtime.GOOS == "windows"
+
 // netLANApply listens on the addresses of the networks that are home,
 // while this kakel serves its network, and on nothing else. On Windows
 // the first listen brings the firewall's question, so kakel explains it
@@ -637,7 +641,7 @@ func (a *app) netLANApply() bool {
 	if slices.Equal(want, a.net.lan.listened) && (a.net.lan.way != nil) == (len(want) > 0) {
 		return false
 	}
-	if len(want) > 0 && runtime.GOOS == "windows" && !a.net.lan.kept.Explained {
+	if len(want) > 0 && lanExplains && !a.net.lan.kept.Explained {
 		if a.opts.serve.on {
 			// kakel -serve has nobody to ask: it says so where it prints.
 			a.sayServedNetwork("kakel listens for your kakels on this computer's LAN. Windows may ask whether to let it: allow it on private networks.\n")

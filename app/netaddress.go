@@ -102,11 +102,16 @@ func JudgeWAN(typed, router, here string) WAN {
 // nameWithin is how long a home's name is looked up.
 const nameWithin = 5 * time.Second
 
-// lookupName looks host up, off the program's goroutine.
-func lookupName(ctx context.Context, host string) ([]netip.Addr, error) {
-	ctx, cancel := context.WithTimeout(ctx, nameWithin)
-	defer cancel()
-	return network.LookupHost(ctx, host)
+// lookupName is a look at where host leads, for a goroutine beside the program's. What
+// looks names up is read here already, on the program's own goroutine: a test puts its
+// own there, and takes it back while a look of a kakel that ended may go on.
+func lookupName(ctx context.Context, host string) func() ([]netip.Addr, error) {
+	look := network.LookupHost
+	return func() ([]netip.Addr, error) {
+		ctx, cancel := context.WithTimeout(ctx, nameWithin)
+		defer cancel()
+		return look(ctx, host)
+	}
 }
 
 // canLookUp reports whether host is a whole name, so that looking it up tells

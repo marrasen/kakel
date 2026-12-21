@@ -398,27 +398,35 @@ func (a *app) vaultKeyed(key madeKey, signer ssh.Signer) error {
 	return nil
 }
 
-// createSecrets runs then on the open secrets, for a network about to be made.
+// secretsFor says what the secrets are opened for: what is the title when it
+// fails, stayed what is said when they stay locked, and made runs once they are
+// made here.
+type secretsFor struct {
+	what, stayed string
+	made         func()
+}
+
+// createSecrets runs then on the open secrets, for a network about to be made or
+// joined.
 // Where there are none yet they are made with the passphrase pass, and nothing
 // is asked; with no pass, they are offered as anywhere else. failed takes why
 // then won't run.
-func (a *app) createSecrets(pass string, failed func(error), then func(*secrets.Vault) error) {
-	const what = "Couldn't create the network"
+func (a *app) createSecrets(of secretsFor, pass string, failed func(error), then func(*secrets.Vault) error) {
 	v, err := a.vault()
 	if err != nil {
 		failed(err)
 		return
 	}
 	if !v.Exists() && pass == "" {
-		a.withSecrets(what, then)
+		a.withSecrets(of.what, then)
 		return
 	}
 	open := func() {
 		if a.secrets.Locked() {
 			a.net.busy = "Waiting for you to unlock your secrets…"
 		}
-		a.withSecretsOr(what, then, func() {
-			failed(errors.New("your secrets stayed locked, so nothing was created. Choose Create to try again"))
+		a.withSecretsOr(of.what, then, func() {
+			failed(errors.New(of.stayed))
 		})
 	}
 	if v.Exists() {
@@ -440,7 +448,7 @@ func (a *app) createSecrets(pass string, failed func(error), then func(*secrets.
 			if err != nil {
 				failed(fmt.Errorf("couldn't create your secrets: %w", err))
 			} else {
-				a.steps.locked = a.steps.Creating
+				of.made()
 				open()
 			}
 			a.showNetwork()

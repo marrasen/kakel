@@ -10,7 +10,6 @@ import (
 	"log"
 	"net/http"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/marrasen/kakel/network"
@@ -267,8 +266,27 @@ func (m *Member) Invite(ctx context.Context, role network.Role, now time.Time) (
 	return Invited{Invite: inv, Link: relay.NetworkLink{Invite: inv.String(), Name: m.Info.Name}.String(), Made: now}, nil
 }
 
-// CloseInvite closes an invite on the relay: its key is let in no more.
+// OpenInvites are the invites made before kakel was closed that nobody has answered
+// and that are good still, the one made last first. asked says which of them a kakel
+// has asked with: its question comes again (Asked).
+func (m *Member) OpenInvites(now time.Time) (invites []Invited, asked map[string]bool, err error) {
+	held, err := m.Store.Invites(now)
+	asked = map[string]bool{}
+	for _, h := range held {
+		invites = append(invites, Invited{Invite: h.Invite, Link: relay.NetworkLink{Invite: h.String(), Name: m.Info.Name}.String(),
+			Made: time.Unix(h.Expires, 0).Add(-InviteLasts)})
+		asked[h.ID()] = h.Used
+	}
+	slices.SortFunc(invites, func(x, y Invited) int { return y.Made.Compare(x.Made) })
+	return invites, asked, err
+}
+
+// CloseInvite closes an invite on the relay: its key is let in no more. What this
+// kakel kept of it goes first, with its secret, also while no relay answers.
 func (m *Member) CloseInvite(ctx context.Context, id string) error {
+	if err := m.Store.ForgetInvite(id); err != nil {
+		log.Printf("network: %v", err)
+	}
 	return m.eachRelay(ctx, answerWithin, func(ctx context.Context, c *relay.NetworkClient) error {
 		return c.CloseInvite(ctx, id)
 	})
@@ -277,9 +295,41 @@ func (m *Member) CloseInvite(ctx context.Context, id string) error {
 // Enrolment fetches the enrolment sent for the invite id and opens it,
 // which uses the invite up. It is false while none has been sent.
 func (m *Member) Enrolment(ctx context.Context, id string, now time.Time) (network.Enrolment, bool, error) {
+	e, sealed, err := m.enrolment(ctx, id, now)
+	return e, err == nil && sealed != nil, err
+}
+
+// enrolment is Enrolment with what was sent, nil while nothing has been.
+func (m *Member) enrolment(ctx context.Context, id string, now time.Time) (network.Enrolment, []byte, error) {
+	sealed, err := m.sealedFor(ctx, id)
+	if err != nil {
+		// Also where it is held here: only a relay that knows the invite can say
+		// later that the other computer cancelled.
+		return network.Enrolment{}, nil, err
+	}
+	// Asked about before kakel was closed, it is asked about again, also where the
+	// relay started anew and has only just been told of the invite.
+	if e, was, again := m.Store.EnrolAgain(id, now); again == nil {
+		return e, was, nil
+	}
+	if sealed == nil {
+		return network.Enrolment{}, nil, nil
+	}
+	e, err := m.Store.Enrol(id, sealed, now)
+	if err != nil {
+		return network.Enrolment{}, nil, err
+	}
+	return e, sealed, nil
+}
+
+// sealedFor is what a kakel sent for the invite id, nil while nothing has
+// been. With ErrWithdrawn it took it back. A relay keeps open invites in memory
+// alone: one that started anew is told of this one again.
+func (m *Member) sealedFor(ctx context.Context, id string) ([]byte, error) {
 	// The kakel joining sent it to the first relay that answered it:
 	// any of them.
 	var sealed []byte
+	back := false
 	err := m.eachRelay(ctx, answerWithin, func(ctx context.Context, c *relay.NetworkClient) error {
 		if len(sealed) > 0 {
 			return nil
@@ -288,16 +338,60 @@ func (m *Member) Enrolment(ctx context.Context, id string, now time.Time) (netwo
 		if len(got) > 0 {
 			sealed = got
 		}
+		back = back || relay.AnsweredStatus(err) == http.StatusGone
+		if relay.AnsweredStatus(err) == http.StatusNotFound {
+			return m.openAgain(ctx, c, id, err)
+		}
+		if err == nil && len(got) == 0 {
+			return m.useAgain(ctx, c, id)
+		}
 		return err
 	})
-	if len(sealed) == 0 {
-		return network.Enrolment{}, false, err
+	if back {
+		return nil, ErrWithdrawn
 	}
-	e, err := m.Store.Enrol(id, sealed, now)
+	if len(sealed) > 0 {
+		return sealed, nil
+	}
+	return nil, err
+}
+
+// openAgain tells the relay of c, which doesn't know the invite id, of it once more,
+// while nobody has answered it. unknown is returned for one that isn't held.
+func (m *Member) openAgain(ctx context.Context, c *relay.NetworkClient, id string, unknown error) error {
+	now := time.Now()
+	inv, err := m.Store.Invite(id, now)
+	if errors.Is(err, network.ErrInviteUsed) {
+		inv, err = m.Store.UsedInvite(id, now)
+	}
 	if err != nil {
-		return network.Enrolment{}, false, err
+		return unknown
 	}
-	return e, true, nil
+	if err := c.OpenInvite(ctx, inv.EnrolKey().Public().(ed25519.PublicKey), time.Unix(inv.Expires, 0)); err != nil {
+		return err
+	}
+	return m.useAgain(ctx, c, id)
+}
+
+// useAgain gives the relay of c, where nothing came for the invite id, what came for it
+// before, when something did. Used here, it is used there too then. Else it would let
+// somebody send another join, whose words this kakel never asks about.
+func (m *Member) useAgain(ctx context.Context, c *relay.NetworkClient, id string) error {
+	now := time.Now()
+	inv, err := m.Store.UsedInvite(id, now)
+	if err != nil {
+		return nil
+	}
+	_, was, err := m.Store.EnrolAgain(id, now)
+	if err != nil {
+		return nil
+	}
+	ic := m.clientAs(m.relayAt(c.Addr, c.Pin), inv.EnrolKey())
+	defer ic.Close()
+	if err := ic.SendEnrolment(ctx, id, was); err != nil && relay.AnsweredStatus(err) != http.StatusConflict {
+		return err
+	}
+	return nil
 }
 
 // beforeApprovePush, when a test sets it, runs between signing an
@@ -311,7 +405,8 @@ const approveTries = 4
 // Approve adds the kakel that sent e to the roster, signed with admin,
 // this kakel's admin key, and an admin's own admin key to the roster's
 // admins; it wraps the data key for it, and closes its invite. It is
-// only ever called after the user compared fingerprints.
+// only ever called after the user picked the words that the other shows, or
+// compared fingerprints.
 //
 // When another admin pushed a version first, it fetches that one and
 // signs again on top of it, a few times. When the relay doesn't take
@@ -564,7 +659,7 @@ type JoinRequest struct {
 // ReadInvite reads an invite link, and says what is wrong with it as a
 // person reads it: one late, from a newer kakel, or not an invite.
 func ReadInvite(link string, now time.Time) (relay.NetworkLink, network.Invite, error) {
-	nl, err := parseLink(strings.TrimSpace(link))
+	nl, err := parseLink(link)
 	if err != nil {
 		return nl, network.Invite{}, inviteWords(err)
 	}
@@ -585,11 +680,19 @@ func ReadInvite(link string, now time.Time) (relay.NetworkLink, network.Invite, 
 // invite for a laptop or desktop.
 var ErrServerInvite = errors.New("this invite is for a laptop or desktop. A server joins with an invite for a server: make one with Add a computer › Server")
 
+// afterSent, when a test sets it, runs once a join is sent, and before that is noted.
+var afterSent func(m *Member)
+
+// sendWithin is how long a relay that answered may take to take a join, and to
+// give it back: a network may go quiet in the middle. Tests shorten it.
+var sendWithin = answerWithin
+
 // Join starts joining the network an invite link is to: it checks the
 // invite with the relay, makes this kakel's keys, keeps them, and sends
 // them to the kakel that made the invite, through the relay, with the
-// admin key's public half for a laptop or desktop. It then waits for
-// approval: see Approved. A late or used invite is refused with a
+// admin key's public half for a laptop or desktop. It then waits to be let
+// in: see StandOfJoin. With NoAnswerError nothing the invite names answered, and
+// nothing is kept. A late or used invite is refused with a
 // sentence saying which.
 func Join(ctx context.Context, root string, req JoinRequest, now time.Time) (*Member, error) {
 	nl, inv, err := ReadInvite(req.Link, now)
@@ -619,7 +722,7 @@ func Join(ctx context.Context, root string, req JoinRequest, now time.Time) (*Me
 	var errs []error
 	var refusal error
 	for _, rl := range inv.Relays {
-		c := hubClient(rl, inv.EnrolKey(), inv.DoorKey, inv.LANOf(rl.Address), false, nil)
+		c := inviteClient(rl, inv)
 		each, cancel := context.WithTimeout(ctx, answerWithin)
 		p, err := c.Rosters(each, 0)
 		cancel()
@@ -631,7 +734,7 @@ func Join(ctx context.Context, root string, req JoinRequest, now time.Time) (*Me
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if notHere(err) {
+		if unknownKey(err) {
 			if refusal == nil {
 				refusal = err
 			}
@@ -647,7 +750,7 @@ func Join(ctx context.Context, root string, req JoinRequest, now time.Time) (*Me
 		if refusal != nil && len(errs) == 0 {
 			return nil, joinWords(refusal, inv)
 		}
-		return nil, joinWords(errors.Join(errs...), inv)
+		return nil, &NoAnswerError{Invite: inv, Err: errors.Join(errs...)}
 	}
 	defer ic.Close()
 	var trusted *network.Roster
@@ -678,11 +781,16 @@ func Join(ctx context.Context, root string, req JoinRequest, now time.Time) (*Me
 	if err != nil {
 		return nil, err
 	}
-	m, err := start(root, Info{Network: inv.Network, Name: nl.Name, Device: dev.ID, DeviceName: deviceName, Role: inv.Role,
-		AdminItem: item, VaultItem: req.VaultItem, Joining: &Joining{Invite: inv.String(), Expires: inv.Expires}}, keys)
+	words, err := inv.JoinWords(nl.Invite, sealed)
 	if err != nil {
 		return nil, err
 	}
+	m, err := start(root, Info{Network: inv.Network, Name: nl.Name, Device: dev.ID, DeviceName: deviceName, Role: inv.Role,
+		AdminItem: item, VaultItem: req.VaultItem, Joining: &Joining{Invite: nl.Invite, Expires: inv.Expires}}, keys)
+	if err != nil {
+		return nil, err
+	}
+	m.Info.Joining.Words, m.Info.Joining.Sealed = words, sealed
 	if err := m.Store.StartRoster(first, trusted); err != nil {
 		m.abandon()
 		return nil, err
@@ -690,13 +798,35 @@ func Join(ctx context.Context, root string, req JoinRequest, now time.Time) (*Me
 	for _, l := range inv.HubLAN {
 		m.SetHubLAN(l.Relay, l.Addrs)
 	}
-	if err := ic.SendEnrolment(ctx, inv.ID(), sealed); err != nil {
-		m.abandon()
-		return nil, joinWords(err, inv)
-	}
+	// In its place before it is sent: a kakel that ends now still has the
+	// keys that the other one is asked to let in.
 	if err := m.settle(); err != nil {
 		m.abandon()
 		return nil, err
+	}
+	each, over := context.WithTimeout(ctx, sendWithin)
+	err = ic.SendEnrolment(each, inv.ID(), sealed)
+	over()
+	if err == nil {
+		if afterSent != nil {
+			afterSent(m)
+		}
+		m.sent()
+	} else {
+		// It may have come through with the answer lost.
+		back, cancel := context.WithTimeout(context.WithoutCancel(ctx), sendWithin)
+		defer cancel()
+		if relay.AnsweredStatus(err) != http.StatusConflict {
+			_ = withdraw(back, inv)
+		}
+		_ = m.Leave()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if relay.AnsweredStatus(err) == 0 && !unknownKey(err) {
+			return nil, &NoAnswerError{Invite: inv, Err: err}
+		}
+		return nil, joinWords(err, inv)
 	}
 	return m, nil
 }
@@ -717,7 +847,7 @@ func parseLink(s string) (relay.NetworkLink, error) {
 			return l, err
 		}
 		if err != nil {
-			return l, errors.New("that is not an invite: paste the whole kakel://network link")
+			return l, errors.New("that is not an invite: copy the whole line, which starts with kakel://network")
 		}
 		return l, nil
 	}
@@ -728,31 +858,31 @@ func parseLink(s string) (relay.NetworkLink, error) {
 func inviteWords(err error) error {
 	switch {
 	case errors.Is(err, network.ErrInviteExpired):
-		return errors.New("this invite ran out: an invite is good for 15 minutes. Ask for a new one")
+		return errors.New("this invite ran out: an invite is good for 15 minutes. Make a new one on a computer that is in the network")
 	case errors.Is(err, network.ErrInviteUsed):
-		return errors.New("this invite was used already: each invite lets one kakel in. Ask for a new one")
+		return errors.New("this invite was used already: each invite lets one computer in. If that wasn't you, choose None of these where it asks. Then make a new one")
 	case errors.Is(err, network.ErrNewerInvite), errors.Is(err, relay.ErrNewerLink):
 		return errors.New("this invite needs a newer kakel: update kakel, then use the invite again")
 	case errors.Is(err, network.ErrNotInvite):
-		return errors.New("that is not an invite: paste the whole kakel://network link")
+		return errors.New("that is not an invite: copy the whole line, which starts with kakel://network")
 	}
 	return err
 }
 
 // errInviteClosed says the kakel that made the invite closed it.
-var errInviteClosed = errors.New("this invite was closed by the kakel that made it. Ask for a new one")
+var errInviteClosed = errors.New("this invite was closed where it was made. Make a new one there")
 
 // joinWords says why the relay turned a join away.
 func joinWords(err error, inv network.Invite) error {
 	var ref *relay.NetRefusedError
 	switch {
-	case errors.As(err, &ref) && ref.Status == http.StatusConflict:
+	case relay.AnsweredStatus(err) == http.StatusConflict:
 		return inviteWords(network.ErrInviteUsed)
-	case errors.As(err, &ref) && ref.Status == http.StatusGone && ref.Why == relay.InviteUsed:
+	case errors.As(err, &ref) && ref.Status == http.StatusGone && (ref.Why == relay.InviteUsed || ref.Why == relay.InviteWithdrawn):
 		return inviteWords(network.ErrInviteUsed)
 	case errors.As(err, &ref) && ref.Status == http.StatusGone && ref.Why == relay.InviteClosed:
 		return errInviteClosed
-	case errors.As(err, &ref) && ref.Status == http.StatusNotFound:
+	case relay.AnsweredStatus(err) == http.StatusNotFound:
 		return ErrInviteGone
 	case inv.Expired(time.Now()):
 		return inviteWords(network.ErrInviteExpired)
@@ -823,16 +953,18 @@ func (m *Member) Approved(ctx context.Context) (bool, error) {
 		// In the roster; its key follows a moment after.
 		return false, nil
 	}
-	if err := m.Store.PutWrappedKey(r, kp.Keys[i].Devices[m.Info.Device], m.Keys.Box); err != nil {
-		return false, fmt.Errorf("the data key on the relay doesn't open: %w", err)
-	}
-	if r := m.joinedWith(); r != nil {
-		if err := m.agree(r); err != nil {
-			return false, err
+	if err := m.ours(func() error {
+		if err := m.Store.PutWrappedKey(r, kp.Keys[i].Devices[m.Info.Device], m.Keys.Box); err != nil {
+			return fmt.Errorf("the data key on the relay doesn't open: %w", err)
 		}
-	}
-	m.Change(func(i *Info) { i.Joining = nil })
-	if err := m.Save(); err != nil {
+		if r := m.joinedWith(); r != nil {
+			if err := m.agree(r); err != nil {
+				return err
+			}
+		}
+		m.Change(func(i *Info) { i.Joining = nil })
+		return m.Save()
+	}); err != nil {
 		return false, err
 	}
 	_ = m.PushName(ctx)
@@ -840,12 +972,19 @@ func (m *Member) Approved(ctx context.Context) (bool, error) {
 }
 
 // GaveUp reports whether a join has waited so long nobody will approve
-// it: an hour past the invite's end. A kakel the roster lists already
+// it: a little past the invite's end. A kakel the roster lists already
 // never gives up: it is in, and only waits for its key, which an admin
 // kakel sends on its next refresh.
 func (m *Member) GaveUp(now time.Time) bool {
 	j := m.Joining()
-	if j == nil || !now.After(time.Unix(j.Expires, 0).Add(time.Hour)) {
+	if j == nil {
+		return false
+	}
+	after := waitsAfter
+	if j.Words == "" {
+		after = oldWaitsAfter
+	}
+	if !now.After(time.Unix(j.Expires, 0).Add(after)) {
 		return false
 	}
 	_, in := m.Device()

@@ -124,34 +124,32 @@ func netTemp(t *testing.T) string {
 	return testhome.Dir(t)
 }
 
-// A kakel://network link never joins by itself: it fills the Join form
-// and asks, naming the network and its relay. Only a yes joins.
-func TestANetworkLinkAsksBeforeJoining(t *testing.T) {
+// An invite never joins by itself, whether a link, the command line or the
+// launcher brought it: it shows Join a network, where what this computer shares is
+// said first. A link says that it came from outside.
+func TestAnInviteFromElsewhereOnlyFillsThePage(t *testing.T) {
 	l := startNetLaptop(t)
-	a := netApp(t)
 	inv := l.invite(t, network.RoleAdmin)
-	a.takeNetworkJoin(Options{networkJoin: inv.Link})
-	if a.st.Network.JoinInvite != inv.Link || a.st.Network.JoinFills == 0 {
-		t.Fatalf("the Join form was given %q", a.st.Network.JoinInvite)
+	for how, o := range map[string]Options{"link": {networkJoin: inv.Link}, "command line": {networkJoin: inv.Link, networkTyped: true}} {
+		a := netApp(t)
+		a.takeNetworkJoin(o)
+		j := a.st.Network.Join
+		if a.st.SettingsTab != SettingsTabNetwork || j.Draft.Invite != inv.Link || j.Fills != 1 || !j.Draft.Use {
+			t.Errorf("%s: the page has %+v", how, j)
+		}
+		if j.Link != (how == "link") {
+			t.Errorf("%s: from outside: %v", how, j.Link)
+		}
+		// Some time for anything that would join to do it.
+		waitFor(t, a, "a moment", func() bool { time.Sleep(50 * time.Millisecond); return true })
+		if a.net.m != nil || a.net.busy != "" || len(a.st.Asks) != 0 || len(filesIn(t, a.networkAt)) != 0 {
+			t.Errorf("%s: it joined, or asks: %+v", how, a.st.Asks)
+		}
 	}
-	answer(t, a, "Join the network Home at relay 127.0.0.1?", false)
-	// Some time for anything that would join to do it.
-	waitFor(t, a, "a moment", func() bool { time.Sleep(50 * time.Millisecond); return true })
-	if a.net.m != nil || a.st.Network.Joining {
-		t.Fatal("a link joined with the question answered no")
-	}
-	if m, err := netmember.Find(a.networkAt); m != nil || err != nil {
-		t.Fatalf("a link left a network on disk: %+v, %v", m, err)
-	}
-	a.takeNetworkJoin(Options{networkJoin: inv.Link})
-	answer(t, a, "Join the network Home at relay 127.0.0.1?", true)
-	answer(t, a, "No secrets yet", true)
-	waitFor(t, a, "the join", func() bool { return a.st.Network.Joining })
 }
 
-// Typed with -network-join, an invite joins at once; a link handed in
-// the same words to -join asks first.
-func TestOnlyATypedNetworkJoinJoinsAtOnce(t *testing.T) {
+// Only -network-join counts as typed here.
+func TestANetworkLinkToJoinIsNotTyped(t *testing.T) {
 	link := "kakel://network?v=1&invite=x"
 	o, err := ParseOptions([]string{"-network-join", link})
 	if err != nil || o.networkJoin != link || !o.networkTyped {
@@ -313,51 +311,36 @@ func TestTheLauncherOffersToJoinANetwork(t *testing.T) {
 	}
 }
 
-// Picked in the launcher, the invite joins as Join in Settings › Network
-// does, and that page shows it in its Join form. A kakel in a network
+// Picked in the launcher, an invite shows in Join a network. A kakel in a network
 // already says so in a notice.
-func TestTheLauncherJoinsANetwork(t *testing.T) {
+func TestTheLauncherShowsJoinANetwork(t *testing.T) {
 	l := startNetLaptop(t)
 	a := netApp(t)
 	inv := l.invite(t, network.RoleAdmin)
-	a.handleLaunch(NetworkJoin{Invite: inv.Link})
-	if a.st.SettingsTab != SettingsTabNetwork {
-		t.Fatalf("the launcher's join showed Settings at %q", a.st.SettingsTab)
+	a.handleLaunch(NetworkJoinOpen{Invite: inv.Link})
+	if j := a.st.Network.Join; a.st.SettingsTab != SettingsTabNetwork || j.Draft.Invite != inv.Link || j.Fills != 1 || j.Link {
+		t.Fatalf("Settings is at %q, with %+v", a.st.SettingsTab, j)
 	}
-	if a.st.Network.JoinInvite != inv.Link || a.st.Network.JoinFills == 0 {
-		t.Fatalf("the Join form was given %q", a.st.Network.JoinInvite)
-	}
+	a.handle(NetworkJoin{Invite: inv.Link})
 	answer(t, a, "No secrets yet", true)
 	waitFor(t, a, "the join", func() bool { return a.st.Network.Joining })
-	if _, ok, err := l.enrolment(t.Context(), inv.Invite.ID()); err != nil || !ok {
-		t.Fatalf("the laptop has no enrolment from the launcher's join: %v, %v", ok, err)
-	}
 
 	n := len(a.st.Notices)
-	a.handleLaunch(NetworkJoin{Invite: l.invite(t, network.RoleAdmin).Link})
-	if len(a.st.Notices) != n+1 || a.st.Notices[n].Title != "Couldn't join the network" {
+	a.handleLaunch(NetworkJoinOpen{Invite: l.invite(t, network.RoleAdmin).Link})
+	if len(a.st.Notices) != n+1 || a.st.Notices[n].Title != "Couldn't join a network" {
 		t.Fatalf("a second join gave the notices %+v", a.st.Notices[n:])
 	}
 }
 
-// The invite a join waits with, given again after it ran out, is the
-// same invite: kakel says nothing about an earlier one.
-func TestTheSameInviteRunOutIsNotAnEarlierOne(t *testing.T) {
+// The invite a join waits with is known as the same, as its link or its line.
+func TestTheSameInviteIsKnown(t *testing.T) {
 	inv := network.Invite{Network: strings.Repeat("ab", 16), Relays: []network.Relay{{Address: "relay.example.net:7443"}},
 		RosterHash: make([]byte, 32), Role: network.RoleServer, Secret: make([]byte, 32), Expires: time.Now().Add(-time.Hour).Unix()}
-	if _, err := network.ParseInvite(inv.String()); err != nil {
-		t.Fatalf("the test invite doesn't parse: %v", err)
-	}
 	m := &netmember.Member{Info: netmember.Info{Joining: &netmember.Joining{Invite: inv.String(), Expires: inv.Expires}}}
-	var out strings.Builder
-	sayOtherInvite(&out, m, inv.String())
-	if out.Len() != 0 {
-		t.Fatalf("the same invite, run out, said: %q", out.String())
-	}
+	link := relay.NetworkLink{Invite: inv.String(), Name: "Home"}.String()
 	other := inv
 	other.Secret = append(make([]byte, 31), 1)
-	sayOtherInvite(&out, m, other.String())
-	if !strings.Contains(out.String(), "earlier invite") {
-		t.Fatalf("another invite said: %q", out.String())
+	if !sameInvite(m, inv.String()+"\n") || !sameInvite(m, " "+link) || sameInvite(m, other.String()) {
+		t.Error("the same invite is taken for another, or another for the same")
 	}
 }

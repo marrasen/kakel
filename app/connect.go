@@ -42,6 +42,10 @@ type Ask struct {
 	// after that by "yes" when ticked, and with no by "yes" alone. No
 	// names the button that says no, Cancel when empty.
 	Choose []string
+	// Words are answers to pick from by a button each, over one another and as
+	// wide as the question, answered by the words picked. No is then the one
+	// button under it, which has the keyboard.
+	Words []string
 	// FirstIsSafe says the first of Choose is the safe answer, such as
 	// Leave It beside Replace: Tab reaches it before the others, so Tab
 	// then Enter does what Enter alone does.

@@ -40,6 +40,12 @@ func TestAHubRecovers(t *testing.T) {
 		parts, from = append(parts, p), append(from, key)
 		return HubCopyTook{Have: have}, nil
 	}})
+	// came is what came so far.
+	came := func() ([]HubCopy, []ed25519.PublicKey) {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(parts), slices.Clone(from)
+	}
 	h := shown(t, at, n.door)
 	if !n.r1.IsRecoveryKey(h.Key) {
 		t.Fatal("recovering, the hub doesn't show the recovery key")
@@ -77,19 +83,23 @@ func TestAHubRecovers(t *testing.T) {
 		t.Fatal(err)
 	}
 	var got network.Copy
-	for i, p := range parts {
-		if !bytes.Equal(p.Sum, whole.Sum()) || p.Last != (i == len(parts)-1) || !from[i].Equal(n.desktop.key.Public()) {
-			t.Errorf("part %d of %d: last %v", i, len(parts), p.Last)
+	handed, by := came()
+	for i, p := range handed {
+		if !bytes.Equal(p.Sum, whole.Sum()) || p.Last != (i == len(handed)-1) || !by[i].Equal(n.desktop.key.Public()) {
+			t.Errorf("part %d of %d: last %v", i, len(handed), p.Last)
 		}
 		got.Rosters, got.Records = append(got.Rosters, p.Rosters...), append(got.Records, p.Records...)
 	}
 	// The roster alone comes first, and then the rest.
-	if len(parts) != 4 || len(got.Rosters) != 1 || len(got.Records) != 5 {
-		t.Fatalf("%d parts, with %d versions and %d records", len(parts), len(got.Rosters), len(got.Records))
+	if len(handed) != 4 || len(got.Rosters) != 1 || len(got.Records) != 5 {
+		t.Fatalf("%d parts, with %d versions and %d records", len(handed), len(got.Rosters), len(got.Records))
 	}
+	mu.Lock()
 	parts, have = nil, true
-	if err := desktop.HandCopy(ctx(t), whole); err != nil || len(parts) != 1 {
-		t.Errorf("what the hub had already came again, in %d parts: %v", len(parts), err)
+	mu.Unlock()
+	err := desktop.HandCopy(ctx(t), whole)
+	if handed, _ = came(); err != nil || len(handed) != 1 {
+		t.Errorf("what the hub had already came again, in %d parts: %v", len(handed), err)
 	}
 	server := h.Client(n.server.key, n.door)
 	defer server.Close()
@@ -97,7 +107,8 @@ func TestAHubRecovers(t *testing.T) {
 	if err := server.HandCopy(ctx(t), whole); !errors.As(err, &ref) {
 		t.Errorf("one refused: %v", err)
 	}
-	if err := desktop.SayReplaced(ctx(t), n.v1); err != nil || !parts[len(parts)-1].Replaced || len(parts[len(parts)-1].Rosters) != 1 {
+	err = desktop.SayReplaced(ctx(t), n.v1)
+	if handed, _ = came(); err != nil || !handed[len(handed)-1].Replaced || len(handed[len(handed)-1].Rosters) != 1 {
 		t.Errorf("a replaced sheet isn't told with its proof: %v", err)
 	}
 }

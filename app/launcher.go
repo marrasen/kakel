@@ -470,9 +470,10 @@ func (a *app) handleLaunch(in gunim.Intent) {
 	case JoinShare:
 		a.closeLauncher()
 		a.handle(in)
-	case NetworkJoin:
+	case NetworkJoinOpen:
 		a.closeLauncher()
-		a.networkJoinPasted(in.Invite)
+		a.handle(ShowSettings{Tab: SettingsTabNetwork})
+		a.handle(in)
 	case Launch:
 		a.closeLauncher()
 		if a.launch.last == nil {

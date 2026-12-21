@@ -199,8 +199,44 @@ long fingerprint to compare. Now the laptop shows **four words**, and
 the desktop asks which of three sets the laptop shows: *anchor lemon
 quiet stone*, one of two others, or **None of these**, which lets
 nobody in and says why that matters. Picking makes somebody look. The
-fingerprint is in a fold. If the laptop asked for the secrets, a tick of
+fingerprint is in a fold on the laptop's page. If the laptop asked for the secrets, a tick of
 its own says *Also give it my 42 passwords and notes*.
+
+*As built (#467):*
+
+- The button is **Join a network**, beside **Create a network**. The invite, the
+  passphrase and what to share are on one page, with one **Join**. The parts are
+  those of Create's steps.
+- What is shared has to be said before it happens. So a link, the launcher and
+  `kakel -network-join` fill the page in, and the user clicks **Join**.
+- The question on the desktop has no fold with the fingerprint: two things to
+  compare are one too many.
+- *This computer will be the hub* in Join (see "Other ways to start") isn't
+  built. A server, or a computer moved to with **Move the hub here…**, can be it.
+- A kakel closed while its join waits goes on with the same join, and the same
+  words, when it opens again. It ends with the invite. Only where no hub can be
+  asked whether there was a yes does it wait longer, a day at most.
+- The computer that made the invite keeps it on disk until it is answered, closed or
+  run out, in a file that only the user can read, as it always did. So the question
+  comes again after a restart, also where the hub itself started anew.
+- The hub tells each kakel who came in from outside last and when (`relay/hubaway.go`,
+  the event `away`), so everybody's page says *Reached from outside*. No address is
+  sent, and which phone it was is told to laptops and desktops alone. A kakel of
+  beta.32 passes the event by. A relay of its own (`kakel -relay`) doesn't send it: it
+  can't tell home's own address, which some routers put on visits from home.
+- Nothing stops an invite that was swapped whole for one to a stranger's network. The
+  new computer says to leave if nobody let it in. A laptop or desktop has shared its
+  ticked machines, and the use of itself, by then: that happens the moment it is let
+  in. Whether it should wait for a yes on the new computer is still to be decided.
+- A server leaves with `kakel -network-leave`. An invite to another network than the
+  one it is in is an error that says so.
+- Cancel doesn't wait for the hub: kakel goes on telling it for 20 seconds beside all
+  else.
+- A laptop or desktop joins with a vault key made on the page (#472), in the
+  enrolment that the four words cover. The computer that lets it in keeps it, so it
+  asks no more words when the new one asks for the synced secrets. A join that
+  fails, is cancelled or is given up takes its admin key and vault key out of the
+  secrets again, also after a restart (`network-join.json`).
 
 The laptop's card is under Your kakels on both. **Open Window** works in
 both directions.
@@ -1136,6 +1172,40 @@ again.
   joining keys and the invite with Argon2id, which is slow on purpose,
   so nobody can try enough keys in the 15 minutes to get the same 44
   bits.
+
+  *What they are made of* (`network/joinwords.go`): all that
+  the invite holds, as each computer read it, and not how it was pasted; and the enrolment exactly as the new
+  computer signed it. The invite holds the network, the hub's addresses and
+  certificates, the roster to trust first, the role, the door key and the
+  secret. The enrolment holds the new computer's device, host and box keys, its
+  own admin key and its name. So each thing that somebody in between could swap
+  changes the words on one screen and not on the other.
+
+  *Why a guess doesn't work.* Nobody can start before the invite is made, for its
+  secret is new, nor before the new computer joins, for its keys are new. Then
+  each try costs a fifth of a second and 64 MiB. With a hundred thousand tries a
+  second for all 15 minutes, one attack in some 195 000 succeeds. A user
+  who looks at the other screen then finds none of the three sets there. One who
+  clicks without looking still picks wrong two times in three, and a wrong pick
+  closes the invite.
+
+  *What the words don't cover:*
+  - The name of the network in the link, which is only for show.
+  - An older kakel, beta.32 or before. Both screens then show the fingerprint of the
+    new computer's key. That covers nothing of the invite. Somebody in between who
+    swaps the invite for one with their own hub and roster, and passes the rest on,
+    has both screens show the same fingerprint, and the new computer trusts their
+    roster. The older kakel can't show or send more, so nothing here can tell. It
+    ends when both are updated, and USAGE says to do that first.
+  - An invite swapped whole for one to a stranger's network, who lets the new computer
+    in there. It can't tell. So it says, as it is let in, to leave the network if
+    nobody let it in just now.
+
+  *Two that both know the words can't be forced back to the fingerprint.* The new
+  computer says in what it signs that it knows them, whatever the invite says. With
+  the invite's word of them taken out, it shows a fingerprint and the other one asks
+  about words. With the enrolment swapped too, both show a fingerprint, but not the
+  same one.
 - **A new or recovered kakel** has no older copy to compare with. A
   thief's device key, or the hub, could show it old passwords until it
   has met another kakel.

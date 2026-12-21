@@ -71,6 +71,9 @@ const (
 	// wgStatusEvery, and at once on a phone's first handshake. Only
 	// admin kakels whose control socket said phones=1 get it.
 	EventPhones = "phones"
+	// EventAway says who came in to the hub from outside last, in NetEvent.Away
+	// (SayAway). An older kakel passes it by, and an older hub never sends it.
+	EventAway = "away"
 )
 
 // NetEvent is one line the relay writes on a control socket: a knock
@@ -106,6 +109,8 @@ type NetEvent struct {
 	HubLAN []string `json:"hublan,omitempty"`
 	// Phones is EventPhones' status, one line per phone.
 	Phones []PhoneStatus `json:"phones,omitempty"`
+	// Away is EventAway's.
+	Away *HubAway `json:"away,omitempty"`
 }
 
 // RosterPull is what GET roster answers: the versions after the one
@@ -313,6 +318,8 @@ type NetworkServer struct {
 	closed bool
 	// bound is where Serve listens, for lanAddrs.
 	bound []net.Addr
+	// awaySaid is who came in from outside last, as the kakels are told (SayAway).
+	awaySaid *HubAway
 	// hubHosts are the relay's public names, -network-host (SetHubHosts).
 	hubHosts []string
 	// homeAddrs are home's own addresses on the internet (SetHomeAddrs).
@@ -401,6 +408,9 @@ type spentInvite struct {
 const (
 	InviteUsed   = "used"
 	InviteClosed = "closed"
+	// InviteWithdrawn says that the kakel joining took its enrolment back. The
+	// kakel that opened the invite is told so too.
+	InviteWithdrawn = "withdrawn"
 )
 
 // liveConn is a request or stream a key holds open, so it can be cut
@@ -627,7 +637,10 @@ func (s *NetworkServer) lets(key ed25519.PublicKey) bool {
 
 // spendLocked forgets the invite id, kept so its key can learn why:
 // used once an enrolment came for it, closed otherwise.
-func (s *NetworkServer) spendLocked(id string, now time.Time) {
+func (s *NetworkServer) spendLocked(id string, now time.Time) { s.spendAsLocked(id, "", now) }
+
+// spendAsLocked is spendLocked with why given, "" to tell it by the enrolment.
+func (s *NetworkServer) spendAsLocked(id, why string, now time.Time) {
 	inv := s.invites[id]
 	if inv == nil {
 		return
@@ -641,9 +654,11 @@ func (s *NetworkServer) spendLocked(id string, now time.Time) {
 	if len(s.spent) >= mostInvites || !now.Before(inv.expires) {
 		return
 	}
-	why := InviteClosed
-	if inv.sealed != nil {
-		why = InviteUsed
+	if why == "" {
+		why = InviteClosed
+		if inv.sealed != nil {
+			why = InviteUsed
+		}
 	}
 	s.spent[id] = spentInvite{key: inv.key, expires: inv.expires, why: why}
 }
@@ -834,7 +849,7 @@ func (s *NetworkServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case door == netRoster && (r.Method == http.MethodGet || (c.stranger || c.recovery) && r.Method == http.MethodPut):
 		case door == netRecords && c.recovery && r.Method == http.MethodGet:
 		case door == netKeys && c.recovery && (r.Method == http.MethodGet || r.Method == http.MethodPut):
-		case door == netEnrol && c.invite != "" && arg == c.invite && r.Method == http.MethodPost:
+		case door == netEnrol && c.invite != "" && arg == c.invite && (r.Method == http.MethodPost || r.Method == http.MethodDelete):
 		default:
 			http.Error(w, "only a kakel in the network may do that", http.StatusForbidden)
 			return
@@ -995,6 +1010,9 @@ func (s *NetworkServer) serveControl(w http.ResponseWriter, r *http.Request, c c
 	}
 	if ctl.phones && s.phones != nil && s.adminLocked(id) {
 		s.sendLocked(ctl, NetEvent{Event: EventPhones, Phones: s.phones})
+	}
+	if s.awaySaid != nil {
+		s.sendLocked(ctl, NetEvent{Event: EventAway, Away: s.awayForLocked(id)})
 	}
 	s.presenceLocked()
 	s.mu.Unlock()
@@ -1763,9 +1781,17 @@ func (s *NetworkServer) pushRecordsLocked(p RecordPush) (int, NetRefused) {
 // serveEnrol is the invite mailbox. An admin opens an invite with its
 // enrolment key (PUT enrol/<id>), and the relay lets that key's holder
 // in to send its sealed enrolment once (POST), which the admin reads
-// (GET) and closes (DELETE).
+// (GET) and closes (DELETE). The invite's key may take it all back too
+// (DELETE), and the admin reads that it did.
 func (s *NetworkServer) serveEnrol(w http.ResponseWriter, r *http.Request, c caller, id string) {
 	now := time.Now()
+	if r.Method == http.MethodDelete && c.invite == id && id != "" {
+		s.mu.Lock()
+		s.spendAsLocked(id, InviteWithdrawn, now)
+		s.mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	if r.Method != http.MethodPost && !c.isAdmin() {
 		http.Error(w, "only an admin kakel opens and reads invites", http.StatusForbidden)
 		return
@@ -1839,7 +1865,12 @@ func (s *NetworkServer) serveEnrol(w http.ResponseWriter, r *http.Request, c cal
 		if inv != nil {
 			sealed = inv.sealed
 		}
+		sp := s.spent[id]
 		s.mu.Unlock()
+		if inv == nil && sp.why == InviteWithdrawn {
+			answerJSON(w, http.StatusGone, NetRefused{Why: sp.why})
+			return
+		}
 		if inv == nil {
 			http.Error(w, "that invite is not open", http.StatusNotFound)
 			return
