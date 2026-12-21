@@ -79,7 +79,15 @@ type NetRefusedError struct {
 	NetRefused
 }
 
-func (e *NetRefusedError) Error() string { return "the hub refused it: " + e.Why }
+func (e *NetRefusedError) Error() string {
+	why := e.Why
+	if why == claimRefused {
+		// The words on the wire say relay, as older kakels compare them;
+		// a person reads hub.
+		why = claimRefusedHub
+	}
+	return "the hub refused it: " + why
+}
 
 // Is makes errors.Is(err, ErrNetRefused) true.
 func (e *NetRefusedError) Is(target error) bool { return target == ErrNetRefused }

@@ -71,11 +71,14 @@ older kakel lacks the hub's door key.
   isn't there yet, as when the VPN isn't up, kakel keeps trying until it is.
   Before, the tunnel opened only once you connected to the server yourself.
 - **Hub and relay.** The place where your kakels and phones meet is called the
-  hub everywhere now. Settings › Network lists **Hubs**, also those run with
-  `kakel -relay -network-listen`, whose lines now start `kakel hub:`. A new
-  recovery sheet says *Hub over TCP* and *Hub fingerprint*, and an older one
-  still reads. "Relay" means only the web server that shares windows with a
-  browser. The Sharing pane's Relays page says in one sentence which is which.
+  hub everywhere now. Settings › Network lists **Every hub, in order**, also
+  those run with `kakel -relay -network-listen`, whose lines now start `kakel
+  hub:`. A new recovery sheet says *Hub over TCP* and *Hub fingerprint*, and
+  an older one still reads. An older kakel skips those two lines, so recover a
+  network whose hub takes TCP alone with this kakel or a newer one. "Relay"
+  means only the web server that shares windows with a browser. The Sharing
+  pane's Relays page says what a relay is, and, in a network, that your kakels
+  meet at its hub instead.
 - **Add a kakel…** is **Add a computer…** now.
 - **Close kakel while an invite is open**, and it shows the invite, or asks its
   question, again when you open it.

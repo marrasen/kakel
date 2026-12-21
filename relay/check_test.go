@@ -288,6 +288,11 @@ func TestCheckSaysClaimedOnlyWhenTurnedAway(t *testing.T) {
 		{"the push dropped", split(empty, drop), CheckFailed},
 		{"the push taken", split(empty, empty), CheckFailed},
 		{"a claim token wanted", split(empty, refuse(http.StatusForbidden, claimRefused)), CheckUnclaimed},
+		// An older hub says relay, and a new hub must still read as unclaimed.
+		{"a claim token wanted, in an older hub's words", split(empty, refuse(http.StatusForbidden,
+			"a new relay takes its first roster with the claim token it printed; kakel -relay -network-claim prints a new one")), CheckUnclaimed},
+		{"a claim token wanted, in the words of a build between", split(empty, refuse(http.StatusForbidden, claimRefusedHub)), CheckUnclaimed},
+		{"a hub's claim token wanted", split(empty, refuse(http.StatusForbidden, hubClaimRefused)), CheckUnclaimed},
 		{"another 403 to the push", split(empty, refuse(http.StatusForbidden, "not yours")), CheckEmpty},
 	} {
 		addr, pin := fakeRelay(t, c.h)
@@ -328,5 +333,17 @@ func TestCheckFindsAnotherServer(t *testing.T) {
 	r = CheckNetworkRelay(ctx(t), ln.Addr().String(), pin)
 	if r.State != CheckNoAnswer || !strings.Contains(r.Say(ln.Addr().String()), "did not answer as a kakel hub") {
 		t.Errorf("an SSH server: %v %v", r.State, r.Err)
+	}
+}
+
+// The claim refusal keeps an older kakel's words on the wire, and says
+// hub to a person.
+func TestClaimRefusedSaysHub(t *testing.T) {
+	err := &NetRefusedError{Status: http.StatusForbidden, Why: claimRefused}
+	if said := err.Error(); strings.Contains(said, "relay takes") || !strings.Contains(said, "a new hub takes its first roster") {
+		t.Errorf("said %q", said)
+	}
+	if !strings.Contains(claimRefused, "a new relay takes its first roster") {
+		t.Errorf("the words on the wire changed: %q", claimRefused)
 	}
 }

@@ -66,9 +66,16 @@ type CheckResult struct {
 	Err error
 }
 
-// claimRefused is what a new relay answers a first roster without its
-// claim token. kakel -relay -check looks for it.
-const claimRefused = "a new hub takes its first roster with the claim token it printed;" +
+// claimRefused is what a new hub that kakel -relay -network-listen runs
+// answers a first roster without its claim token. kakel -relay -check
+// looks for it, also in an older kakel, so it keeps the words older
+// releases sent: they say relay, and are compared, not shown.
+const claimRefused = "a new relay takes its first roster with the claim token it printed;" +
+	" kakel -relay -network-claim prints a new one"
+
+// claimRefusedHub is claimRefused as a build between releases sent it,
+// which a check takes too.
+const claimRefusedHub = "a new hub takes its first roster with the claim token it printed;" +
 	" kakel -relay -network-claim prints a new one"
 
 // hubClaimRefused is claimRefused from a hub kakel -serve -hub runs,
@@ -160,7 +167,7 @@ func CheckNetworkRelay(ctx context.Context, addr string, pin []byte) CheckResult
 	_, err = c.PushRosters(rctx, RosterPush{Rosters: []network.SignedRoster{probe}})
 	var refused *NetRefusedError
 	switch {
-	case errors.As(err, &refused) && refused.Status == http.StatusForbidden && (refused.Why == claimRefused || refused.Why == hubClaimRefused):
+	case errors.As(err, &refused) && refused.Status == http.StatusForbidden && (refused.Why == claimRefused || refused.Why == claimRefusedHub || refused.Why == hubClaimRefused):
 		return CheckResult{State: CheckUnclaimed, Seen: Fingerprint(pin)}
 	case errors.As(err, &refused) && refused.Status == http.StatusForbidden:
 		return CheckResult{State: CheckEmpty, Seen: Fingerprint(pin)}
