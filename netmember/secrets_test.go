@@ -11,6 +11,7 @@ import (
 	"errors"
 	"log"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -240,6 +241,33 @@ func TestAskedWithFourWords(t *testing.T) {
 	h.sync()
 	if len(h.laptop.SecretsAsks()) != 0 {
 		t.Error("the question stands after it was taken back")
+	}
+}
+
+// A question that couldn't be written, as the computer lacked the network's data
+// key just then, isn't kept as asked: what the computer says it asks is what the
+// others are asked, or else its user can ask again. Kept, it waited for a yes that
+// nobody was ever asked for (#519).
+func TestAQuestionNotWrittenIsNotAsked(t *testing.T) {
+	h := newSecretsHome(t)
+	h.on()
+	h.sync()
+	// The desktop loses its data keys for a while, as one put back in the network
+	// before anybody gave it the key.
+	keys, aside := filepath.Join(h.desktop.Dir, storeDir, "keys"), filepath.Join(t.TempDir(), "keys")
+	h.must(os.Rename(keys, aside))
+	h.must(os.Mkdir(keys, 0o700))
+	if _, err := h.desktop.AskSecrets(ctxOf(t), h.u(h.desktop), h.desktop.SecretsNow()); !errors.Is(err, network.ErrNoKey) {
+		t.Fatalf("asked without the data key: %v", err)
+	}
+	h.must(os.Remove(keys))
+	h.must(os.Rename(aside, keys))
+	h.sync()
+	if h.desktop.Told().SecretsAsk == nil {
+		return
+	}
+	if asks := h.laptop.SecretsAsks(); len(asks) != 1 || asks[0].Device != h.desktop.Info.Device {
+		t.Fatalf("the desktop says that it asks, and the laptop is asked %+v", asks)
 	}
 }
 
