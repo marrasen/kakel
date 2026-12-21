@@ -553,9 +553,18 @@ func TestAPhoneGoesOnAfterAThiefsChanges(t *testing.T) {
 		}
 		stillEchoes(t, phone)
 	}
-	again := n.up(pixel)
+	// The phone turns its tunnel off and on again, as the app does. Not
+	// two tunnels of one key at once: the first still sends, as an ACK of
+	// the last echo, and a packet of the first's that the hub reads after
+	// the second's handshake moves the hub's peer back to the first
+	// (WireGuard's roaming). The hub's answer to the handshake then goes
+	// to the first.
 	ph.Close()
-	if err := again.AwaitHandshake(5 * time.Second); err != nil {
+	again := n.up(pixel)
+	// A packet the first sent just before it closed may still be on its
+	// way through the hub, and do the same. The phone tries again 5 s
+	// later.
+	if err := again.AwaitHandshake(handshakeRetried); err != nil {
 		t.Fatalf("the phone doesn't get in again: %v", err)
 	}
 	echoes(t, again)

@@ -199,6 +199,11 @@ func (n *wgNet) up(p testPhone) *wgphone.Phone {
 	return ph
 }
 
+// handshakeRetried is long enough for a phone's second try at a
+// handshake. WireGuard tries again 5 s after a first try that got no
+// answer (REKEY_TIMEOUT), and up to a third of a second later than that.
+const handshakeRetried = 10 * time.Second
+
 // echoes dials 10.98.99.2:3773 through ph and checks the relay echoes.
 func echoes(t *testing.T, ph *wgphone.Phone) net.Conn {
 	t.Helper()
