@@ -3,6 +3,7 @@ package view
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/marrasen/gunim/geom"
@@ -112,6 +113,32 @@ func TestShotsNetworkRelays(t *testing.T) {
 	st.Network.Relays = []app.NetRelay{home}
 	publish(st)
 	moving("removed")
+	// Several hubs, one with a long name: each row keeps its dot beside
+	// its words and its buttons in it, and the name is cut at its end
+	// (#529). The last two grow in, and shrink out again.
+	long := app.NetRelay{Address: "a-hub-with-a-very-long-name.somewhere.far.away.example.net:7443",
+		Fingerprint: "SHA256:Q1w2E3r4T5y6U7i8O9p0AaSsDdFfGgHhJjKkLlZzXxC", Sync: "1 change waiting: the hub can't be reached",
+		SyncTone: "waiting", Waiting: 1}
+	third := app.NetRelay{Address: "203.0.113.7:7443", Fingerprint: "SHA256:zZ9yY8xX7wW6vV5uU4tT3sS2rR1qQ0pPoOnNmMlLkKj",
+		Reached: true, Sync: "Synced", SyncTone: "synced", Hub: app.NetHubIn, HubUDP: 24873, HubTCP: true}
+	st.Network.Relays = []app.NetRelay{home, picard, long, third}
+	publish(st)
+	moving("several")
+	lastUI.Reveal(tab.relays.node)
+	settle()
+	shot("several-shown")
+	st.Network.Relays = []app.NetRelay{home, picard}
+	publish(st)
+	moving("several-gone")
+	for _, width := range []float32{1400, 560} {
+		win, _, publish := windowStageOf(t, geom.Sz(width, 900))
+		st.Network.Relays = []app.NetRelay{home, picard, long, third}
+		publish(st)
+		settle()
+		lastUI.Reveal(win.settings.network.relays.node)
+		settle()
+		shot("several-" + strconv.Itoa(int(width)))
+	}
 }
 
 // hubLineForShots looks like a hub's line, and claims nothing.

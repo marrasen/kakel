@@ -649,14 +649,17 @@ func (l *relayList) show(n app.NetworkState, u *gunim.UI) {
 	}
 }
 
-// relayRow is one relay of the network: a dot that lights while this
-// kakel holds its control socket there, its address, its fingerprint,
+// relayRow is one relay of the network: its address, its fingerprint, a
+// dot that lights while this kakel holds its control socket there,
 // how the copy held stands against it, Replace certificate… and Remove.
 type relayRow struct {
 	held
-	dot    *widget.StatusDot
-	addr   *widget.Label
-	about  *widget.Label
+	dot   *widget.StatusDot
+	addr  *widget.Label
+	about *widget.Label
+	// tip shows the address and the fingerprint whole, cut as they are
+	// in a narrow row.
+	tip    *widget.Tooltip
 	cert   *widget.Button
 	remove *widget.Button
 	// guard says how the relay's WireGuard stands, for phones, and join
@@ -726,15 +729,29 @@ func newRelayRow() *relayRow {
 	r.lost = widget.NewFold(under(ntColumn(r.lostSays, r.at, buttons(r.try)), linkUnder), false)
 	r.cert.Icon = icon.RefreshCw
 	r.remove.Kind, r.remove.Icon = widget.ButtonQuietDanger, icon.Trash2
-	// The buttons go under the words, which keep the row's width: an
-	// address and a fingerprint are long.
-	text := widget.Column(r.addr, r.about, r.hub, r.lost, r.hubJoin, r.hubTCP, r.hubTCPOn, r.guard, r.guardJoin, r.moved, buttons(r.cert, r.remove))
-	text.Cross = widget.CrossStretch
-	row := widget.Row(r.dot, text).Grow(text, 1)
-	row.Cross, row.Gap = widget.CrossCenter, settingsButtons
-	r.node = row
+	// The head is a kakel row's: an icon, the address over the
+	// fingerprint, each on one line and fading out where it is cut, with
+	// both whole in a tooltip, and the dot. What the hub says, and the buttons, go
+	// under the words, in from the icon: a fold shut takes no room.
+	r.addr.NoWrap, r.about.NoWrap = true, true
+	words := widget.Column(r.addr, r.about)
+	words.Cross, words.Gap = widget.CrossStretch, noGap
+	r.tip = widget.NewTooltip(words, "")
+	head := widget.Row(widget.NewIcon(icon.Server, "hub"), r.tip, r.dot).Grow(r.tip, 1)
+	head.Cross, head.Gap = widget.CrossCenter, settingsButtons
+	more := folded(r.hub, r.lost, r.hubJoin, r.hubTCP, r.hubTCPOn, r.guard, r.guardJoin, r.moved,
+		under(buttons(r.cert, r.remove), relayButtons))
+	r.node = folded(head, under(more, relayIndent))
 	return r
 }
+
+// relayIndent puts what is under a hub row's head in line with its words,
+// past the icon and the gap after it.
+var relayIndent = theme.Insets("kakel.network.relay.indent", geom.Insets{Left: 24})
+
+// relayButtons is the room round a hub row's buttons: above, as under a
+// link, and below, setting the row apart from the next.
+var relayButtons = theme.Insets("kakel.network.relay.buttons", geom.Insets{Top: 10, Bottom: 6})
 
 func (r *relayRow) show(rl app.NetRelay, can relayCan, u *gunim.UI) {
 	r.addr.Text = shownWhere(rl)
@@ -742,9 +759,10 @@ func (r *relayRow) show(rl app.NetRelay, can relayCan, u *gunim.UI) {
 	if rl.Sync != "" {
 		r.about.Text = rl.Sync + " · " + rl.Fingerprint
 	}
-	r.dot.Ink, r.dot.Halo = look.Faint, false
+	r.tip.Text = r.addr.Text + "\n" + r.about.Text
+	r.dot.Ink, r.dot.Halo, r.dot.Label = look.Faint, false, "not reached"
 	if rl.Reached {
-		r.dot.Ink, r.dot.Halo = widget.ToastSuccessInk, true
+		r.dot.Ink, r.dot.Halo, r.dot.Label = widget.ToastSuccessInk, true, "reached"
 	}
 	addr := rl.Address
 	switch rl.WireGuard {
