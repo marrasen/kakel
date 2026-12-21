@@ -77,10 +77,12 @@ func (a *app) remembers(name machines.ID, sharedAs string, askErr error) bool {
 		!slices.ContainsFunc(a.st.Panes, func(p Pane) bool { return p.Machine == name && p.Kind != KindLog })
 }
 
-// tabsComing are the tabs of the window on being opened here, and what waits for them to be.
+// tabsComing are the tabs of the window on being opened here, and what waits for them to be. front says the first goes
+// in front: asked for so by any that asked for them.
 type tabsComing struct {
-	on   *machines.Window
-	then []func()
+	on    *machines.Window
+	front bool
+	then  []func()
 }
 
 // openOwnTabs opens the tabs that window name has open, in its order, in window win here, once it has said what
@@ -97,12 +99,14 @@ func (a *app) openTabs(name machines.ID, win int, front bool, then func()) {
 		}
 		return
 	}
-	// Asked for twice, as by a double click, they open once
+	// Asked for twice, as by a double click, they open once: in front, if either asked for that, as the user's click
+	// does while a connection made again by itself opens them behind
 	if c := a.tabsComing[name]; c != nil && c.on == w {
+		c.front = c.front || front
 		c.then = append(c.then, then)
 		return
 	}
-	coming := &tabsComing{on: w, then: []func(){then}}
+	coming := &tabsComing{on: w, front: front, then: []func(){then}}
 	a.tabsComing[name] = coming
 	// Counted as opening, the window stays while the tabs come
 	a.starting++
@@ -129,10 +133,10 @@ func (a *app) openTabs(name machines.ID, win int, front bool, then func()) {
 				return
 			}
 			if r := a.rejoins[name]; r != nil && !r.shown {
-				a.afterShown(r, func() { a.openTabsOf(name, win, front, done) }, done)
+				a.afterShown(r, func() { a.openTabsOf(name, win, coming.front, done) }, done)
 				return
 			}
-			a.openTabsOf(name, win, front, done)
+			a.openTabsOf(name, win, coming.front, done)
 		}
 	}()
 }

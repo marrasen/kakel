@@ -588,10 +588,7 @@ func (a *app) ask(ctx context.Context, q Ask) (AskAnswered, error) {
 	if ctx.Value(noAsking{}) != nil {
 		return AskAnswered{}, errNoAsking
 	}
-	if d, ok := ctx.Value(dialAsking{}).(*windowDial); ok {
-		d.asking.Add(1)
-		defer d.asking.Add(-1)
-	}
+	defer putsUp(ctx)()
 	q.ID = a.askIDs.Add(1)
 	reply := make(chan AskAnswered, 1)
 	a.events <- func() {

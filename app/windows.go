@@ -109,7 +109,23 @@ type windowDial struct {
 	quiet, inPlace, byUser bool
 	logPane                string
 	// asking counts the questions it has up, which its user may be answering.
+	// asked says it put one up.
 	asking atomic.Int32
+	asked  atomic.Bool
+	// givenUp says the user gave it up (giveUp).
+	givenUp bool
+}
+
+// putsUp counts a question that the dial of ctx, if any, puts up, until the
+// returned func is called.
+func putsUp(ctx context.Context) func() {
+	d, ok := ctx.Value(dialAsking{}).(*windowDial)
+	if !ok {
+		return func() {}
+	}
+	d.asking.Add(1)
+	d.asked.Store(true)
+	return func() { d.asking.Add(-1) }
 }
 
 // dialAsking is the key of a connection's windowDial in its context.
@@ -1192,6 +1208,9 @@ func (a *app) giveUp(machine machines.ID) bool {
 	cancel := a.machines.Get(machine).Dialing
 	ok := cancel != nil
 	if ok {
+		if d := a.dials[machine]; d != nil {
+			d.givenUp = true
+		}
 		cancel()
 		logLine(a.account(machine), "", "given up")
 	}
