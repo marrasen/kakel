@@ -111,6 +111,12 @@ older kakel lacks the hub's door key.
   laptop or desktop, and invite it again.
 - The recovery sheet now also removes a stolen computer whose admin key was
   written into the line of one of your own.
+- After you used the recovery sheet, kakel could later show your first recovery
+  code again in place of the new one. That happened when you hadn't yet ticked
+  **I have it on paper**, and the old code no longer works. It now shows only
+  the code that works.
+- On Windows, a laptop that moved to another network could still be looked for
+  at your home address, so your other computers couldn't reach it.
 - **Your computers connect again after a restart.** A kakel that was
   connected comes back by itself, also when it starts later than this one.
   Before, kakel tried once as it started, said "Couldn't connect", and
