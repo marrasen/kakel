@@ -49,6 +49,14 @@ func New() *Held {
 	return &Held{count: meter.New(), tap: &trafficTap{}, seen: logs.New(mostLines, nil)}
 }
 
+// Again is a tunnel about to open in place of h, which stopped, with
+// h's account going on.
+func (h *Held) Again() *Held {
+	next := New()
+	next.seen = h.seen
+	return next
+}
+
 // Counter counts what moves through the tunnel, and writes it down
 // while it is watched.
 func (h *Held) Counter() remote.Counter { return counted{m: h.count, t: h.tap} }

@@ -64,7 +64,7 @@ func (w *Window) tunnelFields(machine machines.ID, socks bool, was *settings.Sav
 	f.way = widget.NewDropdown(widget.Labels("Local — listen here", "Remote — listen on "+called))
 	f.way.Label = "Direction"
 	f.auto = widget.NewCheckbox("Connect automatically")
-	f.auto.Tooltip = "Open it whenever " + called + " connects"
+	f.auto.Tooltip = "Open it whenever " + called + " connects, and reconnect when the connection drops"
 	f.form = widget.NewForm()
 	if was != nil {
 		f.name.SetText(was.Name, nil)
@@ -220,7 +220,11 @@ func (b *tunnelBar) show(t app.Tunnel, ok bool, u *gunim.UI) {
 		b.bar.set(t.Called()+" · "+t.Note, u, b.watch, b.close)
 	case ok:
 		b.close.Label, b.close.Icon, b.close.OnClick = "Clear", icon.X, widget.Sends(app.CloseTunnel{ID: t.ID})
-		b.bar.set(t.Called()+" · stopped", u, b.close)
+		doing := "stopped"
+		if t.Reconnecting {
+			doing = "reconnecting"
+		}
+		b.bar.set(t.Called()+" · "+doing, u, b.close)
 	default:
 		b.bar.set("This tunnel has closed.", u)
 	}

@@ -2923,6 +2923,20 @@ not have turned Everything on yet. The panes end and offer Reconnect.
 Choose it in any of them to sign in, and every pane shows its shell
 again.
 
+**Tunnels come back too.** Tick Connect automatically on a tunnel or
+SOCKS proxy, in its machine's pane, and it opens whenever that machine
+connects. It also comes back after the connection drops, to a kakel or
+to a plain SSH server. While it waits, it says Reconnecting.
+
+- kakel tries soon at first, then every 30 seconds, and at once when the
+  computer wakes or its network changes, as when a VPN comes up.
+- A server that doesn't answer for about half a minute counts as
+  dropped. Its shells end then, as with any lost SSH connection.
+- Disconnect, Clear, and closing the waiting tunnel stop the tries.
+- If signing in needs you, for a password that isn't saved, say, kakel
+  stops and says so. Connect to the server, and its tunnels open again.
+- A server with no such tunnel open is not connected to again.
+
 **The first kakel in.** On a new server no key may connect yet. So the
 link carries a one-time code after the `+`. The first kakel that
 connects with it is let in, and its key is added to Everything's keys.

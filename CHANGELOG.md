@@ -61,6 +61,12 @@ older kakel lacks the hub's door key.
 
 ### Changed
 
+- **Tunnels come back by themselves.** A tunnel or SOCKS proxy with
+  **Connect automatically** ticked comes back when the connection to its
+  server drops, as when a VPN goes down or the computer sleeps. kakel
+  connects to the server again and opens the tunnel in the same row. Before,
+  only connections to another kakel came back. See USAGE.md › "Tunnels come
+  back too".
 - **Add a kakel…** is **Add a computer…** now.
 - **Close kakel while an invite is open**, and it shows the invite, or asks its
   question, again when you open it.
@@ -87,6 +93,15 @@ older kakel lacks the hub's door key.
 
 ### Fixed
 
+- **Open Window on one of your kakels always answers.** Clicked while kakel
+  was quietly connecting to it again, as after a laptop moved to another
+  network, the click could be lost: nothing opened, and nothing said why. That
+  try is now yours. It opens the window in front, or says why it couldn't. A
+  kakel kept from the last run that needs your key's passphrase asks for it
+  once the network comes, also when the computer started before its Wi-Fi.
+- A tunnel to a machine reached through another kakel, with **Connect
+  automatically** ticked, opens over that machine when the kakel connects. It
+  opened over the kakel's own machine instead.
 - **Replace keys** no longer deletes this computer's new admin key when
   another computer changes the network at the same moment. If it happened to
   you, that computer can't change the network any more: remove it on another
