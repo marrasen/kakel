@@ -184,6 +184,9 @@ func (m *Member) Sync(ctx context.Context, c *relay.NetworkClient, since uint64)
 		// yet.
 		s.behind()
 	}
+	// A change to this kakel's own device record that couldn't be written
+	// before, as it lacked the data key it may hold now, goes with this push.
+	m.catchUpDevice(s.r, s.ring)
 	var errs []error
 	if err := s.pushOutbox(ctx); err != nil {
 		errs = append(errs, err)
