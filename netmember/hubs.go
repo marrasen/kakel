@@ -15,7 +15,7 @@ import (
 )
 
 // errHubAdmin says only an admin kakel changes how hubs are reached.
-var errHubAdmin = errors.New("only a laptop or desktop in the network changes how a relay is reached")
+var errHubAdmin = errors.New("only a laptop or desktop in the network changes how a hub is reached")
 
 // HubHosts are the public hosts a relay that runs already is reached at
 // over UDP, best first: those it was started with (-network-host), the
@@ -53,7 +53,7 @@ func (m *Member) SetRelayHub(ctx context.Context, admin ed25519.PrivateKey, addr
 		return errHubAdmin
 	}
 	if len(door) != network.DoorKeySize {
-		return errors.New("the relay gave no door key: it runs no QUIC. Start it with -wireguard-listen, and without -network-quic=false")
+		return errors.New("the hub gave no door key: it runs no QUIC. Start it with -wireguard-listen, and without -network-quic=false")
 	}
 	if hub.Port < 1 || hub.Port > 65535 {
 		return fmt.Errorf("%d is no UDP port: give one from 1 to 65535", hub.Port)
@@ -66,7 +66,7 @@ func (m *Member) SetRelayHub(ctx context.Context, admin ed25519.PrivateKey, addr
 	_, err := m.changeRoster(ctx, admin, nil, func(next *network.Roster) (bool, error) {
 		i := slices.IndexFunc(next.Relays, func(x network.Relay) bool { return x.Address == addr })
 		if i < 0 {
-			return false, fmt.Errorf("the roster lists no relay at %s", network.Relay{Address: addr}.Where())
+			return false, fmt.Errorf("the roster lists no hub at %s", network.Relay{Address: addr}.Where())
 		}
 		rl := &next.Relays[i]
 		if network.MadeUp(rl.Address) && hub.TCP && len(hub.Hosts) == 0 {
@@ -193,7 +193,7 @@ func (m *Member) PutHubRight(ctx context.Context, admin ed25519.PrivateKey, pin 
 func TryHubAt(ctx context.Context, m *Member, rl network.Relay, at string) error {
 	rl = m.current(rl)
 	if rl.Hub == nil {
-		return fmt.Errorf("the relay at %s runs no hub", rl.Where())
+		return fmt.Errorf("the hub at %s takes your kakels over TCP alone", rl.Where())
 	}
 	only := rl
 	h := *rl.Hub

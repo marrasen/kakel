@@ -68,7 +68,7 @@ type CheckResult struct {
 
 // claimRefused is what a new relay answers a first roster without its
 // claim token. kakel -relay -check looks for it.
-const claimRefused = "a new relay takes its first roster with the claim token it printed;" +
+const claimRefused = "a new hub takes its first roster with the claim token it printed;" +
 	" kakel -relay -network-claim prints a new one"
 
 // hubClaimRefused is claimRefused from a hub kakel -serve -hub runs,
@@ -255,13 +255,13 @@ func (r CheckResult) Say(addr string) string {
 	case CheckUnreachable:
 		return fmt.Sprintf("%s cannot be reached: %v.\nCheck the port forward, the firewall, and that the name points at the right address.", addr, r.Err)
 	case CheckPortOpen:
-		return fmt.Sprintf("%s is reachable: its port is open.\nGive -fingerprint to check it is your relay.", addr)
+		return fmt.Sprintf("%s is reachable: its port is open.\nGive -fingerprint to check it is your hub.", addr)
 	case CheckNoAnswer:
-		return fmt.Sprintf("%s is reachable, but did not answer as a kakel network relay with that fingerprint.\n"+
+		return fmt.Sprintf("%s is reachable, but did not answer as a kakel hub with that fingerprint.\n"+
 			"The fingerprint is wrong, or something else listens on that port.", addr)
 	case CheckOtherPin:
 		return fmt.Sprintf("%s answered with fingerprint %s, not the one given.\n"+
-			"Do not use it: something other than your relay is answering there.", addr, r.Seen)
+			"Do not use it: something other than your hub is answering there.", addr, r.Seen)
 	case CheckClaimed:
 		return fmt.Sprintf("%s is reachable and its fingerprint matches.\n"+
 			"It is claimed: it turned away a key not in its network. (Or no claim token waits: start it again, or run kakel -relay -network-claim.)", addr)
@@ -273,7 +273,7 @@ func (r CheckResult) Say(addr string) string {
 			"It belongs to a network but holds no roster: it takes it back from the first of that network's kakels to reach it.", addr)
 	case CheckFailed:
 		return fmt.Sprintf("%s is reachable and its fingerprint matches, but the check could not finish: %v.\n"+
-			"Try again. If it goes on, read the relay's log.", addr, r.Err)
+			"Try again. If it goes on, read the hub's log.", addr, r.Err)
 	}
 	return ""
 }

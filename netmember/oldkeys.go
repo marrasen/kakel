@@ -60,7 +60,7 @@ func (m *Member) readOldKeys() []ed25519.PrivateKey {
 	}
 	raw, _, err := keyseal.Read(path, oldKeyID(m.Info.Network))
 	if err != nil {
-		log.Printf("network: read the old keys kept for the relays that were away during a key replacement: %v", err)
+		log.Printf("network: read the old keys kept for the hubs that were away during a key replacement: %v", err)
 		return nil
 	}
 	var j oldKeysJSON
@@ -95,10 +95,10 @@ func (m *Member) keepOldKey(old ed25519.PrivateKey) error {
 	}
 	path := filepath.Join(m.Dir, oldKeysFile)
 	if err := keyseal.Remove(path, oldKeyID(m.Info.Network)); err != nil {
-		return fmt.Errorf("couldn't keep the old keys for the relays that were away: %w", err)
+		return fmt.Errorf("couldn't keep the old keys for the hubs that were away: %w", err)
 	}
 	if _, err := keyseal.Write(path, oldKeyID(m.Info.Network), raw); err != nil {
-		return fmt.Errorf("couldn't keep the old keys for the relays that were away: %w", err)
+		return fmt.Errorf("couldn't keep the old keys for the hubs that were away: %w", err)
 	}
 	if rls, err := m.Relays(); err == nil {
 		for _, rl := range rls {

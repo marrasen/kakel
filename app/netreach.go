@@ -373,7 +373,7 @@ func (a *app) netStays(m *netmember.Member) {
 		delete(a.net.relays, addr)
 		a.net.lan.routes.drop(addr)
 		a.net.lan.routes.drop(addr + lanRouteSuffix)
-		log.Printf("network: the relay at %s is off the roster: this kakel left it", st.rl.Where())
+		log.Printf("network: the hub at %s is off the roster: this kakel left it", st.rl.Where())
 	}
 	for _, rl := range rls {
 		if _, ok := a.net.stays[rl.Address]; ok {
@@ -487,7 +487,7 @@ func (a *app) netStay(ctx context.Context, m *netmember.Member, st *netStayHere)
 		Lost: func(err error) {
 			open.Store(false)
 			if err != nil {
-				log.Printf("network: the relay at %s: %v", st.rl.Where(), err)
+				log.Printf("network: the hub at %s: %v", st.rl.Where(), err)
 			}
 			a.events <- func() {
 				if h := a.net.relays[addr]; h != nil && err != nil {
@@ -884,7 +884,7 @@ func (a *app) netJoin(ctx context.Context, m *netmember.Member, rls []network.Re
 		errs = append(errs, err)
 	}
 	if len(errs) == 0 {
-		return nil, errors.New("the roster lists no relay")
+		return nil, errors.New("the roster lists no hub")
 	}
 	return nil, errors.Join(errs...)
 }

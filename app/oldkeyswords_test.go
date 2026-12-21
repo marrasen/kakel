@@ -25,7 +25,7 @@ func TestOldKeysWordsNeverSayTheMadeUpName(t *testing.T) {
 	if got := oldKeysWords([]string{"the hub"}); !strings.HasPrefix(got, "The hub couldn't") {
 		t.Errorf("%q", got)
 	}
-	if got := oldKeysWords([]string{"relay.example.net:443"}); !strings.HasPrefix(got, "The relay at relay.example.net:443 couldn't") {
+	if got := oldKeysWords([]string{"relay.example.net:443"}); !strings.HasPrefix(got, "The hub at relay.example.net:443 couldn't") {
 		t.Errorf("%q", got)
 	}
 }

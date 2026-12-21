@@ -135,7 +135,7 @@ func TestAPhoneCodeWithNoEndpointHasNoText(t *testing.T) {
 }
 
 // What a sync with a hub that goes by a made-up name reports reaches the
-// Window Log, the notice "The relay is behind" and the relay's line by
+// Window Log, the notice "The hub is behind" and the hub's line by
 // where the hub is: the made-up name, kept for keys, is never said.
 func TestAHubSyncReportSaysWhereTheHubIs(t *testing.T) {
 	said := &syncLog{}
@@ -145,15 +145,15 @@ func TestAHubSyncReportSaysWhereTheHubIs(t *testing.T) {
 	rl := network.Relay{Address: network.HubAddress(), Hub: &network.Hub{Port: 51820, Hosts: []string{"home.example.net"}}}
 	a.net.roster = &network.Roster{Relays: []network.Relay{rl}}
 	a.net.relays = map[string]*netRelayHere{rl.Address: {reached: true}}
-	stale := "The relay at " + rl.Where() + " holds back the shared machine x: its head names revision 2, and this kakel holds 1."
+	stale := "The hub at " + rl.Where() + " holds back the shared machine x: its head names revision 2, and this kakel holds 1."
 	for _, rep := range []netmember.SyncReport{
 		{Relay: rl.Address, Where: rl.Where(), RosterRefilled: true, Stale: []string{stale}},
 		{Relay: rl.Address, Where: rl.Where(), Refilled: 3},
 	} {
-		a.netSynced(rl.Address, rep, errors.New("the relay at "+rl.Where()+" didn't take this kakel's edits"))
+		a.netSynced(rl.Address, rep, errors.New("the hub at "+rl.Where()+" didn't take this kakel's edits"))
 	}
-	if s := said.String(); strings.Contains(s, ".invalid") || !strings.Contains(s, "the relay at home.example.net, UDP port 51820 lacked") ||
-		!strings.Contains(s, "sync with the relay at home.example.net, UDP port 51820:") {
+	if s := said.String(); strings.Contains(s, ".invalid") || !strings.Contains(s, "the hub at home.example.net, UDP port 51820 lacked") ||
+		!strings.Contains(s, "sync with the hub at home.example.net, UDP port 51820:") {
 		t.Errorf("the Window Log says:\n%s", s)
 	}
 	// Its Key, the made-up name among it, is for telling notices apart,
@@ -162,7 +162,7 @@ func TestAHubSyncReportSaysWhereTheHubIs(t *testing.T) {
 	for _, n := range a.st.Notices {
 		notices += n.Title + ": " + n.Body + "\n"
 	}
-	if strings.Contains(notices, ".invalid") || !strings.Contains(notices, "The relay is behind: The relay at home.example.net") {
+	if strings.Contains(notices, ".invalid") || !strings.Contains(notices, "The hub is behind: The hub at home.example.net") {
 		t.Errorf("the notices are %s", notices)
 	}
 	if p := a.net.relays[rl.Address].problem; strings.Contains(p, ".invalid") {

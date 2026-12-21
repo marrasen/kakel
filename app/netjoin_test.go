@@ -348,8 +348,8 @@ func TestNoAnswerWords(t *testing.T) {
 		"hub at home":  {hub(false), "only on the network where its hub is"},
 		"a private address": {hub(false, "192.168.1.20"),
 			"choose Set up away from home… on the hub's computer"},
-		"relay":         {network.Relay{Address: "relay.example.com:7443"}, "Either its relay at relay.example.com:7443 is off"},
-		"relay at home": {network.Relay{Address: "192.168.1.20:7443"}, "only on the network where its relay is, at 192.168.1.20:7443"},
+		"relay":         {network.Relay{Address: "relay.example.com:7443"}, "Either its hub at relay.example.com:7443 is off"},
+		"relay at home": {network.Relay{Address: "192.168.1.20:7443"}, "only on the network where its hub is, at 192.168.1.20:7443"},
 	} {
 		got := noAnswerWords(network.Invite{Relays: []network.Relay{c.rl}, Expires: time.Now().Unix()}, "Home")
 		if !strings.Contains(got, c.want) || !strings.HasPrefix(got, "Home didn't answer. ") {

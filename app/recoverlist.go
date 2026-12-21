@@ -213,7 +213,7 @@ func (a *app) recoverRows(look netmember.SheetLook, as recoverAs, now time.Time)
 		says = []string{"It takes the place of " + was + ", " + as.where()}
 	}
 	if as.state.Hubless {
-		says = append(says, "The network had only a relay, so your other computers don't find this one by themselves. Each has to leave the network, and be invited again")
+		says = append(says, "The network had only an older hub, with no UDP port, so your other computers don't find this one by themselves. Each has to leave the network, and be invited again")
 	}
 	head := ""
 	if at >= 0 {
@@ -246,7 +246,7 @@ func (a *app) aliveSays(as recoverAs, rl network.Relay, ticked bool) (says []str
 		if rl.Hub != nil {
 			return append(says, "You can move the hub to this computer afterwards, in Settings › Network"), false
 		}
-		return append(says, "To be rid of it, add another relay afterwards in Settings › Network, and take this one off then"), false
+		return append(says, "To be rid of it, add another hub afterwards in Settings › Network, and take this one off then"), false
 	}
 	if slices.ContainsFunc(as.alive, as.holds) {
 		// That one stays, so this computer becomes no hub.
@@ -272,7 +272,7 @@ func (a *app) noHubWhy() string {
 	case a.hub.problem != "":
 		return strings.TrimSuffix(startLower(a.hub.problem), ".")
 	case !wantsHub(re.state, re.sheet):
-		return "your sheet has no UDP port and door key for a hub. To be rid of a relay, add another one afterwards in Settings › Network, and take this one off then"
+		return "your sheet has no UDP port and door key for a hub. To be rid of the older hub, add another one afterwards in Settings › Network, and take this one off then"
 	}
 	return "the hub here is still starting. Wait a moment, and click Next again"
 }

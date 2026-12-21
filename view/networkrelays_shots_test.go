@@ -54,7 +54,7 @@ func TestShotsNetworkRelays(t *testing.T) {
 	shot("one")
 	// The relay won't take two changes: its words, and the foot of
 	// Machines, fade to say so.
-	st.Network.Relays[0].Sync, st.Network.Relays[0].SyncTone = "The relay didn't take 2 changes: see the Window Log", "problem"
+	st.Network.Relays[0].Sync, st.Network.Relays[0].SyncTone = "The hub didn't take 2 changes: see the Window Log", "problem"
 	st.Network.Sync, st.Network.SyncTone = st.Network.Relays[0].Sync, st.Network.Relays[0].SyncTone
 	publish(st)
 	moving("aside")
@@ -88,11 +88,11 @@ func TestShotsNetworkRelays(t *testing.T) {
 	tab.relays.addr.SetText("", lastUI)
 	tab.relays.addr.OnChange("", lastUI)
 	moving("hub-line-gone")
-	st.Network.Busy = "Adding the relay at picard.example.net:7443…"
+	st.Network.Busy = "Adding the hub at picard.example.net:7443…"
 	publish(st)
 	moving("busy")
 	st.Network.Busy, st.Network.Problem, st.Network.Form, st.Network.Problems = "",
-		"The roster lists the relay at picard.example.net:7443 now, but it didn't take the network. Check the claim token it printed, and add it again.", "relay", 1
+		"The roster lists the hub at picard.example.net:7443 now, but it didn't take the network. Check the claim token it printed, and add it again.", "relay", 1
 	publish(st)
 	moving("problem")
 	// The same problem again: the line flashes.
@@ -105,7 +105,7 @@ func TestShotsNetworkRelays(t *testing.T) {
 	publish(st)
 	moving("two")
 	away := home
-	away.Reached, away.Sync, away.SyncTone, away.Waiting = false, "1 change waiting: the relay can't be reached", "waiting", 1
+	away.Reached, away.Sync, away.SyncTone, away.Waiting = false, "1 change waiting: the hub can't be reached", "waiting", 1
 	st.Network.Relays = []app.NetRelay{away, picard}
 	publish(st)
 	moving("home-away")

@@ -48,7 +48,7 @@ func TestShotsNetworkLeave(t *testing.T) {
 		moving("approved")
 		st.Network = app.NetworkState{In: true, ID: "n1", Name: "Home", Role: "admin", Admin: true, Fingerprint: "SHA256:Lp7…",
 			KeysKept: "in the system keyring", Relay: "home.example.net:7443",
-			Sync: "The relay refuses this kakel: leave the network, and join with a new invite", SyncTone: "problem",
+			Sync: "The hub refuses this kakel: leave the network, and join with a new invite", SyncTone: "problem",
 			Devices: []app.NetDevice{{ID: "d1", Name: "laptop", Role: "admin", Fingerprint: "SHA256:Lp7xQ2…", This: true}}}
 		publish(st)
 		settle()

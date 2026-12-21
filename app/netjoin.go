@@ -443,7 +443,7 @@ func noAnswerWords(inv network.Invite, to string) string {
 		home += "This invite works only on the network where its hub is, because the hub has no name or address on the internet yet. " +
 			"Join while this computer is there. Or choose Set up away from home… on the hub's computer, and then make a new invite."
 	case !outside:
-		home += "This invite works only on the network where its relay is, at " + strings.Join(at, " and ") + ". Join while this computer is there."
+		home += "This invite works only on the network where its hub is, at " + strings.Join(at, " and ") + ". Join while this computer is there."
 	case hub && !tcp:
 		home += "Either its hub is off, its port isn't forwarded, or this network blocks UDP. " +
 			"Try once with this computer on your phone's hotspot: if that works, this network blocks UDP."
@@ -451,7 +451,7 @@ func noAnswerWords(inv network.Invite, to string) string {
 		home += "Either its hub is off, its port isn't forwarded, or this network blocks it. " +
 			"Try once with this computer on your phone's hotspot: if that works, this network blocks it."
 	default:
-		home += "Either its relay at " + strings.Join(at, " and ") + " is off, or this network blocks it. " +
+		home += "Either its hub at " + strings.Join(at, " and ") + " is off, or this network blocks it. " +
 			"Try once with this computer on your phone's hotspot: if that works, this network blocks it."
 	}
 	return home + " The invite is good until " + time.Unix(inv.Expires, 0).Format("15:04") + "."

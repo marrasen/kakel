@@ -452,8 +452,8 @@ func (d *day) createOn(l *kakel, win string) {
 	d.t.Helper()
 	np := d.stepsNamed(l, win)
 	d.click(l, np, "#466", "Another computer of mine", named("radio button", "Another computer of mine"))
-	d.click(l, np, "#466", "I run an older kakel -relay there", starting("button", "I run an older kakel -relay there"))
-	d.typeInto(l, np, "#349", "the relay's address", starting("text field", "The relay's address"), d.relay.addr)
+	d.click(l, np, "#466", "My hub there is an older kakel -relay", starting("button", "My hub there is an older kakel -relay"))
+	d.typeInto(l, np, "#349", "the relay's address", starting("text field", "The hub's address"), d.relay.addr)
 	d.typeInto(l, np, "#349", "the relay's fingerprint", starting("text field", "Fingerprint"), d.relay.pin)
 	d.typeInto(l, np, "#349", "the relay's claim token", starting("text field", "Claim"), d.relay.claim)
 	// The fingerprint the relay printed, as the pane shows it to check

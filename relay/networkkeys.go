@@ -115,7 +115,7 @@ func (s *NetworkServer) putKeysLocked(k WrappedKeys) (int, string) {
 	newest := s.rosters.newest()
 	switch {
 	case newest == nil:
-		return http.StatusConflict, "the relay holds no roster"
+		return http.StatusConflict, "the hub holds no roster"
 	case k.Epoch != newest.Epoch:
 		return http.StatusConflict, fmt.Sprintf("the roster's data key is epoch %d's, not %d's", newest.Epoch, k.Epoch)
 	case len(k.Recovery) > mostWrappedBytes:
@@ -160,8 +160,8 @@ func (s *NetworkServer) putKeysLocked(k WrappedKeys) (int, string) {
 		return http.StatusInternalServerError, err.Error()
 	}
 	if err := writeWhole(filepath.Join(s.dir, KeysFile), body); err != nil {
-		s.logf("network relay: keep the keys: %v", err)
-		return http.StatusInternalServerError, "the relay could not keep the keys"
+		s.logf("hub: keep the keys: %v", err)
+		return http.StatusInternalServerError, "the hub could not keep the keys"
 	}
 	s.keys = next
 	return http.StatusOK, ""

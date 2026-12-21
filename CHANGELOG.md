@@ -70,6 +70,12 @@ older kakel lacks the hub's door key.
 - **Saved servers with such a tunnel connect as kakel starts.** If the server
   isn't there yet, as when the VPN isn't up, kakel keeps trying until it is.
   Before, the tunnel opened only once you connected to the server yourself.
+- **Hub and relay.** The place where your kakels and phones meet is called the
+  hub everywhere now. Settings › Network lists **Hubs**, also those run with
+  `kakel -relay -network-listen`, whose lines now start `kakel hub:`. A new
+  recovery sheet says *Hub over TCP* and *Hub fingerprint*, and an older one
+  still reads. "Relay" means only the web server that shares windows with a
+  browser. The Sharing pane's Relays page says in one sentence which is which.
 - **Add a kakel…** is **Add a computer…** now.
 - **Close kakel while an invite is open**, and it shows the invite, or asks its
   question, again when you open it.
@@ -88,10 +94,10 @@ older kakel lacks the hub's door key.
   kakel starts, without asking.
 - You can let your other computers use this one before there are any.
 - **Recover with a code** is **Recover a network** now. It works with no
-  relay or hub left. One that still runs is found with the sheet.
+  hub left. One that still runs is found with the sheet.
 - A recovery always lists the whole network first, and gives it a new key,
   so computers you leave out can't read what comes after.
-- A hub or relay now lets whoever has the recovery code read its sealed
+- A hub now lets whoever has the recovery code read its sealed
   records, so the list can show names. The code could open them before too.
 
 ### Fixed

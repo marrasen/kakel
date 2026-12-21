@@ -711,10 +711,10 @@ func TestAnUnknownSheetIsntSaidToBeRight(t *testing.T) {
 	// For a network with only a relay, what an older kakel's sheet lacks is
 	// another thing.
 	if s := sheetOldWords(netmember.SheetAge{Unknown: true}, false); s != "kakel doesn't know what your recovery sheet says. "+
-		"One from an older kakel lacks the relay's address and fingerprint, which a new computer needs to find your network." {
+		"One from an older kakel lacks the hub's address and fingerprint, which a new computer needs to find your network." {
 		t.Errorf("for a network with only a relay: %q", s)
 	}
-	if s := sheetOldWords(netmember.SheetAge{Old: []network.SheetFact{network.SheetAddress}}, false); s != "Your recovery sheet is old: the relay's address or fingerprint has changed." {
+	if s := sheetOldWords(netmember.SheetAge{Old: []network.SheetFact{network.SheetAddress}}, false); s != "Your recovery sheet is old: the hub's address or fingerprint has changed." {
 		t.Errorf("for a network with only a relay: %q", s)
 	}
 }
@@ -827,7 +827,7 @@ func TestTheRowsSayWhatIsSigned(t *testing.T) {
 	want("it has the names", "hub", "It still runs, and stays. It has to stay ticked now: "+holds+" You can move the hub to this computer afterwards, in Settings › Network.")
 	want("beside one that has the names", other.Address, "It still runs, and stays.")
 	as.state.Holding = [][]byte{other.Pin}
-	want("a relay has the names", other.Address, "It still runs, and stays. It has to stay ticked now: "+holds+" To be rid of it, add another relay afterwards in Settings › Network, and take this one off then.")
+	want("a relay has the names", other.Address, "It still runs, and stays. It has to stay ticked now: "+holds+" To be rid of it, add another hub afterwards in Settings › Network, and take this one off then.")
 	// Not ticked as the list opens, as another side took it off.
 	look.Row("hub").Keep = false
 	as.alive, as.state.Holding = []network.Relay{lives}, nil
@@ -845,7 +845,7 @@ func TestARelayAloneHasToStay(t *testing.T) {
 	as.state.Through, as.state.Living = other, as.alive
 	a.net.recover.state, a.net.recover.sheet = as.state, network.Sheet{SheetFacts: network.SheetFacts{Relay: other.Address}}
 	const why = "this computer can't be the hub, as your sheet has no UDP port and door key for a hub. " +
-		"To be rid of a relay, add another one afterwards in Settings › Network, and take this one off then"
+		"To be rid of the older hub, add another one afterwards in Settings › Network, and take this one off then"
 	if d := a.recoverRows(look, as, time.Now())[0].Detail; d != "It still runs, and stays. It has to stay ticked now: "+why+"." {
 		t.Errorf("its row says %q", d)
 	}

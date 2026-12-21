@@ -39,8 +39,8 @@ type wgPhoneRoute struct {
 // Why a phone's connection is refused by the relay itself.
 const (
 	wgNotMapped  = "nothing is mapped there"
-	wgNotCarried = "this relay doesn't carry that address"
-	wgAway       = "its kakel isn't on this relay now"
+	wgNotCarried = "this hub doesn't carry that address"
+	wgAway       = "its kakel isn't on this hub now"
 	wgTooOld     = "its kakel is too old to take phones' streams"
 	wgNotAPhone  = "the caller is no phone in the roster"
 )
@@ -206,7 +206,7 @@ func (s *NetworkServer) endIfRefused(w *relayWG, c *wgCarry) {
 		return
 	}
 	c.end()
-	w.logOnce(c.from, c.to, "ended: "+why, "network relay: WireGuard: ended %s → %s: %s (more like it are left out for a minute)", c.who, c.to, why)
+	w.logOnce(c.from, c.to, "ended: "+why, "hub: WireGuard: ended %s → %s: %s (more like it are left out for a minute)", c.who, c.to, why)
 }
 
 // wgPhone decides a phone's new TCP connection: the start page at
@@ -225,7 +225,7 @@ func (s *NetworkServer) wgPhone(req *WGRequest) {
 	s.mu.Lock()
 	rt := s.phoneRouteLocked(from, to, w.pub)
 	r := s.rosters.newest()
-	relayName := "this relay"
+	relayName := "this hub"
 	if me, ok := s.ownRelayLocked(r); ok {
 		relayName = relayNameIn(r, me)
 	}
@@ -246,11 +246,11 @@ func (s *NetworkServer) wgPhone(req *WGRequest) {
 	// reset, and logs why.
 	refuse := func(why, page, refused string) {
 		if rt.entry.Port == "" || sshLike(rt.entry) || page == "" {
-			w.logOnce(from, to, why, "network relay: WireGuard: reset %s → %s: %s", who, to, why)
+			w.logOnce(from, to, why, "hub: WireGuard: reset %s → %s: %s", who, to, why)
 			req.Reset()
 			return
 		}
-		w.logOnce(from, to, why, "network relay: WireGuard: refused %s → %s: %s (answered with a page)", who, to, why)
+		w.logOnce(from, to, why, "hub: WireGuard: refused %s → %s: %s (answered with a page)", who, to, why)
 		serve(hostsOf(r.LivePhoneAddrs(), rt.entry), s.servePlain(whyPage(r, rt.entry, w.pub, relayName, page, refused, seen, time.Now())))
 	}
 	switch rt.why {
@@ -304,7 +304,7 @@ func (s *NetworkServer) wgPhone(req *WGRequest) {
 		case errors.Is(err, errBusy):
 			why, page = "its kakel has as many phones' connections waiting as it takes", wgBusy
 		case errors.Is(err, errLeft):
-			why = "its kakel left the relay"
+			why = "its kakel left the hub"
 			s.mu.Lock()
 			now := s.controls[rt.entry.Device]
 			s.mu.Unlock()
@@ -331,7 +331,7 @@ func (s *NetworkServer) wgPhone(req *WGRequest) {
 		done()
 		return
 	}
-	w.logOnce(from, to, wgOpened, "network relay: WireGuard: %s → %s carried to %s on %s (more like it are left out for a minute)",
+	w.logOnce(from, to, wgOpened, "hub: WireGuard: %s → %s carried to %s on %s (more like it are left out for a minute)",
 		who, to, rt.entry.Port, network.IDPrefix(rt.entry.Device)+"…")
 	go func() {
 		defer done()
@@ -438,9 +438,9 @@ func (w *relayWG) logOnce(from netip.Addr, to netip.AddrPort, what, format strin
 		w.logs.mu.Unlock()
 		switch {
 		case firstOut && what == wgOpened:
-			w.logf("network relay: WireGuard: more connections of the phone at %s are carried, and left out until its minute is over", from)
+			w.logf("hub: WireGuard: more connections of the phone at %s are carried, and left out until its minute is over", from)
 		case firstOut:
-			w.logf("network relay: WireGuard: more lines about the phone at %s are left out until its minute is over", from)
+			w.logf("hub: WireGuard: more lines about the phone at %s are left out until its minute is over", from)
 		}
 		return
 	}

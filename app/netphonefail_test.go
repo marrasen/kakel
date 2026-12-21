@@ -165,7 +165,7 @@ func TestANewPhoneKeyWithARelayAway(t *testing.T) {
 				add := a.st.Network.PhoneAdd
 				return add != nil && add.Title == "pixel's new codes"
 			})
-			l.says(t, a, "pixel's old key still works on a relay", "the old key works there")
+			l.says(t, a, "pixel's old key still works on a hub", "the old key works there")
 			if _, ok := lastNotice(a, "Gave pixel a new key, with trouble"); ok {
 				t.Fatal("trouble, with the key in the network and its codes shown")
 			}
@@ -271,7 +271,7 @@ func TestRemoveAPhoneWithARelayAway(t *testing.T) {
 	_ = l.picardSrv.Close()
 	a.handle(NetworkPhoneRemove{ID: l.id})
 	answerAll(t, "Remove pixel from Home?", a)
-	says := l.says(t, a, "pixel's key still works on a relay", "refuse")
+	says := l.says(t, a, "pixel's key still works on a hub", "refuse")
 	if strings.Contains(says, "gets in there") {
 		t.Fatalf("it says %q", says)
 	}
@@ -392,7 +392,7 @@ func TestPhonesNewKeysWhenTheRemovalFails(t *testing.T) {
 	l.proxy.setCut(true)
 	answerAll(t, title, b, a)
 	waitAll(t, "the question to say it", func() bool {
-		return b.net.busy == "" && strings.Contains(removing(b).Problem, "No hub or relay of the network answers now")
+		return b.net.busy == "" && strings.Contains(removing(b).Problem, "No hub of the network answers now")
 	}, a, b)
 	if !l.said.has(title + ": ") {
 		t.Error("what went wrong isn't in the Window Log")

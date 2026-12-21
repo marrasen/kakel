@@ -69,7 +69,7 @@ func (m *Member) AddRelay(ctx context.Context, rl network.Relay, claim string, a
 	}
 	if i := slices.IndexFunc(r.Relays, func(x network.Relay) bool { return x.Address == rl.Address }); i >= 0 &&
 		!bytes.Equal(r.Relays[i].Pin, rl.Pin) {
-		return fmt.Errorf("the roster lists the relay at %s already, with the fingerprint %s. Remove it first to add it with another",
+		return fmt.Errorf("the roster lists the hub at %s already, with the fingerprint %s. Remove it first to add it with another",
 			rl.Where(), relay.Fingerprint(r.Relays[i].Pin))
 	}
 	nc := m.clientAs(rl, m.Keys.Device)
@@ -86,7 +86,7 @@ func (m *Member) AddRelay(ctx context.Context, rl network.Relay, claim string, a
 			return err
 		}
 		if partedAt(held, theirs.Rosters) < 0 {
-			return fmt.Errorf("the relay at %s belongs to another network already", rl.Where())
+			return fmt.Errorf("the hub at %s belongs to another network already", rl.Where())
 		}
 	}
 	if !slices.ContainsFunc(r.Relays, func(x network.Relay) bool { return x.Address == rl.Address }) {
@@ -110,16 +110,16 @@ func (m *Member) AddRelay(ctx context.Context, rl network.Relay, claim string, a
 			push.Vouch = &v
 		}
 		if _, err := nc.PushRosters(ctx, push); err != nil && !holds(ctx, nc, held[len(held)-1]) {
-			return fmt.Errorf("the roster lists the relay at %s now, but it didn't take the network: %w. "+
+			return fmt.Errorf("the roster lists the hub at %s now, but it didn't take the network: %w. "+
 				"Check the claim token it printed, and add it again", rl.Where(), relayWords(err, rl))
 		}
 	}
 	// The rest it lacks: the newest roster, the keys and the records.
 	if _, _, err := m.Sync(ctx, nc, 0); err != nil {
-		return fmt.Errorf("the relay at %s holds the network, but didn't take all of it yet; it is given the rest on the next sync: %w", rl.Where(), err)
+		return fmt.Errorf("the hub at %s holds the network, but didn't take all of it yet; it is given the rest on the next sync: %w", rl.Where(), err)
 	}
 	if _, err := m.MendKeysOn(ctx, nc); err != nil {
-		return fmt.Errorf("the relay at %s holds the network, but not its keys yet; they go on the next sync: %w", rl.Where(), err)
+		return fmt.Errorf("the hub at %s holds the network, but not its keys yet; they go on the next sync: %w", rl.Where(), err)
 	}
 	return nil
 }
@@ -143,7 +143,7 @@ func (m *Member) RemoveRelay(ctx context.Context, addr string, admin ed25519.Pri
 		return nil
 	}
 	if len(r.Relays) == 1 {
-		return errors.New("this is the network's only relay: add another before removing it")
+		return errors.New("this is the network's only hub: add another before removing it")
 	}
 	// The relays that stay take the change first; when none of them
 	// answers, the relay going takes it, and hands it to the kakels on it.
@@ -171,7 +171,7 @@ func (m *Member) RemoveRelay(ctx context.Context, addr string, admin ed25519.Pri
 	if err := m.phoneRelayGone(key, addr); err != nil {
 		// The relay is gone all the same, and its key is taken out as it
 		// is added back.
-		log.Printf("network: take the relay at %s off those that carry new phone addresses: %v", network.Relay{Address: addr}.Where(), err)
+		log.Printf("network: take the hub at %s off those that carry new phone addresses: %v", network.Relay{Address: addr}.Where(), err)
 	}
 	return nil
 }
@@ -284,7 +284,7 @@ func (m *Member) changeRosterSaying(ctx context.Context, admin ed25519.PrivateKe
 		}
 		if err == nil || asksHolds(ctx, c, sr) {
 			if err := m.Store.PutRoster(sr); err != nil {
-				return nil, unsureError{fmt.Errorf("the relay took the change, but this kakel couldn't keep it: %w", err)}
+				return nil, unsureError{fmt.Errorf("the hub took the change, but this kakel couldn't keep it: %w", err)}
 			}
 			stands = after
 			break

@@ -561,7 +561,7 @@ func (a *app) netLANSee(m *netmember.Member, nets []lanNet, routes []*lanRoute) 
 	for _, route := range routes {
 		if n, ok := lanSeesRelay(nets, route); ok && a.net.lan.kept.why(n.Key) == "" {
 			a.net.lan.kept.mark(n.Key, lanWhyRelay, time.Now())
-			log.Printf("network: a relay is on this computer's LAN, at %s: kakel listens for your kakels on %s", route.remote, n.Prefix)
+			log.Printf("network: a hub is on this computer's LAN, at %s: kakel listens for your kakels on %s", route.remote, n.Prefix)
 			a.netLANKeep(m)
 			changed = true
 		}
@@ -671,7 +671,7 @@ func (a *app) netLANExplain(m *netmember.Member) {
 		_, err := a.ask(a.ctx, Ask{
 			Title: "Let your kakels at home reach this one directly?",
 			Text: "On this network, your other kakels can connect to this one straight over the LAN, " +
-				"without the relay. Copies then stay in the house, and work with the internet down.\n\n" +
+				"without the hub. Copies then stay in the house, and work with the internet down.\n\n" +
 				"Windows will ask next whether to let kakel take connections. Allow it on private networks. " +
 				"Only your own kakels get in: the network's roster decides.",
 			Yes: "Continue", No: "Not now",
@@ -856,7 +856,7 @@ func (a *app) netWent(id machines.ID, direct string) {
 	if direct != "" {
 		log.Printf("network: reached %s directly, on the LAN at %s", a.machines.Name(id), direct)
 	} else {
-		log.Printf("network: reached %s through the relay", a.machines.Name(id))
+		log.Printf("network: reached %s through the hub", a.machines.Name(id))
 	}
 }
 
@@ -984,13 +984,13 @@ func (a *app) netRelayLAN(ctx context.Context, m *netmember.Member, rl network.R
 		c.Close()
 		if a.net.lan.routes.of(rl.Address+lanRouteSuffix) != nil {
 			if err != nil {
-				log.Printf("network: the relay at %s answered at %s on this computer's LAN, then: %v", rl.Where(), s, err)
+				log.Printf("network: the hub at %s answered at %s on this computer's LAN, then: %v", rl.Where(), s, err)
 			}
 			a.netLANNudge()
 			return
 		}
 		if err != nil {
-			log.Printf("network: the relay at %s can't be reached at %s on this computer's LAN: %v", rl.Where(), s, err)
+			log.Printf("network: the hub at %s can't be reached at %s on this computer's LAN: %v", rl.Where(), s, err)
 		}
 	}
 }

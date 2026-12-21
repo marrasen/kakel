@@ -589,7 +589,7 @@ func (m *Member) UseSheet(ctx context.Context, use SheetUse) (out Removal, err e
 		if puts || use.Heals || use.Old != "" && !sent(g.read) {
 			// It stands here, and each is given it as it answers.
 			if len(took) == 0 && len(rls) > 0 {
-				log.Printf("network: no other hub or relay holds the new roster yet, and each is given it later: %v", err)
+				log.Printf("network: no other hub holds the new roster yet, and each is given it later: %v", err)
 			}
 			lost := m.lostSince(use.Look, t.after, g.read)
 			lost.Left = left
@@ -622,7 +622,7 @@ func (m *Member) UseSheet(ctx context.Context, use SheetUse) (out Removal, err e
 				continue
 			}
 			if err == nil {
-				err = errors.New("none of the network's hubs and relays answers")
+				err = errors.New("none of the network's hubs answers")
 			}
 			return out, err
 		case len(stay) == 0:

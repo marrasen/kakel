@@ -653,7 +653,7 @@ func stepHubWrong(d NetDraft) error {
 		err = errors.New("that is not the hub's line: it starts with kakelhub1. Copy all of it")
 	default:
 		if _, err = relayFrom(in.Relay, in.Fingerprint); err == nil && strings.TrimSpace(in.Claim) == "" {
-			err = errors.New("copy the claim token the relay printed: a new relay takes its first network with it")
+			err = errors.New("copy the claim token the hub printed: a new hub takes its first network with it")
 		}
 	}
 	return err

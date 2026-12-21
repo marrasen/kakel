@@ -508,7 +508,7 @@ func TestAStalledRelayLeavesTheOtherItsPhones(t *testing.T) {
 				ended(t, a, conn, 18*time.Second)
 			}
 			waitAll(t, "the word that picard still has it", func() bool {
-				return l.said.has("pixel's key still works on a relay")
+				return l.said.has("pixel's key still works on a hub")
 			}, a)
 		})
 	}

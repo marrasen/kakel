@@ -211,7 +211,7 @@ func (m *Member) AddHub(ctx context.Context, l relay.HubLine, admin ed25519.Priv
 		return err
 	}
 	if len(r.DoorKey) != network.DoorKeySize {
-		return errors.New("this network has no hub over UDP yet, so it has no door key for another: let its relay take kakels over UDP first")
+		return errors.New("this network has no hub over UDP yet, so it has no door key for another: let its hub take kakels over UDP first")
 	}
 	kakel := l.Kakel()
 	if d, in := r.Device(kakel.ID); in && d.Role != network.RoleServer {

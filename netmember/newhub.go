@@ -307,7 +307,7 @@ func (m *Member) phoneHubMoved(old, rl network.Relay) {
 		return
 	}
 	if err := m.SetPhoneSettings(set); err != nil {
-		log.Printf("network: new phone addresses still start with the old hub: %v; pick the relays they start with again, in Phone addresses", err)
+		log.Printf("network: new phone addresses still start with the old hub: %v; pick the hubs they start with again, in Phone addresses", err)
 	}
 }
 
@@ -409,7 +409,7 @@ func (m *Member) TakeOverHub(ctx context.Context, req TakeOverHub) error {
 	var c *relay.NetworkClient
 	if len(kept) > 0 {
 		if c, err = m.answeringOf(ctx, kept); err != nil {
-			log.Printf("network: no other relay of the network answers, so it goes on from this kakel's roster: %v", err)
+			log.Printf("network: no other hub of the network answers, so it goes on from this kakel's roster: %v", err)
 			c = nil
 		} else {
 			defer c.Close()
@@ -435,7 +435,7 @@ func (m *Member) TakeOverHub(ctx context.Context, req TakeOverHub) error {
 			if errors.As(err, &ref) {
 				return relayWords(err, m.relayAt(c.Addr, c.Pin))
 			}
-			log.Printf("network: the other relay doesn't hold the new roster yet, and is given it later: %v", err)
+			log.Printf("network: the other hub doesn't hold the new roster yet, and is given it later: %v", err)
 		}
 	}
 	// From here on this kakel is the hub.

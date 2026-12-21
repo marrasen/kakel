@@ -94,7 +94,7 @@ func removeWords(name string, role network.Role, carried []carriedRec) string {
 	}
 	s := fmt.Sprintf("Until now %s could read your network's shared settings: the machines, their addresses, users, folders and host keys. "+
 		"It could %s. It may have copied any of that, and keeps what it copied: removing it can't take that back.\n\n", name, reached)
-	s += "Once removed, the relay refuses it, your kakels hang up on it, and what changes after is sealed with a new key it never gets. " +
+	s += "Once removed, the hub refuses it, your kakels hang up on it, and what changes after is sealed with a new key it never gets. " +
 		"Its key is taken off the shared machines this kakel reaches, and a forwarded SSH agent no longer answers it."
 	if role == network.RoleAdmin {
 		s += " Its admin key can't change who is in the network any more."
@@ -176,7 +176,7 @@ func phonesMayHave(fresh []phoneNew) string {
 	if len(names) > 1 {
 		s = wordsAnd(names) + " may have their new keys already, and their old codes be dead. "
 	}
-	return s + "If tunnels stop, choose Show the codes again… under Phones once the relays answer."
+	return s + "If tunnels stop, choose Show the codes again… under Phones once the hubs answer."
 }
 
 // phonesFreshFor makes a new key for each of the phones ids, called names,
@@ -244,7 +244,7 @@ func (a *app) phonesRekeyed(m *netmember.Member, fresh []phoneNew, fates []phone
 			a.phoneItemsOff(n.name, []string{n.item})
 		default:
 			unknown = append(unknown, n.name)
-			log.Printf("network: the new key made for %s stays in your secrets until every relay says whether a phone has it", n.name)
+			log.Printf("network: the new key made for %s stays in your secrets until every hub says whether a phone has it", n.name)
 		}
 	}
 	if len(unknown) > 0 && err == nil {
@@ -252,13 +252,13 @@ func (a *app) phonesRekeyed(m *netmember.Member, fresh []phoneNew, fates []phone
 		if len(unknown) > 1 {
 			has, key = "have new keys", "the new keys"
 		}
-		a.failed("Not known yet whether "+wordsAnd(unknown)+" "+has, "kakel keeps "+key+" in your secrets until every relay says. Then choose Show the codes again… under Phones.")
+		a.failed("Not known yet whether "+wordsAnd(unknown)+" "+has, "kakel keeps "+key+" in your secrets until every hub says. Then choose Show the codes again… under Phones.")
 	}
 	if len(names) == 0 {
 		return
 	}
 	if behind != nil {
-		a.failed("The old phone keys still work on a relay", phoneBehindWords(behind))
+		a.failed("The old phone keys still work on a hub", phoneBehindWords(behind))
 	}
 	a.phoneSend(m)
 	a.handle(ShowSettings{Tab: SettingsTabNetwork})
@@ -754,21 +754,21 @@ func (a *app) netReplaceKeys(m *netmember.Member, v *secrets.Vault, admin ed2551
 // certificate and pins it in the roster.
 func (a *app) networkReplaceRelayCert(addr string) {
 	m := a.net.m
-	what := "Couldn't replace the relay's certificate"
+	what := "Couldn't replace the hub's certificate"
 	switch {
 	case m == nil || !m.Joined():
 		a.failed(what, errNotInNetwork.Error())
 		return
 	case a.net.info.Role != network.RoleAdmin || a.net.info.AdminItem == "":
-		a.failed(what, "Only a laptop or desktop holding the network's admin key replaces the relay's certificate.")
+		a.failed(what, "Only a laptop or desktop holding the network's admin key replaces the hub's certificate.")
 		return
 	case a.net.busy != "":
 		a.failed(what, "Wait for "+a.net.busy+" to finish.")
 		return
 	}
 	q := Ask{
-		Title: "Replace the certificate of the relay at " + a.relayWhere(addr) + "?",
-		Text: "The relay makes a new certificate, and this kakel signs its fingerprint into the roster in place of the old. " +
+		Title: "Replace the certificate of the hub at " + a.relayWhere(addr) + "?",
+		Text: "The hub makes a new certificate, and this kakel signs its fingerprint into the roster in place of the old. " +
 			"Your kakels follow with no question. The old certificate keeps answering until every kakel has moved, or a week has passed.",
 		Yes: "Replace certificate", Icon: "refresh-cw",
 	}
@@ -783,7 +783,7 @@ func (a *app) networkReplaceRelayCert(addr string) {
 				if err != nil {
 					return err
 				}
-				a.net.busy = "Replacing the relay's certificate…"
+				a.net.busy = "Replacing the hub's certificate…"
 				a.showNetwork()
 				var pin []byte
 				a.netStep(func(ctx context.Context) error {
@@ -796,8 +796,8 @@ func (a *app) networkReplaceRelayCert(addr string) {
 						a.failed(what, capital(err.Error()))
 						return
 					}
-					log.Printf("network: the certificate of the relay at %s is now %s", a.relayWhere(addr), relay.Fingerprint(pin))
-					a.worked("Replaced the certificate of the relay at "+a.relayWhere(addr), "Its fingerprint is now "+relay.Fingerprint(pin)+".", "")
+					log.Printf("network: the certificate of the hub at %s is now %s", a.relayWhere(addr), relay.Fingerprint(pin))
+					a.worked("Replaced the certificate of the hub at "+a.relayWhere(addr), "Its fingerprint is now "+relay.Fingerprint(pin)+".", "")
 					if a.net.m == m {
 						go a.netLocal(m)
 					}
@@ -814,7 +814,7 @@ func (a *app) networkReplaceRelayCert(addr string) {
 func oldKeysWords(wheres []string) string {
 	named := make([]string, len(wheres))
 	for i, w := range wheres {
-		named[i] = "the relay at " + w
+		named[i] = "the hub at " + w
 		if w == "the hub" {
 			named[i] = w
 		}

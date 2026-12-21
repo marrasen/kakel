@@ -124,13 +124,13 @@ func TestWGStartPage(t *testing.T) {
 	n := newPageNet(t)
 	r, page := phonePageResp(t, n.ph, "http://10.98.99.1/", http.StatusOK)
 	if !strings.Contains(page, "<h1>You're in through home</h1>") {
-		t.Fatalf("the start page doesn't name the relay:\n%s", page)
+		t.Fatalf("the start page doesn't name the hub:\n%s", page)
 	}
 	for _, c := range []struct{ at, state, words string }{
 		{t3At, "on", "Ready"},
 		{sshAt, "on", "Ready"},
-		{awayAt, "away", "Its kakel isn't on this relay now"},
-		{awaySSHAt, "away", "Its kakel isn't on this relay now"},
+		{awayAt, "away", "Its kakel isn't on this hub now"},
+		{awaySSHAt, "away", "Its kakel isn't on this hub now"},
 		{oldAt, "old", "Its kakel is too old for phones"},
 		{elsewhereAt, "elsewhere", "Only through picard"},
 	} {
@@ -146,7 +146,7 @@ func TestWGStartPage(t *testing.T) {
 		t.Errorf("T3 Code's row has no link to it:\n%s", rowOf(t, page, t3At))
 	}
 	if strings.Contains(rowOf(t, page, elsewhereAt), "<a ") {
-		t.Errorf("a row this relay doesn't carry has a link:\n%s", rowOf(t, page, elsewhereAt))
+		t.Errorf("a row this hub doesn't carry has a link:\n%s", rowOf(t, page, elsewhereAt))
 	}
 	if !strings.Contains(rowOf(t, page, sshAt), "<code>ssh user@10.98.99.2</code>") {
 		t.Errorf("SSH's row doesn't say how to reach it:\n%s", rowOf(t, page, sshAt))
@@ -196,8 +196,8 @@ func TestWGStartPage(t *testing.T) {
 	}
 	// An address no relay carries says so.
 	n.push(func(r *network.Roster) { r.PhoneAddrs[len(r.PhoneAddrs)-1].Via = nil })
-	if row := rowOf(t, phonePage(t, n.ph, "http://10.98.99.1/", http.StatusOK), elsewhereAt); !strings.Contains(row, `<span class="state">No relay carries it now</span>`) {
-		t.Errorf("the row of an address no relay carries:\n%s", row)
+	if row := rowOf(t, phonePage(t, n.ph, "http://10.98.99.1/", http.StatusOK), elsewhereAt); !strings.Contains(row, `<span class="state">No hub carries it now</span>`) {
+		t.Errorf("the row of an address no hub carries:\n%s", row)
 	}
 	// Any path comes back to the start page; nothing but reading is
 	// taken.
@@ -280,7 +280,7 @@ func httpsNet(t *testing.T) (n *pageNet, olderAsked *atomic.Int32, stays func())
 	return n, olderAsked, func() {
 		t.Helper()
 		if laptop() != older {
-			t.Error("the older kakel lost its place on the relay")
+			t.Error("the older kakel lost its place on the hub")
 		}
 	}
 }
@@ -558,7 +558,7 @@ func TestWGFixALink443(t *testing.T) {
 
 	const link = "https://192.168.1.1/pair?x=1#token=a%20b"
 	open := choice{"Router · https://10.98.99.2:8443", "https://10.98.99.2:8443/pair?x=1#token=a%20b"}
-	away := choice{"NAS · 10.98.99.3:8443 may be the one, but can’t be opened here: its kakel isn't on this relay now", ""}
+	away := choice{"NAS · 10.98.99.3:8443 may be the one, but can’t be opened here: its kakel isn't on this hub now", ""}
 	elsewhere := choice{"Switch · 10.98.99.5:8443 may be the one, but can’t be opened here: only through picard", ""}
 	set(t3, router, nas)
 	openStart(p, 3)
@@ -642,7 +642,7 @@ func TestWGFixALinkOfferedPort(t *testing.T) {
 		choice{"Console · https://10.98.99.8:80", "https://10.98.99.8:80/pair?x=1#token=a%20b"},
 		choice{"Notes · https://10.98.99.4:8000. Its kakel hasn’t said if it is at port 443.", "https://10.98.99.4:8000/pair?x=1#token=a%20b"},
 		choice{"Older · https://10.98.99.6:8443. Its kakel hasn’t said if it is at port 443.", "https://10.98.99.6:8443/pair?x=1#token=a%20b"},
-		unsaid("Files", awayAt, "its kakel isn't on this relay now"),
+		unsaid("Files", awayAt, "its kakel isn't on this hub now"),
 		unsaid("Builds", elsewhereAt, "only through picard"))
 	touchable(t, p, "#fix-out a")
 	p.Eval(`document.getElementById("fix").scrollIntoView()`, nil)
@@ -667,7 +667,7 @@ func TestWGFixALinkOfferedPort(t *testing.T) {
 	drop(oldAt)
 	openStart(p, 8)
 	pasteLink(t, p, "http://192.168.1.9:8000/pair#token=a")
-	boxSays(t, p, "Files · 10.98.99.3:8000 can’t be opened here: its kakel isn't on this relay now.")
+	boxSays(t, p, "Files · 10.98.99.3:8000 can’t be opened here: its kakel isn't on this hub now.")
 
 	// Only Router and Console, both offered at 443, have 8443 and 80 in the
 	// tunnel: neither is what such a link means.
@@ -713,10 +713,10 @@ func TestWGOfflinePages(t *testing.T) {
 		return s.controls[n.server.dev.ID] == nil
 	})
 	for _, c := range []struct{ at, words string }{
-		{awayAt, "Files at 10.98.99.3:8000 can't be reached: its kakel isn't on this relay now."},
+		{awayAt, "Files at 10.98.99.3:8000 can't be reached: its kakel isn't on this hub now."},
 		{awayAt, "Last seen less than a minute ago."},
 		{oldAt, "Notes at 10.98.99.4:8000 can't be reached: its kakel is too old for phones."},
-		{elsewhereAt, "Builds at 10.98.99.5:3773 can't be reached: this relay, home, doesn't carry it."},
+		{elsewhereAt, "Builds at 10.98.99.5:3773 can't be reached: this hub, home, doesn't carry it."},
 		{elsewhereAt, "In the WireGuard app, turn on picard."},
 	} {
 		r, page := phonePageResp(t, n.ph, "http://"+c.at+"/some/page?x=1", http.StatusServiceUnavailable)
@@ -865,10 +865,10 @@ func TestWGKakelLeavesDuringTheKnock(t *testing.T) {
 	n.desk.answer = func(*NetworkClient, string, string, string) { n.desk.stop() }
 	n.desk.mu.Unlock()
 	page := phonePage(t, n.ph, "http://"+t3At+"/", http.StatusServiceUnavailable)
-	if !strings.Contains(page, "its kakel isn't on this relay now.") || !strings.Contains(page, "Last seen less than a minute ago.") {
+	if !strings.Contains(page, "its kakel isn't on this hub now.") || !strings.Contains(page, "Last seen less than a minute ago.") {
 		t.Fatalf("T3 Code said:\n%s", page)
 	}
-	n.logs.await(t, time.Second, "refused phone", t3At, "its kakel left the relay", "answered with a page")
+	n.logs.await(t, time.Second, "refused phone", t3At, "its kakel left the hub", "answered with a page")
 }
 
 // ago says spans in plain words.

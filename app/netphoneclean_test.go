@@ -453,7 +453,7 @@ func TestPhoneRelayLinesSayWhy(t *testing.T) {
 		t.Errorf("the other relay away: %q", l)
 	}
 	home.outside = phoneProbe{done: true, alone: true}
-	if l := lines().Outside.Text; !strings.HasPrefix(l, "There is no other relay") {
+	if l := lines().Outside.Text; !strings.HasPrefix(l, "There is no other hub") {
 		t.Errorf("no other relay: %q", l)
 	}
 	home.outside, home.here = phoneProbe{done: true, tried: true, ok: true, by: picard.rl.Address}, phoneProbe{done: true, tried: true}

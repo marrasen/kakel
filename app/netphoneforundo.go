@@ -168,7 +168,7 @@ func (a *app) phoneForUndo(add *phoneAdding) {
 		if open := a.phoneForOpen(here.note.Addrs); open != "" {
 			says += ", so your phones can still open " + open
 		}
-		says += ": " + err.Error() + ". kakel takes it back once your relays answer and your secrets are unlocked"
+		says += ": " + err.Error() + ". kakel takes it back once your hubs answer and your secrets are unlocked"
 		if a.net.adding != add {
 			a.failed("Couldn't take back what the phone was to open", capital(says)+".")
 			return

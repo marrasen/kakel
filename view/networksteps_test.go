@@ -361,7 +361,7 @@ func TestAHubOnAnotherComputer(t *testing.T) {
 		t.Error("with a line, Next waits")
 	}
 	typeStep(tab, "The line, kakelhub1.…", "")
-	typeStep(tab, "The relay's address, as home.example.com:7443", "nas.example.com:7443")
+	typeStep(tab, "The hub's address, as home.example.com:7443", "nas.example.com:7443")
 	settle()
 	if next().Disabled {
 		t.Error("with an older relay, Next waits")

@@ -205,7 +205,7 @@ func TestShotsKakels(t *testing.T) {
 			Text: "Until now desktop-win could read your network's shared settings: the machines, their addresses, users, folders and host keys. " +
 				"It could open windows with Everything on your kakels, and sign in to the shared machines that know its key. " +
 				"It may have copied any of that, and keeps what it copied: removing it can't take that back.\n\n" +
-				"Once removed, the relay refuses it, your kakels hang up on it, and what changes after is sealed with a new key it never gets. " +
+				"Once removed, the hub refuses it, your kakels hang up on it, and what changes after is sealed with a new key it never gets. " +
 				"Its admin key can't change who is in the network any more.",
 			Facts: []app.AskFact{{Label: "Device key", Name: "SHA256:9fQx2Lm…", Note: "desktop-win, a laptop or desktop"}},
 			Yes:   "Remove", No: "Cancel", Danger: true}}

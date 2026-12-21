@@ -146,7 +146,7 @@ func (a *app) phoneSweep() {
 					log.Printf("network: the phone %s has another key now, so its old one is out of your secrets", p.name)
 					continue
 				}
-				log.Printf("network: no relay has the phone %s, so its key is out of your secrets", p.name)
+				log.Printf("network: no hub has the phone %s, so its key is out of your secrets", p.name)
 			}
 		}
 		for _, p := range taken {
@@ -286,7 +286,7 @@ func (a *app) phoneUndo(add *phoneAdding, m *netmember.Member, admin ed25519.Pri
 			log.Printf("network: take the phone %s off again: %v", p.name, off)
 		}
 		a.phoneNotes()
-		const later = "It may still be in the network. kakel keeps its key, and takes both away once every relay answers and your secrets are unlocked"
+		const later = "It may still be in the network. kakel keeps its key, and takes both away once every hub answers and your secrets are unlocked"
 		open := a.net.adding == add
 		switch {
 		case why == nil && off == nil:

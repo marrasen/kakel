@@ -143,9 +143,10 @@ The whole list. The [README](README.md) has the short version.
   allowed in are the same, and the host key is checked as for any kakel.
 - **Your kakel network, in place of Tailscale.** Your laptop, desktop
   and `kakel -serve` kakels form a network of their own through a
-  network relay you run (`kakel -relay -network-listen`). A signed
+  hub you run: in kakel itself, or on a server (`kakel -serve -hub`, or
+  `kakel -relay -network-listen`). A signed
   roster says which kakels are yours; only a laptop or desktop with the
-  admin key changes it, and the relay stores your shared config as
+  admin key changes it, and the hub stores your shared config as
   ciphertext it cannot read. Create the network in Settings › Network,
   add a computer with a one-time invite and four words that both
   screens show, and every kakel shows
@@ -153,14 +154,14 @@ The whole list. The [README](README.md) has the short version.
   fingerprint. On a home network they connect directly. A machine can
   be shared with every kakel, or shown by one kakel that reaches it
   alone. A port on one kakel, as T3 Code, answers on another's
-  localhost. A lost laptop is removed in seconds, keys and the relay's
+  localhost. A lost laptop is removed in seconds, keys and the hub's
   certificate are replaced in place. If every laptop and desktop is
   lost, a printed recovery sheet takes the network back from any
   computer that is left, or from a backup file. Kakels saved before
   move to their cards after one yes, matched by host key, keeping
   names, folders and kept tunnels. A portable copy joins as a kakel of
-  its own. Share links stay on the public relays: the network relay
-  answers your kakels alone.
+  its own. Share links stay on the relays, the web servers for browsers: the hub
+  answers your kakels and phones alone.
 - **Joining your network, every way.** An invite is a
   `kakel://network` link, a QR code and one line of text, all on one
   page. A new computer joins on one page: the invite, a passphrase for
@@ -171,15 +172,15 @@ The whole list. The [README](README.md) has the short version.
   that the new computer shows among three sets, and a wrong pick lets
   nobody in. Either computer can restart meanwhile, and goes on where it
   was. A spent invite says whether it was used or closed.
-- **More than one network relay.** Settings › Network › Relays adds a
-  relay with its claim token, replaces a relay's certificate and removes
-  one. Your kakels try the relays in order, and so does `kakel
-  -relay-pipe <name>` for plain ssh. `kakel -relay -check` tests a relay
+- **More than one hub.** Settings › Network › Hubs adds a
+  hub with its claim token, replaces a hub's certificate and removes
+  one. Your kakels try the hubs in order, and so does `kakel
+  -relay-pipe <name>` for plain ssh. `kakel -relay -check` tests a hub
   from outside, and `-install` (with `-system` and `-name`) writes its
   systemd unit.
-- **Direct at home, found by itself.** The relay tells your kakels its
+- **Direct at home, found by itself.** The hub tells your kakels its
   LAN addresses, so a kakel at home goes direct even when the roster
-  names the relay by a public name. Settings has a switch for it, and a
+  names the hub by a public name. Settings has a switch for it, and a
   headless kakel takes `kakel -serve -home`. On Linux and Windows.
 - **Your keys follow you.** kakel keeps a marked block in
   `authorized_keys` on each shared machine (and the Windows
@@ -200,22 +201,22 @@ The whole list. The [README](README.md) has the short version.
   it manages. `-home` and `-use-port` leave choices made in Settings
   alone.
 - **Phones, through the WireGuard app.** A phone needs no kakel and no
-  account: it scans one QR code per network relay. The relay speaks
+  account: it scans one QR code per hub. The hub speaks
   WireGuard itself (`-wireguard-listen :51820`), with no root and no
-  network interface. Add a phone tries each relay's tunnel from outside
+  network interface. Add a phone tries each hub's tunnel from outside
   and from here before it shows a code.
 - **Only the services you pick.** A phone reaches the phone addresses and
   nothing else: each is an address in the tunnel for one port a kakel
-  offers, as `10.98.99.2:3773`. You pick the relays that carry each one,
+  offers, as `10.98.99.2:3773`. You pick the hubs that carry each one,
   with the risk said beside them. The rest of the phone's traffic goes
   out as before.
 - **A start page on the phone.** `http://10.98.99.1` lists the services,
-  with a green dot where the kakel is on the relay, and opens a pairing
+  with a green dot where the kakel is on the hub, and opens a pairing
   link made for the computer's own address. A service that can't be
   reached answers with a page that says why.
-- **Phones kept in order.** Settings › Network shows by which relay each
+- **Phones kept in order.** Settings › Network shows by which hub each
   phone came in last, and when. A phone can get its codes again, a new
-  key, or be removed, which stops its key on every relay. Names, as
+  key, or be removed, which stops its key on every hub. Names, as
   `t3.desktop.kakel`, are a switch.
 - **Tunnels for plain ssh.** `ssh -N -L`, `-J` and `-W` work against a
   kakel with Everything on, with the keys it allows. The user name

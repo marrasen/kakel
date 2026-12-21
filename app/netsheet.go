@@ -231,7 +231,7 @@ func sheetOldWords(age netmember.SheetAge, hub bool) string {
 			return "The recovery sheet was replaced, and nobody has said yet that the new one is on paper."
 		}
 		if !hub {
-			return "kakel doesn't know what your recovery sheet says. One from an older kakel lacks the relay's address and fingerprint, " +
+			return "kakel doesn't know what your recovery sheet says. One from an older kakel lacks the hub's address and fingerprint, " +
 				"which a new computer needs to find your network."
 		}
 		return "kakel doesn't know what your recovery sheet says. One from an older kakel lacks the hub's door key, " +
@@ -247,7 +247,7 @@ func sheetOldWords(age netmember.SheetAge, hub bool) string {
 			what = append(what, "the network's name")
 		case network.SheetAddress:
 			if !hub {
-				what = append(what, "the relay's address or fingerprint")
+				what = append(what, "the hub's address or fingerprint")
 				continue
 			}
 			what = append(what, "the hub's address")

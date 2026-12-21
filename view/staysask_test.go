@@ -23,7 +23,7 @@ func staysAsk() app.Ask {
 		Text: "Until now robin-laptop could read your network's shared settings: the machines, their addresses, users, folders and host keys. " +
 			"It could open windows with Everything on your kakels, and sign in to the shared machines that know its key. " +
 			"It may have copied any of that, and keeps what it copied: removing it can't take that back.\n\n" +
-			"Once removed, the relay refuses it, your kakels hang up on it, and what changes after is sealed with a new key it never gets. " +
+			"Once removed, the hub refuses it, your kakels hang up on it, and what changes after is sealed with a new key it never gets. " +
 			"Its key is taken off the shared machines this kakel reaches, and a forwarded SSH agent no longer answers it. " +
 			"Its admin key can't change who is in the network any more.",
 		Facts: []app.AskFact{{Label: "Device key", Name: "SHA256:8dKq1m…", Note: "robin-laptop, a laptop or desktop"}},
@@ -49,7 +49,7 @@ func staysSheet(q app.Ask, n int) app.Ask {
 		app.AskRow{ID: "phone", Label: "Robin's phone, a phone", Ticked: true},
 		app.AskRow{ID: "cabin", Label: "robin-cabin, server", Head: "Not in the network now",
 			Detail: "Removed by robin-laptop at 18:45. Tick to put it back. If it stays away then, it needs a new invite."})
-	q.Problem = "The hub or relay at home.example.net, UDP port 24873 was given other changes of the network before this one, so an admin key doesn't remove the computer now. The recovery sheet does."
+	q.Problem = "The hub at home.example.net, UDP port 24873 was given other changes of the network before this one, so an admin key doesn't remove the computer now. The recovery sheet does."
 	q.List.Open = false
 	q.Later = app.AskPart{Open: true, Prompt: "Recovery sheet", Rows: rows,
 		Text: "Somebody may be working against this, with robin-laptop or another computer of yours. " +

@@ -108,7 +108,7 @@ func TestAddAPhoneAddress(t *testing.T) {
 	p.add("10.98.99.2:443", p.addr)
 	p.refused(t, NetFormAddrAdd, "kept for HTTPS")
 	p.add("10.98.99.2:80")
-	p.refused(t, NetFormAddrAdd, "Tick a relay to carry T3 Code")
+	p.refused(t, NetFormAddrAdd, "Tick a hub to carry T3 Code")
 	if v := a.st.Network.Roster; v != before+2 {
 		t.Fatal("a refused address made a version")
 	}
@@ -116,7 +116,7 @@ func TestAddAPhoneAddress(t *testing.T) {
 	// The last relay carrying it can't be unticked, and picard, with no
 	// WireGuard, can't be ticked.
 	a.handle(NetworkAddrVia{Key: row.Key, Relay: p.addr})
-	p.refused(t, row.Form(), "the one relay that carries T3 Code")
+	p.refused(t, row.Form(), "the one hub that carries T3 Code")
 	// It is asked whether it does only after it is reached and synced.
 	waitFor(t, a, "picard to say it doesn't run WireGuard", func() bool { return a.net.relays[picard].noWireGuard })
 	a.handle(NetworkAddrVia{Key: row.Key, Relay: picard, On: true})
@@ -155,7 +155,7 @@ func TestAddAPhoneAddress(t *testing.T) {
 		return len(rs) == 2 && rs[0].Address == picard && rs[1].WireGuard == NetWGWaits
 	})
 	m = a.st.Network.PhoneMap
-	if m.Carriers[0].On || m.Carriers[1].On || !strings.Contains(m.Default, "No relay carries new addresses now") {
+	if m.Carriers[0].On || m.Carriers[1].On || !strings.Contains(m.Default, "No hub carries new addresses now") {
 		t.Fatalf("with home back, new addresses: %q %+v", m.Default, m.Carriers)
 	}
 	if r := m.Rows[0]; !r.Relays[0].On || r.Relays[1].On || len(a.net.roster.PhoneAddrs[0].Via) != 1 {
@@ -281,7 +281,7 @@ func TestAPhoneAddressChangeGivenUp(t *testing.T) {
 	if n := a.st.Network; n.Problem != "" {
 		t.Fatalf("with Settings closed, the problem waits there: %q", n.Problem)
 	}
-	if !slices.ContainsFunc(a.st.Notices, func(n Notice) bool { return strings.Contains(n.Body, "the one relay that carries") }) {
+	if !slices.ContainsFunc(a.st.Notices, func(n Notice) bool { return strings.Contains(n.Body, "the one hub that carries") }) {
 		t.Fatalf("no toast says it: %+v", a.st.Notices)
 	}
 }

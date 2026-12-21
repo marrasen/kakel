@@ -54,7 +54,7 @@ var (
 	// it couldn't be asked after whether it took the version. What was
 	// made for it is kept: kakel finishes the change, or lets it go,
 	// once it reaches the relay again.
-	ErrUnsure = errors.New("the relay's answer was lost, so it isn't known yet whether the change went through: kakel finishes it, or lets it go, once it reaches the relay again")
+	ErrUnsure = errors.New("the hub's answer was lost, so it isn't known yet whether the change went through: kakel finishes it, or lets it go, once it reaches the hub again")
 )
 
 // pushRoster sends a roster version for Remove and ReplaceKeys. Tests
@@ -242,7 +242,7 @@ func (m *Member) Remove(ctx context.Context, req RemoveRequest) (out Removal, er
 	// or the hub is slow. The sheet needs neither.
 	contested := false
 	late := func(c *relay.NetworkClient) error {
-		err := fmt.Errorf("the hub or relay at %s didn't take the removal within %d seconds. The recovery sheet removes the computer whatever others sign",
+		err := fmt.Errorf("the hub at %s didn't take the removal within %d seconds. The recovery sheet removes the computer whatever others sign",
 			m.relayAt(c.Addr, c.Pin).Where(), int(time.Since(started).Round(time.Second)/time.Second))
 		if contested {
 			return contestedError{err}
@@ -277,7 +277,7 @@ func (m *Member) Remove(ctx context.Context, req RemoveRequest) (out Removal, er
 			return out, contestedError{fmt.Errorf(anotherWords, m.relayAt(c.Addr, c.Pin).Where())}
 		}
 		if err != nil {
-			return out, fmt.Errorf("couldn't sync with the relay first: %w", err)
+			return out, fmt.Errorf("couldn't sync with the hub first: %w", err)
 		}
 		// One cut short before is finished first: after a full sync, one
 		// left is one the relay never took.
@@ -550,7 +550,7 @@ func (m *Member) tookOff(ctx context.Context, c *relay.NetworkClient, sr network
 		}
 	}()
 	if _, err := m.Store.PutRun(append(slices.Clone(t.run), sr), nil); err != nil {
-		t.problem("The relay took the new roster, but this kakel couldn't keep it: %v.", err)
+		t.problem("The hub took the new roster, but this kakel couldn't keep it: %v.", err)
 		if kept && m.Told().Recovering {
 			// It is tried again, and then all of it is to do still.
 			_ = m.saveRotation(was)
@@ -565,7 +565,7 @@ func (m *Member) tookOff(ctx context.Context, c *relay.NetworkClient, sr network
 	if c == nil {
 		m.settleRotation()
 	} else if !m.finishRotation(ctx, c) {
-		t.problem("The relay took the new roster, but not the new data key yet: kakel sends it again on the next refresh.")
+		t.problem("The hub took the new roster, but not the new data key yet: kakel sends it again on the next refresh.")
 	}
 	if m.Info.Role != network.RoleAdmin {
 		// Only a laptop or desktop takes records over and seals
@@ -646,7 +646,7 @@ func (m *Member) relaysGone(was, now *network.Roster) {
 			key = nil
 		}
 		if err := m.phoneRelayGone(key, rl.Address); err != nil {
-			log.Printf("network: take the hub or relay at %s off those that carry new phone addresses: %v", rl.Where(), err)
+			log.Printf("network: take the hub at %s off those that carry new phone addresses: %v", rl.Where(), err)
 		}
 	}
 	m.dropDeadMove()
@@ -654,7 +654,7 @@ func (m *Member) relaysGone(was, now *network.Roster) {
 
 // anotherWords is why the hub or relay at %s takes no removal signed with an
 // admin key, and what does.
-const anotherWords = "the hub or relay at %s was given other changes of the network before this one, " +
+const anotherWords = "the hub at %s was given other changes of the network before this one, " +
 	"so an admin key doesn't remove the computer now. The recovery sheet does"
 
 // leftBehind says, a sentence each, which relays but the one at done hold
@@ -685,8 +685,8 @@ func (m *Member) leftBehind(ctx context.Context, done string, sr network.SignedR
 		// One that doesn't answer, or is only behind, is given it by the
 		// next sync.
 		if err == nil && len(p.Rosters) > 0 && !has(p.Rosters, sr) && !has(held, p.Rosters[len(p.Rosters)-1]) {
-			out = append(out, fmt.Sprintf("The relay at %s holds another change of the network, which this kakel didn't take, so it still lets the removed kakel in. "+
-				"Take that relay off the network, or use the recovery sheet, which settles it there too.", rl.Where()))
+			out = append(out, fmt.Sprintf("The hub at %s holds another change of the network, which this kakel didn't take, so it still lets the removed kakel in. "+
+				"Take that hub off the network, or use the recovery sheet, which settles it there too.", rl.Where()))
 		}
 	}
 	return out
@@ -1091,7 +1091,7 @@ func (m *Member) TakeRemoval(ctx context.Context, proof []network.SignedRoster) 
 		return true, nil
 	}
 	if _, err := m.takeRun(ctx, proof, m.knownPin(), false); err != nil {
-		return m.Removed(), fmt.Errorf("the relay's word that this kakel was removed doesn't check: %w", err)
+		return m.Removed(), fmt.Errorf("the hub's word that this kakel was removed doesn't check: %w", err)
 	}
 	return m.Removed(), nil
 }
@@ -1166,7 +1166,7 @@ func (m *Member) fetchKeys(ctx context.Context, c *relay.NetworkClient) error {
 			continue
 		}
 		if err := m.Store.PutWrappedKey(er, w, m.Keys.Box); err != nil {
-			errs = append(errs, fmt.Errorf("the data key of epoch %d on the relay doesn't open: %w", k.Epoch, err))
+			errs = append(errs, fmt.Errorf("the data key of epoch %d on the hub doesn't open: %w", k.Epoch, err))
 		}
 	}
 	return errors.Join(errs...)

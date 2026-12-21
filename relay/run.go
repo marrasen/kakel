@@ -49,7 +49,7 @@ func Main(ctx context.Context, args []string, dir string, out io.Writer) error {
 		"the relay's domain name: HTTPS with a certificate from Let's Encrypt, which needs port 80 and this port reachable")
 	httpAt := fs.String("http", ":80", "with -domain, where Let's Encrypt checks the domain is this machine's")
 	netListen := fs.String("network-listen", "",
-		"also run a network relay for your own kakels on this address, as :7443: TLS with its own key, kept in -dir,"+
+		"also run a hub on this address, as :7443, where your own kakels meet: TLS with its own key, kept in -dir,"+
 			" answering only the kakels in the network's roster. With no -listen and no -domain it runs alone")
 	wgListen := fs.String("wireguard-listen", "",
 		"with -network-listen, also run WireGuard for phones on this UDP address, as :51820 (0.0.0.0 and :: listen on IPv4 and IPv6 alike; name one address to listen there only): its key is kept in -dir,"+
@@ -59,22 +59,22 @@ func Main(ctx context.Context, args []string, dir string, out io.Writer) error {
 			" It asks for the door key kept in "+DoorKeyFile+" in -dir, or the network's once the roster names it,"+
 			" before it answers anybody. -network-quic=false turns it off")
 	hubHosts := fs.String("network-host", "",
-		"with -wireguard-listen, the relay's public names or addresses, comma separated, as home.example.net:"+
-			" an admin kakel puts them in the roster, so kakels elsewhere reach it over UDP. Without it, the admin kakel uses the name it reaches the relay by over TCP")
+		"with -wireguard-listen, the hub's public names or addresses, comma separated, as home.example.net:"+
+			" an admin kakel puts them in the roster, so kakels elsewhere reach it over UDP. Without it, the admin kakel uses the name it reaches the hub by over TCP")
 	netClaim := fs.Bool("network-claim", false,
-		"print a new claim token for the network relay kept in -dir, and stop: the kakel making the network gives it"+
+		"print a new claim token for the hub kept in -dir, and stop: the kakel making the network gives it"+
 			" with its first roster. The one printed before stops working")
 	install := fs.Bool("install", false,
-		"write a systemd unit that runs the relay with these options, and stop. Linux only")
+		"write a systemd unit that runs kakel -relay with these options, and stop. Linux only")
 	system := fs.Bool("system", false, "with -install, a unit for the whole machine in "+systemUnitDir+
 		", written with sudo, rather than the user's own; it runs as the user who ran sudo")
-	unitName := fs.String("name", UnitName, "with -install, the unit's name: another one runs a second relay beside the first")
+	unitName := fs.String("name", UnitName, "with -install, the unit's name: another one runs a second kakel -relay beside the first")
 	check := fs.String("check", "",
-		"check from outside the network relay at this host:port, and stop: whether its port is reachable,"+
+		"check from outside the hub at this host:port, and stop: whether its port is reachable,"+
 			" whether its fingerprint is -fingerprint, and whether it waits for its claim token")
-	fingerprint := fs.String("fingerprint", "", "with -check, the fingerprint the network relay printed, as SHA256:…")
-	fs.StringVar(&dir, "dir", dir, "where the relay keeps its secret, and its certificates with -domain;"+
-		" a network relay's key, roster and records too")
+	fingerprint := fs.String("fingerprint", "", "with -check, the fingerprint the hub printed, as SHA256:…")
+	fs.StringVar(&dir, "dir", dir, "where kakel -relay keeps the relay's secret, and its certificates with -domain;"+
+		" a hub's key, roster and records too")
 	newSecret := fs.Bool("new-secret", false, "make a new secret: the URL printed before stops working")
 	unsigned := fs.Bool("allow-unsigned", false,
 		"take a web client no kakel release has signed: anyone with the relay's URL can then put a page of their own on its domain")
@@ -82,14 +82,14 @@ func Main(ctx context.Context, args []string, dir string, out io.Writer) error {
 		"the proxies whose X-Forwarded-For says where a caller is: addresses and networks with commas, as 10.0.0.2 or 10.0.0.0/8, or none."+
 			" Nobody else's is believed")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(out, "kakel -relay runs a relay, with no window of its own. It is one of two kinds, or both at once:")
+		_, _ = fmt.Fprintln(out, "kakel -relay runs a relay, a hub, or both at once, with no window of its own:")
 		_, _ = fmt.Fprintln(out, "")
-		_, _ = fmt.Fprintln(out, "  A network relay, with -network-listen: it joins the kakels of your own network, and only them, over TLS")
+		_, _ = fmt.Fprintln(out, "  A hub, with -network-listen: where the kakels of your own network meet, and only them, over TLS")
 		_, _ = fmt.Fprintln(out, "  with its own key. With no -listen and no -domain it runs alone.")
-		_, _ = fmt.Fprintln(out, "  A public relay, with -listen or -domain, or with no -network-listen: it joins kakels sharing through it")
+		_, _ = fmt.Fprintln(out, "  A relay, with -listen or -domain, or with no -network-listen: a web server, over HTTPS, that joins kakels sharing through it")
 		_, _ = fmt.Fprintln(out, "  and the kakels connecting to them by link and code.")
 		_, _ = fmt.Fprintln(out, "")
-		_, _ = fmt.Fprintln(out, "The public relay also serves windows shared with a link to their guests' browsers. A proxy in front of it has to pass on")
+		_, _ = fmt.Fprintln(out, "The relay also serves windows shared with a link to their guests' browsers. A proxy in front of it has to pass on")
 		_, _ = fmt.Fprintln(out, "WebSockets and the Host header, and add X-Forwarded-For. A proxy on another machine is named with")
 		_, _ = fmt.Fprintln(out, "-trust-proxy; otherwise everyone behind it has an address the relay cannot tell, and they share what the relay")
 		_, _ = fmt.Fprintln(out, "allows one address.")
@@ -120,7 +120,7 @@ func Main(ctx context.Context, args []string, dir string, out io.Writer) error {
 	}
 	if *check != "" {
 		if *install || *netClaim {
-			return errors.New("kakel -relay -check checks a relay, and does nothing else")
+			return errors.New("kakel -relay -check checks a hub, and does nothing else")
 		}
 		return checkRelay(ctx, out, *check, *fingerprint)
 	}
@@ -143,7 +143,7 @@ func Main(ctx context.Context, args []string, dir string, out io.Writer) error {
 		}
 		printClaim(out, token)
 		if *wgListen == "" || !*hubQUIC {
-			_, _ = fmt.Fprintln(out, "kakel network relay: give -network-listen, -wireguard-listen and -network-host too, as the relay runs with them,"+
+			_, _ = fmt.Fprintln(out, "kakel hub: give -network-listen, -wireguard-listen and -network-host too, as the hub runs with them,"+
 				" and it prints the whole kakel-claim line to paste")
 			return nil
 		}
@@ -291,7 +291,7 @@ func keptSecret(path string, fresh bool) (string, error) {
 func startNetwork(addr, wgAddr string, quic bool, hosts []string, dir string, out io.Writer, logger *log.Logger, stopped chan<- error) (*NetworkServer, error) {
 	ns, err := NewNetworkServer(dir)
 	if err != nil {
-		return nil, fmt.Errorf("kakel -relay: the network relay: %w", err)
+		return nil, fmt.Errorf("kakel -relay: the hub: %w", err)
 	}
 	ns.SetLog(logger.Printf)
 	ns.SetHubHosts(hosts)
@@ -301,8 +301,8 @@ func startNetwork(addr, wgAddr string, quic bool, hosts []string, dir string, ou
 		return nil, fmt.Errorf("kakel -relay: listen on %s: %w", addr, err)
 	}
 	port := ln.Addr().(*net.TCPAddr).Port
-	_, _ = fmt.Fprintf(out, "kakel network relay: TLS on %s, port %d, for your kakels only\n", ln.Addr(), port)
-	_, _ = fmt.Fprintf(out, "kakel network relay: its fingerprint is %s\n", Fingerprint(ns.Pin()))
+	_, _ = fmt.Fprintf(out, "kakel hub: TLS on %s, port %d, for your kakels only\n", ln.Addr(), port)
+	_, _ = fmt.Fprintf(out, "kakel hub: its fingerprint is %s\n", Fingerprint(ns.Pin()))
 	var hubBound netip.AddrPort
 	if wgAddr != "" {
 		var door []byte
@@ -315,22 +315,22 @@ func startNetwork(addr, wgAddr string, quic bool, hosts []string, dir string, ou
 			bound, err = ns.StartWireGuard(wgAddr)
 		}
 		if err != nil {
-			logger.Printf("kakel network relay: WireGuard: %v", err)
+			logger.Printf("kakel hub: WireGuard: %v", err)
 			_ = ln.Close()
 			_ = ns.Close()
 			return nil, fmt.Errorf("kakel -relay: -wireguard-listen: %w", err)
 		}
 		key, _ := ns.WireGuardKey()
-		_, _ = fmt.Fprintf(out, "kakel network relay: WireGuard for phones on UDP %s, port %d, its public key %s\n",
+		_, _ = fmt.Fprintf(out, "kakel hub: WireGuard for phones on UDP %s, port %d, its public key %s\n",
 			bound, bound.Port(), base64.StdEncoding.EncodeToString(key[:]))
 		hubBound = bound
 		if quic && !ns.Owned() {
-			_, _ = fmt.Fprintf(out, "kakel network relay: QUIC for your kakels on UDP %s, port %d, its door key %s\n",
+			_, _ = fmt.Fprintf(out, "kakel hub: QUIC for your kakels on UDP %s, port %d, its door key %s\n",
 				bound, bound.Port(), base64.StdEncoding.EncodeToString(ns.DoorKey()))
 		} else if quic {
 			// Claimed, the key isn't printed into the journal at each
 			// start: the owner finds it in its file.
-			_, _ = fmt.Fprintf(out, "kakel network relay: QUIC for your kakels on UDP %s, port %d, its door key kept in %s\n",
+			_, _ = fmt.Fprintf(out, "kakel hub: QUIC for your kakels on UDP %s, port %d, its door key kept in %s\n",
 				bound, bound.Port(), filepath.Join(dir, DoorKeyFile))
 		}
 	}
@@ -339,7 +339,7 @@ func startNetwork(addr, wgAddr string, quic bool, hosts []string, dir string, ou
 		if err != nil {
 			_ = ln.Close()
 			_ = ns.Close()
-			return nil, fmt.Errorf("kakel -relay: the network relay: %w", err)
+			return nil, fmt.Errorf("kakel -relay: the hub: %w", err)
 		}
 		printClaim(out, token)
 		if quic && wgAddr != "" {
@@ -351,7 +351,7 @@ func startNetwork(addr, wgAddr string, quic bool, hosts []string, dir string, ou
 	}
 	go func() {
 		if err := ns.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			stopped <- fmt.Errorf("kakel -relay: the network relay: %w", err)
+			stopped <- fmt.Errorf("kakel -relay: the hub: %w", err)
 		}
 	}()
 	return ns, nil
@@ -392,7 +392,7 @@ func claimLineFor(dir, tcp, udp string, hosts []string, token string) (ClaimLine
 	}
 	ua, err := net.ResolveUDPAddr("udp", udp)
 	if err != nil || ua.Port == 0 {
-		return ClaimLine{}, fmt.Errorf("-wireguard-listen %q: give the port the relay runs with, as :51820", udp)
+		return ClaimLine{}, fmt.Errorf("-wireguard-listen %q: give the port the hub runs with, as :51820", udp)
 	}
 	l := ClaimLine{UDP: lanAddrs(ua), Hosts: hosts, Port: ua.Port, Pin: pin, Door: door, Token: token}
 	if ta, err := net.ResolveTCPAddr("tcp", tcp); err == nil && ta.Port != 0 {
@@ -402,8 +402,8 @@ func claimLineFor(dir, tcp, udp string, hosts []string, token string) (ClaimLine
 }
 
 func printClaim(out io.Writer, token string) {
-	_, _ = fmt.Fprintf(out, "kakel network relay: it belongs to no network yet. Its claim token is:\n\n    %s\n\n", token)
-	_, _ = fmt.Fprintln(out, "kakel network relay: give it when making the network. It works once,"+
+	_, _ = fmt.Fprintf(out, "kakel hub: it belongs to no network yet. Its claim token is:\n\n    %s\n\n", token)
+	_, _ = fmt.Fprintln(out, "kakel hub: give it when making the network. It works once,"+
 		" and each start or kakel -relay -network-claim makes a new one")
 }
 
@@ -423,7 +423,7 @@ func checkRelay(ctx context.Context, out io.Writer, addr, fingerprint string) er
 	if r.State == CheckPortOpen || r.State.Fine() {
 		return nil
 	}
-	return fmt.Errorf("kakel -relay -check: no relay a kakel can use at %s", addr)
+	return fmt.Errorf("kakel -relay -check: no hub a kakel can use at %s", addr)
 }
 
 // executable is the program a unit runs. A test sets another.

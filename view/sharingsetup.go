@@ -159,14 +159,15 @@ func (p *sharingPane) relaysPage() spPage {
 	s := p.st.Serving
 	var parts []gunim.Node
 	parts = append(parts, pageHead(widget.NewLabel("Relays"), nil),
-		faintLabel("A relay joins two ends that cannot reach each other. Shares and Connect to Another kakel all pick from this one list."))
+		faintLabel("Your own kakels and phones meet at your network's hub. Shares and links for other people go through a relay: a web server that runs kakel -relay."),
+		faintLabel("Shares and Connect to Another kakel all pick from this one list."))
 	list := widget.NewList()
 	none := widget.NewFold(faintLabel("There is no relay yet."), len(s.Relays) == 0)
 	parts = append(parts, list, none)
 	// The network's relays answer your kakels alone: listed, never
 	// offered for links or shares (#360).
 	homeList := widget.NewList()
-	home := widget.NewFold(section("Your network", "Only your kakels reach these. Links and shares never use them: they go through the relays above.", homeList),
+	home := widget.NewFold(section("Your network", "Your network's hubs, for your own kakels and phones. Links and shares never use them: they go through the relays above.", homeList),
 		len(p.st.Network.Relays) > 0)
 	parts = append(parts, home)
 	url := widget.NewTextField()
@@ -250,11 +251,11 @@ func netRelayRows(n app.NetworkState) []netRelayRow {
 	var out []netRelayRow
 	for i, rl := range n.Relays {
 		addr := rl.Address
-		which := "First relay"
+		which := "First hub"
 		if i > 0 {
-			which = "Second relay"
+			which = "Second hub"
 			if i > 1 {
-				which = "Relay " + strconv.Itoa(i+1)
+				which = "Hub " + strconv.Itoa(i+1)
 			}
 		}
 		out = append(out, netRelayRow{name: name + " (your kakels only)", addr: addr, sub: which + " · " + shownWhere(rl)})

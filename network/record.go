@@ -479,7 +479,7 @@ func TakeOver(r *Roster, removed string, held []Record, heads Heads, admin strin
 
 // ErrSyncFirst says the records held are behind the heads held: fetch
 // the newer copies from the relay first.
-var ErrSyncFirst = errors.New("network: a newer copy of a record is on the relay; sync before taking over")
+var ErrSyncFirst = errors.New("network: a newer copy of a record is on the hub; sync before taking over")
 
 // behind reports ErrSyncFirst when held holds a record removed wrote
 // last at a lower revision than a head names. The heads that count for

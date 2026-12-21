@@ -173,10 +173,10 @@ func (s *NetworkServer) followDoorLocked(newest *network.Roster) {
 		return
 	}
 	if err := writeWhole(filepath.Join(s.dir, DoorKeyFile), []byte(base64.StdEncoding.EncodeToString(d.key)+"\n")); err != nil {
-		s.logf("network relay: QUIC: keep the network's door key: %v; the relay takes it again from the roster at its next start", err)
+		s.logf("hub: QUIC: keep the network's door key: %v; the hub takes it again from the roster at its next start", err)
 	}
 	b.change(d)
-	s.logf("network relay: QUIC: the roster holds the network's door key, and the hub knocks with it in place of its own")
+	s.logf("hub: QUIC: the roster holds the network's door key, and the hub knocks with it in place of its own")
 }
 
 // newHub starts QUIC on bind, which WireGuard w has opened. secret is
@@ -334,7 +334,7 @@ func (h *hub) accept() {
 		hc := &hubConn{c: c, key: key, since: time.Now()}
 		// Here and not in serve, so Close misses none.
 		if why := h.add(hc); why != "" {
-			h.s.logf("network relay: QUIC from %s turned away: %s", c.RemoteAddr(), why)
+			h.s.logf("hub: QUIC from %s turned away: %s", c.RemoteAddr(), why)
 			go func() { _ = c.CloseWithError(hubFull, why) }()
 			continue
 		}
@@ -548,16 +548,16 @@ func (h *hub) mend() {
 		case <-h.done:
 			return
 		case err := <-h.reopen:
-			h.s.logf("network relay: UDP %s: receiving failed: %v; opening the port again", h.addr, err)
+			h.s.logf("hub: UDP %s: receiving failed: %v; opening the port again", h.addr, err)
 		}
 		for try := 0; ; try++ {
 			err := h.wg.ipcSet(fmt.Sprintf("listen_port=%d\n", h.addr.Port))
 			if err == nil {
-				h.s.logf("network relay: UDP %s: open again", h.addr)
+				h.s.logf("hub: UDP %s: open again", h.addr)
 				break
 			}
 			if try == 0 {
-				h.s.logf("network relay: UDP %s: can't open the port again yet: %v", h.addr, err)
+				h.s.logf("hub: UDP %s: can't open the port again yet: %v", h.addr, err)
 			}
 			select {
 			case <-h.done:
@@ -603,7 +603,7 @@ func (h *hub) Close() error {
 		select {
 		case <-over:
 		case <-time.After(hubCloseWithin):
-			h.s.logf("network relay: QUIC was slow to stop")
+			h.s.logf("hub: QUIC was slow to stop")
 		}
 	})
 	return nil
@@ -612,6 +612,6 @@ func (h *hub) Close() error {
 // run serves the hub's streams as the relay's other connections.
 func (h *hub) run() {
 	if err := h.s.Serve(h); err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
-		h.s.logf("network relay: QUIC stopped: %v", err)
+		h.s.logf("hub: QUIC stopped: %v", err)
 	}
 }

@@ -498,18 +498,18 @@ func (q HubAsk) Question(network string) string {
 	case q.Replaces && who != "":
 		return fmt.Sprintf("%s says it is %s's new hub. Did you do this?", who, network)
 	case q.Replaces:
-		return fmt.Sprintf("The relay at %s says it is %s's new hub. Did you do this?", q.Where, network)
+		return fmt.Sprintf("The computer at %s says it is %s's new hub. Did you do this?", q.Where, network)
 	case q.Stays && who != "":
 		return fmt.Sprintf("Something else is to be said of %s as a hub of %s, as its key for phones. Did you do this?", who, network)
 	case q.Moves && who != "":
 		return fmt.Sprintf("%s is to be reached at %s as a hub of %s. Did you do this?", who, q.Where, network)
 	case q.Moves:
-		return fmt.Sprintf("A hub or relay of %s is to be reached at %s. Did you do this?", network, q.Where)
+		return fmt.Sprintf("A hub of %s is to be reached at %s. Did you do this?", network, q.Where)
 	case who != "":
 		return fmt.Sprintf("%s says it is a hub of %s, at %s. Did you do this?", who, network, q.Where)
 	}
 	// The network's name stays as the user wrote it, also first.
-	return fmt.Sprintf("%s another hub or relay now, at %s. Did you do this?", first, q.Where)
+	return fmt.Sprintf("%s another hub now, at %s. Did you do this?", first, q.Where)
 }
 
 // takeHanded takes roster versions another kakel, or a hub nothing
@@ -583,7 +583,7 @@ func (m *Member) hubFirst(ctx context.Context, rs []network.SignedRoster) ([]net
 			answer = append(answer, w.rl)
 		} else {
 			// It went another way: it has no say in what follows here.
-			log.Printf("network: the hub or relay at %s isn't asked about a roster handed over: %v", w.rl.Where(), err)
+			log.Printf("network: the hub at %s isn't asked about a roster handed over: %v", w.rl.Where(), err)
 		}
 	}
 	if r, err = m.Roster(); err != nil {
@@ -617,7 +617,7 @@ func (m *Member) hubFirst(ctx context.Context, rs []network.SignedRoster) ([]net
 	for i, err := range said {
 		var ref *relay.NetRefusedError
 		if no == nil && errors.As(err, &ref) {
-			no = fmt.Errorf("a roster handed over isn't taken, as the hub or relay at %s doesn't take it: %w", answer[i].Where(), err)
+			no = fmt.Errorf("a roster handed over isn't taken, as the hub at %s doesn't take it: %w", answer[i].Where(), err)
 		}
 	}
 	if no == nil {

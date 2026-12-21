@@ -41,12 +41,12 @@ func (t *networkTab) recoverPage() gunim.Node {
 	fileAt := widget.NewFold(under(ntColumn(file, buttons(noFile)), linkUnder), false)
 	path, pathAt := t.pathField()
 
-	addr := ntField("Relay or hub address, as home.example.net:7443")
+	addr := ntField("Where the hub runs, as home.example.net:7443")
 	print := ntField("Its fingerprint, SHA256:…")
 	old := widget.NewFold(under(ntColumn(
-		faintLabel("For a sheet from an older kakel, when the relay or hub still runs. For a hub on UDP alone, give its UDP port here, and its door key above."),
+		faintLabel("For a sheet from an older kakel, when the hub still runs. For a hub on UDP alone, give its UDP port here, and its door key above."),
 		addr, print), linkUnder), false)
-	relayB := widget.NewButton("My relay still runs…")
+	relayB := widget.NewButton("My hub still runs…")
 	relayB.Icon = icon.Server
 	relayB.OnClick = func(u *gunim.UI) gunim.Intent {
 		old.SetOpen(!old.Open(), u)
@@ -202,7 +202,7 @@ func (t *networkTab) recoveringPage() gunim.Node {
 	checkAt := widget.NewFold(ntColumn(
 		widget.NewLabel("Check these against your sheet first. With one wrong letter nobody finds this computer. To correct it, Cancel: what you typed is still there."),
 		checks), false)
-	alone := widget.NewFold(faintLabel("The network had only a relay, so the computers that are left don't come by themselves. Each has to leave the network afterwards, and be invited again."), false)
+	alone := widget.NewFold(faintLabel("The network had only a hub on a server, so the computers that are left don't come by themselves. Each has to leave the network afterwards, and be invited again."), false)
 	nobody := widget.NewFold(ntColumn(
 		faintLabel("Each computer that is left comes by itself, within a minute. It must be on, and have this version of kakel or a newer one: update it first if it doesn't come."),
 		faintLabel("None is left? Open a backup file. With neither, nobody can recover the network, as the sheet holds only the key: Cancel, and create a new one.")), false)

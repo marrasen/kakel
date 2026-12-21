@@ -384,7 +384,7 @@ func TestDirectOnlyAtHome(t *testing.T) {
 		st.cancel()
 		desk.netReached(desk.net.m, addr, false, nil)
 	}
-	waitAll(t, "the desktop to know that the relay is out of reach", func() bool { return desk.st.Network.Away == "the relay" }, desk)
+	waitAll(t, "the desktop to know that the relay is out of reach", func() bool { return desk.st.Network.Away == "the hub" }, desk)
 	if d, _ := device(desk, "server"); !d.Online {
 		t.Error("connected to on the LAN, it isn't online")
 	}

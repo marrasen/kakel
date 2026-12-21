@@ -81,7 +81,7 @@ func (a *app) sheetRows(look netmember.SheetLook, gone string, now time.Time) []
 				r.Label = capital(a.phoneWas(w.ID)) + ", a phone"
 				from("Nobody knows who added it", "Added", "New codes from ")
 			case netmember.SheetHub:
-				r.Label = "The relay at " + w.Hub.Where()
+				r.Label = "The hub at " + w.Hub.Where()
 				if w.Hub.Hub != nil {
 					r.Label = "The hub at " + w.Hub.Where()
 					if d := w.Hub.Hub.Device; d != "" {
@@ -549,7 +549,7 @@ func (a *app) lostWord(n netmember.News) string {
 	case netmember.NewsOther:
 		return "Something that this kakel doesn't know was changed" + then + "It is as it was."
 	}
-	what := "The relay at " + n.Hub.Where()
+	what := "The hub at " + n.Hub.Where()
 	if n.Hub.Hub != nil {
 		what = a.hubCalledFirst(n.Hub)
 	}

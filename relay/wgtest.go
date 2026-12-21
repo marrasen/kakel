@@ -82,23 +82,23 @@ func (s *NetworkServer) serveWGTest(w http.ResponseWriter, r *http.Request, c ca
 		return
 	}
 	if !c.isAdmin() {
-		s.logf("network relay: WireGuard: refused %s's test: not an admin kakel", callerName(c))
-		http.Error(w, "only an admin kakel tests the relay's WireGuard", http.StatusForbidden)
+		s.logf("hub: WireGuard: refused %s's test: not an admin kakel", callerName(c))
+		http.Error(w, "only an admin kakel tests the hub's WireGuard", http.StatusForbidden)
 		return
 	}
 	wg := s.wireGuard()
 	if wg == nil {
-		http.Error(w, "this relay runs no WireGuard: start it with -wireguard-listen", http.StatusNotFound)
+		http.Error(w, "this hub runs no WireGuard: start it with -wireguard-listen", http.StatusNotFound)
 		return
 	}
 	who := network.IDPrefix(c.device.ID) + "…"
 	var ask WGTestAsk
 	if !readBody(w, r, 4<<10, &ask) {
-		s.logf("network relay: WireGuard: refused %s's test: the request is not what wgtest takes", who)
+		s.logf("hub: WireGuard: refused %s's test: the request is not what wgtest takes", who)
 		return
 	}
 	if len(ask.Key) != 32 {
-		s.logf("network relay: WireGuard: refused %s's test: a key of %d bytes, not 32", who, len(ask.Key))
+		s.logf("hub: WireGuard: refused %s's test: a key of %d bytes, not 32", who, len(ask.Key))
 		http.Error(w, "wgtest takes a WireGuard public key of 32 bytes", http.StatusBadRequest)
 		return
 	}
@@ -108,11 +108,11 @@ func (s *NetworkServer) serveWGTest(w http.ResponseWriter, r *http.Request, c ca
 	var refused *testRefused
 	switch {
 	case errors.Is(err, errWGTestBusy):
-		s.logf("network relay: WireGuard: refused %s's test: %v", who, err)
+		s.logf("hub: WireGuard: refused %s's test: %v", who, err)
 		http.Error(w, err.Error(), http.StatusTooManyRequests)
 		return
 	case errors.As(err, &refused):
-		s.logf("network relay: WireGuard: refused %s's test: %v", who, err)
+		s.logf("hub: WireGuard: refused %s's test: %v", who, err)
 		http.Error(w, err.Error(), http.StatusConflict)
 		return
 	case err != nil:
@@ -130,7 +130,7 @@ func (s *NetworkServer) addTest(w *relayWG, key [32]byte, by string) (netip.Addr
 	defer w.mu.Unlock()
 	switch {
 	case key == w.pub:
-		return netip.Addr{}, time.Time{}, &testRefused{"that is the relay's own WireGuard key"}
+		return netip.Addr{}, time.Time{}, &testRefused{"that is the hub's own WireGuard key"}
 	case w.peers[key] != (wgPeer{}):
 		return netip.Addr{}, time.Time{}, &testRefused{"that key is a phone's: a test takes a key of its own"}
 	case w.tests[key] != nil:
@@ -159,7 +159,7 @@ func (s *NetworkServer) addTest(w *relayWG, key [32]byte, by string) (netip.Addr
 	}
 	select {
 	case <-w.stop:
-		return netip.Addr{}, time.Time{}, &testRefused{"the relay's WireGuard stopped"}
+		return netip.Addr{}, time.Time{}, &testRefused{"the hub's WireGuard stopped"}
 	default:
 	}
 	if err := w.ipcSet(fmt.Sprintf("public_key=%s\nreplace_allowed_ips=true\nallowed_ip=%s/32\n", hex.EncodeToString(key[:]), addr)); err != nil {
@@ -167,13 +167,13 @@ func (s *NetworkServer) addTest(w *relayWG, key [32]byte, by string) (netip.Addr
 		// peer again.
 		w.unsure = true
 		s.retrySoon(w)
-		s.logf("network relay: WireGuard: add a test peer for %s…: %v", network.IDPrefix(by), err)
-		return netip.Addr{}, time.Time{}, fmt.Errorf("the relay could not add the test peer: %w", err)
+		s.logf("hub: WireGuard: add a test peer for %s…: %v", network.IDPrefix(by), err)
+		return netip.Addr{}, time.Time{}, fmt.Errorf("the hub could not add the test peer: %w", err)
 	}
 	t := &wgTest{addr: addr, by: by}
 	t.timer = time.AfterFunc(w.testLife, func() { s.endTest(w, key, t) })
 	w.tests[key] = t
-	s.logf("network relay: WireGuard: a test peer at %s for %v, for %s…", addr, w.testLife, network.IDPrefix(by))
+	s.logf("hub: WireGuard: a test peer at %s for %v, for %s…", addr, w.testLife, network.IDPrefix(by))
 	return addr, time.Now().Add(w.testLife), nil
 }
 
@@ -194,7 +194,7 @@ func (s *NetworkServer) endTest(w *relayWG, key [32]byte, t *wgTest) {
 	if err := w.ipcSet(fmt.Sprintf("public_key=%s\nremove=true\n", hex.EncodeToString(key[:]))); err != nil {
 		w.unsure = true
 		s.retrySoon(w)
-		s.logf("network relay: WireGuard: remove the test peer at %s: %v; every peer is set again in %v", t.addr, err, w.retryAfter)
+		s.logf("hub: WireGuard: remove the test peer at %s: %v; every peer is set again in %v", t.addr, err, w.retryAfter)
 		return
 	}
 	w.stack.CloseFrom(t.addr)
@@ -228,7 +228,7 @@ func (c *NetworkClient) WGTest(ctx context.Context, key []byte) (WGTest, error) 
 		return WGTest{}, err
 	}
 	if !wgTestRange.Contains(out.Addr) {
-		return WGTest{}, fmt.Errorf("network relay %s: a test address outside %s", c.where(), wgTestRange)
+		return WGTest{}, fmt.Errorf("hub %s: a test address outside %s", c.where(), wgTestRange)
 	}
 	return out, nil
 }

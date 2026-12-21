@@ -383,7 +383,7 @@ func (a *app) phoneRelayNoKey(rl network.Relay, name, what string) error {
 func (a *app) phoneNoCarrier() error {
 	r := a.net.roster
 	if r == nil || len(r.Relays) == 0 {
-		return errors.New("the network has no relay to carry an address")
+		return errors.New("the network has no hub to carry an address")
 	}
 	for _, rl := range r.Relays {
 		if a.phoneRelayKey(rl) != nil {
@@ -515,14 +515,14 @@ func (a *app) phoneMapSet(c *phoneMapChange, addrs []network.PhoneAddr, at int, 
 			if err := m.SetRelayWireGuard(ctx, admin, f.rl.Address, relayWGKeepingHost(f.rl, info.Key, info.Port)); err != nil {
 				return fmt.Errorf("couldn't put %s's WireGuard key in the network: %w", f.name, err)
 			}
-			log.Printf("network: the WireGuard key of the relay at %s is in the network, on UDP port %d", f.rl.Where(), info.Port)
+			log.Printf("network: the WireGuard key of the hub at %s is in the network, on UDP port %d", f.rl.Where(), info.Port)
 		}
 		if err := m.SetPhoneAddrs(ctx, admin, base, addrs); err != nil {
 			return err
 		}
 		if keep != "" {
 			if err := phoneDefaultKeep(m, []string{keep}); err != nil {
-				log.Printf("network: keep which relays carry new phone addresses: %v", err)
+				log.Printf("network: keep which hubs carry new phone addresses: %v", err)
 			}
 		}
 		return nil
@@ -629,7 +629,7 @@ func (a *app) phoneAddrNew(in NetworkAddrAdd) (network.PhoneAddr, []network.Rela
 			}
 		}
 	}
-	return none(fmt.Errorf("tick a relay to carry %s: no relay carries it now", in.Port))
+	return none(fmt.Errorf("tick a hub to carry %s: no hub carries it now", in.Port))
 }
 
 // phoneAddrCheck says what is wrong with pa in the map, at i, or new with
@@ -702,7 +702,7 @@ func (a *app) phoneAddrVia(in NetworkAddrVia) {
 		pa.Via, need = append(pa.Via, slices.Clone(key)), []network.Relay{rl}
 		busy, says = capital(name)+" starts carrying "+was.Port+"…", "carries"
 	} else if !carried {
-		a.phoneMapProblem(form, fmt.Errorf("%s is the one relay that carries %s: tick another first, or delete the address", name, was.Port))
+		a.phoneMapProblem(form, fmt.Errorf("%s is the one hub that carries %s: tick another first, or delete the address", name, was.Port))
 		return
 	}
 	addrs := slices.Clone(r.PhoneAddrs)
@@ -745,7 +745,7 @@ func (a *app) phoneAddrName(key string) {
 		Text:    "A phone opens it by this name, or at " + pa.Addr.String() + ". The name ends in .kakel. Leave it empty for no name.",
 		Prompts: []string{"Name, as t3.desktop.kakel"}, Values: []string{name}, Yes: "Save"}
 	if !a.net.roster.PhoneNames {
-		q.Text += " Names are off now: phones look this up, and your relays are told it, once they are on."
+		q.Text += " Names are off now: phones look this up, and your hubs are told it, once they are on."
 	}
 	go a.phoneAddrAskName(key, q)
 }
@@ -870,11 +870,11 @@ func (a *app) phoneAddrDefault(in NetworkAddrDefault) {
 		}
 	}
 	if len(on) == 0 {
-		a.phoneMapProblem(NetFormAddrDefault, errors.New("a relay must carry new addresses: tick another first"))
+		a.phoneMapProblem(NetFormAddrDefault, errors.New("a hub must carry new addresses: tick another first"))
 		return
 	}
 	set := phoneDefaultSet(r, a.net.phoneMap.set, on)
-	a.phoneSettingsSet(&phoneMapChange{form: NetFormAddrDefault, busy: "Saving which relays carry new addresses…", set: &set},
+	a.phoneSettingsSet(&phoneMapChange{form: NetFormAddrDefault, busy: "Saving which hubs carry new addresses…", set: &set},
 		func(m *netmember.Member) error { return phoneDefaultKeep(m, on) },
 		func() { log.Printf("network: %s", a.phoneDefaultWords()) })
 }
@@ -914,7 +914,7 @@ func (a *app) phoneDefaultWords() string {
 		}
 	}
 	if len(on) == 0 {
-		return "No relay carries new addresses now: the one that did was removed from the network. Pick one."
+		return "No hub carries new addresses now: the one that did was removed from the network. Pick one."
 	}
 	return "New addresses are carried by " + wordsAnd(on) + "."
 }
@@ -1050,7 +1050,7 @@ func (a *app) phoneAddrRows() []NetPhoneAddr {
 			row.Says = "The kakel this led to is no longer in your network, so phones can't open it."
 		case l < 0:
 			row.Gone = true
-			row.Says = "Your kakels and relays skip this address, so phones can't open it."
+			row.Says = "Your kakels and hubs skip this address, so phones can't open it."
 			if err := netmember.CheckPhoneAddr(pa); err != nil {
 				row.Says = capital(err.Error()) + ". Until then phones can't open this: delete it, and add it again."
 			}
@@ -1093,7 +1093,7 @@ func (a *app) phoneAddrStands(pa network.PhoneAddr, d network.Device, live netwo
 	case away:
 		return goes, settings.EverythingName + " is off on " + name + ", so this doesn't answer. Turn it on there."
 	case len(live.Via) == 0:
-		return goes, "No relay carries this, so phones can't open it. Tick one."
+		return goes, "No hub carries this, so phones can't open it. Tick one."
 	case a.net.roster.PhoneNames && pa.Name != "" && live.Name == "":
 		return goes, "Another address is called " + pa.Name + " too, so the name works for neither. Change one of them."
 	}

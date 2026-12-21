@@ -71,6 +71,8 @@ first time rather than being rewritten later.
 | Size for | Size set by |
 | Not a port, Not a proxy | Invalid port, Invalid proxy |
 | Not a relay's URL | Invalid relay URL |
+| network relay, the network's relays (where your kakels meet) | hub, hubs |
+| the hub or the relay, relays and hubs | the hub, hubs |
 | A share needs a name | Enter a name |
 | Take it off the list / favourites | Remove, Remove from favourites |
 
@@ -85,6 +87,36 @@ it is the heading in the Machines pane, and a field that can reach
 through it offers it by that name. A *machine* is a server or another
 kakel. A machine's own page heads its folders *This machine*: there it
 means the machine the page is about.
+
+### Hub and relay
+
+Two servers, two words, never mixed.
+
+- The **hub** is where your kakels and phones meet. It takes one UDP port:
+  kakels come in over QUIC, phones over WireGuard, and an older hub takes
+  TCP too. It runs inside kakel (*This computer is the hub*), or on a
+  server as `kakel -serve -hub`. The older `kakel -relay -network-listen`
+  is **a hub on a server** too. Everything of your network says hub:
+  Settings › Network lists **Hubs**, with *Add a hub…*, *Remove the hub at
+  \<where\>?* and *Replace the certificate of the hub at \<where\>?*; a
+  card says *Can't reach the hub*; a phone gets one code *for each hub*;
+  the Window Log says *sync with the hub at \<where\>…*. Never "relay",
+  "network relay" or "the hub or the relay" for it.
+- The **relay** is the web server that brings a window to a browser, over
+  HTTPS: share links, the web client, and shares for other people. It
+  runs as `kakel -relay -domain relay.example.com`. It is listed in the
+  Sharing pane under *Set up › Relays*, added with *Add a relay…*. Never
+  "hub" for it.
+
+One server can be both, *a hub and a relay*. The Sharing pane's
+Relays page says it in one sentence: *Your own kakels and phones meet at
+your network's hub. Shares and links for other people go through a relay:
+a web server that runs kakel -relay.* A link picked with no relay, in a
+network, says *A link needs a relay: your hub is for your own kakels and
+phones, and a browser can't reach it.*
+
+Code keeps its names (`network.Relay`, `NetRelay`, `-network-listen`):
+only what a person reads changes.
 
 ### Sharing
 
@@ -153,9 +185,9 @@ join one with *Join Share*.
 Your kakels together are **your network**, named by the user, as
 *Home*. Each is **a kakel of your network**, with a card under **Your
 kakels**. A kakel *joins* with an **invite** and is *let in*; it is
-*removed* with *Remove from network…*. The network meets at a **network
-relay**, listed in the Sharing pane as *\<network name\> (your kakels
-only)*, never offered for links. A machine is *shared with your
+*removed* with *Remove from network…*. The network meets at its **hub**,
+listed in the Sharing pane as *\<network name\> (your kakels only)*,
+never offered for links. A machine is *shared with your
 kakels* or *kept on this kakel only*, or *shown to your kakels* by the
 one kakel that reaches it. A kakel saved before the network **moves to
 its card**: the question is *Move these kakels into your network?*, a
@@ -176,13 +208,13 @@ time is up says *The invite ran out*.
 An **invite** is one link, `kakel://network?…`, shown also as a QR code
 and as **one line** of text; each lets one kakel in. The launcher's line
 for a pasted invite is *Join \<network name\>*, or *Join Network* when
-the invite names none, noted *through \<relay host\>*. A spent invite
+the invite names none, noted *through \<hub host\>*. A spent invite
 says which: *used already* or *closed by the kakel that made it*. The
-network's relays are **relays** in Settings › Network, added with *Add
-a relay…*; each row has *Replace certificate…* and *Remove*. A kakel's
+network's hubs are **Hubs** in Settings › Network, added with *Add
+a hub…*; each row has *Replace certificate…* and *Remove*. A kakel's
 own keys are replaced with *Replace this kakel's keys…*. A network is
 **home** (*This network is home*, under *Direct at home*), and a
-connection is *direct* or through the relay's name.
+connection is *direct* or through the hub's name.
 
 The keys sections are named for what they give: *Your keys on your
 servers*, with *Add key* and *Write again*, and a tick *Let \<server\>
@@ -200,28 +232,27 @@ recipe of each pane. It is never a "saved window", nor a "workspace" or
 and opens at start; a name another layout has *replaces* it. What it
 does not keep is *left out*.
 
-A relay that lets kakels in over UDP is called a **hub** where only
-that matters: *Let kakels in over UDP*, *Stop using TCP…* and *Use TCP
+Every place your kakels meet is a **hub**, whether it takes them over
+UDP, TCP or both (see *Hub and relay*). Its row has *Let kakels in over UDP*, *Stop using TCP…* and *Use TCP
 again…* on its row, *The hub's new address* with *Connect* when it
 can't be reached. When no answer comes over UDP, kakel can't tell why,
 so it says so: *No answer over UDP: the hub is off, its port is not
 forwarded to it, or this network blocks UDP. kakel can't tell which
-from here.* A relay with no TCP is named by where it is: *\<host\>, UDP
+from here.* A hub with no TCP is named by where it is: *\<host\>, UDP
 port \<port\>*, or *UDP port \<port\> at home*. Its row says *can take
 your kakels over UDP port \<port\> · not in the network yet*, then
 *your kakels come in over UDP port \<port\>*, with *, and TCP* while it
-has TCP too. The rest of the words move from relay to hub together, in
-issue #469. A kakel reached through such a hub says *via
+has TCP too. A kakel reached through a hub says *via
 the hub* on its card, and one through a hub with a public name *via
-\<host\>*. Every sentence that names such a relay, on screen, in a
-notice or in the Window Log (*The relay at \<where\> holds back…*,
-*sync with the relay at \<where\>…*), names it by where it is, as above;
+\<host\>*. Every sentence that names a hub, on screen, in a
+notice or in the Window Log (*The hub at \<where\> holds back…*,
+*sync with the hub at \<where\>…*), names it by where it is, as above;
 one the roster no longer lists is *the hub*. Add a phone calls it by its
 name in the network, as *home*.
 
-While no hub or relay can be reached, a kakel's card says *Can't reach the
+While no hub can be reached, a kakel's card says *Can't reach the
 hub, last seen 18:40*, or *not seen yet* in the place of the time; with
-relays too, *the hub or the relay*. The foot of Machines says *The hub can't
+several, *Can't reach the hubs*. The foot of Machines says *The hub can't
 be reached: working from this kakel's copy*. Two kakels of one name are told
 apart in the news of the network: *robin-laptop (key SHA256:…)*.
 
@@ -276,9 +307,11 @@ A hub can run on a server too, as `kakel -serve -hub`. What it prints is
 the **hub's line**, the one that starts `kakelhub1.`: *paste this one
 line into kakel on a laptop or desktop*, which *claims* the hub and
 *makes this kakel one of yours*. The line *stays good until it is used*;
-`kakel -hub-claim` *prints it again*. The relays' list has **Add a
-hub…**, whose field takes *The hub's line, kakelhub1.…, or a relay's
-host:port*; a line pasted folds the fingerprint and the token away.
+`kakel -hub-claim` *prints it again*. The list **Hubs** has **Add a
+hub…**, whose field takes *The hub's line, kakelhub1.…, or its
+host:port*; a hub run with `kakel -relay -network-listen` takes its
+address, the *Fingerprint the hub printed* and the *Claim token the hub
+printed*; a line pasted folds the fingerprint and the token away.
 kakel asks first, *Add this hub?* or *Create the network on this hub?*,
 and shows where the hub is and the **device key** of the kakel that runs
 it, which the server printed with the line. Added, it says *Added the
@@ -301,7 +334,9 @@ recovery sheet*, with *Copy* and *I have it on paper*. The paper is the
 that was used is *used up*.
 
 The sheet's lines are *Network*, *Hub address*, *UDP port*, *Door key* and
-*Recovery code*, and for a relay *Relay* and *Relay fingerprint*. Under them
+*Recovery code*, and for a hub run with `kakel -relay -network-listen`
+*Hub over TCP* and *Hub fingerprint*. A sheet from an older kakel says *Relay*
+and *Relay fingerprint* there, and still reads. Under them
 stand *Copy*, *Save as a file…*, *Save a backup…* and the tick *I have it on
 paper*. The section on the network's page is **Recovery sheet**. A sheet is
 *old* when something on it has changed, with what: *Your recovery sheet is
@@ -375,59 +410,59 @@ We never say "fork", "split" or "conflict".
 
 A **phone** is in your network by its key alone, with no kakel on it. It
 is never a kakel, nor a "device" or a "member". It is *added*, *renamed*,
-*given a new key* and *removed*. Each relay that runs WireGuard is one
-**tunnel** on the phone, with one code. The relay and its tunnel have the
-same name: the first part of the relay's host, as *home* for
+*given a new key* and *removed*. Each hub that runs WireGuard is one
+**tunnel** on the phone, with one code. The hub and its tunnel have the
+same name: the first part of the hub's host, as *home* for
 `home.example.net`, or the whole host where two would be alike. The
-network's own name is never used for either, as relays never learn it.
+network's own name is never used for either, as hubs never learn it.
 
 A **phone address** is an address and port in the tunnel, as
 `10.98.99.2:3773`, that leads to one port a kakel offers. The service
 keeps its own port, so several ports share one address. Only 443 and 53
-move, to 8443 and 5353. An address is **carried by** the relays ticked for
-it: *\<relay\> carries \<port\>*, never "routes" or "forwards". The
-**start page** is the relay's page at `http://10.98.99.1`, which lists
+move, to 8443 and 5353. An address is **carried by** the hubs ticked for
+it: *\<hub\> carries \<port\>*, never "routes" or "forwards". The
+**start page** is the hub's page at `http://10.98.99.1`, which lists
 what the phone can open. **Names** are the addresses' names, as
 `t3.desktop.kakel`.
 
-The sentences below are the ones on screen. \<relay\> is a relay's name,
+The sentences below are the ones on screen. \<hub\> is a hub's name,
 \<phone\> a phone's, \<kakel\> a kakel's, \<port\> an offered port's and
 \<network\> the network's. \<why\> is an error in words. A name is shown
 as it is. Only at the start of a sentence does it get a capital, as
-\<Relay\> says: *Home answers*, but *From this Wi-Fi, home's tunnel*.
+\<Hub\> says: *Home answers*, but *From this Wi-Fi, home's tunnel*.
 
-**Settings › Network › Relays**, under a relay:
+**Settings › Network › Hubs**, under a hub:
 
 - *runs WireGuard · not in the network yet*, with *Add to the network*
-  (*Let phones use this relay, with the WireGuard app*)
+  (*Let phones use this hub, with the WireGuard app*)
 - *WireGuard for phones, on UDP \<number\>*
 - *its WireGuard key is not the one the network has for it, so no phone
-  gets in by it*, with *This relay's WireGuard key changed…* (*Put the key
-  the relay has now in the network*)
-- The question *Where do phones reach \<relay\>?*: *The relay's address,
+  gets in by it*, with *This hub's WireGuard key changed…* (*Put the key
+  the hub has now in the network*)
+- The question *Where do phones reach \<hub\>?*: *The hub's address,
   \<host\>, is private: a phone on mobile data can't reach it. Give a
   public name or address that leads to it.* For a hub with no public
-  name it starts *The relay is at \<where\>, with no public name*.
+  name it starts *The hub is at \<where\>, with no public name*.
   Field: *Public name or address*. Button: *Add to the network*.
-- *Adding \<relay\>'s WireGuard to the network…*, then *\<Relay\>'s
-  WireGuard is in the network*: *Phones can use this relay now. Add one
-  under Phones.* Or *Couldn't add the relay's WireGuard to the network*.
-- The question *Use \<relay\>'s new WireGuard key?*: *It runs WireGuard
+- *Adding \<hub\>'s WireGuard to the network…*, then *\<Hub\>'s
+  WireGuard is in the network*: *Phones can use this hub now. Add one
+  under Phones.* Or *Couldn't add the hub's WireGuard to the network*.
+- The question *Use \<hub\>'s new WireGuard key?*: *It runs WireGuard
   with another key than the network has for it, so no phone gets in by it.
   That is so after its folder was lost or replaced. If you didn't change
   anything on it, find out why first: whoever holds the new key reads what
   phones send through it.* Then *With the new key in the network, each
-  phone needs its \<relay\> code again: \<phones\>. Their other tunnels
+  phone needs its \<hub\> code again: \<phones\>. Their other tunnels
   work on.* or *With the new key in the network, phones you add can use
   it.* Button: *Use the new key*. A phone in the list is followed by
   *(codes on this kakel)*, *(codes on \<kakel\>)* or *(codes lost: give it
   a new key)*.
-- *Putting \<relay\>'s new WireGuard key in the network…*, then
-  *\<Relay\>'s new WireGuard key is in the network*: *Phones can use
-  \<relay\> again.* or *Each phone needs its \<relay\> code again:
+- *Putting \<hub\>'s new WireGuard key in the network…*, then
+  *\<Hub\>'s new WireGuard key is in the network*: *Phones can use
+  \<hub\> again.* or *Each phone needs its \<hub\> code again:
   \<phones\>. Choose Show the codes again… from its menu under Phones.*
-  Trouble: *Couldn't change \<relay\>'s WireGuard key* and *Not every
-  relay has \<relay\>'s new key yet*.
+  Trouble: *Couldn't change \<hub\>'s WireGuard key* and *Not every
+  hub has \<hub\>'s new key yet*.
 
 **Settings › Network › Phones**:
 
@@ -437,17 +472,17 @@ as it is. Only at the start of a sentence does it get a capital, as
   phone reaches the same addresses: those under Phone addresses below.*
 - On a server: *A laptop or desktop in the network adds phones. This kakel
   only lists them.*
-- A phone's line: *through \<relay\> · handshake 40 s ago* while
-  connected, *\<relay\> · 3 h ago* after, else *never
-  connected*, *hasn't used its new key yet*, *waiting for \<relay\> to say
-  when it connected* or *waiting for the relays to say when it connected*.
+- A phone's line: *through \<hub\> · handshake 40 s ago* while
+  connected, *\<hub\> · 3 h ago* after, else *never
+  connected*, *hasn't used its new key yet*, *waiting for \<hub\> to say
+  when it connected* or *waiting for the hubs to say when it connected*.
   Its tooltip is *From \<address\>*, and its dot is *connected* or *not
   connected* to a screen reader.
   On a server: *Its key is in this kakel's secrets*, *Its key is in
   \<kakel\>'s secrets* or *A phone in your network*.
 - A phone's note: *codes lost: give it a new key*; *Its name hasn't
   reached this kakel yet*; *Adding it was cut short. kakel takes it off
-  again once every relay answers and your secrets are unlocked.* Where the
+  again once every hub answers and your secrets are unlocked.* Where the
   key is kept here it ends *…are unlocked, unless you choose Show the codes
   again… first*. A phone
   whose name is unknown is *phone \<start of its ID\>*.
@@ -456,9 +491,9 @@ as it is. Only at the start of a sentence does it get a capital, as
   be shown, that row says why: *\<phone\>'s codes are lost* or *\<phone\>'s
   codes are on \<kakel\>*.
 - *Add a phone…* opens the steps below.
-- The Window Log's line as a phone comes in through another relay, or from
-  another address, than last: *the phone \<phone\> came in through \<relay\>
-  from \<address\> at 14:02:10, then through \<relay\> from \<address\> at
+- The Window Log's line as a phone comes in through another hub, or from
+  another address, than last: *the phone \<phone\> came in through \<hub\>
+  from \<address\> at 14:02:10, then through \<hub\> from \<address\> at
   14:03:05*. With the date where it wasn't today: *on 16 Dec 2026 at
   14:02:10*. It says where the phone was, and no more: a move is ordinary.
 
@@ -483,14 +518,14 @@ set up, as the step *For*:
   computer is offered by the kakel there*; *Couldn't offer Port \<number\>
   to your kakels*.
 - Buttons: *Next* and *Cancel*. The name's step then has *Back*.
-- As the phone is added: *Asking every relay…*, *Giving the phone its
+- As the phone is added: *Asking every hub…*, *Giving the phone its
   addresses…* Trouble: *\<Kakel\> no longer offers \<port\>: pick
   another*; *Every address for phones is taken*.
 - When the phone isn't added after all, what this page offered and gave
   an address goes again: *Taking back what the phone was to open…*
   Trouble: *Couldn't take back yet what the phone was to open, so your
   phones can still open \<port\> at \<address\>: \<why\>. kakel takes it
-  back once your relays answer and your secrets are unlocked*, naming only
+  back once your hubs answer and your secrets are unlocked*, naming only
   ports still offered, and without *so your phones can still open…* where
   none is; *Couldn't stop offering \<port\>*, with *Take it away under
   Ports this kakel offers.*; *Another change of the phone addresses is
@@ -509,75 +544,75 @@ set up, as the step *For*:
 **Add a phone**, first step:
 
 - *What do you call the phone?* Field: *Name, as pixel*. *Meanwhile kakel
-  tries each relay's tunnel, as the phone will use it.*
-- Buttons: *Show the code*, *Try again* (*Try every relay's tunnel again*;
-  off: *Every relay is fine, or still being tried*) and *Cancel*.
-- Of a relay: *Asking \<relay\> whether it runs WireGuard…*; *\<Relay\>
+  tries each hub's tunnel, as the phone will use it.*
+- Buttons: *Show the code*, *Try again* (*Try every hub's tunnel again*;
+  off: *Every hub is fine, or still being tried*) and *Cancel*.
+- Of a hub: *Asking \<hub\> whether it runs WireGuard…*; *\<Hub\>
   runs WireGuard. Its key goes in the network before it is tried.*;
-  *Adding the relays' WireGuard keys to the network…*
-- *\<Relay\>'s relay runs no WireGuard, so the phone can't use it. Start
+  *Adding the hubs' WireGuard keys to the network…*
+- *\<Hub\> runs no WireGuard, so the phone can't use it. Start
   it with -wireguard-listen :51820, then try again.*
-- *\<Relay\> can't be reached now: \<why\>. A phone, and what it opens,
-  can be added once every relay answers.* Of a phone in the network:
-  *\<Relay\> can't be reached now: \<why\>. Its code works once it can.*, or
-  with no WireGuard of its in the network *\<Relay\> can't be reached now,
+- *\<Hub\> can't be reached now: \<why\>. A phone, and what it opens,
+  can be added once every hub answers.* Of a phone in the network:
+  *\<Hub\> can't be reached now: \<why\>. Its code works once it can.*, or
+  with no WireGuard of its in the network *\<Hub\> can't be reached now,
   so the phone gets no code for it: \<why\>.*
-- *\<Relay\> can't be set up for phones: \<why\>.* One \<why\> is *it has
-  the same WireGuard key as \<relay\>. Each relay needs a key of its own:
+- *\<Hub\> can't be set up for phones: \<why\>.* One \<why\> is *it has
+  the same WireGuard key as \<hub\>. Each hub needs a key of its own:
   remove the file wireguard_key from the folder of the one that was
   copied, and start it again*.
-- *\<Relay\>'s WireGuard key is not the one the network has for it, so
-  phones can't use it. Close this, and choose This relay's WireGuard key
-  changed… under Relays.*
-- *\<Relay\>'s address, \<host\>, is private*, *\<Relay\> is at
+- *\<Hub\>'s WireGuard key is not the one the network has for it, so
+  phones can't use it. Close this, and choose This hub's WireGuard key
+  changed… under Hubs.*
+- *\<Hub\>'s address, \<host\>, is private*, *\<Hub\> is at
   \<where\>, with no public name* (a hub with none, as *UDP port 51820
-  at home*), or *\<Relay\>'s public name,
+  at home*), or *\<Hub\>'s public name,
   \<host\>, leads to a private address*, then *: a phone on mobile data
   can't reach it. Give a public name or address that leads to it.* Field:
   *Public name or address, as home.example.net*. Button: *Use it*.
-- *Phones reach \<relay\> at \<host\>. To change that, type another name
+- *Phones reach \<hub\> at \<host\>. To change that, type another name
   or address.* A port typed after it: *The port you typed, \<number\>,
-  isn't used: phones use UDP \<number\>, the port the relay listens on.*
-- A host refused: *Type \<relay\>'s public name or address, as
+  isn't used: phones use UDP \<number\>, the port the hub listens on.*
+- A host refused: *Type \<hub\>'s public name or address, as
   home.example.net.*; *\<host\> is a private name or address too: a phone
   on mobile data can't reach it.*; *\<host\> has no address: check the
   name, and that this computer is online.*; *"\<host\>" isn't a host name
   or address: give it without a port, as home.example.net.*
-- From outside: *From outside: trying…*; *\<Relay\> answers on UDP
-  \<number\> from outside (\<relay\> tried it).*; *There is no other relay
+- From outside: *From outside: trying…*; *\<Hub\> answers on UDP
+  \<number\> from outside (\<hub\> tried it).*; *There is no other hub
   to try UDP \<number\> from outside. Try it on mobile data after.*;
-  *\<Relay\> can't be reached to try it from outside. Try it on mobile
+  *\<Hub\> can't be reached to try it from outside. Try it on mobile
   data after.*; *From outside, \<host\> has no address: check the name.*;
-  *kakel couldn't try \<relay\> from outside: \<why\>. Try it on mobile
+  *kakel couldn't try \<hub\> from outside: \<why\>. Try it on mobile
   data after.*
-- *From the internet, \<relay\>'s tunnel can't be reached: check the
-  router forwards UDP \<number\> to the relay's box.* For every relay but
+- *From the internet, \<hub\>'s tunnel can't be reached: check the
+  router forwards UDP \<number\> to the hub's box.* For every hub but
   the first: *check the server's firewall lets UDP \<number\> in.* Both
   end *Until then the phone won't get in by it on mobile data.*
 - Of a hub whose tunnel doesn't answer at its public name from here:
   *…can't be reached. The phone gets a second code, for the Wi-Fi at
-  home.* With no answer in 10 seconds: *From this Wi-Fi, \<relay\> hasn't
+  home.* With no answer in 10 seconds: *From this Wi-Fi, \<hub\> hasn't
   answered yet. The phone gets a second code, for the Wi-Fi at home.* Of a
-  hub with no public name: *\<Relay\> has no public name, so
-  the phone gets a code for home alone: it reaches \<relay\> on the Wi-Fi
+  hub with no public name: *\<Hub\> has no public name, so
+  the phone gets a code for home alone: it reaches \<hub\> on the Wi-Fi
   at home, at \<address\>. Give a public name for a code that works
-  anywhere.*, and from here *\<Relay\> answers at \<address\> from this
-  Wi-Fi.* or *From this Wi-Fi, \<relay\> can't be reached at \<address\>.
+  anywhere.*, and from here *\<Hub\> answers at \<address\> from this
+  Wi-Fi.* or *From this Wi-Fi, \<hub\> can't be reached at \<address\>.
   If this computer is away from home, that is why: the code works on the
   Wi-Fi at home.*
-- From here: *From this Wi-Fi: trying…*; *\<Relay\> answers from this
-  Wi-Fi.*; *\<Relay\> also answers from this Wi-Fi.*; *From this Wi-Fi,
-  \<host\> has no address: check the name.*; *kakel couldn't try \<relay\>
-  from this Wi-Fi: \<why\>.*; *From this Wi-Fi, \<relay\>'s tunnel can't
+- From here: *From this Wi-Fi: trying…*; *\<Hub\> answers from this
+  Wi-Fi.*; *\<Hub\> also answers from this Wi-Fi.*; *From this Wi-Fi,
+  \<host\> has no address: check the name.*; *kakel couldn't try \<hub\>
+  from this Wi-Fi: \<why\>.*; *From this Wi-Fi, \<hub\>'s tunnel can't
   be reached*, where outside worked *: the router doesn't send it back
-  in*, and then *On this Wi-Fi the phone will need \<relay\>.*
+  in*, and then *On this Wi-Fi the phone will need \<hub\>.*
 - A \<why\> of both: *it has too many tests running; try again in a
   minute*.
-- While a relay is asked, *Use it* is off: *Wait for the relay to answer*.
-- Why *Show the code* is off: *Wait for the relays to answer*; *Give
-  \<relay\>'s public name or address first*; *\<Relay\>'s WireGuard key is
-  not in the network yet: try again*; *Wait for kakel to try \<relay\>
-  from this Wi-Fi*; *No relay runs WireGuard for the phone yet*.
+- While a hub is asked, *Use it* is off: *Wait for the hub to answer*.
+- Why *Show the code* is off: *Wait for the hubs to answer*; *Give
+  \<hub\>'s public name or address first*; *\<Hub\>'s WireGuard key is
+  not in the network yet: try again*; *Wait for kakel to try \<hub\>
+  from this Wi-Fi*; *No hub runs WireGuard for the phone yet*.
 - *Adding \<phone\> to the network…*, then the first code. Trouble:
   *Couldn't add a phone*, with *Only a laptop or desktop holding the
   network's admin key adds phones.*; *Couldn't add \<phone\>*; *Add a
@@ -585,42 +620,42 @@ set up, as the step *For*:
 - Taken back: *Taking \<phone\> off again…* Trouble: *Couldn't take
   \<phone\> off again yet*: *Add a phone was closed while \<phone\> was
   being added.* And where it isn't known to be gone: *It may still be in
-  the network. kakel keeps its key, and takes both away once every relay
+  the network. kakel keeps its key, and takes both away once every hub
   answers and your secrets are unlocked.*
 
-**Add a phone**, a relay's code. The steps at the top are the relays'
+**Add a phone**, a hub's code. The steps at the top are the hubs'
 names and *Start page*:
 
 - A hub's **code at home** is a step of its own after its other code,
-  *\<relay\> at home*, or *At home* where no other relay has a code. Its
+  *\<hub\> at home*, or *At home* where no other hub has a code. Its
   tunnel is the other's name with *-at-home*, at most 15 characters, and a
   number where another has that, as *-at-home-2*. It says first: *At home
-  this phone may not reach \<relay\> by its public name, so it gets a code
+  this phone may not reach \<hub\> by its public name, so it gets a code
   of its own for home. Turn this tunnel on at home, and \<tunnel\> when you
-  are out.* With no public name: *\<Relay\>
+  are out.* With no public name: *\<Hub\>
   has no public name, so this code works on the Wi-Fi at home alone,
-  where it reaches \<relay\> at \<address\>.*
-- The code, for a screen reader: *The code for \<relay\>'s tunnel*.
+  where it reaches \<hub\> at \<address\>.*
+- The code, for a screen reader: *The code for \<hub\>'s tunnel*.
 - *On the phone, install **WireGuard** from the Play Store or App Store.*
-  For the second relay: *Open **WireGuard** on the phone again.* For codes
+  For the second hub: *Open **WireGuard** on the phone again.* For codes
   shown again: *Open **WireGuard** on the phone. If it has a tunnel called
   **\<tunnel\>**, delete that first.*
 - *Tap **+**, then **Scan from QR code**, and scan this.*
 - *Name the tunnel **\<tunnel\>**, and turn it on.*
-- *Waiting for \<phone\> to reach \<relay\>…*, then *\<phone\> reached
-  \<relay\>*, which a screen reader says as it comes, also for a relay
+- *Waiting for \<phone\> to reach \<hub\>…*, then *\<phone\> reached
+  \<hub\>*, which a screen reader says as it comes, also for a hub
   whose step was left.
 - *Only your kakels' addresses, 10.98.99.0/24, go through the tunnel. The
   rest of the phone's traffic goes out as before.*
 - *This code is \<phone\>'s key: show it to nobody else. The tunnel ends
-  at \<relay\>, which can read what the phone sends through it. If
-  \<relay\> is a server you rent, think of who else can get into it.*
-- *Whoever controls \<relay\> could also open the addresses \<relay\>
-  carries as if they were \<phone\>. Today \<relay\> carries: \<port\> on
-  \<kakel\>.* Or *Today \<relay\> carries nothing.* With SSH: *SSH stays
+  at \<hub\>, which can read what the phone sends through it. If
+  \<hub\> is a server you rent, think of who else can get into it.*
+- *Whoever controls \<hub\> could also open the addresses \<hub\>
+  carries as if they were \<phone\>. Today \<hub\> carries: \<port\> on
+  \<kakel\>.* Or *Today \<hub\> carries nothing.* With SSH: *SSH stays
   safe: it signs in end to end.* A kakel removed since is *a kakel no
   longer here*.
-- With two relays: *Android runs one VPN at a time: turn one tunnel on,
+- With two hubs: *Android runs one VPN at a time: turn one tunnel on,
   and the other goes off. Both tunnels give the phone the same addresses.*
 - Buttons: *Next* and *Close* (*The phone stays in the network*).
 
@@ -632,20 +667,20 @@ names and *Start page*:
   screen**, to find it again.*
 - *The start page lists what the phone can open. Chrome says "Not secure"
   beside its address, as it is plain http: the tunnel under it is
-  encrypted as far as the relay.*
+  encrypted as far as the hub.*
 - Button: *Done*.
 
 **Show the codes again…** is titled *\<phone\>'s codes*, and after a new
-key *\<phone\>'s new codes*. Its first step shows only where a relay has
+key *\<phone\>'s new codes*. Its first step shows only where a hub has
 something to say:
 
-- *Each relay has a code of its own.* Buttons: *Show the codes*, *Try
-  again* (*Ask every relay again*; off: *Every relay is fine, or still
+- *Each hub has a code of its own.* Buttons: *Show the codes*, *Try
+  again* (*Ask every hub again*; off: *Every hub is fine, or still
   being asked*) and *Close*.
 - *Couldn't show \<phone\>'s codes*: *\<phone\>'s key is not in this
   kakel's secrets. Choose Give it a new key… from its menu: its tunnels
   work until then.*
-- *Giving every relay \<phone\>…*, for one whose adding was cut short.
+- *Giving every hub \<phone\>…*, for one whose adding was cut short.
 - *These codes no longer work*: *\<phone\> was removed from \<network\> on
   another kakel.* or *\<phone\> was given a new key on another kakel, which
   shows its new codes.*
@@ -663,38 +698,38 @@ phone*.
 
 **Give it a new key…**: *Give \<phone\> a new key?*
 
-- *Its old key stops working on both relays at once, and its WireGuard
+- *Its old key stops working on both hubs at once, and its WireGuard
   tunnels go dead. kakel then shows its new codes, to scan with the phone.
-  It keeps its address, and reaches the same services.* With one relay
-  *the relay*, with three or more *every relay*. Where another kakel kept
+  It keeps its address, and reaches the same services.* With one hub
+  *the hub*, with three or more *every hub*. Where another kakel kept
   the key: *From then on this kakel keeps its key, and shows its codes.*
   Button: *Give it a new key*.
 - *Giving \<phone\> a new key…*
 - *Couldn't give \<phone\> a new key*: *\<why\>. Its old key still works.*
   or *\<why\>. Nothing was changed: its old key still works.*
 - *Not known yet whether \<phone\> has a new key*: *\<why\>. kakel keeps
-  the new key in your secrets until every relay says whether it has it.*
-  No \<why\> at all is *The relay gave no answer*.
+  the new key in your secrets until every hub says whether it has it.*
+  No \<why\> at all is *The hub gave no answer*.
 - *Gave \<phone\> a new key, with trouble*
-- *\<phone\>'s old key still works on a relay*: *\<relay\>, the relay at
+- *\<phone\>'s old key still works on a hub*: *\<hub\>, the hub at
   \<address\>, didn't take the change: \<why\>. It takes the change as soon
   as a kakel reaches it. Until it does, the old key works there, and the
   new code for it doesn't.*
 
 **Remove from network…**: *Remove \<phone\> from \<network\>?*
 
-- *Its key stops working on both relays at once, and its WireGuard tunnels
+- *Its key stops working on both hubs at once, and its WireGuard tunnels
   go dead. Anything it already opened, it may have kept.* *Its tunnels
   stay in the WireGuard app but reach nothing. Delete them there. To use
   the phone again, add it again: it gets a new key.* The fact is *Phone
   key*. Buttons: *Remove* and *Cancel*.
 - *Removing \<phone\>…*, then *Removed \<phone\>*: *Its key works on no
-  relay now. Delete its tunnels in the WireGuard app.*
+  hub now. Delete its tunnels in the WireGuard app.*
 - *Couldn't remove \<phone\>*: *\<why\>. Nothing was changed.*
 - *Not known yet whether \<phone\> was removed*: *\<why\>. If it is still
-  under Phones once every relay answers, remove it again.*
+  under Phones once every hub answers, remove it again.*
 - *Removed \<phone\>, with trouble*
-- *\<phone\>'s key still works on a relay*: as for a new key, then *Until
+- *\<phone\>'s key still works on a hub*: as for a new key, then *Until
   it does, \<phone\> can connect there, but your kakels refuse it once they
   know it was removed.*
 
@@ -712,14 +747,14 @@ here*. With the recovery code: *Give it a new key after, from a laptop or
 desktop: nobody can show the codes once \<kakel\> is gone.* For several,
 *the keys of \<phones\>* and *them*. Trouble:
 
-- *The old phone keys still work on a relay*
+- *The old phone keys still work on a hub*
 - *\<phone\> may have its new key already, and its old codes be dead.* For
   several, *may have their new keys already, and their old codes be dead.*
   Then *If tunnels stop, choose Show the codes again… under Phones once
-  the relays answer.*
+  the hubs answer.*
 - *Not known yet whether \<phone\> has a new key* (for several *have new
   keys*): *kakel keeps the new key* (or *the new keys*) *in your secrets
-  until every relay says. Then choose Show the codes again… under Phones.*
+  until every hub says. Then choose Show the codes again… under Phones.*
 
 **Settings › Network › Phone addresses**:
 
@@ -729,23 +764,23 @@ desktop: nobody can show the codes once \<kakel\> is gone.* For several,
   offers a port yet. Offer one under Ports this kakel offers.*
 - On a server: *Only a laptop or desktop holding the network's admin key
   changes the phone addresses.*
-- *Carried by*, before the relays as buttons: *\<Relay\> carries \<port\>:
-  click to stop it* and *\<Relay\> doesn't carry \<port\>: click to have
+- *Carried by*, before the hubs as buttons: *\<Hub\> carries \<port\>:
+  click to stop it* and *\<Hub\> doesn't carry \<port\>: click to have
   it carry*. For addresses to come, *new addresses* stands for the port.
-- Before a relay is lit, with *Allow* and *Cancel*: *\<Relay\> can read
-  this, and whoever controls \<relay\> can open it as your phone. If
-  \<relay\> is a server you rent, think twice for \<port\>.* For several,
+- Before a hub is lit, with *Allow* and *Cancel*: *\<Hub\> can read
+  this, and whoever controls \<hub\> can open it as your phone. If
+  \<hub\> is a server you rent, think twice for \<port\>.* For several,
   *either of them* or *any of them*, and *If one of them is a server you
-  rent*. For SSH: *\<Relay\> can't read this: SSH is encrypted all the way
-  to the kakel. Whoever controls \<relay\> can reach its sign-in as your
+  rent*. For SSH: *\<Hub\> can't read this: SSH is encrypted all the way
+  to the kakel. Whoever controls \<hub\> can reach its sign-in as your
   phone, but not past it. That is fine on a server you rent too.* For new
-  addresses: *\<Relay\> can read what phones open at new addresses, and
-  whoever controls \<relay\> can open them as your phone. If \<relay\> is a
+  addresses: *\<Hub\> can read what phones open at new addresses, and
+  whoever controls \<hub\> can open them as your phone. If \<hub\> is a
   server you rent, think twice for anything but SSH.*
-- *\<Relay\> starts carrying \<port\>…* and *\<Relay\> stops carrying
+- *\<Hub\> starts carrying \<port\>…* and *\<Hub\> stops carrying
   \<port\>…*
-- *New addresses are carried by \<relays\>.* *Pick the relays that carry
-  new addresses.* *Saving which relays carry new addresses…* *No relay
+- *New addresses are carried by \<hubs\>.* *Pick the hubs that carry
+  new addresses.* *Saving which hubs carry new addresses…* *No hub
   carries new addresses now: the one that did was removed from the
   network. Pick one.*
 - An address's ⋯ menu (*More for \<address\>, \<port\> on \<kakel\>*):
@@ -761,12 +796,12 @@ What keeps phones from opening an address, under it:
 - *Everything is off on this kakel, so this doesn't answer. Turn it on
   under Ports this kakel offers.* or *Everything is off on \<kakel\>, so
   this doesn't answer. Turn it on there.*
-- *No relay carries this, so phones can't open it. Tick one.*
+- *No hub carries this, so phones can't open it. Tick one.*
 - *Another address is called \<name\> too, so the name works for neither.
   Change one of them.*
 - *The kakel this led to is no longer in your network, so phones can't
   open it.*
-- *Your kakels and relays skip this address, so phones can't open it.* Or
+- *Your kakels and hubs skip this address, so phones can't open it.* Or
   what is wrong with it, and *Until then phones can't open this: delete
   it, and add it again.* One with none is *No address*.
 
@@ -786,12 +821,12 @@ What keeps phones from opening an address, under it:
 **Names for phones**:
 
 - The tick: *Let phones open a service by a name, as t3.desktop.kakel*
-- *With names on, every relay is told each address's name, with the
+- *With names on, every hub is told each address's name, with the
   kakel's name in it, as t3.desktop.kakel. Turned off, the names leave the
-  network's list, though a relay may remember them. They come back when
+  network's list, though a hub may remember them. They come back when
   you turn names on again.*
-- *The relay also sees every name the phone looks up while the tunnel is
-  on, and if the relay is down the phone can't look up anything until you
+- *The hub also sees every name the phone looks up while the tunnel is
+  on, and if the hub is down the phone can't look up anything until you
   turn the tunnel off.*
 - *Names don't work on a phone with a Private DNS provider set, in
   Android's Settings › Network & internet › Private DNS. The addresses
@@ -814,7 +849,7 @@ What keeps phones from opening an address, under it:
 - **Name…** asks *What do phones call \<port\> on \<kakel\>?*: *A phone
   opens it by this name, or at \<address\>. The name ends in .kakel. Leave
   it empty for no name.* Field: *Name, as t3.desktop.kakel*. With names off:
-  *Names are off now: phones look this up, and your relays are told it, once
+  *Names are off now: phones look this up, and your hubs are told it, once
   they are on.* Button: *Save*. *Saving the name…*
 
 **Ports this kakel offers**:
@@ -886,21 +921,21 @@ and end in a full stop where they stand alone:
 - Its kakel and port: *pick a kakel and one of its ports first*; *that
   kakel is no longer in the network: pick another*; *\<kakel\> no longer
   offers \<port\>: pick another port*
-- Who carries it: *tick a relay to carry \<port\>: no relay carries it
-  now*; *tick a relay to carry \<port\> at \<address\>: no relay carries it
-  now*; *none of the relays ticked for \<port\> runs WireGuard in the
-  network, so no phone could reach it: tick \<relay\>*; *\<relay\> is the
-  one relay that carries \<port\>: tick another first, or delete the
-  address*; *a relay must carry new addresses: tick another first*; *the
-  network has no relay to carry an address*
-- The relay: *\<relay\> doesn't run WireGuard yet, so no phone could reach
-  \<port\>. Start \<relay\>'s relay with -wireguard-listen, then add the
-  address*; *\<relay\> can't be reached now, so kakel can't ask whether it
-  runs WireGuard. Try again once it answers*; *\<relay\> hasn't said
-  whether it runs WireGuard yet. Try again in a moment*; *\<relay\> runs
-  WireGuard, but didn't give its key for the network*; *\<relay\> has
+- Who carries it: *tick a hub to carry \<port\>: no hub carries it
+  now*; *tick a hub to carry \<port\> at \<address\>: no hub carries it
+  now*; *none of the hubs ticked for \<port\> runs WireGuard in the
+  network, so no phone could reach it: tick \<hub\>*; *\<hub\> is the
+  one hub that carries \<port\>: tick another first, or delete the
+  address*; *a hub must carry new addresses: tick another first*; *the
+  network has no hub to carry an address*
+- The hub: *\<hub\> doesn't run WireGuard yet, so no phone could reach
+  \<port\>. Start \<hub\> with -wireguard-listen, then add the
+  address*; *\<hub\> can't be reached now, so kakel can't ask whether it
+  runs WireGuard. Try again once it answers*; *\<hub\> hasn't said
+  whether it runs WireGuard yet. Try again in a moment*; *\<hub\> runs
+  WireGuard, but didn't give its key for the network*; *\<hub\> has
   another WireGuard key than a moment ago: try again*; *couldn't put
-  \<relay\>'s WireGuard key in the network: \<why\>*; *it holds another
+  \<hub\>'s WireGuard key in the network: \<why\>*; *it holds another
   version of the network*
 - The title over those that aren't about one address: *Couldn't change the
   phone addresses*
@@ -909,22 +944,22 @@ and end in a full stop where they stand alone:
   another kakel before its name was saved*; *another change was on its
   way, so the name wasn't saved: try again*; *kakel was busy with
   something else as your secrets opened: try again*
-- The relay's key in the network: *the roster lists no relay at
-  \<address\>*; *the relay at \<address\> has another WireGuard key in the
-  network: say its key changed instead*; *the relay at \<address\> has no
+- The hub's key in the network: *the roster lists no hub at
+  \<address\>*; *the hub at \<address\> has another WireGuard key in the
+  network: say its key changed instead*; *the hub at \<address\> has no
   WireGuard key in the network yet: add it to the network first*;
-  *\<number\> is no UDP port: give one from 1 to 65535*; *pick the relays
-  new addresses start with again, in Phone addresses*; *the relay's new
-  key is in the network, but the relays new addresses start with still
-  name its old one*; *the relays new addresses start with name a relay key
+  *\<number\> is no UDP port: give one from 1 to 65535*; *pick the hubs
+  new addresses start with again, in Phone addresses*; *the hub's new
+  key is in the network, but the hubs new addresses start with still
+  name its old one*; *the hubs new addresses start with name a hub key
   the network no longer has*
 
 **The start page**, *Your services · kakel*:
 
-- *You're in through \<relay\>*, or *this relay*. *These are the services
-  this phone can open. A green dot means its kakel is on this relay now.*
-- **Services**, each with *Ready*, *Only through \<relay\>*, *No relay
-  carries it now*, *Its kakel isn't on this relay now* or *Its kakel is
+- *You're in through \<hub\>*, or *this hub*. *These are the services
+  this phone can open. A green dot means its kakel is on this hub now.*
+- **Services**, each with *Ready*, *Only through \<hub\>*, *No hub
+  carries it now*, *Its kakel isn't on this hub now* or *Its kakel is
   too old for phones*. With none: *Nothing is mapped for phones yet. Add a
   service on a kakel, in Settings › Network › Phone addresses.*
 - With names on: *Names ending in .kakel work only while the tunnel is on.
@@ -962,11 +997,11 @@ and end in a full stop where they stand alone:
 **The page in place of a service**, *\<port\> can't be reached*. It says
 *\<port\> at \<address\> can't be reached:* and one of:
 
-- *this relay, \<relay\>, doesn't carry it.* *In the WireGuard app, turn
-  on \<tunnel\>.* or *No relay that runs WireGuard carries it. Tick a
-  relay for it on a kakel, in Settings › Network › Phone addresses.*
-- *its kakel isn't on this relay now.* *Last seen 12 minutes ago.* or *It
-  hasn't been on this relay since the relay started.* Then *Check that the
+- *this hub, \<hub\>, doesn't carry it.* *In the WireGuard app, turn
+  on \<tunnel\>.* or *No hub that runs WireGuard carries it. Tick a
+  hub for it on a kakel, in Settings › Network › Phone addresses.*
+- *its kakel isn't on this hub now.* *Last seen 12 minutes ago.* or *It
+  hasn't been on this hub since the hub started.* Then *Check that the
   computer is on and kakel is running there.*
 - *its kakel is too old for phones.* *Update kakel on that computer.*
 - *its kakel has Everything off.* *Turn Everything on in that kakel, in

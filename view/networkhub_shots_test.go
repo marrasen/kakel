@@ -73,7 +73,7 @@ func TestShotsNetworkHub(t *testing.T) {
 	moving("udp-alone")
 
 	// The hub can't be reached: why, and a field for its new address.
-	home.Reached, home.Sync, home.SyncTone = false, "The relay can't be reached", "waiting"
+	home.Reached, home.Sync, home.SyncTone = false, "The hub can't be reached", "waiting"
 	home.Lost = "No answer over UDP: the hub is off, its port is not forwarded to it, or this network blocks UDP. kakel can't tell which from here."
 	st.Network.Relays = []app.NetRelay{home}
 	publish(st)
