@@ -60,7 +60,7 @@ func TestTheSyncStripSaysTheStateAndFades(t *testing.T) {
 	settle()
 
 	// The relay away with edits waiting.
-	st.Network.Sync, st.Network.SyncTone = "2 changes waiting: the relay can't be reached", "waiting"
+	st.Network.Sync, st.Network.SyncTone = "2 changes waiting: the hub can't be reached", "waiting"
 	publish(st)
 	settle()
 	if foot.words.Text != st.Network.Sync || foot.tone != "waiting" {
@@ -108,10 +108,10 @@ func TestShotsSyncStrip(t *testing.T) {
 	for _, s := range []struct{ name, words, tone string }{
 		{"in", "Syncing…", "busy"},
 		{"synced", "Synced", "synced"},
-		{"waiting", "2 changes waiting: the relay can't be reached", "waiting"},
+		{"waiting", "2 changes waiting: the hub can't be reached", "waiting"},
 		{"sending", "Sending 2 changes…", "busy"},
-		{"problem", "Refused an old copy the relay offered: see the Window Log", "problem"},
-		{"aside", "The relay didn't take 2 changes: see the Window Log", "problem"},
+		{"problem", "Refused an old copy the hub offered: see the Window Log", "problem"},
+		{"aside", "The hub didn't take 2 changes: see the Window Log", "problem"},
 		{"synced-again", "Synced", "synced"},
 		{"out", "", ""},
 	} {

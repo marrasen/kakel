@@ -14,8 +14,8 @@ import (
 func TestTheNetworksRelaysAreForYourKakelsOnly(t *testing.T) {
 	n := app.NetworkState{In: true, Name: "Home", Relays: []app.NetRelay{{Address: "home.example.net:7443"}, {Address: "picard.example.net:7443"}}}
 	rows := netRelayRows(n)
-	if len(rows) != 2 || rows[0].name != "Home (your kakels only)" || rows[0].sub != "First relay · home.example.net:7443" ||
-		rows[1].sub != "Second relay · picard.example.net:7443" {
+	if len(rows) != 2 || rows[0].name != "Home (your kakels only)" || rows[0].sub != "First hub · home.example.net:7443" ||
+		rows[1].sub != "Second hub · picard.example.net:7443" {
 		t.Fatalf("the rows are %+v", rows)
 	}
 	n.In = false

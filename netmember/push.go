@@ -141,7 +141,7 @@ func (s *syncer) logAside() {
 	s.refused = nil
 	for _, why := range whys {
 		for some := range slices.Chunk(by[why], asideLine) {
-			log.Printf("network: the relay at %s didn't take %s (%s). Kept here, and tried again when it changes, when kakel starts again, and every hour",
+			log.Printf("network: the hub at %s didn't take %s (%s). Kept here, and tried again when it changes, when kakel starts again, and every hour",
 				s.where, strings.Join(some, ", "), why)
 		}
 	}

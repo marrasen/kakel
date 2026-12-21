@@ -296,14 +296,10 @@ func TestShotsHubAway(t *testing.T) {
 		}
 		settle()
 		shot("2-hub")
-		st.Network.Away, st.Network.Sync = "the relay", "The relay can't be reached: working from this kakel's copy"
+		st.Network.Away, st.Network.Sync = "the hubs", "The hubs can't be reached: working from this kakel's copy"
 		publish(st)
 		settle()
-		shot("3-relay")
-		st.Network.Away, st.Network.Sync = "the hub or the relay", "The hub and the relay can't be reached: working from this kakel's copy"
-		publish(st)
-		settle()
-		shot("4-both")
+		shot("3-hubs")
 		st.Network.Devices, st.Network.Away, st.Network.Sync, st.Network.SyncTone = on, "", "Synced", "synced"
 		publish(st)
 		for i := 1; i <= 3; i++ {

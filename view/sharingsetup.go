@@ -154,19 +154,31 @@ func (p *sharingPane) back(into string, u *gunim.UI) {
 	}
 }
 
+// What the Relays page says a relay is, and, in a network, that the hub
+// is not one.
+const (
+	relaysSay     = "A relay is a web server that runs kakel -relay. Links, shares, and kakels you reach with a code all go through one."
+	relaysHubSays = "Your own kakels and phones in your network meet at its hub, not at a relay."
+)
+
 // relaysPage is the relay list, the proxy, and how to run a relay.
 func (p *sharingPane) relaysPage() spPage {
 	s := p.st.Serving
 	var parts []gunim.Node
+	// The hub's half shows only in a network: with none there is no hub
+	// to tell apart (WORDING.md, "Hub and relay"). Its gap folds away
+	// with it.
+	hubSays := widget.NewFold(under(faintLabel(relaysHubSays), linkUnder), p.st.Network.In)
 	parts = append(parts, pageHead(widget.NewLabel("Relays"), nil),
-		faintLabel("A relay joins two ends that cannot reach each other. Shares and Connect to Another kakel all pick from this one list."))
+		folded(faintLabel(relaysSay), hubSays),
+		faintLabel("Shares and Connect to Another kakel all pick from this one list."))
 	list := widget.NewList()
 	none := widget.NewFold(faintLabel("There is no relay yet."), len(s.Relays) == 0)
 	parts = append(parts, list, none)
 	// The network's relays answer your kakels alone: listed, never
 	// offered for links or shares (#360).
 	homeList := widget.NewList()
-	home := widget.NewFold(section("Your network", "Only your kakels reach these. Links and shares never use them: they go through the relays above.", homeList),
+	home := widget.NewFold(section("Your network", "Your network's hubs, for your own kakels and phones. Links and shares never use them: they go through the relays above.", homeList),
 		len(p.st.Network.Relays) > 0)
 	parts = append(parts, home)
 	url := widget.NewTextField()
@@ -214,6 +226,7 @@ func (p *sharingPane) relaysPage() spPage {
 	col.Cross, col.Gap = widget.CrossStretch, widget.DialogGap
 	return spPage{node: col, sync: func(st app.State, u *gunim.UI) {
 		proxy.show(st.Serving.Proxy, u)
+		hubSays.SetOpen(st.Network.In, u)
 		none.SetOpen(len(st.Serving.Relays) == 0, u)
 		homes := netRelayRows(st.Network)
 		home.SetOpen(len(homes) > 0, u)
@@ -250,11 +263,11 @@ func netRelayRows(n app.NetworkState) []netRelayRow {
 	var out []netRelayRow
 	for i, rl := range n.Relays {
 		addr := rl.Address
-		which := "First relay"
+		which := "First hub"
 		if i > 0 {
-			which = "Second relay"
+			which = "Second hub"
 			if i > 1 {
-				which = "Relay " + strconv.Itoa(i+1)
+				which = "Hub " + strconv.Itoa(i+1)
 			}
 		}
 		out = append(out, netRelayRow{name: name + " (your kakels only)", addr: addr, sub: which + " · " + shownWhere(rl)})

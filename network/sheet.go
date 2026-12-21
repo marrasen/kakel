@@ -161,8 +161,8 @@ const (
 	labelHosts = "Hub address"
 	labelPort  = "UDP port"
 	labelDoor  = "Door key"
-	labelRelay = "Relay"
-	labelPrint = "Relay fingerprint"
+	labelRelay = "Hub over TCP"
+	labelPrint = "Hub fingerprint"
 	labelCode  = "Recovery code"
 )
 
@@ -191,7 +191,7 @@ func (s Sheet) Lines() []SheetLine {
 // What the sheet is for, on it and beside it.
 const (
 	sheetOpensHub   = "This opens your network if every laptop and desktop is lost, as long as one other computer of the network, or a backup file, is left."
-	sheetOpensRelay = "This opens your network if every laptop and desktop is lost, as long as your relay still runs, or a backup file is left."
+	sheetOpensRelay = "This opens your network if every laptop and desktop is lost, as long as your hub still runs, or a backup file is left."
 	SheetKeep       = "Keep it on paper, away from your computers. Destroy the old sheet."
 )
 
@@ -217,7 +217,21 @@ func (s Sheet) Text() string {
 
 // sheetLabels finds a label of the sheet, also one that an older kakel wrote.
 // A longer one comes before one it ends with.
-var sheetLabels = regexp.MustCompile(`(?i)\b(relay fingerprint|hub address|recovery code|udp port|door key|your home|network|relay|code)[ \t]*:`)
+var sheetLabels = regexp.MustCompile(`(?i)\b(relay fingerprint|hub fingerprint|hub over tcp|hub address|recovery code|udp port|door key|your home|network|relay|code)[ \t]*:`)
+
+// sheetLabel is the label at m in text, lower case, with a label of today
+// read as the one an older kakel wrote for it: "hub over tcp" was "relay",
+// and "hub fingerprint" was "relay fingerprint".
+func sheetLabel(text string, m []int) string {
+	switch l := strings.ToLower(text[m[2]:m[3]]); l {
+	case "hub over tcp":
+		return "relay"
+	case "hub fingerprint":
+		return "relay fingerprint"
+	default:
+		return l
+	}
+}
 
 // ReadSheet reads the recovery sheet, whole and with whatever stands around
 // it, or the code alone. Line ends don't matter, as a field of one line turns
@@ -238,7 +252,7 @@ func ReadSheet(text string) (s Sheet, bad []string, err error) {
 			v = v[:nl]
 		}
 		v = strings.TrimSpace(v)
-		switch strings.ToLower(text[m[2]:m[3]]) {
+		switch sheetLabel(text, m) {
 		case "network":
 			s.Name = v
 		case "hub address", "your home":
@@ -291,7 +305,7 @@ func ReadSheet(text string) (s Sheet, bad []string, err error) {
 // whose lines were joined, it ends at the last place where what stands under it
 // on a sheet begins.
 func nameInSheet(text string, at [][]int) [][]int {
-	label := func(i int) string { return strings.ToLower(text[at[i][2]:at[i][3]]) }
+	label := func(i int) string { return sheetLabel(text, at[i]) }
 	name := 0
 	for name < len(at) && label(name) != "network" {
 		name++

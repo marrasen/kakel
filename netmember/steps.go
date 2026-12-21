@@ -95,7 +95,7 @@ func Create(ctx context.Context, root string, req CreateRequest) (*Member, netwo
 	}
 	if req.Relay.Hub != nil {
 		if len(req.Door) != network.DoorKeySize {
-			return nil, none, errors.New("a hub needs its door key: paste the relay's claim line whole")
+			return nil, none, errors.New("a hub needs its door key: paste the hub's claim line whole")
 		}
 		r.DoorKey = slices.Clone(req.Door)
 		if req.Here || req.HubKakel != nil {
@@ -178,10 +178,10 @@ func Create(ctx context.Context, root string, req CreateRequest) (*Member, netwo
 			return fail(words(err, req.Relay))
 		case !known:
 			if serr := m.settle(); serr != nil {
-				return nil, code, fmt.Errorf("couldn't tell whether the relay took the network (%w), and this kakel couldn't keep its copy (%v). "+
+				return nil, code, fmt.Errorf("couldn't tell whether the hub took the network (%w), and this kakel couldn't keep its copy (%v). "+
 					"Keep the recovery code: recover the network with it", err, serr)
 			}
-			return m, code, fmt.Errorf("couldn't tell whether the relay at %s took the network: %w. "+
+			return m, code, fmt.Errorf("couldn't tell whether the hub at %s took the network: %w. "+
 				"This kakel kept it; keep the recovery code too", req.Relay.Where(), err)
 		}
 	}
@@ -189,7 +189,7 @@ func Create(ctx context.Context, root string, req CreateRequest) (*Member, netwo
 	// by MendKeys on the next refresh.
 	_ = putKeys(ctx, c, relay.KeysOf(ro.Epoch, wrapped))
 	if err := m.settle(); err != nil {
-		return nil, code, fmt.Errorf("the relay holds the network, but this kakel couldn't keep its copy (%w). "+
+		return nil, code, fmt.Errorf("the hub holds the network, but this kakel couldn't keep its copy (%w). "+
 			"Keep the recovery code: recover the network with it", err)
 	}
 	// Its name goes to the others when it can; it is said again later.
@@ -201,17 +201,13 @@ func Create(ctx context.Context, root string, req CreateRequest) (*Member, netwo
 func relayWords(err error, rl network.Relay) error {
 	var ref *relay.NetRefusedError
 	if errors.As(err, &ref) {
-		what := "relay"
-		if rl.Hub != nil {
-			what = "hub"
-		}
-		return fmt.Errorf("the %s at %s said no: %s", what, rl.Where(), ref.Why)
+		return fmt.Errorf("the hub at %s said no: %s", rl.Where(), ref.Why)
 	}
 	if rl.Hub != nil {
 		return fmt.Errorf("couldn't reach the hub at %s with the fingerprint %s. Check its address, and the fingerprint it printed: %w",
 			rl.Where(), relay.Fingerprint(rl.Pin), err)
 	}
-	return fmt.Errorf("couldn't reach a relay at %s with the fingerprint %s. Check the address, and the fingerprint the relay printed: %w",
+	return fmt.Errorf("couldn't reach a hub at %s with the fingerprint %s. Check the address, and the fingerprint the hub printed: %w",
 		rl.Where(), relay.Fingerprint(rl.Pin), err)
 }
 
@@ -471,8 +467,8 @@ func (m *Member) approve(ctx context.Context, e network.Enrolment, admin ed25519
 		return err
 	}
 	if err := putKeys(ctx, c, relay.WrappedKeys{Epoch: nr.Epoch, Devices: map[string][]byte{e.Device.ID: box}}); err != nil {
-		return fmt.Errorf("the kakel is in the roster, but the relay didn't keep its key yet. "+
-			"This kakel sends it again when it next reaches the relay: %w", err)
+		return fmt.Errorf("the kakel is in the roster, but the hub didn't keep its key yet. "+
+			"This kakel sends it again when it next reaches the hub: %w", err)
 	}
 	// The other relays: the roster first, so they let the new kakel in,
 	// then its key.
@@ -671,7 +667,7 @@ func ReadInvite(link string, now time.Time) (relay.NetworkLink, network.Invite, 
 		return nl, inv, inviteWords(network.ErrInviteExpired)
 	}
 	if len(inv.Relays) == 0 {
-		return nl, inv, errors.New("the invite names no relay")
+		return nl, inv, errors.New("the invite names no hub")
 	}
 	return nl, inv, nil
 }
@@ -762,7 +758,7 @@ func Join(ctx context.Context, root string, req JoinRequest, now time.Time) (*Me
 		}
 	}
 	if trusted == nil {
-		return nil, errors.New("the relay doesn't hold the roster the invite names: it may not be your relay")
+		return nil, errors.New("the hub doesn't hold the roster the invite names: it may not be your hub")
 	}
 	keys, err := NewKeys()
 	if err != nil {
@@ -955,7 +951,7 @@ func (m *Member) Approved(ctx context.Context) (bool, error) {
 	}
 	if err := m.ours(func() error {
 		if err := m.Store.PutWrappedKey(r, kp.Keys[i].Devices[m.Info.Device], m.Keys.Box); err != nil {
-			return fmt.Errorf("the data key on the relay doesn't open: %w", err)
+			return fmt.Errorf("the data key on the hub doesn't open: %w", err)
 		}
 		if r := m.joinedWith(); r != nil {
 			if err := m.agree(r); err != nil {
@@ -996,10 +992,10 @@ func (m *Member) GaveUp(now time.Time) bool {
 // code, or it no longer knows the network: it lost its data with no
 // claim open, or another network took it.
 func codeRefused(rl network.Relay, err error) error {
-	log.Printf("network: recover: the relay at %s refused the recovery code: %v", rl.Where(), err)
-	return fmt.Errorf("the relay at %s doesn't let this recovery code in, so nothing was changed. "+
+	log.Printf("network: recover: the hub at %s refused the recovery code: %v", rl.Where(), err)
+	return fmt.Errorf("the hub at %s doesn't let this recovery code in, so nothing was changed. "+
 		"A newer code may have replaced this one: if so, use the newest code. "+
-		"Or that relay no longer knows this network, because it lost its data or another network took it over: "+
+		"Or that hub no longer knows this network, because it lost its data or another network took it over: "+
 		"if it lost its data, run kakel -relay -network-claim -dir <its folder> on it, then recover again", rl.Where())
 }
 
@@ -1068,22 +1064,22 @@ func emptyWait(ctx context.Context, rc *relay.NetworkClient, rl network.Relay, d
 		pull, err := rc.Rosters(ctx, 0)
 		if err != nil {
 			if !door && !relay.KeyRefused(err) {
-				return pull, fmt.Errorf("the relay at %s didn't answer over TCP. Check the address and the fingerprint. "+
-					"If it takes your kakels over UDP alone, give its UDP port and its door key, kept in the file door_key in the relay's -dir: %w",
+				return pull, fmt.Errorf("the hub at %s didn't answer over TCP. Check the address and the fingerprint. "+
+					"If it takes your kakels over UDP alone, give its UDP port and its door key, kept in the file door_key in the hub's -dir: %w",
 					rl.Where(), err)
 			}
 			if !relay.KeyRefused(err) {
-				return pull, fmt.Errorf("the relay at %s didn't answer over UDP or TCP. Check the address, the fingerprint and the door key: %w",
+				return pull, fmt.Errorf("the hub at %s didn't answer over UDP or TCP. Check the address, the fingerprint and the door key: %w",
 					rl.Where(), err)
 			}
-			return pull, fmt.Errorf("the relay at %s didn't let the recovery code in. Check the address, the fingerprint and the code: %w",
+			return pull, fmt.Errorf("the hub at %s didn't let the recovery code in. Check the address, the fingerprint and the code: %w",
 				rl.Where(), err)
 		}
 		if len(pull.Rosters) > 0 {
 			return pull, nil
 		}
 		if !said {
-			log.Printf("network: the relay at %s holds no roster yet: waiting up to %s for a kakel of yours to give it its copy", rl.Where(), emptyWithin)
+			log.Printf("network: the hub at %s holds no roster yet: waiting up to %s for a kakel of yours to give it its copy", rl.Where(), emptyWithin)
 			said = true
 		}
 		if !time.Now().Before(end) {

@@ -136,7 +136,7 @@ func (p *sharingPane) sharePage(id string) spPage {
 	// Through shows only where there is a choice: a saved server to
 	// reach the relay through.
 	viaFold := widget.NewFold(under(settingRow("Through", throughSays, via), belowPad), len(viaIDs) > 1)
-	noRelays := faintLabel("Add a relay under Set up › Relays first.")
+	noRelays := faintLabel(noRelaysSays(p.st.Network.In))
 	// Each control the user changes waits for the app to have the change
 	// before a state sets it again: see [edits].
 	relayHeld, pickHeld, viaHeld, reachHeld, portHeld := p.edits.hold(), p.edits.hold(), p.edits.hold(), p.edits.hold(), p.edits.hold()
@@ -370,6 +370,7 @@ func (p *sharingPane) sharePage(id string) spPage {
 			relayPick.SetItems(widget.Labels(relayLabels(relays)...))
 		}
 		relayMore.SetOpen(onRelay && len(relays) > 0, u)
+		noRelays.Text = noRelaysSays(st.Network.In)
 		noRelaysMore.SetOpen(len(relays) == 0, u)
 		viaIDs = p.w.syncThrough(via, viaIDs, machines.ID(sh.Where.RelayVia), u)
 		viaFold.SetOpen(len(viaIDs) > 1, u)
@@ -798,6 +799,20 @@ func boolIndex(b bool) int {
 	return 0
 }
 
+// hubNoLink says that a network's hub makes no links, for one who has a
+// hub and no relay (WORDING.md, "Hub and relay").
+const hubNoLink = "A link needs a relay: your hub is for your own kakels and phones, and a browser can't reach it."
+
+// noRelaysSays is the line under A relay while the relay list is empty:
+// in a network, first that the hub can't stand in for a relay.
+func noRelaysSays(inNetwork bool) string {
+	const add = "Add a relay under Set up › Relays first."
+	if inNetwork {
+		return hubNoLink + " " + add
+	}
+	return add
+}
+
 // newLinkWhy says what New Link does, or why it cannot yet.
 func newLinkWhy(sh app.ShareState) string {
 	switch {
@@ -904,6 +919,7 @@ func (p *sharingPane) remotePage() spPage {
 		return app.SetServeDefaults{Port: n, Anywhere: i == 1}
 	})
 	relays := newRelayPicker(s.Relays, s.RelayID, s.RelayVia)
+	relays.inNetwork = p.st.Network.In
 	relaysAre := relaysShown(s.Relays, s.RelayID, s.RelayVia)
 	via, viaIDs := p.w.throughPicker(s.RelayVia)
 	via.Label = "Through"
@@ -1041,6 +1057,7 @@ func (p *sharingPane) remotePage() spPage {
 	col.Cross = widget.CrossStretch
 	return spPage{node: col, sync: func(st app.State, u *gunim.UI) {
 		s := st.Serving
+		relays.inNetwork = st.Network.In
 		setOn(on, s.On, u)
 		if now := relaysShown(s.Relays, s.RelayID, s.RelayVia); now != relaysAre {
 			// Set again only when the list or the pick changed, so a

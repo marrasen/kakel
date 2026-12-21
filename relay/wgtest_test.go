@@ -143,7 +143,7 @@ func TestWGTestRefused(t *testing.T) {
 		t.Error("a server kakel added a test peer")
 	}
 	laptop := n.client(n.laptop.key)
-	for what, key := range map[string][]byte{"a phone's": pixel.pub[:], "the relay's own": n.key[:], "a short": pub[:8]} {
+	for what, key := range map[string][]byte{"a phone's": pixel.pub[:], "the hub's own": n.key[:], "a short": pub[:8]} {
 		if _, err := laptop.WGTest(ctx(t), key); err == nil {
 			t.Errorf("%s key was taken", what)
 		}
@@ -171,7 +171,7 @@ func TestWGTestRefused(t *testing.T) {
 	// Every refusal is logged, with the kakel's ID prefix and its
 	// reason, never the key.
 	who := network.IDPrefix(n.laptop.dev.ID) + "…"
-	for _, why := range []string{"not an admin kakel", "a phone's", "the relay's own WireGuard key", "a key of 8 bytes",
+	for _, why := range []string{"not an admin kakel", "a phone's", "the hub's own WireGuard key", "a key of 8 bytes",
 		"a test peer already", "too many"} {
 		by := who
 		if why == "not an admin kakel" {
@@ -337,7 +337,7 @@ func TestWGProbe(t *testing.T) {
 		t.Fatalf("the probe: %+v", res)
 	}
 	t.Logf("the probe answered in %d ms", res.MS)
-	p.prober.logs.await(t, time.Second, "probe of relay", "answered in")
+	p.prober.logs.await(t, time.Second, "probe of hub", "answered in")
 	// The probe's device is closed, so its key is thrown away; the
 	// target still holds its test peer until its time is up.
 	tr, _ := p.target.running()
@@ -372,7 +372,7 @@ func TestWGProbe(t *testing.T) {
 		key      []byte
 		want     string
 	}{
-		{"an endpoint no roster relay has", "127.0.0.1:1", p.target.key[:], "no relay in the roster"},
+		{"an endpoint no roster hub has", "127.0.0.1:1", p.target.key[:], "no hub in the roster"},
 		{"a private address", "192.168.1.10:51820", privateKey, "not a public address"},
 		{"a name resolving to a private address", "home.example:5432", namedKey, "10.1.2.3, which is not a public"},
 		{"a name resolving to loopback among others", "rebound.example:5432", reboundKey, "127.0.0.1, which is not a public"},
@@ -387,7 +387,7 @@ func TestWGProbe(t *testing.T) {
 	// The sixth this minute: the prober's own address.
 	a := ask
 	a.Endpoint, a.Key = "203.0.113.9:51820", ownKey
-	if _, err := laptop.WGProbe(ctx(t), a); err == nil || !strings.Contains(err.Error(), "this relay's own address") {
+	if _, err := laptop.WGProbe(ctx(t), a); err == nil || !strings.Contains(err.Error(), "this hub's own address") {
 		t.Errorf("the prober's own address: %v", err)
 	}
 	if log := p.prober.logs.String(); strings.Contains(log, "home.example") || strings.Contains(log, "rebound.example") {
@@ -438,7 +438,7 @@ func TestWGProbeOwnHosts(t *testing.T) {
 	} {
 		a := ask
 		a.Endpoint, a.Key = c.ep, c.key
-		if _, err := laptop.WGProbe(ctx(t), a); err == nil || !strings.Contains(err.Error(), "this relay's own address") {
+		if _, err := laptop.WGProbe(ctx(t), a); err == nil || !strings.Contains(err.Error(), "this hub's own address") {
 			t.Errorf("%s: %v", what, err)
 		}
 	}
@@ -600,7 +600,7 @@ func TestWGRelayLimits(t *testing.T) {
 	cfg := s.wireGuard().stack.cfg
 	if cfg.MaxConns != WGMaxConns || cfg.SharedBuffer != WGSharedBuffer || cfg.ConnBuffer != WGConnBuffer ||
 		cfg.PhoneConns != WGPhoneConns || cfg.PhoneBigConns != WGPhoneBigConns || cfg.PhoneRate != WGPhoneRate || cfg.PhoneBurst != WGPhoneBurst || cfg.DNSRate != WGDNSRate {
-		t.Fatalf("the relay's stack runs with %+v", cfg)
+		t.Fatalf("the hub's stack runs with %+v", cfg)
 	}
 }
 

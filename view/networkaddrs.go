@@ -74,7 +74,7 @@ func newPhoneAddrs(n app.NetworkState) *phoneAddrs {
 
 	p.change = widget.NewButton("Change…")
 	p.change.Small = true
-	p.change.Tooltip = "Pick the relays that carry new addresses"
+	p.change.Tooltip = "Pick the hubs that carry new addresses"
 	p.picks = newCarrierPicks(n.PhoneMap.Carriers, func(relay string, on bool, _ *gunim.UI) gunim.Intent {
 		return app.NetworkAddrDefault{Relay: relay, On: on}
 	})
@@ -95,8 +95,8 @@ func newPhoneAddrs(n app.NetworkState) *phoneAddrs {
 	p.names.OnChange = func(on bool, _ *gunim.UI) gunim.Intent { return app.NetworkAddrNames{On: on} }
 	p.meansIn = widget.NewFold(marked(phoneMark("unsure"), p.means), false)
 	names := widget.Column(p.names,
-		faintLabel("With names on, every relay is told each address's name, with the kakel's name in it, as t3.desktop.kakel. Turned off, the names leave the network's list, though a relay may remember them. They come back when you turn names on again."),
-		faintLabel("The relay also sees every name the phone looks up while the tunnel is on, and if the relay is down the phone can't look up anything until you turn the tunnel off."),
+		faintLabel("With names on, every hub is told each address's name, with the kakel's name in it, as t3.desktop.kakel. Turned off, the names leave the network's list, though a hub may remember them. They come back when you turn names on again."),
+		faintLabel("The hub also sees every name the phone looks up while the tunnel is on, and if the hub is down the phone can't look up anything until you turn the tunnel off."),
 		faintLabel("Names don't work on a phone with a Private DNS provider set, in "+network.PrivateDNSAt+". The addresses always do."),
 		p.namesNote.fold, p.meansIn)
 	names.Cross, names.Gap, names.PartGaps = widget.CrossStretch, settingsDetail, true

@@ -126,7 +126,7 @@ func TestAHubSyncNeverSaysTheMadeUpName(t *testing.T) {
 		t.Fatalf("heard: %v, behind %v", err, behind)
 	}
 	rep := syncRestarted(t, desktop)
-	if len(rep.Stale) != 1 || !strings.Contains(rep.Stale[0], "The relay at "+where+" holds back") {
+	if len(rep.Stale) != 1 || !strings.Contains(rep.Stale[0], "The hub at "+where+" holds back") {
 		t.Fatalf("stale %q", rep.Stale)
 	}
 	check("behind a head", rep)

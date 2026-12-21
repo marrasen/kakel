@@ -48,11 +48,11 @@ func ParseFingerprint(s string) ([]byte, error) {
 	s = strings.TrimRight(strings.TrimSpace(s), "=")
 	rest, ok := strings.CutPrefix(s, fingerprintPrefix)
 	if !ok {
-		return nil, errors.New("a relay's fingerprint starts with SHA256:")
+		return nil, errors.New("a hub's fingerprint starts with SHA256:")
 	}
 	pin, err := base64.RawStdEncoding.DecodeString(rest)
 	if err != nil || len(pin) != sha256.Size {
-		return nil, errors.New("that is not a relay's fingerprint; check it for typing mistakes")
+		return nil, errors.New("that is not a hub's fingerprint; check it for typing mistakes")
 	}
 	return pin, nil
 }
@@ -74,18 +74,18 @@ func networkCert(path string) (tls.Certificate, []byte, error) {
 			return tls.Certificate{}, nil, err
 		}
 		if err := newfile.Write(path, b, 0o600); err != nil && !errors.Is(err, fs.ErrExist) {
-			return tls.Certificate{}, nil, fmt.Errorf("keep the network relay's key: %w", err)
+			return tls.Certificate{}, nil, fmt.Errorf("keep the hub's key: %w", err)
 		}
 		// Another relay may have made one at the same moment: the one
 		// on disk is the one.
 		b, err = os.ReadFile(path)
 	}
 	if err != nil {
-		return tls.Certificate{}, nil, fmt.Errorf("read the network relay's key: %w", err)
+		return tls.Certificate{}, nil, fmt.Errorf("read the hub's key: %w", err)
 	}
 	cert, err := tls.X509KeyPair(b, b)
 	if err != nil {
-		return tls.Certificate{}, nil, fmt.Errorf("the network relay's key in %s: %w", path, err)
+		return tls.Certificate{}, nil, fmt.Errorf("the hub's key in %s: %w", path, err)
 	}
 	sum := sha256.Sum256(cert.Certificate[0])
 	return cert, sum[:], nil
@@ -154,7 +154,7 @@ func peerKey(raw [][]byte) ed25519.PublicKey {
 }
 
 // errMuted is what a connection says that may not write yet.
-var errMuted = errors.New("relay: not a byte to a caller that has not named the relay")
+var errMuted = errors.New("hub: not a byte to a caller that has not named the hub")
 
 // mutedConn writes nothing until it is let speak: until the caller's
 // TLS hello has named the relay. So a caller that sends anything else,
@@ -246,7 +246,7 @@ func kakelsOnly(allowed func(ed25519.PublicKey) bool) *tls.Config {
 			}
 			k := peerKey(raw)
 			if k == nil || !allowed(k) {
-				return errors.New("relay: that key is not one of this network's")
+				return errors.New("hub: that key is not one of this network's")
 			}
 			return nil
 		},
@@ -268,11 +268,11 @@ func clientTLS(pin []byte, key ed25519.PrivateKey) (*tls.Config, error) {
 		InsecureSkipVerify: true, //nolint:gosec // checked against the pin below
 		VerifyConnection: func(cs tls.ConnectionState) error {
 			if len(cs.PeerCertificates) == 0 {
-				return errors.New("the relay showed no certificate")
+				return errors.New("the hub showed no certificate")
 			}
 			sum := sha256.Sum256(cs.PeerCertificates[0].Raw)
 			if !bytes.Equal(sum[:], pin) {
-				return fmt.Errorf("the relay's fingerprint is %s, not the %s this network pins", Fingerprint(sum[:]), Fingerprint(pin))
+				return fmt.Errorf("the hub's fingerprint is %s, not the %s this network pins", Fingerprint(sum[:]), Fingerprint(pin))
 			}
 			return nil
 		},

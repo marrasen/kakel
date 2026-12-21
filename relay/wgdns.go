@@ -372,13 +372,13 @@ func (s *NetworkServer) setNames(w *relayWG, on bool) {
 		}
 	}
 	if err := w.stack.SetDNS(hook); err != nil {
-		s.logf("network relay: WireGuard: names for phones at %s:53: %v", tunnelSelf, err)
+		s.logf("hub: WireGuard: names for phones at %s:53: %v", tunnelSelf, err)
 		return
 	}
 	if on {
-		s.logf("network relay: WireGuard: names for phones on, at %s:53", tunnelSelf)
+		s.logf("hub: WireGuard: names for phones on, at %s:53", tunnelSelf)
 	} else {
-		s.logf("network relay: WireGuard: names for phones off: nothing listens at %s:53", tunnelSelf)
+		s.logf("hub: WireGuard: names for phones off: nothing listens at %s:53", tunnelSelf)
 	}
 }
 
@@ -396,7 +396,7 @@ func (s *NetworkServer) countNames(w *relayWG) {
 		m, f, n, e := w.dns.mapped.Swap(0), w.dns.forwarded.Swap(0), w.dns.notFound.Swap(0), w.dns.failed.Swap(0)
 		d := w.dns.dropped.Swap(0)
 		if m+f+n+e+d > 0 {
-			s.logf("network relay: WireGuard: names for phones in the last %v: %d from the map, %d looked up, %d not found, %d failed, %d left unanswered with too many at once",
+			s.logf("hub: WireGuard: names for phones in the last %v: %d from the map, %d looked up, %d not found, %d failed, %d left unanswered with too many at once",
 				dnsCountEvery, m, f, n, e, d)
 		}
 	}

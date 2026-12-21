@@ -58,9 +58,9 @@ var (
 	// ErrInviteGone says the relay no longer lets the invite in.
 	ErrInviteGone = errors.New("the hub doesn't know this invite: it was used already or closed, or the hub was started again since. Make a new one")
 	// ErrEmptyRelay says a relay holds no roster to recover from.
-	ErrEmptyRelay = errors.New("the relay holds no roster yet: start a kakel of yours that has a copy, so it hands the relay its copy, then try again")
+	ErrEmptyRelay = errors.New("the hub holds no roster yet: start a kakel of yours that has a copy, so it hands the hub its copy, then try again")
 	// ErrNoVouch says the relay holds no vouch for the recovery code.
-	ErrNoVouch = errors.New("the relay holds nothing the recovery code vouched for, so nothing proves this roster is yours")
+	ErrNoVouch = errors.New("the hub holds nothing the recovery code vouched for, so nothing proves this roster is yours")
 	// ErrInNetwork says this kakel is in a network already.
 	ErrInNetwork = errors.New("this kakel is in a network already")
 	// ErrNotAdmin says only an admin kakel does that.
@@ -542,7 +542,7 @@ func (m *Member) Relays() ([]network.Relay, error) {
 		return nil, err
 	}
 	if len(r.Relays) == 0 {
-		return nil, errors.New("the roster lists no relay")
+		return nil, errors.New("the roster lists no hub")
 	}
 	return slices.Clone(r.Relays), nil
 }
@@ -779,7 +779,7 @@ func (m *Member) kept(n int, err error) (took, waits bool, _ error) {
 		return n > 0, true, nil
 	}
 	if err != nil {
-		return n > 0, false, fmt.Errorf("a roster from the relay doesn't check: %w", err)
+		return n > 0, false, fmt.Errorf("a roster from the hub doesn't check: %w", err)
 	}
 	return n > 0, false, nil
 }

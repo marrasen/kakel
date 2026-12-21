@@ -1012,7 +1012,7 @@ func (p *phones) nasAway() {
 	start := time.Now()
 	page := p.get(p.phone, "http://"+t3+"/", http.StatusServiceUnavailable)
 	took := time.Since(start)
-	if !strings.Contains(page, "isn't on this relay now") || took > time.Second {
+	if !strings.Contains(page, "isn't on this hub now") || took > time.Second {
 		p.t.Fatalf("step %d: with nas away, T3 Code on nas said, in %v:\n%s", p.n, took, page)
 	}
 	p.reset(p.phone, ssh)
@@ -1217,15 +1217,15 @@ func (p *phones) notCarried() {
 	}
 	defer func() { _ = os.Remove(forge) }()
 	// nas's refusal comes back as a page saying why.
-	if page := p.get(picard, "http://"+t3+"/", http.StatusServiceUnavailable); !strings.Contains(page, "its kakel said no: the relay that knocked may not carry that address") {
+	if page := p.get(picard, "http://"+t3+"/", http.StatusServiceUnavailable); !strings.Contains(page, "its kakel said no: the hub that knocked may not carry that address") {
 		p.t.Fatalf("step %d: the forged knock's page said:\n%s", p.n, page)
 	}
 	p.await("nas to refuse picard's forged knock by its check 2", 10*time.Second, func() string {
 		if !strings.Contains(p.server.log.String(), "stream to "+t3) ||
-			!strings.Contains(p.server.log.String(), "the relay that knocked may not carry that address") {
+			!strings.Contains(p.server.log.String(), "the hub that knocked may not carry that address") {
 			return "nas's log:\n" + p.server.log.String()
 		}
-		if !strings.Contains(p.picard.log.String(), "its kakel refused: the relay that knocked may not carry that address") {
+		if !strings.Contains(p.picard.log.String(), "its kakel refused: the hub that knocked may not carry that address") {
 			return "picard's log:\n" + p.picard.log.String()
 		}
 		return ""

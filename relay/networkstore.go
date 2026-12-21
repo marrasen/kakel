@@ -44,7 +44,7 @@ const (
 )
 
 // errFull says the relay holds as much as it takes.
-var errFull = errors.New("the network relay holds as much as it takes")
+var errFull = errors.New("the hub holds as much as it takes")
 
 // rosterFile is roster.json.
 type rosterFile struct {

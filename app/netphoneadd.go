@@ -593,13 +593,13 @@ func (a *app) phoneFound(pr *phoneRelay, info relay.WireGuardInfo, err error, pr
 	switch {
 	case errors.As(err, &status) && status.Status == http.StatusNotFound:
 		pr.state = phoneNoWG
-		log.Printf("network: the relay at %s runs no WireGuard, so phones can't use it", pr.rl.Where())
+		log.Printf("network: the hub at %s runs no WireGuard, so phones can't use it", pr.rl.Where())
 	case err != nil:
 		pr.state, pr.why = phoneAway, err.Error()
-		log.Printf("network: ask the relay at %s for its WireGuard key: %v", pr.rl.Where(), err)
+		log.Printf("network: ask the hub at %s for its WireGuard key: %v", pr.rl.Where(), err)
 	case wg != nil && len(wg.Key) > 0 && string(wg.Key) != string(info.Key):
 		pr.state = phoneOtherKey
-		log.Printf("network: the relay at %s has another WireGuard key than the network has for it", pr.rl.Where())
+		log.Printf("network: the hub at %s has another WireGuard key than the network has for it", pr.rl.Where())
 	case private && pr.homeOnly():
 		// A hub with no public name: its code at home is all the phone
 		// gets, until one is given.
@@ -635,13 +635,13 @@ func (a *app) phoneSameKeys(add *phoneAdding) {
 		}
 		if len(same) > 0 {
 			pr.why = "it has the same WireGuard key as " + strings.Join(same, " and ") +
-				". Each relay needs a key of its own: remove the file wireguard_key from the folder of the one that was copied, and start it again"
+				". Each hub needs a key of its own: remove the file wireguard_key from the folder of the one that was copied, and start it again"
 		}
 	}
 	for _, pr := range add.relays {
 		if pr.why != "" && (pr.state == phoneUnsigned || pr.state == phoneNeedsHost) {
 			pr.state = phoneRefused
-			log.Printf("network: the relay at %s can't be used for phones: %s", pr.rl.Where(), pr.why)
+			log.Printf("network: the hub at %s can't be used for phones: %s", pr.rl.Where(), pr.why)
 		}
 	}
 }
@@ -672,7 +672,7 @@ func (a *app) phoneSign(add *phoneAdding) {
 		a.phoneTryAll(add)
 		return
 	}
-	a.netWithAdmin("Couldn't add the relay's WireGuard key", "Adding the relays' WireGuard keys to the network…",
+	a.netWithAdmin("Couldn't add the hub's WireGuard key", "Adding the hubs' WireGuard keys to the network…",
 		func(ctx context.Context, m *netmember.Member, admin ed25519.PrivateKey) error {
 			for _, p := range puts {
 				p.err = m.SetRelayWireGuard(ctx, admin, p.addr, p.wg)
@@ -680,17 +680,17 @@ func (a *app) phoneSign(add *phoneAdding) {
 			if err := m.EveryRelayHolds(ctx); err != nil {
 				// The phone isn't added while this stands; a test of the
 				// others can still say something.
-				log.Printf("network: the relays' WireGuard keys: %v", err)
+				log.Printf("network: the hubs' WireGuard keys: %v", err)
 			}
 			return nil
 		}, func(error) {
 			for _, p := range puts {
 				if p.err != nil {
-					log.Printf("network: couldn't put the WireGuard key of the relay at %s in the network: %v", p.pr.rl.Where(), p.err)
+					log.Printf("network: couldn't put the WireGuard key of the hub at %s in the network: %v", p.pr.rl.Where(), p.err)
 					p.pr.state, p.pr.why = phoneRefused, p.err.Error()
 					continue
 				}
-				log.Printf("network: the WireGuard key of the relay at %s is in the network, on UDP port %d", p.pr.rl.Where(), p.wg.Port)
+				log.Printf("network: the WireGuard key of the hub at %s is in the network, on UDP port %d", p.pr.rl.Where(), p.wg.Port)
 				p.pr.state = phoneIn
 			}
 			if a.net.adding == add {
@@ -897,7 +897,7 @@ func (a *app) phoneHost(addr, host string) {
 			pr.hostProblem = why
 			if why != "" {
 				pr.hostProblems++
-				log.Printf("network: the public name of the relay at %s: %s", pr.rl.Where(), why)
+				log.Printf("network: the public name of the hub at %s: %s", pr.rl.Where(), why)
 				return
 			}
 			pr.host, pr.port, pr.state, pr.tried = host, port, phoneUnsigned, false
@@ -927,7 +927,7 @@ func unusedPort(typed string, udp int) string {
 	if typed == "" || typed == strconv.Itoa(udp) {
 		return ""
 	}
-	return fmt.Sprintf(" The port you typed, %s, isn't used: phones use UDP %d, the port the relay listens on.", typed, udp)
+	return fmt.Sprintf(" The port you typed, %s, isn't used: phones use UDP %d, the port the hub listens on.", typed, udp)
 }
 
 // phoneHostWhy says what is wrong with host as where phones reach the
@@ -1002,7 +1002,7 @@ func (a *app) phoneWaits(add *phoneAdding) string {
 		}
 		switch pr.state {
 		case phoneAsking:
-			return "Wait for the relays to answer"
+			return "Wait for the hubs to answer"
 		case phoneNeedsHost:
 			return "Give " + name + "'s public name or address first"
 		case phoneUnsigned:
@@ -1016,7 +1016,7 @@ func (a *app) phoneWaits(add *phoneAdding) string {
 		}
 	}
 	if !in {
-		return "No relay runs WireGuard for the phone yet"
+		return "No hub runs WireGuard for the phone yet"
 	}
 	return ""
 }
@@ -1227,7 +1227,7 @@ func (a *app) phoneAddState() *NetPhoneAdd {
 	}
 	out := &NetPhoneAdd{Seq: add.seq, Step: add.step, Name: add.name, Title: add.title, Show: add.show, Steps: []NetPhoneStep{{Label: "Name", Done: add.step > 0}}}
 	if add.show {
-		out.Steps[0].Label = "Relays"
+		out.Steps[0].Label = "Hubs"
 	}
 	if add.asksFor {
 		out.Steps = append([]NetPhoneStep{{Label: "For", Done: add.forPassed || add.forDone}}, out.Steps...)
@@ -1311,14 +1311,14 @@ func (a *app) phoneRelayLines(add *phoneAdding, i int, pr *phoneRelay, name stri
 		out.HostSays = "Phones reach " + name + " at " + held + "." + unusedPort(pr.port, pr.info.Port) + " To change that, type another name or address."
 	}
 	if pr.state == phoneAsking {
-		out.HostWaits = "Wait for the relay to answer"
+		out.HostWaits = "Wait for the hub to answer"
 	}
 	switch pr.state {
 	case phoneAsking:
 		out.Says = NetPhoneLine{Text: "Asking " + name + " whether it runs WireGuard…"}
 		return out
 	case phoneAway:
-		out.Says = NetPhoneLine{Text: big + " can't be reached now: " + pr.why + ". A phone, and what it opens, can be added once every relay answers.", Tone: "bad"}
+		out.Says = NetPhoneLine{Text: big + " can't be reached now: " + pr.why + ". A phone, and what it opens, can be added once every hub answers.", Tone: "bad"}
 		switch {
 		case add.show && !add.hasCode(pr):
 			out.Says.Text = big + " can't be reached now, so the phone gets no code for it: " + pr.why + "."
@@ -1330,10 +1330,10 @@ func (a *app) phoneRelayLines(add *phoneAdding, i int, pr *phoneRelay, name stri
 		out.Says = NetPhoneLine{Text: big + " can't be set up for phones: " + pr.why + ".", Tone: "bad"}
 		return out
 	case phoneNoWG:
-		out.Says = NetPhoneLine{Text: big + "'s relay runs no WireGuard, so the phone can't use it. Start it with -wireguard-listen :51820, then try again.", Tone: "unsure"}
+		out.Says = NetPhoneLine{Text: big + "'s hub runs no WireGuard, so the phone can't use it. Start it with -wireguard-listen :51820, then try again.", Tone: "unsure"}
 		return out
 	case phoneOtherKey:
-		out.Says = NetPhoneLine{Text: big + "'s WireGuard key is not the one the network has for it, so phones can't use it. Close this, and choose This relay's WireGuard key changed… under Relays.", Tone: "bad"}
+		out.Says = NetPhoneLine{Text: big + "'s WireGuard key is not the one the network has for it, so phones can't use it. Close this, and choose This hub's WireGuard key changed… under Every hub, in order.", Tone: "bad"}
 		return out
 	case phoneNeedsHost:
 		says := phoneHostWords(big, pr.rl)
@@ -1358,7 +1358,7 @@ func (a *app) phoneRelayLines(add *phoneAdding, i int, pr *phoneRelay, name stri
 	case o.ok:
 		out.Outside = NetPhoneLine{Text: fmt.Sprintf("%s answers on UDP %s from outside (%s tried it).", big, port, a.phoneRelayName(o.by)), Tone: "good"}
 	case o.alone:
-		out.Outside = NetPhoneLine{Text: "There is no other relay to try UDP " + port + " from outside. Try it on mobile data after.", Tone: "unsure"}
+		out.Outside = NetPhoneLine{Text: "There is no other hub to try UDP " + port + " from outside. Try it on mobile data after.", Tone: "unsure"}
 	case o.away != "":
 		out.Outside = NetPhoneLine{Text: capital(o.away) + " can't be reached to try it from outside. Try it on mobile data after.", Tone: "unsure"}
 	case o.noName:
@@ -1366,7 +1366,7 @@ func (a *app) phoneRelayLines(add *phoneAdding, i int, pr *phoneRelay, name stri
 	case !o.tried:
 		out.Outside = NetPhoneLine{Text: "kakel couldn't try " + name + " from outside: " + o.why + ". Try it on mobile data after.", Tone: "unsure"}
 	default:
-		fix := "check the router forwards UDP " + port + " to the relay's box."
+		fix := "check the router forwards UDP " + port + " to the hub's box."
 		if i > 0 {
 			fix = "check the server's firewall lets UDP " + port + " in."
 		}
@@ -1467,7 +1467,7 @@ func (a *app) relayWireGuardWords(rl network.Relay) (string, int) {
 // at addr goes in the roster, with a public name asked for when the
 // relay's own address is private.
 func (a *app) relayWireGuard(addr string) {
-	const what = "Couldn't add the relay's WireGuard to the network"
+	const what = "Couldn't add the hub's WireGuard to the network"
 	m, r, h := a.net.m, a.net.roster, a.net.relays[addr]
 	if m == nil || r == nil || h == nil || len(h.wireGuard.Key) == 0 || a.net.busy != "" {
 		return
@@ -1481,7 +1481,7 @@ func (a *app) relayWireGuard(addr string) {
 		host, typed := "", ""
 		if phoneHostPrivate(rl) {
 			q := Ask{Title: "Where do phones reach " + name + "?", Icon: "smartphone",
-				Text: phoneHostWords("The relay", rl) + ": a phone on mobile data can't reach it. " +
+				Text: phoneHostWords("The hub", rl) + ": a phone on mobile data can't reach it. " +
 					"Give a public name or address that leads to it.",
 				Prompts: []string{"Public name or address"}, Yes: "Add to the network"}
 			for {
@@ -1493,7 +1493,7 @@ func (a *app) relayWireGuard(addr string) {
 				if q.Problem = phoneHostWhy(name, host); q.Problem == "" {
 					break
 				}
-				log.Printf("network: the public name of the relay at %s: %s", rl.Where(), q.Problem)
+				log.Printf("network: the public name of the hub at %s: %s", rl.Where(), q.Problem)
 				q.Values = []string{ans.Answers[0]}
 			}
 		}
@@ -1522,8 +1522,8 @@ func (a *app) relayWireGuard(addr string) {
 						a.failed(what, err.Error())
 						return
 					}
-					log.Printf("network: the WireGuard key of the relay at %s is in the network, on UDP port %d", rl.Where(), port)
-					a.worked(capital(name)+"'s WireGuard is in the network", "Phones can use this relay now. Add one under Phones."+unusedPort(typed, port), "")
+					log.Printf("network: the WireGuard key of the hub at %s is in the network, on UDP port %d", rl.Where(), port)
+					a.worked(capital(name)+"'s WireGuard is in the network", "Phones can use this hub now. Add one under Phones."+unusedPort(typed, port), "")
 				})
 			a.showNetwork()
 		}

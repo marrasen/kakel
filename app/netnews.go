@@ -285,11 +285,11 @@ func (a *app) newsWords(n netmember.News) (title, body string) {
 			title, body = hub()+" is reached another way as "+netw+"'s hub", hubMovedWords(n.Old, n.Hub)
 		}
 	case netmember.NewsRelay:
-		where := "The relay at " + n.Hub.Where()
-		undo = "put the relays right"
+		where := "The hub at " + n.Hub.Where()
+		undo = "put the hubs right"
 		switch n.Edit {
 		case network.HubAdded:
-			title, undo = where+" was added to "+netw, "take that relay off"
+			title, undo = where+" was added to "+netw, "take that hub off"
 		case network.HubDropped:
 			title = where + " was taken off " + netw
 		case network.HubTaken, network.HubCert:

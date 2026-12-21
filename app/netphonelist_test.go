@@ -250,7 +250,7 @@ func TestRemoveAPhone(t *testing.T) {
 	a.handle(NetworkPhoneRemove{ID: l.id})
 	key := base64.StdEncoding.EncodeToString(a.net.roster.Phones[0].WireGuard)
 	q := answerAll(t, "Remove pixel from Home?", a)
-	if !q.Danger || len(q.Facts) != 1 || q.Facts[0].Name != "pixel · "+key[:5]+"…"+key[40:] || !strings.Contains(q.Text, "both relays at once") ||
+	if !q.Danger || len(q.Facts) != 1 || q.Facts[0].Name != "pixel · "+key[:5]+"…"+key[40:] || !strings.Contains(q.Text, "both hubs at once") ||
 		!strings.Contains(q.Text, "Its tunnels stay in the WireGuard app but reach nothing. Delete them there.") {
 		t.Fatalf("the question is %+v", q)
 	}

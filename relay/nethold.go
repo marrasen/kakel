@@ -255,7 +255,7 @@ func (s *NetworkServer) told(id string) {
 		err = writeWhole(filepath.Join(s.dir, RosterFile), body)
 	}
 	if err != nil {
-		s.logf("network relay: keep that %s was told of its removal: %v", network.IDPrefix(id), err)
+		s.logf("hub: keep that %s was told of its removal: %v", network.IDPrefix(id), err)
 		return
 	}
 	next.size = len(body)

@@ -217,7 +217,7 @@ func TestAVersionTurnedDownBarsNoRemoval(t *testing.T) {
 		if err != nil {
 			t.Fatalf("the stolen laptop isn't removed: %v", err)
 		}
-		if !slices.ContainsFunc(out.Problems, func(p string) bool { return strings.Contains(p, "Take that relay off") }) {
+		if !slices.ContainsFunc(out.Problems, func(p string) bool { return strings.Contains(p, "Take that hub off") }) {
 			t.Errorf("nothing says what to do about the first relay: %q", out.Problems)
 		}
 		rl := roster(t, h.laptop).Relays[1]

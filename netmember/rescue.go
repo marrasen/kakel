@@ -65,7 +65,7 @@ var (
 	// ErrHoldsRecords says that the list leaves a hub or relay out that didn't
 	// hand its records over, as an older one gives them only once this kakel is
 	// in the network.
-	ErrHoldsRecords = errors.New("a hub or relay that has the names and all else of the network would leave it before it handed them over")
+	ErrHoldsRecords = errors.New("a hub that has the names and all else of the network would leave it before it handed them over")
 	// ErrNobodyTook says that a hub's answer to what was signed was lost, and
 	// that none has it.
 	ErrNobodyTook = errors.New("the hub was asked again, and didn't take what was signed, so nothing changed")
@@ -901,7 +901,7 @@ func (r *Rescue) takeFrom(ctx context.Context, look *hubLook, typed network.Rela
 				continue
 			}
 			if most--; most < 0 || len(asked) > mostAskedInAll {
-				log.Printf("network: recover: the list names more hubs and relays than are asked now, so %s is asked later", rl.Where())
+				log.Printf("network: recover: the list names more hubs than are asked now, so %s is asked later", rl.Where())
 				return
 			}
 			asked[string(rl.Pin)] = true
@@ -920,7 +920,7 @@ func (r *Rescue) takeFrom(ctx context.Context, look *hubLook, typed network.Rela
 		case stop != nil:
 			continue
 		case errors.Is(a.err, ErrSheetReplaced):
-			log.Printf("network: recover: the relay at %s holds a version that replaced the recovery code", a.rl.Where())
+			log.Printf("network: recover: the hub at %s holds a version that replaced the recovery code", a.rl.Where())
 			stop = a.err
 		case relay.KeyRefused(a.err) && !waits:
 			// Nobody typed this one: whoever has an admin key may have added it,
@@ -932,9 +932,9 @@ func (r *Rescue) takeFrom(ctx context.Context, look *hubLook, typed network.Rela
 			// would fork the network.
 			stop = codeRefused(a.rl, a.err)
 		case a.err != nil:
-			log.Printf("network: recover: couldn't read the roster on the relay at %s: %v", a.rl.Where(), a.err)
+			log.Printf("network: recover: couldn't read the roster on the hub at %s: %v", a.rl.Where(), a.err)
 		case a.newest.Network != newest.Network:
-			log.Printf("network: recover: the relay at %s holds another network's roster", a.rl.Where())
+			log.Printf("network: recover: the hub at %s holds another network's roster", a.rl.Where())
 		default:
 			got = append(got, a)
 			if a.newest.Version > newest.Version && a.depth <= mostFollowed {
@@ -954,7 +954,7 @@ func (r *Rescue) takeFrom(ctx context.Context, look *hubLook, typed network.Rela
 		return err
 	}
 	got = append([]answer{{rl: src, handed: first}}, got...)
-	keyErrs := []error{errors.New("none of the network's hubs and relays holds a data key for the recovery code, so the config can't be opened")}
+	keyErrs := []error{errors.New("none of the network's hubs holds a data key for the recovery code, so the config can't be opened")}
 	keyed := false
 	for _, a := range got {
 		keyed = keyed || len(a.keys) > 0

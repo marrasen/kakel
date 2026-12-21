@@ -263,7 +263,7 @@ func (s *NetworkServer) startWireGuard(listen string, door *hubDoor) (netip.Addr
 		if w.hub != nil {
 			_ = w.hub.Close()
 		}
-		return fail(errors.New("WireGuard: the relay is closed, or runs WireGuard already"))
+		return fail(errors.New("WireGuard: the hub is closed, or runs WireGuard already"))
 	}
 	s.wg = w
 	s.followDoorLocked(s.rosters.newest())
@@ -317,7 +317,7 @@ func (s *NetworkServer) wgTCP(req *WGRequest) {
 			serveTestPage(req)
 			return
 		}
-		req.s.logRefused(req.From.Addr(), "network relay: WireGuard: reset %s → %s: a test peer reaches only %s",
+		req.s.logRefused(req.From.Addr(), "hub: WireGuard: reset %s → %s: a test peer reaches only %s",
 			req.From, req.To, wgTestPageAt)
 		req.Reset()
 		return
@@ -355,7 +355,7 @@ func (l *wgErrLog) errorf(format string, args ...any) {
 	}
 	l.last[format] = now
 	l.mu.Unlock()
-	l.logf("network relay: WireGuard: "+format+" (like errors are left out for a minute)", args...)
+	l.logf("hub: WireGuard: "+format+" (like errors are left out for a minute)", args...)
 }
 
 // wireGuardKey reads the private key kept at path, or makes one and
@@ -369,14 +369,14 @@ func wireGuardKey(path string, logf func(format string, args ...any)) (priv, pub
 		// Windows keeps no such mode bits: there the folder's access
 		// list guards the key.
 		if fi, serr := os.Stat(path); serr == nil && runtime.GOOS != "windows" && fi.Mode().Perm()&0o077 != 0 {
-			logf("network relay: %s may be read by others (mode %04o): anybody who reads it can pose as this relay to every phone."+
+			logf("hub: %s may be read by others (mode %04o): anybody who reads it can pose as this hub to every phone."+
 				" Make it 0600: chmod 600 %s", path, fi.Mode().Perm(), path)
 		}
 		raw, derr := base64.StdEncoding.DecodeString(strings.TrimSpace(string(b)))
 		if derr != nil || len(raw) != 32 {
 			return priv, pub, fmt.Errorf("%s holds no WireGuard key. Put back the one it held,"+
-				" or move it away to make a new one: every phone then needs this relay's code again,"+
-				" and an admin kakel says so in Settings › Network › Relays: This relay's WireGuard key changed", path)
+				" or move it away to make a new one: every phone then needs this hub's code again,"+
+				" and an admin kakel says so in Settings › Network › Every hub, in order: This hub's WireGuard key changed", path)
 		}
 		k, kerr := ecdh.X25519().NewPrivateKey(raw)
 		if kerr != nil {
@@ -521,7 +521,7 @@ func (s *NetworkServer) syncPhones(when string) {
 	}
 	if uapi.Len() > 0 {
 		if err := w.ipcSet(uapi.String()); err != nil {
-			s.logf("network relay: WireGuard: set the phones' peers: %v; every peer is set again in %v", err, w.retryAfter)
+			s.logf("hub: WireGuard: set the phones' peers: %v; every peer is set again in %v", err, w.retryAfter)
 			// What the device holds is unsure now: some lines may have
 			// taken, some not. The next sync replaces every peer.
 			w.unsure = true
@@ -546,19 +546,19 @@ func (s *NetworkServer) syncPhones(when string) {
 	slices.Sort(gone)
 	slices.Sort(added)
 	for _, p := range gone {
-		s.logf("network relay: WireGuard: phone %s is a peer no more", p)
+		s.logf("hub: WireGuard: phone %s is a peer no more", p)
 	}
 	if n > 0 {
-		s.logf("network relay: WireGuard: cut %d connections of phones that left", n)
+		s.logf("hub: WireGuard: cut %d connections of phones that left", n)
 	}
 	for _, p := range added {
-		s.logf("network relay: WireGuard: phone %s is a peer", p)
+		s.logf("hub: WireGuard: phone %s is a peer", p)
 	}
 	switch {
 	case why != "" && (why != w.why || !w.said):
-		s.logf("network relay: WireGuard serves no phones%s: %s", when, why)
+		s.logf("hub: WireGuard serves no phones%s: %s", when, why)
 	case why == "" && (w.why != "" || !w.said || len(added)+len(gone) > 0 || when != ""):
-		s.logf("network relay: WireGuard serves %s%s", countPhones(len(w.peers)), when)
+		s.logf("hub: WireGuard serves %s%s", countPhones(len(w.peers)), when)
 	}
 	w.why, w.said = why, true
 }
@@ -584,20 +584,20 @@ func (s *NetworkServer) phonePeersLocked(own [32]byte) (map[[32]byte]wgPeer, str
 	want := map[[32]byte]wgPeer{}
 	newest := s.rosters.newest()
 	if newest == nil {
-		return want, "the relay holds no roster yet"
+		return want, "the hub holds no roster yet"
 	}
 	i := slices.IndexFunc(newest.Relays, func(rl network.Relay) bool { return string(rl.Pin) == string(s.cur.pin) })
 	if i < 0 {
-		return want, "the newest roster does not list this relay"
+		return want, "the newest roster does not list this hub"
 	}
 	rw := newest.Relays[i].WireGuard
 	switch {
 	case !rw.LiveWG():
-		return want, "this relay's entry in the roster has no WireGuard key yet. An admin kakel adds it:" +
-			" Settings › Network › Relays › Add to the network"
+		return want, "this hub's entry in the roster has no WireGuard key yet. An admin kakel adds it:" +
+			" Settings › Network › Every hub, in order › Add to the network"
 	case string(rw.Key) != string(own[:]):
-		return want, fmt.Sprintf("the roster names another WireGuard key for this relay (%s), not its own (%s)."+
-			" If its %s was lost or replaced, an admin kakel says so: This relay's WireGuard key changed",
+		return want, fmt.Sprintf("the roster names another WireGuard key for this hub (%s), not its own (%s)."+
+			" If its %s was lost or replaced, an admin kakel says so: This hub's WireGuard key changed",
 			base64.StdEncoding.EncodeToString(rw.Key), base64.StdEncoding.EncodeToString(own[:]), WireGuardKeyFile)
 	}
 	for _, p := range newest.LivePhones() {
@@ -755,11 +755,11 @@ func (s *NetworkServer) watchPhones(w *relayWG) {
 			was, known := seen[k]
 			first = first || !cur.handshake.IsZero() && was.handshake.IsZero()
 			if cur.handshake.After(was.handshake) && (!known || was.handshake.IsZero() || now.Sub(was.rxAt) >= wgQuiet) {
-				s.logf("network relay: WireGuard: phone %s in from %s", phoneLabel(p), cur.endpoint)
+				s.logf("hub: WireGuard: phone %s in from %s", phoneLabel(p), cur.endpoint)
 				moves.came(k, cur.endpoint)
 				s.sawFromAt(cur.endpoint, p.id)
 			} else if line := moves.saw(k, p, cur.endpoint, now); line != "" {
-				s.logf("network relay: WireGuard: %s", line)
+				s.logf("hub: WireGuard: %s", line)
 			}
 			cur.rxAt = was.rxAt
 			if !known || cur.rx > was.rx {
@@ -890,12 +890,12 @@ func (s *NetworkServer) serveWireGuard(w http.ResponseWriter, r *http.Request, c
 		return
 	}
 	if !c.isAdmin() {
-		http.Error(w, "only an admin kakel asks for the relay's WireGuard key", http.StatusForbidden)
+		http.Error(w, "only an admin kakel asks for the hub's WireGuard key", http.StatusForbidden)
 		return
 	}
 	wg := s.wireGuard()
 	if wg == nil {
-		http.Error(w, "this relay runs no WireGuard: start it with -wireguard-listen", http.StatusNotFound)
+		http.Error(w, "this hub runs no WireGuard: start it with -wireguard-listen", http.StatusNotFound)
 		return
 	}
 	info := WireGuardInfo{Key: wg.pub[:], Port: int(wg.bound.Port())}
@@ -917,7 +917,7 @@ func (c *NetworkClient) WireGuard(ctx context.Context) (WireGuardInfo, error) {
 		return WireGuardInfo{}, err
 	}
 	if len(out.Key) != 32 || out.Port < 1 || out.Port > 65535 || len(out.Door) != 0 && len(out.Door) != DoorKeyBytes {
-		return WireGuardInfo{}, fmt.Errorf("network relay %s: a garbled WireGuard key or port", c.where())
+		return WireGuardInfo{}, fmt.Errorf("hub %s: a garbled WireGuard key or port", c.where())
 	}
 	// A relay of this branch's first days said every LAN address it had,
 	// as many as a computer with Docker's bridges has: the first ones

@@ -180,7 +180,7 @@ func TestShotsNetworkPhones(t *testing.T) {
 	rows("r6-codes-back")
 	// The codes again: the relays first, with one away.
 	again := app.NetPhoneAdd{Seq: 2, Title: "pixel's codes", Show: true, Name: "pixel",
-		Steps:  []app.NetPhoneStep{{Label: "Relays"}, {Label: "home", Code: true}, {Label: "picard", Code: true}, {Label: "Start page"}},
+		Steps:  []app.NetPhoneStep{{Label: "Hubs"}, {Label: "home", Code: true}, {Label: "picard", Code: true}, {Label: "Start page"}},
 		Relays: relays(app.NetPhoneRelay{Address: home.Address, Name: "home", Says: app.NetPhoneLine{Text: "Asking home whether it runs WireGuard…"}}, app.NetPhoneRelay{Address: picard.Address, Name: "picard", Says: app.NetPhoneLine{Text: "Asking picard whether it runs WireGuard…"}})}
 	add = again
 	show("s1-asking")
@@ -250,11 +250,11 @@ func TestShotsPhoneAsks(t *testing.T) {
 func phoneAsks() []app.Ask {
 	return []app.Ask{
 		{Title: "Remove pixel from Home?", Yes: "Remove", No: "Cancel", Danger: true,
-			Text: "Its key stops working on both relays at once, and its WireGuard tunnels go dead. Anything it already opened, it may have kept.\n\n" +
+			Text: "Its key stops working on both hubs at once, and its WireGuard tunnels go dead. Anything it already opened, it may have kept.\n\n" +
 				"Its tunnels stay in the WireGuard app but reach nothing. Delete them there. To use the phone again, add it again: it gets a new key.",
 			Facts: []app.AskFact{{Label: "Phone key", Name: "pixel · 8kVw3…Qe0="}}},
 		{Title: "Give pixel a new key?", Yes: "Give it a new key", Icon: "key-round",
-			Text: "Its old key stops working on both relays at once, and its WireGuard tunnels go dead. kakel then shows its new codes, to scan with the phone. " +
+			Text: "Its old key stops working on both hubs at once, and its WireGuard tunnels go dead. kakel then shows its new codes, to scan with the phone. " +
 				"It keeps its address, and reaches the same services.\n\nFrom then on this kakel keeps its key, and shows its codes."},
 		{Title: "Rename pixel", Yes: "Rename", Icon: "smartphone", Prompts: []string{"Name, as pixel"}, Values: []string{"pixel"},
 			Text: "The name is for your kakels. The phone itself, and its tunnels, stay as they are."},

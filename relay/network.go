@@ -435,7 +435,7 @@ type liveConn struct {
 }
 
 // broughtFull says a kakel has mostBrought streams.
-const broughtFull = "the kakels connected to that one take all the places it has at the relay; close some windows on it, or try again"
+const broughtFull = "the kakels connected to that one take all the places it has at the hub; close some windows on it, or try again"
 
 // liveLocked counts the requests and streams key holds now: its own, and
 // those it brought for other kakels' joins.
@@ -807,7 +807,7 @@ func (s *NetworkServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if own >= mostLive && !asked {
 		s.mu.Unlock()
-		http.Error(w, fmt.Sprintf("one kakel may hold %d requests to the relay at once", mostLive), http.StatusServiceUnavailable)
+		http.Error(w, fmt.Sprintf("one kakel may hold %d requests to the hub at once", mostLive), http.StatusServiceUnavailable)
 		return
 	}
 	stream := door == netControl || door == netJoin || (door == netAccept && r.Method != http.MethodDelete)
@@ -819,7 +819,7 @@ func (s *NetworkServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if !stream && !forPhone && !s.pacedLocked(keyHex, now) {
 		s.mu.Unlock()
-		http.Error(w, "too much asked of the relay at once; wait a moment", http.StatusTooManyRequests)
+		http.Error(w, "too much asked of the hub at once; wait a moment", http.StatusTooManyRequests)
 		return
 	}
 	lc := &liveConn{key: key, conn: rawConn(r), name: r.TLS.ServerName, control: door == netControl, phone: forPhone, join: forJoin, recovery: c.recovery}
@@ -918,7 +918,7 @@ func (s *NetworkServer) heavyStart(w http.ResponseWriter, who string) bool {
 		return true
 	default:
 		s.heavyUncount(who)
-		http.Error(w, "the relay is busy with other pushes and pulls; try again in a moment", http.StatusServiceUnavailable)
+		http.Error(w, "the hub is busy with other pushes and pulls; try again in a moment", http.StatusServiceUnavailable)
 		return false
 	}
 }
@@ -1032,7 +1032,7 @@ func (s *NetworkServer) serveControl(w http.ResponseWriter, r *http.Request, c c
 		return
 	}
 	defer func() { _ = ws.CloseNow() }()
-	s.logf("network relay: %s online", id)
+	s.logf("hub: %s online", id)
 	ctx := ws.CloseRead(r.Context())
 	go keepUp(ctx, ws, nil)
 	write := func(line []byte) bool {
@@ -1043,7 +1043,7 @@ func (s *NetworkServer) serveControl(w http.ResponseWriter, r *http.Request, c c
 	for {
 		select {
 		case <-ctx.Done():
-			s.logf("network relay: %s away", id)
+			s.logf("hub: %s away", id)
 			return
 		case <-ctl.h.out:
 			// What was queued goes first: a removed kakel's proof that it
@@ -1062,7 +1062,7 @@ func (s *NetworkServer) serveControl(w http.ResponseWriter, r *http.Request, c c
 				s.told(id)
 			}
 			go func() { _ = ws.Close(websocket.StatusNormalClosure, ctl.h.why) }()
-			s.logf("network relay: %s let go: %s", id, ctl.h.why)
+			s.logf("hub: %s let go: %s", id, ctl.h.why)
 			return
 		case line := <-ctl.h.knocks:
 			if !write(line) {
@@ -1125,7 +1125,7 @@ func (s *NetworkServer) serveJoin(w http.ResponseWriter, r *http.Request, c call
 		return
 	}
 	if s.splice.missing(s.splice.misses, from, time.Now()) {
-		http.Error(w, "too many kakels not on the relay were asked for; wait a minute", http.StatusTooManyRequests)
+		http.Error(w, "too many kakels not on the hub were asked for; wait a minute", http.StatusTooManyRequests)
 		return
 	}
 	s.mu.Lock()
@@ -1141,7 +1141,7 @@ func (s *NetworkServer) serveJoin(w http.ResponseWriter, r *http.Request, c call
 	}
 	if ctl == nil {
 		s.splice.missed(s.splice.misses, from, time.Now())
-		http.Error(w, "that kakel is not on the relay now", http.StatusNotFound)
+		http.Error(w, "that kakel is not on the hub now", http.StatusNotFound)
 		return
 	}
 	copies := r.URL.Query().Get("copies") == "1"
@@ -1162,7 +1162,7 @@ func (s *NetworkServer) serveJoin(w http.ResponseWriter, r *http.Request, c call
 		http.Error(w, joinRefused, http.StatusServiceUnavailable)
 		return
 	case errLeft:
-		http.Error(w, "that kakel left the relay", http.StatusBadGateway)
+		http.Error(w, "that kakel left the hub", http.StatusBadGateway)
 		return
 	default:
 		http.Error(w, "that kakel did not answer", http.StatusGatewayTimeout)
@@ -1174,7 +1174,7 @@ func (s *NetworkServer) serveJoin(w http.ResponseWriter, r *http.Request, c call
 		_ = far.Close(websocket.StatusGoingAway, "the kakel connecting left")
 		return
 	}
-	s.logf("network relay: %s joined %s", from, to)
+	s.logf("hub: %s joined %s", from, to)
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	join(cancel, carried(ctx, near), carried(ctx, far))
@@ -1186,7 +1186,7 @@ func (s *NetworkServer) serveJoin(w http.ResponseWriter, r *http.Request, c call
 const joinRefused = "too many are connecting to that kakel at once; try again"
 
 // ErrJoinRefused says the other kakel took no stream.
-var ErrJoinRefused = errors.New("relay: that kakel takes no connections now")
+var ErrJoinRefused = errors.New("hub: that kakel takes no connections now")
 
 // refusedJoin is joinRefused as the relay said it, and ErrJoinRefused.
 type refusedJoin struct{ error }
@@ -1346,17 +1346,17 @@ func (s *NetworkServer) pushRostersLocked(c caller, p RosterPush) (int, string) 
 	var lost []network.SignedRoster
 	if old.newest() == nil {
 		if p.Base != 0 {
-			return http.StatusConflict, "the relay holds no roster"
+			return http.StatusConflict, "the hub holds no roster"
 		}
 		if len(p.Rosters) == 0 {
-			return http.StatusConflict, "the relay holds no roster to vouch for"
+			return http.StatusConflict, "the hub holds no roster to vouch for"
 		}
 		chain, err := openChain(p.Rosters)
 		if err != nil {
 			return refusedStatus(err), err.Error()
 		}
 		if _, ok := chain[len(chain)-1].DeviceByKey(c.key); !ok {
-			return http.StatusForbidden, "the first roster on a relay is pushed by a kakel it lists"
+			return http.StatusForbidden, "the first roster on a hub is pushed by a kakel it lists"
 		}
 		if s.owner != nil {
 			if why := s.owner.takesBack(chain, p.Vouch); why != "" {
@@ -1371,7 +1371,7 @@ func (s *NetworkServer) pushRostersLocked(c caller, p RosterPush) (int, string) 
 	} else {
 		k := old.at(p.Base)
 		if k < 0 {
-			return http.StatusConflict, fmt.Sprintf("the relay holds no roster version %d to follow", p.Base)
+			return http.StatusConflict, fmt.Sprintf("the hub holds no roster version %d to follow", p.Base)
 		}
 		rest := p.Rosters
 		// Versions the relay holds already are skipped.
@@ -1423,13 +1423,13 @@ func (s *NetworkServer) pushRostersLocked(c caller, p RosterPush) (int, string) 
 	if v := p.Vouch; v != nil {
 		i := next.at(v.Version)
 		if i < 0 {
-			return http.StatusConflict, fmt.Sprintf("the relay holds no roster version %d to keep a vouch for", v.Version)
+			return http.StatusConflict, fmt.Sprintf("the hub holds no roster version %d to keep a vouch for", v.Version)
 		}
 		if err := network.CheckVouch(next.opened[i], v.Sig); err != nil {
 			return http.StatusBadRequest, "the vouch is not the recovery code's for that version"
 		}
 		if next.vouch != nil && v.Version < next.vouch.Version {
-			return http.StatusConflict, "the relay keeps a vouch for a newer version"
+			return http.StatusConflict, "the hub keeps a vouch for a newer version"
 		}
 		next.vouch = &network.RecoveryVouch{Version: v.Version, Sig: slices.Clone(v.Sig)}
 	}
@@ -1441,8 +1441,8 @@ func (s *NetworkServer) pushRostersLocked(c caller, p RosterPush) (int, string) 
 		return http.StatusInternalServerError, err.Error()
 	}
 	if err := writeWhole(filepath.Join(s.dir, RosterFile), body); err != nil {
-		s.logf("network relay: keep the roster: %v", err)
-		return http.StatusInternalServerError, "the relay could not keep the roster"
+		s.logf("hub: keep the roster: %v", err)
+		return http.StatusInternalServerError, "the hub could not keep the roster"
 	}
 	next.size = len(body)
 	s.rosters = next
@@ -1453,7 +1453,7 @@ func (s *NetworkServer) pushRostersLocked(c caller, p RosterPush) (int, string) 
 	now := next.newest()
 	s.keepOwnerLocked(next.opened)
 	if was == nil || !bytes.Equal(was.Hash(), now.Hash()) {
-		s.logf("network relay: roster version %d", now.Version)
+		s.logf("hub: roster version %d", now.Version)
 		if was != nil && (now.Epoch < was.Epoch || now.Epoch == was.Epoch && !bytes.Equal(now.KeyCheck, was.KeyCheck)) {
 			// A fork went back before an epoch, or has another data key
 			// with its number: records sealed under the epochs it dropped
@@ -1465,7 +1465,7 @@ func (s *NetworkServer) pushRostersLocked(c caller, p RosterPush) (int, string) 
 				above--
 			}
 			if err := s.records.dropAbove(above); err != nil {
-				s.logf("network relay: drop records of a dropped epoch: %v", err)
+				s.logf("hub: drop records of a dropped epoch: %v", err)
 			}
 		}
 		s.broadcastLocked(NetEvent{Event: EventRoster, Roster: now.Version})
@@ -1502,7 +1502,7 @@ func (s *NetworkServer) keepOwnerLocked(chain []*network.Roster) {
 	// it from the roster again.
 	s.owner, s.heldClaim = o, nil
 	if err := writeOwner(s.dir, o); err != nil {
-		s.logf("network relay: keep %s: %v", NetworkOwnerFile, err)
+		s.logf("hub: keep %s: %v", NetworkOwnerFile, err)
 	}
 }
 
@@ -1703,7 +1703,7 @@ func (s *NetworkServer) pushRecordsLocked(p RecordPush) (int, NetRefused) {
 	for _, pr := range p.Records {
 		sl := pr.Sealed
 		if why := sealedShape(sl, newest.Epoch); why != "" {
-			return refuse(http.StatusBadRequest, "not a record the relay keeps: "+why)
+			return refuse(http.StatusBadRequest, "not a record the hub keeps: "+why)
 		}
 		// Only a device that may seal a record pushes it, so none can
 		// jam another's record with junk at a high revision.
@@ -1737,7 +1737,7 @@ func (s *NetworkServer) pushRecordsLocked(p RecordPush) (int, NetRefused) {
 			if sl.Revision > mostJump {
 				// Nor to a copy the relay doesn't hold, as while
 				// kakels fill a wiped relay again.
-				return refuse(http.StatusBadRequest, fmt.Sprintf("a record the relay doesn't hold may be at most at revision %d", mostJump))
+				return refuse(http.StatusBadRequest, fmt.Sprintf("a record the hub doesn't hold may be at most at revision %d", mostJump))
 			}
 			count++
 		}
@@ -1745,7 +1745,7 @@ func (s *NetworkServer) pushRecordsLocked(p RecordPush) (int, NetRefused) {
 		lines = append(lines, l)
 	}
 	if len(held) > 0 {
-		st, r := refuse(http.StatusConflict, "the relay holds other revisions of some records; merge and push again")
+		st, r := refuse(http.StatusConflict, "the hub holds other revisions of some records; merge and push again")
 		r.Held = held
 		return st, r
 	}
@@ -1771,8 +1771,8 @@ func (s *NetworkServer) pushRecordsLocked(p RecordPush) (int, NetRefused) {
 		return http.StatusOK, NetRefused{Newest: newest.Version}
 	}
 	if err := rs.add(lines); err != nil {
-		s.logf("network relay: keep records: %v", err)
-		return refuse(http.StatusInternalServerError, "the relay could not keep the records")
+		s.logf("hub: keep records: %v", err)
+		return refuse(http.StatusInternalServerError, "the hub could not keep the records")
 	}
 	s.broadcastLocked(NetEvent{Event: EventRecords, Records: rs.seq})
 	return http.StatusOK, NetRefused{Newest: newest.Version}
@@ -1812,7 +1812,7 @@ func (s *NetworkServer) serveEnrol(w http.ResponseWriter, r *http.Request, c cal
 			http.Error(w, "enrol/<id> takes the invite's enrolment key, whose ID is id", http.StatusBadRequest)
 			return
 		case !exp.After(now) || exp.Sub(now) > longestInvite:
-			http.Error(w, "an invite stays open on the relay for up to an hour", http.StatusBadRequest)
+			http.Error(w, "an invite stays open on the hub for up to an hour", http.StatusBadRequest)
 			return
 		}
 		s.mu.Lock()
@@ -1829,7 +1829,7 @@ func (s *NetworkServer) serveEnrol(w http.ResponseWriter, r *http.Request, c cal
 			}
 		}
 		if len(s.invites) >= mostInvites || by >= mostInvitesBy {
-			http.Error(w, "the relay has as many invites open as it takes; close some", http.StatusServiceUnavailable)
+			http.Error(w, "the hub has as many invites open as it takes; close some", http.StatusServiceUnavailable)
 			return
 		}
 		s.invites[id] = &netInvite{key: slices.Clone(o.Key), expires: exp, opener: c.device.ID}

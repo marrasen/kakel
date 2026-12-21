@@ -524,11 +524,11 @@ func (t *networkTab) memberPage() gunim.Node {
 		phones.node, foldsAt(hub.node, hubElse.fold, paper.fold)}
 	parts = append(parts, ports.sections()...)
 	parts = append(parts, addrs.node,
-		section("Direct at home", "On a home network, your kakels reach each other without the relay.", lanSays, home))
+		section("Direct at home", "On a home network, your kakels reach each other without the hub.", lanSays, home))
 	parts = append(parts, keys.sections()...)
 	parts = append(parts, lend.sections()...)
 	parts = append(parts,
-		section("Relays", "Where your kakels meet, tried in this order, and each certificate's fingerprint.", relays.node),
+		section("Every hub, in order", "Your kakels try them from the top down. Each one shows the fingerprint of its certificate.", relays.node),
 		section("This kakel", "", role, devPrint, kept, buttons(newKeys, t.leave)))
 	return ntColumn(parts...)
 }
@@ -542,16 +542,7 @@ func shownWhere(rl app.NetRelay) string {
 	return rl.Address
 }
 
-// relayOrHub is what rl is called: a hub, which your kakels reach over
-// UDP, or a relay (WORDING.md).
-func relayOrHub(rl app.NetRelay) string {
-	if rl.Hub == app.NetHubIn {
-		return "hub"
-	}
-	return "relay"
-}
-
-// relaysWords says, for the line under the network's name, which relays
+// relaysWords says, for the line under the network's name, which hubs
 // this kakel reaches, and whether it reaches any.
 func relaysWords(rs []app.NetRelay) (string, bool) {
 	var on, off []string
@@ -564,15 +555,15 @@ func relaysWords(rs []app.NetRelay) (string, bool) {
 	}
 	switch {
 	case len(rs) == 0:
-		return "The roster lists no relay", false
+		return "The roster lists no hub", false
 	case len(off) == 0 && len(rs) == 1:
-		return "The " + relayOrHub(rs[0]) + " at " + shownWhere(rs[0]) + " is reached", true
+		return "The hub at " + shownWhere(rs[0]) + " is reached", true
 	case len(off) == 0:
-		return "Every relay is reached", true
+		return "Every hub is reached", true
 	case len(on) == 0 && len(rs) == 1:
-		return "The " + relayOrHub(rs[0]) + " at " + shownWhere(rs[0]) + " can't be reached now", false
+		return "The hub at " + shownWhere(rs[0]) + " can't be reached now", false
 	case len(on) == 0:
-		return "No relay can be reached now", false
+		return "No hub can be reached now", false
 	}
 	return "Reached through " + strings.Join(on, " and ") + "; " + strings.Join(off, " and ") + " can't be reached now", true
 }
@@ -598,9 +589,9 @@ type relayList struct {
 
 func newRelayList() *relayList {
 	l := &relayList{list: widget.NewList(), note: newFormNote()}
-	l.addr = ntField("The hub's line, kakelhub1.…, or a relay's host:port")
-	l.print = ntField("Fingerprint the relay printed, SHA256:…")
-	l.claim = ntField("Claim token the relay printed")
+	l.addr = ntField("The hub's line, kakelhub1.…, or its host:port")
+	l.print = ntField("Fingerprint the hub printed, SHA256:…")
+	l.claim = ntField("Claim token the hub printed")
 	l.commit = widget.NewButton("Add")
 	l.commit.Kind = widget.ButtonPrimary
 	cancel := widget.NewButton("Cancel")
@@ -629,7 +620,7 @@ func newRelayList() *relayList {
 	form := ntColumn(
 		faintLabel("On the server, start the hub first: kakel -serve -hub 24873 -hub-name home.example.net -install. "+
 			"Paste the one line it prints. Your kakels try it after the hubs above."),
-		faintLabel("A relay on a server, kakel -relay -network-listen :7443, takes its address, fingerprint and claim token instead."),
+		faintLabel("An older hub on a server, kakel -relay -network-listen :7443, takes its address, fingerprint and claim token instead."),
 		l.addr, l.apart, l.note.fold, formButtons(l.commit, cancel))
 	l.form = widget.NewFold(form, false)
 	l.node = ntColumn(l.list, buttons(l.add), l.form)
@@ -706,19 +697,19 @@ func newRelayRow() *relayRow {
 	r.guardSays.Fades, r.guardSays.Size = true, widget.CaptionSize
 	r.join = widget.NewButton("Add to the network")
 	r.join.Icon = icon.Smartphone
-	r.join.Tooltip = "Let phones use this relay, with the WireGuard app"
+	r.join.Tooltip = "Let phones use this hub, with the WireGuard app"
 	r.guard = widget.NewFold(r.guardSays, false)
 	r.guardJoin = widget.NewFold(under(buttons(r.join), linkUnder), false)
-	r.changed = widget.NewButton("This relay's WireGuard key changed…")
+	r.changed = widget.NewButton("This hub's WireGuard key changed…")
 	r.changed.Icon = icon.KeyRound
-	r.changed.Tooltip = "Put the key the relay has now in the network"
+	r.changed.Tooltip = "Put the key the hub has now in the network"
 	r.moved = widget.NewFold(under(buttons(r.changed), linkUnder), false)
 	r.hubSays = faintLabel("")
 	r.hubSays.Fades, r.hubSays.Size = true, widget.CaptionSize
 	r.hub = widget.NewFold(r.hubSays, false)
 	r.letIn = widget.NewButton("Let kakels in over UDP")
 	r.letIn.Icon = icon.Network
-	r.letIn.Tooltip = "Your kakels reach this relay over UDP, on the port phones use, and need no TCP port"
+	r.letIn.Tooltip = "Your kakels reach this hub over UDP, on the port phones use, and need no TCP port"
 	r.hubJoin = widget.NewFold(under(buttons(r.letIn), linkUnder), false)
 	r.tcpOff = widget.NewButton("Stop using TCP…")
 	r.tcpOff.Icon = icon.Unplug
@@ -780,12 +771,12 @@ func (r *relayRow) show(rl app.NetRelay, can relayCan, u *gunim.UI) {
 	r.join.Why = "Only a laptop or desktop holding the network's admin key adds it."
 	r.remove.OnClick = func(u *gunim.UI) gunim.Intent { return app.NetworkRelayRemove{Relay: addr} }
 	r.remove.Disabled = !can.remove
-	r.remove.Why = "The network keeps one relay at least, and only a laptop or desktop holding its admin key removes one."
-	r.remove.Tooltip = "Take the relay at " + r.addr.Text + " off the network"
+	r.remove.Why = "The network keeps one hub at least, and only a laptop or desktop holding its admin key removes one."
+	r.remove.Tooltip = "Take the hub at " + r.addr.Text + " off the network"
 	r.cert.OnClick = func(u *gunim.UI) gunim.Intent { return app.NetworkReplaceRelayCert{Relay: addr} }
 	r.cert.Disabled = !can.cert
-	r.cert.Why = "Only a laptop or desktop holding the network's admin key replaces a relay's certificate."
-	r.cert.Tooltip = "Have the relay at " + r.addr.Text + " make a new certificate, and pin it in the roster"
+	r.cert.Why = "Only a laptop or desktop holding the network's admin key replaces a hub's certificate."
+	r.cert.Tooltip = "Have the hub at " + r.addr.Text + " make a new certificate, and pin it in the roster"
 	if can.busy != "" {
 		r.remove.Why, r.cert.Why, r.join.Why, r.changed.Why = can.busy, can.busy, can.busy, can.busy
 		r.letIn.Why, r.tcpOff.Why, r.tcpOn.Why = can.busy, can.busy, can.busy
@@ -872,12 +863,12 @@ func (f *forkNote) show(n app.NetworkState, u *gunim.UI) {
 // kakel can't read risks.
 func forkWords(relays []string) string {
 	if len(relays) == 1 {
-		return "kakel can't check this recovery against the relay at " + relays[0] + ". " +
-			"If you lost that relay for good, take it anyway. If you didn't, wait: someone may be blocking it."
+		return "kakel can't check this recovery against the hub at " + relays[0] + ". " +
+			"If you lost that hub for good, take it anyway. If you didn't, wait: someone may be blocking it."
 	}
-	return "kakel can't check this recovery against the relays at " + strings.Join(relays[:len(relays)-1], ", ") +
+	return "kakel can't check this recovery against the hubs at " + strings.Join(relays[:len(relays)-1], ", ") +
 		" and " + relays[len(relays)-1] + ". " +
-		"If you lost those relays for good, take it anyway. If you didn't, wait: someone may be blocking them."
+		"If you lost those hubs for good, take it anyway. If you didn't, wait: someone may be blocking them."
 }
 
 // roleTitle names a role.
@@ -1001,13 +992,13 @@ func (t *networkTab) invitePage() gunim.Node {
 func lanWords(l app.NetLAN) string {
 	switch {
 	case l.Unsupported:
-		return "Direct at home isn't on this system yet: your kakels reach this one through the relay."
+		return "Direct at home isn't on this system yet: your kakels reach this one through the hub."
 	case !l.Private:
-		return "This computer has no private LAN address now, so your kakels reach it through the relay."
+		return "This computer has no private LAN address now, so your kakels reach it through the hub."
 	case l.Unknown:
-		return "kakel can't tell this network apart from others, as it has no gateway it knows, so it can't be home: your kakels reach this one through the relay."
+		return "kakel can't tell this network apart from others, as it has no gateway it knows, so it can't be home: your kakels reach this one through the hub."
 	case !l.Home:
-		return "This network isn't home, so kakel doesn't listen on it: your kakels reach this one through the relay. Mark it as home only if you trust it."
+		return "This network isn't home, so kakel doesn't listen on it: your kakels reach this one through the hub. Mark it as home only if you trust it."
 	case l.Problem != "":
 		return "kakel couldn't listen on this network: " + l.Problem
 	case !l.Serving:
@@ -1021,7 +1012,7 @@ func lanWords(l app.NetLAN) string {
 	}
 	how := "you marked it as home"
 	if l.Why == "relay" {
-		how = "kakel found the relay on it"
+		how = "kakel found the hub on it"
 	}
 	return "Your kakels on this network reach this one directly, at " + strings.Join(l.Listening, ", ") + " (" + how + ")."
 }

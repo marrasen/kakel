@@ -143,7 +143,7 @@ func TestPhoneCallsRefuseWithASentence(t *testing.T) {
 
 	// No relay runs WireGuard yet.
 	refused("no relay with WireGuard", addrs(entry("10.98.99.2:3773", dev, "T3 Code", wgPub(t))),
-		"127.0.0.1 doesn't run WireGuard yet, so no phone could reach T3 Code. Start 127.0.0.1's relay with -wireguard-listen")
+		"127.0.0.1 doesn't run WireGuard yet, so no phone could reach T3 Code. Start 127.0.0.1's hub with -wireguard-listen")
 	home := homeWG(t, laptop, admin)
 	v := rosterOf(t, laptop).Version
 
@@ -167,7 +167,7 @@ func TestPhoneCallsRefuseWithASentence(t *testing.T) {
 			"two addresses are called t3.kakel"},
 		{"one address and port twice", []network.PhoneAddr{entry("10.98.99.2:80", dev, "a", home),
 			entry("[::ffff:10.98.99.2]:80", dev, "b", home)}, "two services are at 10.98.99.2:80"},
-		{"carried by no relay", []network.PhoneAddr{entry("10.98.99.2:80", dev, "T3 Code")}, "tick a relay"},
+		{"carried by no relay", []network.PhoneAddr{entry("10.98.99.2:80", dev, "T3 Code")}, "tick a hub"},
 		{"carried by an unknown relay", []network.PhoneAddr{entry("10.98.99.2:80", dev, "T3 Code", wgPub(t))}, "tick 127.0.0.1"},
 	} {
 		refused(c.what, addrs(c.a...), c.says)
@@ -183,14 +183,14 @@ func TestPhoneCallsRefuseWithASentence(t *testing.T) {
 	refused("a phone with a long name", errOf(laptop.AddPhone(ctx, admin, network.NewID(), strings.Repeat("x", 65), wgPub(t))), "64 bytes at most")
 	refused("a phone with a control character", errOf(laptop.AddPhone(ctx, admin, network.NewID(), "pi\nxel", wgPub(t))), "control characters")
 	refused("a phone without a WireGuard key", errOf(laptop.AddPhone(ctx, admin, network.NewID(), "pixel", nil)), "a WireGuard key is 32 bytes")
-	refused("a phone with the relay's key", errOf(laptop.AddPhone(ctx, admin, network.NewID(), "pixel", home)), "that WireGuard key is the relay at")
+	refused("a phone with the relay's key", errOf(laptop.AddPhone(ctx, admin, network.NewID(), "pixel", home)), "that WireGuard key is the hub at")
 
 	addr := rosterOf(t, laptop).Relays[0].Address
 	refused("a relay on port 0", laptop.SetRelayWireGuard(ctx, admin, addr, network.RelayWG{Key: home, Port: 0}), "no UDP port")
 	refused("a relay host with a port", laptop.SetRelayWireGuard(ctx, admin, addr, network.RelayWG{Key: home, Port: 51820, Host: "home:51820"}),
 		"without a port")
 	refused("a relay not in the roster", laptop.SetRelayWireGuard(ctx, admin, "nowhere:7443", network.RelayWG{Key: wgPub(t), Port: 51820}),
-		"lists no relay at nowhere:7443")
+		"lists no hub at nowhere:7443")
 	refused("a relay's key changed by Set", laptop.SetRelayWireGuard(ctx, admin, addr, network.RelayWG{Key: wgPub(t), Port: 51820}),
 		"say its key changed")
 	if got := rosterOf(t, laptop).Version; got != v {

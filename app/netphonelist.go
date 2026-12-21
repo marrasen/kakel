@@ -573,7 +573,7 @@ func (a *app) phoneCodesAgain(id string) {
 		// Its adding was cut short: shown, it is in use, once every relay
 		// has it, and the clean-up leaves it.
 		a.net.phoneMaking = id
-		a.net.busy = "Giving every relay " + name + "…"
+		a.net.busy = "Giving every hub " + name + "…"
 		a.netStep(m.EveryRelayHolds, func(err error) {
 			a.net.phoneMaking, a.net.busy = "", ""
 			if err != nil {
@@ -742,11 +742,11 @@ func (a *app) phoneNewKey(id string) {
 func (a *app) phoneEveryRelay() string {
 	switch n := len(a.net.roster.WireGuardRelays()); n {
 	case 0, 1:
-		return "the relay"
+		return "the hub"
 	case 2:
-		return "both relays"
+		return "both hubs"
 	}
-	return "every relay"
+	return "every hub"
 }
 
 // phoneHasKey reports whether the phone of n has the key n, as far as m
@@ -805,7 +805,7 @@ func (a *app) phoneRekey(m *netmember.Member, admin ed25519.PrivateKey, n phoneN
 		a.net.phoneMaking, a.net.busy = "", ""
 		a.phoneRosterNow(m)
 		if !taken {
-			why := "The relay gave no answer"
+			why := "The hub gave no answer"
 			if err != nil {
 				why = capital(err.Error())
 			}
@@ -818,7 +818,7 @@ func (a *app) phoneRekey(m *netmember.Member, admin ed25519.PrivateKey, n phoneN
 				a.failed("Couldn't give "+n.name+" a new key", why+still)
 				return
 			}
-			a.failed("Not known yet whether "+n.name+" has a new key", why+". kakel keeps the new key in your secrets until every relay says whether it has it.")
+			a.failed("Not known yet whether "+n.name+" has a new key", why+". kakel keeps the new key in your secrets until every hub says whether it has it.")
 			return
 		}
 		log.Printf("network: gave the phone %s a new key, which this kakel keeps", n.name)
@@ -828,7 +828,7 @@ func (a *app) phoneRekey(m *netmember.Member, admin ed25519.PrivateKey, n phoneN
 			a.failed("Gave "+n.name+" a new key, with trouble", capital(err.Error())+".")
 		}
 		if behind != nil {
-			a.failed(n.name+"'s old key still works on a relay", phoneBehindWords(behind)+" Until it does, the old key works there, and the new code for it doesn't.")
+			a.failed(n.name+"'s old key still works on a hub", phoneBehindWords(behind)+" Until it does, the old key works there, and the new code for it doesn't.")
 		} else {
 			a.phoneItemsOff(n.name, a.phoneOldItems(n.id, n.item))
 		}
@@ -923,7 +923,7 @@ func (a *app) phoneTakeOff(m *netmember.Member, admin ed25519.PrivateKey, id, na
 		a.net.busy = ""
 		a.phoneRosterNow(m)
 		if unsure {
-			a.failed("Not known yet whether "+name+" was removed", capital(err.Error())+". If it is still under Phones once every relay answers, remove it again.")
+			a.failed("Not known yet whether "+name+" was removed", capital(err.Error())+". If it is still under Phones once every hub answers, remove it again.")
 			return
 		}
 		if !off {
@@ -937,13 +937,13 @@ func (a *app) phoneTakeOff(m *netmember.Member, admin ed25519.PrivateKey, id, na
 		}
 		if behind != nil {
 			// The clean-up takes its key out once no relay has the phone.
-			a.failed(name+"'s key still works on a relay", phoneBehindWords(behind)+" Until it does, "+name+" can connect there, but your kakels refuse it once they know it was removed.")
+			a.failed(name+"'s key still works on a hub", phoneBehindWords(behind)+" Until it does, "+name+" can connect there, but your kakels refuse it once they know it was removed.")
 			return
 		}
 		a.phoneItemsOff(name, a.phoneOldItems(id, ""))
 		a.phoneSettle(m, id)
 		if err == nil {
-			a.worked("Removed "+name, "Its key works on no relay now. Delete its tunnels in the WireGuard app.", "")
+			a.worked("Removed "+name, "Its key works on no hub now. Delete its tunnels in the WireGuard app.", "")
 		}
 	})
 }
@@ -995,9 +995,9 @@ func (a *app) relayKeyChanged(addr string) {
 						a.failed(what, capital(err.Error())+".")
 						return
 					}
-					log.Printf("network: the relay at %s has a new WireGuard key in the network", rl.Where())
+					log.Printf("network: the hub at %s has a new WireGuard key in the network", rl.Where())
 					if behind != nil {
-						a.failed("Not every relay has "+name+"'s new key yet", phoneBehindWords(behind))
+						a.failed("Not every hub has "+name+"'s new key yet", phoneBehindWords(behind))
 					}
 					a.phoneSend(m)
 					says := "Phones can use " + name + " again."

@@ -427,7 +427,7 @@ func (a *app) phoneFor(add *phoneAdding, name string) {
 				a.phoneForOffer(add, *offer, picks, name)
 			}
 		}
-		a.net.busy = "Asking every relay…"
+		a.net.busy = "Asking every hub…"
 		a.netStep(func(ctx context.Context) error {
 			if err := m.EveryRelayHolds(ctx); err != nil {
 				return err
@@ -537,7 +537,7 @@ func (a *app) phoneForMap(picks []NetPhonePick, offer *netmember.Port) (phoneFor
 		}
 	}
 	if len(via) == 0 {
-		return none, errors.New("no relay runs WireGuard for the phone yet")
+		return none, errors.New("no hub runs WireGuard for the phone yet")
 	}
 	out := phoneForAddrsNew{base: slices.Clone(r.PhoneAddrs), addrs: slices.Clone(r.PhoneAddrs)}
 	for _, p := range picks {
@@ -621,7 +621,7 @@ func (a *app) phoneForAddrs(add *phoneAdding, picks []NetPhonePick, name string)
 		}
 		if keep != "" {
 			if err := phoneDefaultKeep(m, []string{keep}); err != nil {
-				log.Printf("network: keep which relays carry new phone addresses: %v", err)
+				log.Printf("network: keep which hubs carry new phone addresses: %v", err)
 			}
 		}
 		return nil

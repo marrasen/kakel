@@ -206,7 +206,7 @@ func (w *relayWG) forHosts(from netip.Addr, to netip.AddrPort, who string, hosts
 			h(rw, r)
 			return
 		}
-		w.logOnce(from, to, "host", "network relay: WireGuard: refused %s's request to %s: it asked for another host (status 421)", who, to)
+		w.logOnce(from, to, "host", "hub: WireGuard: refused %s's request to %s: it asked for another host (status 421)", who, to)
 		rw.Header().Set("Cache-Control", "no-store")
 		rw.Header().Set("Connection", "close")
 		http.Error(rw, "That address isn't served here.", http.StatusMisdirectedRequest)
@@ -521,7 +521,7 @@ var startTemplate = template.Must(template.New("start").Funcs(pageFuncs).Parse(`
 <body>
 <main>
 <h1>You're in through {{text .Relay}}</h1>
-<p class="muted">These are the services this phone can open. A green dot means its kakel is on this relay now.</p>
+<p class="muted">These are the services this phone can open. A green dot means its kakel is on this hub now.</p>
 <h2 id="services">Services</h2>
 {{if .Rows}}<ul class="services" aria-labelledby="services">
 {{range .Rows}}<li data-state="{{.State}}" data-addr="{{.Addr}}" data-port="{{.PortNum}}" data-name="{{.Port}}"{{if .DNS}} data-dns="{{.DNS}}"{{end}} data-carried="{{if .Carried}}1{{else}}0{{end}}" data-web="{{if .SSH}}0{{else}}1{{end}}"{{if .Offered}} data-offered="{{.Offered}}"{{end}}>
@@ -625,7 +625,7 @@ func (s *NetworkServer) startPageLocked(own [32]byte, offered map[wgPortKey]uint
 	d := startData{Style: template.CSS(pageStyle), Script: template.JS(fixScript)}
 	r := s.rosters.newest()
 	me, ok := s.ownRelayLocked(r)
-	d.Relay = "this relay"
+	d.Relay = "this hub"
 	if ok {
 		d.Relay = relayNameIn(r, me)
 	}
@@ -650,12 +650,12 @@ func (s *NetworkServer) startPageLocked(own [32]byte, offered map[wgPortKey]uint
 		switch {
 		case !row.Carried:
 			row.State = "elsewhere"
-			row.Words = "No relay carries it now"
+			row.Words = "No hub carries it now"
 			if by := carriersOf(r, a, own); by != "" {
 				row.Words = "Only through " + by
 			}
 		case ctl == nil:
-			row.State, row.Words = "away", "Its kakel isn't on this relay now"
+			row.State, row.Words = "away", "Its kakel isn't on this hub now"
 		case !ctl.phones:
 			row.State, row.Words = "old", "Its kakel is too old for phones"
 		default:
@@ -807,7 +807,7 @@ func (s *NetworkServer) startPorts(ctx context.Context, w *relayWG, from netip.A
 			a.ports, a.at = ports, time.Now()
 			close(a.done)
 			if err != nil {
-				w.logOnce(from, startAt, "ports "+id, "network relay: WireGuard: the start page for %s links %s's ports with http: asked which speak HTTPS: %v (more like it are left out for a minute)",
+				w.logOnce(from, startAt, "ports "+id, "hub: WireGuard: the start page for %s links %s's ports with http: asked which speak HTTPS: %v (more like it are left out for a minute)",
 					who, network.IDPrefix(id)+"…", err)
 			}
 		}()
@@ -846,7 +846,7 @@ func (s *NetworkServer) serveStart(wg *relayWG, from netip.Addr, phone, who stri
 		s.mu.Unlock()
 		var b bytes.Buffer
 		if err := startTemplate.Execute(&b, d); err != nil {
-			s.logf("network relay: WireGuard: the start page: %v", err)
+			s.logf("hub: WireGuard: the start page: %v", err)
 			http.Error(w, "The start page could not be made.", http.StatusInternalServerError)
 			return
 		}
@@ -874,16 +874,16 @@ func whyPage(r *network.Roster, a network.PhoneAddr, own [32]byte, relayName, wh
 	at := a.Port + " at " + phoneShown(a.Addr) + " can't be reached: "
 	switch why {
 	case wgNotCarried:
-		d.Why = at + "this relay, " + relayName + ", doesn't carry it."
+		d.Why = at + "this hub, " + relayName + ", doesn't carry it."
 		if t := tunnelsOf(r, a, own); t != "" {
 			d.More = "In the WireGuard app, turn on " + t + "."
 		} else {
-			d.More = "No relay that runs WireGuard carries it. Tick a relay for it on a kakel, in Settings › Network › Phone addresses."
+			d.More = "No hub that runs WireGuard carries it. Tick a hub for it on a kakel, in Settings › Network › Phone addresses."
 		}
 	case wgAway:
-		d.Why = at + "its kakel isn't on this relay now."
+		d.Why = at + "its kakel isn't on this hub now."
 		if seen.IsZero() {
-			d.Seen = "It hasn't been on this relay since the relay started."
+			d.Seen = "It hasn't been on this hub since the hub started."
 		} else {
 			d.Seen = "Last seen " + ago(now.Sub(seen)) + "."
 		}
@@ -949,7 +949,7 @@ func ago(d time.Duration) string {
 func (s *NetworkServer) servePlain(d plainData) http.HandlerFunc {
 	var b bytes.Buffer
 	if err := plainTemplate.Execute(&b, d); err != nil {
-		s.logf("network relay: WireGuard: a page for a phone: %v", err)
+		s.logf("hub: WireGuard: a page for a phone: %v", err)
 	}
 	page := b.Bytes()
 	return func(w http.ResponseWriter, r *http.Request) {

@@ -20,7 +20,7 @@ import (
 // moving: a saved kakel in a folder, the question to move it, its card
 // taking its place in the folder as the saved card leaves, and the
 // Sharing pane's Relays page as the network's relays grow in under
-// Your network. Run with KAKEL_SHOTS and DISPLAY set, as TestShots is.
+// Your network, and a share's page that says a hub makes no links. Run with KAKEL_SHOTS and DISPLAY set, as TestShots is.
 func TestShotsNetworkShare(t *testing.T) {
 	dir := os.Getenv("KAKEL_SHOTS")
 	if dir == "" {
@@ -88,4 +88,12 @@ func TestShotsNetworkShare(t *testing.T) {
 		Relays: []app.NetRelay{{Address: "home.example.net:7443"}, {Address: "picard.example.net:7443"}}, Reached: true}
 	publishSp(sp)
 	moving("relays")
+
+	// A share through a relay, with no relay on the list, in a network:
+	// the line under A relay says the hub makes no links (#469).
+	sp.Panes = []app.Pane{{ID: "sp", Kind: app.KindSharing, Title: "Sharing", Row: app.SharingRowShare + "s1", RowAt: 1}}
+	publishSp(sp)
+	sw.sharePane.pick(app.SharingRowShare+"s1", lastUI)
+	settle()
+	shot("no-relay")
 }
