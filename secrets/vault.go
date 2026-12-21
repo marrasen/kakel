@@ -104,6 +104,10 @@ type Item struct {
 	// phone was never added.
 	Device string `json:"device,omitempty"`
 
+	// KeepHere says that the item stays on this computer, also while
+	// passwords and notes are synced with the user's others (sync.go).
+	KeepHere bool `json:"keepHere,omitempty"`
+
 	Made    time.Time `json:"made"`
 	Changed time.Time `json:"changed"`
 }
@@ -160,6 +164,10 @@ type contents struct {
 	LockAfter int64 `json:"lockAfter,omitempty"`
 
 	Entries []entry `json:"entries"`
+
+	// Synced is what this vault keeps of syncing its passwords and notes
+	// with the user's other computers (sync.go).
+	Synced []SyncState `json:"synced,omitempty"`
 }
 
 // ErrLocked says the vault has not been opened yet.
@@ -185,6 +193,8 @@ type Vault struct {
 	// vault is locked. Its presence is what "unlocked" means.
 	data  []byte
 	items []entry
+	// synced is the file's Synced.
+	synced []SyncState
 
 	// saves is the count in the file as it was opened, and what the next
 	// write puts one above.
@@ -456,6 +466,7 @@ func (v *Vault) readContents(data []byte) error {
 		return err
 	}
 	v.items = c.Entries
+	v.synced = c.Synced
 	v.saves = c.Saves
 	v.lockAfter = time.Duration(c.LockAfter) * time.Second
 	v.touch()
@@ -529,6 +540,7 @@ func (v *Vault) refresh() {
 	}
 	v.file = f
 	v.items = c.Entries
+	v.synced = c.Synced
 	v.saves = c.Saves
 	v.lockAfter = time.Duration(c.LockAfter) * time.Second
 }
@@ -612,6 +624,7 @@ func (v *Vault) Lock() {
 		v.items[i].Value = ""
 	}
 	v.items = nil
+	v.synced = nil
 }
 
 // Items is what is in the vault, by name, without any of the secrets.
@@ -1022,7 +1035,7 @@ func (v *Vault) save() error {
 			items[i].Kind = PhoneKey // isVaultKey
 		}
 	}
-	raw, err := json.Marshal(contents{Saves: v.saves, LockAfter: int64(v.lockAfter / time.Second), Entries: items})
+	raw, err := json.Marshal(contents{Saves: v.saves, LockAfter: int64(v.lockAfter / time.Second), Entries: items, Synced: v.synced})
 	if err != nil {
 		return fmt.Errorf("secrets: write %s: %w", v.path, err)
 	}
@@ -1043,6 +1056,10 @@ func (v *Vault) save() error {
 	// removal failed and lost the item anyway.
 	wrote := *v.file
 	wrote.Version = fileVersion
+	if len(v.synced) > 0 {
+		// An older kakel refuses it, and drops nothing.
+		wrote.Version = syncedVersion
+	}
 	wrote.Nonce, wrote.Sealed = nonce, box
 	if err := writeFile(v.path, &wrote); err != nil {
 		// Nothing reached the disk, so the count this vault would write

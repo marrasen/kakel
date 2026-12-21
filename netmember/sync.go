@@ -526,6 +526,11 @@ func (s *syncer) take(sl network.Sealed) {
 		s.junk[sl.ID] = sl
 		return
 	}
+	if sl.Kind == network.KindSecret {
+		// Settled only with the secrets open (secretrecords.go).
+		s.keepBeside(heldSl, ok, sl)
+		return
+	}
 	// Checked even when it is the copy held: a relay serving the same
 	// old copy again is still behind a head.
 	if err := s.heads.Check(s.r, rec); err != nil {
@@ -589,6 +594,34 @@ func (s *syncer) take(sl network.Sealed) {
 		t.lost = s.lostWords(heldRec, rec)
 	}
 	s.taking = append(s.taking, t)
+}
+
+// keepBeside keeps the relay's copy sl of a synced secret beside the copy held,
+// heldSl when ok, to be settled with the secrets open (secretrecords.go). One
+// settled before, or the copy held, isn't kept again.
+func (s *syncer) keepBeside(heldSl network.Sealed, ok bool, sl network.Sealed) {
+	if ok && sameSealed(heldSl, sl) {
+		return
+	}
+	var prev *network.Record
+	if ok {
+		if _, rec, err := network.Unseal(s.r.Network, heldSl, s.ring); err == nil {
+			prev = &rec
+		}
+	}
+	if _, err := network.OpenRecord(s.r, s.ring, prev, sl); err != nil {
+		if !errors.Is(err, network.ErrNoKey) {
+			s.junk[sl.ID] = sl
+		}
+		return
+	}
+	switch kept, err := s.m.Store.PutBeside(sl); {
+	case err != nil:
+		s.cantKeep(recordWords(sl.Kind, sl.ID), err)
+	case kept:
+		s.rep.Took++
+		s.m.secretsCame()
+	}
 }
 
 // beaten is a copy held, by its signature, that won a clash with another kakel's
@@ -943,6 +976,14 @@ func (s *syncer) pushEdits(ctx context.Context) error {
 					again = true
 					continue
 				}
+				if rel.Revision > p.base && !s.stale[id] && p.top.Kind == network.KindSecret {
+					// Another kakel's copy, past the one this edit was made on:
+					// it waits beside, and the edit with it, until the secrets
+					// are open (secretrecords.go). Never decided by the clock.
+					heldSl, ok, _ := s.m.Store.Record(id)
+					s.keepBeside(heldSl, ok, rel)
+					continue
+				}
 				if rel.Revision > p.base && !s.stale[id] {
 					if !settled[id] {
 						settled[id] = true
@@ -1234,6 +1275,11 @@ func (s *syncer) refill(ctx context.Context) error {
 		if sl.Epoch > s.r.Epoch || network.CheckSealed(s.r, sl) != nil {
 			continue
 		}
+		if has && sl.Kind == network.KindSecret && !(sl.Revision > rel.Revision && s.m.Store.BesideSettled(rel)) {
+			// The relay's copy is settled with the secrets open: until it
+			// is, nothing goes over it (secretrecords.go).
+			continue
+		}
 		base := uint64(0)
 		if has {
 			if sl.Revision == rel.Revision && sl.Epoch == rel.Epoch {
@@ -1500,6 +1546,7 @@ var kindWords = map[string]string{
 	network.KindPort:          "the port",
 	network.KindPhone:         "the phone",
 	network.KindPhoneSettings: "the phone settings",
+	network.KindSecret:        "the synced secret",
 }
 
 // whatRecord names a record in a sentence: its kind and its ID. Never what

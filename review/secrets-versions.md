@@ -1,0 +1,134 @@
+# Synced secrets: the table of versions
+
+This is issue #473, part 15 of `network-from-nothing-plan.md` ("Syncing
+secrets"). It says what a kakel does with each copy of a synced password or
+note that comes to it. The code follows it: `network/secretrecord.go` (the
+record), `network/secretrules.go` (the rules below, in one function),
+`netmember/secretrecords.go` (the vault file and the store), and the kind
+`secret` in `netmember/sync.go`. Each row has a test in
+`network/secretrules_test.go` or `netmember/secretrecords_test.go`, named in
+the last column.
+
+Three rules come before the table:
+
+- **Nothing is overwritten or dropped.** Two different copies are both kept.
+  Only a click on Remove deletes, and what it deletes stays 30 days in
+  Recently deleted.
+- **A locked kakel settles nothing.** It keeps what comes beside the last
+  good copy, and decides at the next unlock.
+- **The vault file is the truth on this computer.** What the user typed is in
+  the file before anything is sent.
+
+## A version
+
+Each synced item is one record of kind `secret`, with a random ID. Inside the
+network's seal, its body is sealed again with the secrets key. Inside that are:
+
+| Field | What it is |
+|---|---|
+| `v` | the version's own ID, 16 random bytes |
+| `line` | the IDs of the versions it was made from, newest first, the last 64 |
+| `by`, `from` | the kakel that made it, by ID, and its name then |
+| `at` | when it was made (Unix ms) |
+| `gone`, `goneAt` | a click on Remove made it, and when |
+| `item` | kind, name, user, value, address, notes, places to sign in, made, changed. Empty in a *marker* |
+
+Fields a kakel doesn't know are kept as they came, in the version and in the
+item, and go on with every copy it makes. Two names are taken already:
+
+- `history` on the version: the earlier values of #517.
+- `key` on the item: the private key file of an SSH key item (#516), whose
+  passphrase is its `value`. An item of a kind this kakel doesn't know is kept
+  in the store and passed on, and never put in the vault file.
+
+The secrets box is bound to the network, the record's ID, the secrets epoch and
+its purpose. It is padded to 256 bytes, 1, 4, 16 or 64 KiB, and then to the
+next 64 KiB. A note is synced up to 60 KiB, a larger one stays here.
+
+**Same content** means the same kind, name, user, value, address, notes,
+places to sign in, fields not known, and whether it is gone. Not the ID, the
+line, who made it, or when.
+
+**A is on B** when B's ID is in A's line: A was made from B, or from one made
+from B. **Apart** is when neither is on the other and their IDs differ.
+
+## What arrives, and what is done
+
+*Held* is the copy this kakel settled last, the last good copy. *Arrives* is a
+copy a hub offers, or the one this kakel makes from an edit in its vault file.
+
+| # | What the kakel holds | What arrives | What it does | Test |
+|---|---|---|---|---|
+| 1 | nothing | a version that opens | takes it, and puts the item in the vault file | `TestSecretRuleNew` |
+| 2 | A | B, on A | takes B | `TestSecretRuleOnHeld` |
+| 3 | B | A, which B is on | keeps B, and writes B over A on the hub, so an old one put back by a thief doesn't wait there for the next one to join | `TestSecretRuleOld` |
+| 4 | A | A again, the same ID and content | nothing, or takes the copy sealed with the newer secrets key | `TestSecretRuleSame` |
+| 5 | A | B, apart, with the same content | one version: its ID is made from the two, the lines joined | `TestSecretRuleSameContent` |
+| 6 | A | B, apart, both items, different content | both kept. The later (by `at`, then by ID) stays. The other becomes an item of its own, named after the computer that made it: *GitHub (robin-laptop)*. The new IDs are made from the two old ones, so two kakels that settle it make the same | `TestSecretRuleApart` |
+| 7 | A | a deletion on A | deleted: the item leaves the vault file and is in Recently deleted | `TestSecretRuleDeleted` |
+| 8 | A | a deletion apart from A | the item stays, its line joined with the deletion's. Where the deletion held other content than A, that content is in Recently deleted as an item of its own | `TestSecretRuleDeletedApart` |
+| 9 | a deletion | an item apart from it | the item comes back, as in 8 | `TestSecretRuleComesBack` |
+| 10 | a deletion | a deletion apart, other content | both in Recently deleted, as in 6 | `TestSecretRuleTwoDeletions` |
+| 11 | a deletion 30 days old | (nothing) | a *marker* on it: gone, with no item. Its ID is made from the deletion's, so two kakels make one | `TestSecretRuleMarker` |
+| 12 | a marker | an old version it is on | keeps the marker, and writes it over on the hub (as 3). A laptop away for a year doesn't bring it back | `TestSecretRuleMarkerStays` |
+| 13 | a marker | an item apart from it | the item comes back (as 9) | `TestSecretRuleMarkerApart` |
+| 14 | anything | one sealed with a secrets key newer than those held | waits beside, untouched, until the key comes. Nothing is written | `TestSecretsWaitForTheKey` |
+| 15 | anything | one sealed with an earlier secrets key, by a kakel still in the network | opened with the old key, which is kept for this, and sealed again with the newest | `TestSecretsSealedAgain` |
+| 16 | anything | one that doesn't open with a key that is held, or a network deletion of a secret (no sealed one) | not taken, logged by its ID alone, and written over with the copy held | `TestSecretsJunkIsWrittenOver` |
+| 17 | A | the same ID with other content (a forged ID) | taken as apart (6): both kept | `TestSecretRuleForgedID` |
+| 18 | A, or nothing | several at once | settled one at a time, the held first, the others by `at` and ID | `TestSecretRuleThreeApart` |
+| 19 | (locked) | anything | kept beside the held copy, at most 32 a record, the lowest revisions going first. Nothing is settled or written | `TestALockedKakelSettlesNothing` |
+
+The line is what tells an old copy from one made apart: a hub keeps only the
+newest copy, so one that was away misses those between. A version that fell off
+the line, more than 64 back, counts as made apart. That gives a copy too many,
+and never a loss.
+
+When the outcome is a copy that is not on the hub yet, it is sealed with the
+newest secrets key, signed by this kakel, and goes up one revision above the
+highest copy seen. When it is one that arrived, sealed with the newest key, it
+is taken as it is, and nothing is sent.
+
+## The vault file
+
+The file is the truth on each computer. The app saves an edit to the file, and
+then this kakel settles (`Member.SettleSecrets`). That runs at each unlock,
+after each sync while the store is open, and after each edit.
+
+What was synced is kept in the file too, sealed with the rest, by network and by
+device, as two computers may share one file: for each item, its record, the
+version it was last the same as and what that one was made from. With that the
+file and the store are compared:
+
+| # | The vault file | The store | What is done | Test |
+|---|---|---|---|---|
+| 20 | an item, as its version | that version, or one on it | the newest goes in the file | `TestSecretsEditGoesUp` |
+| 21 | an item changed since its version | any | an edit: a new version on that one, settled as an arrival | `TestSecretsEditGoesUp` |
+| 22 | an item gone without a click | not gone | **put back**. An item missing from a file is never taken for deleted | `TestAMissingItemIsPutBack` |
+| 23 | Remove was clicked | any | a deletion on the version it was, settled as an arrival | `TestSecretsRemoveAndRestore` |
+| 24 | an item never synced, of a kind that syncs | none | a new record. The first time this computer syncs, one equal in every field but places to sign in becomes one with it (the places put together), and one with a name already there but other content is named after this computer | `TestTheFirstTimeBothHaveSome` |
+| 25 | a version the store lacks (it stopped between) | not there | the version is made again from what the file says, so a crash between the file and the store loses nothing | `TestAStopMidSaveLosesNothing` |
+| 26 | Keep on this computer only | synced | stays here alone. Asked whether the others keep it: either nothing more goes up (they keep theirs), or a deletion goes up first | `TestKeptHere` |
+| 27 | an older copy of the file (a backup) | newer versions | the file's items are on older versions, so the newer are taken. What was changed in the backup and not sent is an edit made apart: both kept | `TestABackupIsPutBack` |
+
+The store's copy goes first, and then the file. A stop between the two leaves
+the file a step behind the store, which the next settle puts right (row 20). The
+user's own edit was in the file before either.
+
+A file with synced items has version 2, so an older kakel refuses it, as it
+does today for a newer file, and drops nothing.
+
+## What is never synced
+
+Passphrases, items that open a key file (`File` set), admin keys, carried keys,
+phone keys and the vault key stay on their computer. So does an item kept here,
+a note over 60 KiB, and any past the 5,000th record.
+
+## What is never logged
+
+No value, and no name. A copy that won't open, a clash or a split is logged by
+the record's ID alone.
+
+## What the hub learns
+
+How many there are, their padded sizes, and when each changes.

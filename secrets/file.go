@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/marrasen/kakel/internal/newfile"
 )
 
 // Name is what the vault file is called inside kakel's directory.
@@ -13,7 +15,7 @@ const Name = "secrets.json"
 
 // fileVersion is the format written. A file from a later version is
 // refused rather than guessed at: it holds the only copy of somebody's
-// passwords.
+// passwords. One that syncs is written as syncedVersion (sync.go).
 const fileVersion = 1
 
 // rename is os.Rename, replaced in a test that makes the last step of a
@@ -79,10 +81,10 @@ func readFile(path string) (*file, error) {
 	if err := json.Unmarshal(raw, &f); err != nil {
 		return nil, fmt.Errorf("secrets: read %s: %w", path, err)
 	}
-	if f.Version > fileVersion {
+	if f.Version > syncedVersion {
 		return nil, fmt.Errorf(
 			"secrets: %s was written by a newer kakel (version %d, this one reads %d)",
-			path, f.Version, fileVersion)
+			path, f.Version, syncedVersion)
 	}
 	if len(f.Slots) == 0 {
 		return nil, fmt.Errorf("secrets: %s has no key that opens it", path)
@@ -97,6 +99,10 @@ func readFile(path string) (*file, error) {
 // either. Every failure is returned: a vault whose save went wrong and
 // said nothing is a vault the user thinks holds something it does not.
 func writeFile(path string, f *file) error {
+	// A test stops a process here, as between two writes.
+	if err := newfile.Step(path); err != nil {
+		return err
+	}
 	raw, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {
 		return fmt.Errorf("secrets: write %s: %w", path, err)

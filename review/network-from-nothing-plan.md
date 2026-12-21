@@ -955,6 +955,9 @@ syncing on again, and any other asks one that is let in.
 
 ### Which version is right
 
+The whole table, each case with what a kakel holds, what arrives and what it
+does, is in `secrets-versions.md` beside this plan (#473).
+
 Inside the seal, each version has a random ID of 16 bytes, and the IDs
 of those it was made from: its **line**, the last 64. The hub keeps only
 the newest version, so a computer that was away misses those between,
