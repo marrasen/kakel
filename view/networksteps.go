@@ -499,7 +499,7 @@ func (s *networkSteps) routerPage() stepPage {
 	says := newPhoneLineIn(stepUnder)
 	waysBack := rich("Go ", "Back", " and put the hub in another place of yours, or on a server you rent.")
 	if away {
-		waysBack = rich("Put the hub ", "in another place of yours", ", or on a server you rent: under Hubs on the Network page, choose Add a hub….")
+		waysBack = rich("Put the hub ", "in another place of yours", ", or on a server you rent: under Every hub, in order, on the Network page, choose Add a hub….")
 	}
 	ways := widget.NewFold(stepPart("What you can do", "Do one of these. Until then, your computers reach each other at home only.", numbered(
 		rich("Ask your provider for ", "a public IPv4 address", " of your own. Some give one for free."), waysBack)), false)

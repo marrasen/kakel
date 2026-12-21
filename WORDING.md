@@ -96,9 +96,9 @@ Two servers, two words, never mixed.
   kakels come in over QUIC, phones over WireGuard, and an older hub takes
   TCP too. It runs inside kakel (*This computer is the hub*), or on a
   server as `kakel -serve -hub`. The older `kakel -relay -network-listen`
-  is **a hub on a server** too. Everything of your network says hub:
-  Settings › Network lists **Hubs**, with *Add a hub…*, *Remove the hub at
-  \<where\>?* and *Replace the certificate of the hub at \<where\>?*; a
+  is **an older hub**, which takes TCP too. Everything of your network
+  says hub: Settings › Network lists **Every hub, in order**, with *Add a hub…*, *Remove
+  the hub at \<where\>?* and *Replace the certificate of the hub at \<where\>?*; a
   card says *Can't reach the hub*; a phone gets one code *for each hub*;
   the Window Log says *sync with the hub at \<where\>…*. Never "relay",
   "network relay" or "the hub or the relay" for it.
@@ -109,9 +109,10 @@ Two servers, two words, never mixed.
   "hub" for it.
 
 One server can be both, *a hub and a relay*. The Sharing pane's
-Relays page says it in one sentence: *Your own kakels and phones meet at
-your network's hub. Shares and links for other people go through a relay:
-a web server that runs kakel -relay.* A link picked with no relay, in a
+Relays page says what a relay is: *A relay is a web server that runs
+kakel -relay. Links, shares, and kakels you reach with a code all go
+through one.* In a network, and only there, it adds: *Your own kakels and
+phones in your network meet at its hub, not at a relay.* A link picked with no relay, in a
 network, says *A link needs a relay: your hub is for your own kakels and
 phones, and a browser can't reach it.*
 
@@ -210,7 +211,7 @@ and as **one line** of text; each lets one kakel in. The launcher's line
 for a pasted invite is *Join \<network name\>*, or *Join Network* when
 the invite names none, noted *through \<hub host\>*. A spent invite
 says which: *used already* or *closed by the kakel that made it*. The
-network's hubs are **Hubs** in Settings › Network, added with *Add
+network's hubs are under **Every hub, in order** in Settings › Network, added with *Add
 a hub…*; each row has *Replace certificate…* and *Remove*. A kakel's
 own keys are replaced with *Replace this kakel's keys…*. A network is
 **home** (*This network is home*, under *Direct at home*), and a
@@ -283,7 +284,7 @@ the hub stands. Never *works* before somebody came in: kakel *can't test the por
 from inside your home*. Windows is named only on Windows.
 
 The hub can run in the desktop's own kakel.
-On the network's page its section is **Hub**, with the switch *This
+On the network's page its section is **This computer's hub**, with the switch *This
 computer is the hub*, its line *Runs on UDP port \<port\>…* or *Off…*,
 what keeps the others out (a port in use, the firewall: on Windows, a
 No given earlier, or the network the router forwards to called Public,
@@ -307,7 +308,7 @@ A hub can run on a server too, as `kakel -serve -hub`. What it prints is
 the **hub's line**, the one that starts `kakelhub1.`: *paste this one
 line into kakel on a laptop or desktop*, which *claims* the hub and
 *makes this kakel one of yours*. The line *stays good until it is used*;
-`kakel -hub-claim` *prints it again*. The list **Hubs** has **Add a
+`kakel -hub-claim` *prints it again*. The list **Every hub, in order** has **Add a
 hub…**, whose field takes *The hub's line, kakelhub1.…, or its
 host:port*; a hub run with `kakel -relay -network-listen` takes its
 address, the *Fingerprint the hub printed* and the *Claim token the hub
@@ -321,7 +322,7 @@ shown in a notice or the Window Log: an error says it is *cut short or
 changed*, and never a piece of it.
 
 The hub can change computers. On the other laptops and desktops the
-section **Hub** says *\<name\> is the hub*, or *…, and can't be reached
+section **The hub** says *\<name\> is the hub*, or *…, and can't be reached
 now*. While it answers there is **Move the hub here…**, and its question
 *Move the hub here?*, with *Move it here*. While it doesn't there is
 **Make this computer the hub**: the new one *takes the old one's place*.
@@ -431,7 +432,7 @@ The sentences below are the ones on screen. \<hub\> is a hub's name,
 as it is. Only at the start of a sentence does it get a capital, as
 \<Hub\> says: *Home answers*, but *From this Wi-Fi, home's tunnel*.
 
-**Settings › Network › Hubs**, under a hub:
+**Settings › Network › Every hub, in order**, under a hub:
 
 - *runs WireGuard · not in the network yet*, with *Add to the network*
   (*Let phones use this hub, with the WireGuard app*)
@@ -563,7 +564,7 @@ set up, as the step *For*:
   copied, and start it again*.
 - *\<Hub\>'s WireGuard key is not the one the network has for it, so
   phones can't use it. Close this, and choose This hub's WireGuard key
-  changed… under Hubs.*
+  changed… under Every hub, in order.*
 - *\<Hub\>'s address, \<host\>, is private*, *\<Hub\> is at
   \<where\>, with no public name* (a hub with none, as *UDP port 51820
   at home*), or *\<Hub\>'s public name,

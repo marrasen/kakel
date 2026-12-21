@@ -376,7 +376,7 @@ func wireGuardKey(path string, logf func(format string, args ...any)) (priv, pub
 		if derr != nil || len(raw) != 32 {
 			return priv, pub, fmt.Errorf("%s holds no WireGuard key. Put back the one it held,"+
 				" or move it away to make a new one: every phone then needs this hub's code again,"+
-				" and an admin kakel says so in Settings › Network › Hubs: This hub's WireGuard key changed", path)
+				" and an admin kakel says so in Settings › Network › Every hub, in order: This hub's WireGuard key changed", path)
 		}
 		k, kerr := ecdh.X25519().NewPrivateKey(raw)
 		if kerr != nil {
@@ -594,7 +594,7 @@ func (s *NetworkServer) phonePeersLocked(own [32]byte) (map[[32]byte]wgPeer, str
 	switch {
 	case !rw.LiveWG():
 		return want, "this hub's entry in the roster has no WireGuard key yet. An admin kakel adds it:" +
-			" Settings › Network › Hubs › Add to the network"
+			" Settings › Network › Every hub, in order › Add to the network"
 	case string(rw.Key) != string(own[:]):
 		return want, fmt.Sprintf("the roster names another WireGuard key for this hub (%s), not its own (%s)."+
 			" If its %s was lost or replaced, an admin kakel says so: This hub's WireGuard key changed",

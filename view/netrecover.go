@@ -202,7 +202,7 @@ func (t *networkTab) recoveringPage() gunim.Node {
 	checkAt := widget.NewFold(ntColumn(
 		widget.NewLabel("Check these against your sheet first. With one wrong letter nobody finds this computer. To correct it, Cancel: what you typed is still there."),
 		checks), false)
-	alone := widget.NewFold(faintLabel("The network had only a hub on a server, so the computers that are left don't come by themselves. Each has to leave the network afterwards, and be invited again."), false)
+	alone := widget.NewFold(faintLabel("The network had only an older hub, with no UDP port, so the computers that are left don't come by themselves. Each has to leave the network afterwards, and be invited again."), false)
 	nobody := widget.NewFold(ntColumn(
 		faintLabel("Each computer that is left comes by itself, within a minute. It must be on, and have this version of kakel or a newer one: update it first if it doesn't come."),
 		faintLabel("None is left? Open a backup file. With neither, nobody can recover the network, as the sheet holds only the key: Cancel, and create a new one.")), false)

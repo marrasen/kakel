@@ -1333,7 +1333,7 @@ func (a *app) phoneRelayLines(add *phoneAdding, i int, pr *phoneRelay, name stri
 		out.Says = NetPhoneLine{Text: big + "'s hub runs no WireGuard, so the phone can't use it. Start it with -wireguard-listen :51820, then try again.", Tone: "unsure"}
 		return out
 	case phoneOtherKey:
-		out.Says = NetPhoneLine{Text: big + "'s WireGuard key is not the one the network has for it, so phones can't use it. Close this, and choose This hub's WireGuard key changed… under Hubs.", Tone: "bad"}
+		out.Says = NetPhoneLine{Text: big + "'s WireGuard key is not the one the network has for it, so phones can't use it. Close this, and choose This hub's WireGuard key changed… under Every hub, in order.", Tone: "bad"}
 		return out
 	case phoneNeedsHost:
 		says := phoneHostWords(big, pr.rl)

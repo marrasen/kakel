@@ -528,7 +528,7 @@ func (t *networkTab) memberPage() gunim.Node {
 	parts = append(parts, keys.sections()...)
 	parts = append(parts, lend.sections()...)
 	parts = append(parts,
-		section("Hubs", "Where your kakels and phones meet, tried in this order, and each certificate's fingerprint.", relays.node),
+		section("Every hub, in order", "Your kakels try them from the top down. Each one shows the fingerprint of its certificate.", relays.node),
 		section("This kakel", "", role, devPrint, kept, buttons(newKeys, t.leave)))
 	return ntColumn(parts...)
 }

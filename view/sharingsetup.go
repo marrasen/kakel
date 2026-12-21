@@ -154,12 +154,23 @@ func (p *sharingPane) back(into string, u *gunim.UI) {
 	}
 }
 
+// What the Relays page says a relay is, and, in a network, that the hub
+// is not one.
+const (
+	relaysSay     = "A relay is a web server that runs kakel -relay. Links, shares, and kakels you reach with a code all go through one."
+	relaysHubSays = "Your own kakels and phones in your network meet at its hub, not at a relay."
+)
+
 // relaysPage is the relay list, the proxy, and how to run a relay.
 func (p *sharingPane) relaysPage() spPage {
 	s := p.st.Serving
 	var parts []gunim.Node
+	// The hub's half shows only in a network: with none there is no hub
+	// to tell apart (WORDING.md, "Hub and relay"). Its gap folds away
+	// with it.
+	hubSays := widget.NewFold(under(faintLabel(relaysHubSays), linkUnder), p.st.Network.In)
 	parts = append(parts, pageHead(widget.NewLabel("Relays"), nil),
-		faintLabel("Your own kakels and phones meet at your network's hub. Shares and links for other people go through a relay: a web server that runs kakel -relay."),
+		folded(faintLabel(relaysSay), hubSays),
 		faintLabel("Shares and Connect to Another kakel all pick from this one list."))
 	list := widget.NewList()
 	none := widget.NewFold(faintLabel("There is no relay yet."), len(s.Relays) == 0)
@@ -215,6 +226,7 @@ func (p *sharingPane) relaysPage() spPage {
 	col.Cross, col.Gap = widget.CrossStretch, widget.DialogGap
 	return spPage{node: col, sync: func(st app.State, u *gunim.UI) {
 		proxy.show(st.Serving.Proxy, u)
+		hubSays.SetOpen(st.Network.In, u)
 		none.SetOpen(len(st.Serving.Relays) == 0, u)
 		homes := netRelayRows(st.Network)
 		home.SetOpen(len(homes) > 0, u)

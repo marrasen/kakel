@@ -59,7 +59,7 @@ func newHubHereSection(t *networkTab) *hubHereSection {
 	h.tcpSays = faintLabel("")
 	h.tcpSays.Fades = true
 	h.more = widget.NewSection("When a network blocks UDP", ntColumn(h.tcp, h.tcpSays), false)
-	body := section("Hub", "Where your computers and phones meet. kakel runs it here, while it runs.",
+	body := section("This computer's hub", "Where your computers and phones meet. kakel runs it here, while it runs.",
 		h.on, folded(h.state.node, h.problemAt, h.firewallAt, h.trayAt), folded(h.awake, h.awakeSays), h.more)
 	h.fold = widget.NewFold(body, false)
 	h.node = h.fold

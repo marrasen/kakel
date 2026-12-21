@@ -570,10 +570,11 @@ see As the guest, in kakel below.
 
 ### Relays
 
-The page starts with what goes where: *Your own kakels and phones meet at
-your network's hub. Shares and links for other people go through a relay: a
-web server that runs kakel -relay.* A browser can't reach a hub, so a link
-needs a relay even in a network.
+The page starts with what a relay is: *A relay is a web server that runs
+kakel -relay. Links, shares, and kakels you reach with a code all go through
+one.* In a network it adds: *Your own kakels and phones in your network meet
+at its hub, not at a relay.* A browser can't reach a hub, so a link needs a
+relay even in a network.
 
 A relay joins two ends that cannot reach each other: both reach the
 relay instead (see Running a relay). Everything, saved shares, window
@@ -1147,11 +1148,12 @@ machine alone:
 
 Its URL is then `http://127.0.0.1:8080/k/` and the secret it prints.
 
-### A hub on a server for your own kakels
+### An older hub: kakel -relay -network-listen
 
-`-network-listen` runs a hub as well, a hub on a server: the one your own kakels
-use to find each other and keep their shared config. It answers only
-the kakels in your network.
+`-network-listen` runs a hub as well, the older kind: the one your own
+kakels use to find each other and keep their shared config. It answers
+only the kakels in your network. A new hub on a server runs with `kakel
+-serve -hub` instead: see [The hub on a server](#the-hub-on-a-server).
 
     kakel -relay -listen 127.0.0.1:8080 -network-listen :7443
 
@@ -1436,7 +1438,7 @@ server give the token soon, or print a new one when you are ready:
 picard needs no port forward or dynamic DNS: it has a name already.
 Check it as at home, with `picard.example.net:7443` and its own
 fingerprint. It prints its own claim token. Give it on a laptop or
-desktop of your network: Settings › Network › Hubs › **Add a
+desktop of your network: Settings › Network › Every hub, in order › **Add a
 hub…** asks for picard's address, as `picard.example.net:7443`, its
 fingerprint and that token. See [The network's
 hubs](#the-networks-hubs) below.
@@ -1487,7 +1489,7 @@ out.
 When the hub can't be reached, kakel says: *No answer over UDP: the
 hub is off, its port is not forwarded to it, or this network blocks
 UDP. kakel can't tell which from here.* It says so on the hub's row
-in Settings › Network › Hubs, and in the Window Log. The cards of your
+in Settings › Network › Every hub, in order, and in the Window Log. The cards of your
 other kakels in Machines then say *Can't reach the hub, last seen 18:40*,
 since nothing tells whether they are on. One you are connected to at home
 still says that it is online. Some networks,
@@ -1541,7 +1543,7 @@ step keeps the network working.
 2. Forward the UDP port, as in step 4 of the set-up at home, if phones
    didn't need it already.
 3. Update kakel on a laptop or desktop with the network's admin key.
-   Settings › Network › Hubs shows **Let kakels in over UDP** on the
+   Settings › Network › Every hub, in order shows **Let kakels in over UDP** on the
    hub's row. Click it, and say yes. It writes the hub into the
    roster. Your kakels keep using TCP too.
 4. Update kakel on each of your other kakels. A kakel not yet updated
@@ -1579,7 +1581,7 @@ name and its UDP port.
 ### The hub on a server
 
 A home server, a NAS or a rented box can be your network's hub, run by
-`kakel -serve`. It needs one UDP port and no TCP port, and no hub.
+`kakel -serve`. It needs one UDP port and no TCP port, and no relay.
 Install kakel there, and start it:
 
     kakel -serve -hub 24873 -hub-name home.example.net -install
@@ -1629,7 +1631,7 @@ from there.
 
 **A second hub.** In a network that has a hub, start the second one the
 same way on another server, and paste its line into Settings › Network ›
-Hubs › **Add a hub…**. The roster names it after the hubs it has, and
+Every hub, in order › **Add a hub…**. The roster names it after the hubs it has, and
 its kakel joins. Your kakels then meet at either. A server already in
 the network can run a hub too: start it with `-hub`, and paste the line
 it prints the same way.
@@ -1640,7 +1642,7 @@ the rest.
 
 ### Another computer as the hub
 
-Settings › Network › **Hub** says which computer is the hub. A laptop or
+Settings › Network › **The hub** says which computer is the hub. A laptop or
 desktop can take its place there. Afterwards, forward the UDP port on
 your router to the new hub, and no longer to the old one. The new hub
 keeps the old one's port and public name.
@@ -1696,7 +1698,7 @@ start `kakel -serve` without `-hub` from then on.
 to give the network another hub first.
 
 **Taking one of several hubs off.** Click **Remove** on its row under
-Hubs. A hub that runs says yes itself, and nobody is asked anything. A
+Every hub, in order. A hub that runs says yes itself, and nobody is asked anything. A
 dead one can't: the question then shows a field for your recovery sheet,
 and you get a new sheet. It can't be done without the sheet, so that nobody
 does it with a computer of yours they took.
@@ -1805,8 +1807,8 @@ is made once, when you click **Create** in step 6. Nothing is made before that.
    - **Another computer of mine**: one without a screen, or one you are not
      at. The page shows the command to run there. Paste the line it prints:
      see [The hub on a server](#the-hub-on-a-server). For an older `kakel
-     -relay`, paste its `kakel-claim` line there, or open **I run an older
-     kakel -relay there** and type its address, its fingerprint and the claim
+     -relay`, paste its `kakel-claim` line there, or open **My hub there is
+     an older kakel -relay** and type its address, its fingerprint and the claim
      token it printed.
    - **Later**: your computers reach each other at home only, while this
      one is on.
@@ -1912,7 +1914,7 @@ them, and go on saying it after a restart. That takes this version of kakel on
 both. With an older one at either end, they say whether they reach the hub, as
 before. A server isn't told which phone came in.
 
-Only a hub in kakel tells them. A hub on a server, started with `kakel -relay`,
+Only a hub in kakel tells them. An older hub, started with `kakel -relay`,
 doesn't say who came in from outside.
 
 If the laptop can't get in, open **It didn't work** and check:
@@ -2102,8 +2104,8 @@ name ends in "(portable)".
 
 ### Kakels you saved before
 
-A kakel you saved before the network, by an address or a hub code,
-moves to its card once it joins. Your kakel finds it by its host key,
+A kakel you saved before the network, by an address or through a relay
+with a code, moves to its card once it joins. Your kakel finds it by its host key,
 never by name, and asks once: **Move these kakels into your network?**
 Each one ticked keeps its name, its folder and its kept tunnels, and
 leaves the saved list. One connected now is connected again through the
@@ -2112,8 +2114,8 @@ Log says what moved. Not Now leaves it saved, and kakel asks again when
 it next starts.
 
 A portable copy carries the host key of the kakel it was made from.
-When two of your kakels give one host key, the hub code tells them
-apart. When nothing does, kakel leaves the saved kakel as it is, and
+When two of your kakels give one host key, the code you saved it with
+tells them apart. When nothing does, kakel leaves the saved kakel as it is, and
 says so in the Window Log.
 
 ### The network's hubs
@@ -2125,7 +2127,7 @@ that join. Your kakels try the hubs in that order: with the first
 one down, they meet at the next. Through a hub, a file copy runs on a
 connection of its own, so it doesn't queue behind typing.
 
-Settings › Network › **Hubs** lists them, each with a dot that is
+Settings › Network › **Every hub, in order** lists them, each with a dot that is
 lit while this kakel is connected there, its fingerprint, and how this
 kakel's copy of the config stands against it. Only a laptop or desktop
 holding the network's admin key changes the list:
@@ -2425,7 +2427,7 @@ their whole names, and a hub named by a bare address shows that.
 
 Start the hub with `-wireguard-listen :51820`, and open UDP 51820 to it:
 see [Setting up your network hubs](#setting-up-your-network-hubs).
-Then look at its row in Settings › Network › Hubs:
+Then look at its row in Settings › Network › Every hub, in order:
 
 - *runs WireGuard · not in the network yet*: click **Add to the
   network**. That writes the hub's WireGuard key and port in the
@@ -2706,7 +2708,7 @@ key back.
 
 **A hub's WireGuard key** is the file `wireguard_key` in its `-dir`. Back
 it up with the hub's other files. A hub that lost it makes a new one at
-its next start, and no phone gets in by it. Its row under Hubs then says
+its next start, and no phone gets in by it. Its row under Every hub, in order then says
 *its WireGuard key is not the one the network has for it*. If you know why
 it changed, click **This hub's WireGuard key changed…**. Then choose
 **Show the codes again…** for each phone, delete that hub's old tunnel in
@@ -2751,7 +2753,7 @@ key reads what phones send through it.
   network's data key is replaced too. Your other kakels follow with no
   question.
 - **Replace certificate…** on a hub's row in Settings › Network ›
-  Hubs, as above.
+  Every hub, in order, as above.
 - **Recover a network**, when every laptop and desktop is lost: see
   [Everything is lost](#everything-is-lost).
 

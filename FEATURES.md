@@ -172,7 +172,7 @@ The whole list. The [README](README.md) has the short version.
   that the new computer shows among three sets, and a wrong pick lets
   nobody in. Either computer can restart meanwhile, and goes on where it
   was. A spent invite says whether it was used or closed.
-- **More than one hub.** Settings › Network › Hubs adds a
+- **More than one hub.** Settings › Network › Every hub, in order adds a
   hub with its claim token, replaces a hub's certificate and removes
   one. Your kakels try the hubs in order, and so does `kakel
   -relay-pipe <name>` for plain ssh. `kakel -relay -check` tests a hub
