@@ -529,17 +529,23 @@ func (a *app) editTunnel(in EditTunnel) error {
 			return a.openTunnel(OpenTunnel{Machine: in.Machine, Tunnel: in.Tunnel, Keep: true, Saved: true})
 		}
 	}
+	a.tunnelsStillWait()
 	return nil
 }
 
 // tunnelsStillWait has each tunnel waiting for its connection say it
 // stopped, where it no longer connects automatically, and stops
-// connecting to a server again that none waits for.
+// connecting to a server that no tunnel waits for.
 func (a *app) tunnelsStillWait() {
 	for _, t := range slices.Clone(a.st.Tunnels) {
 		if t.Reconnecting && !a.autoTunnel(t) {
 			a.setTunnel(t.ID, func(t *Tunnel) { t.Reconnecting, t.Note = false, "stopped" })
 			a.stopIdleRejoin(t.Machine)
+		}
+	}
+	for name, r := range a.rejoins {
+		if r.opening {
+			a.stopIdleRejoin(name)
 		}
 	}
 }

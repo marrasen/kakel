@@ -1337,6 +1337,7 @@ func (a *app) run(ctx context.Context) error {
 	if a.opts.join == "" && !a.opts.launcher && a.hold == nil {
 		// The kakels of the user's own connected as kakel last ended
 		a.reconnectAtStart()
+		a.connectTunnelServers()
 	}
 	a.publish()
 	if a.opts.shot != "" {

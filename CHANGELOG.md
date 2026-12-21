@@ -67,6 +67,9 @@ older kakel lacks the hub's door key.
   connects to the server again and opens the tunnel in the same row. Before,
   only connections to another kakel came back. See USAGE.md › "Tunnels come
   back too".
+- **Saved servers with such a tunnel connect as kakel starts.** If the server
+  isn't there yet, as when the VPN isn't up, kakel keeps trying until it is.
+  Before, the tunnel opened only once you connected to the server yourself.
 - **Add a kakel…** is **Add a computer…** now.
 - **Close kakel while an invite is open**, and it shows the invite, or asks its
   question, again when you open it.
