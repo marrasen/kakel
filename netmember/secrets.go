@@ -733,9 +733,23 @@ func (m *Member) StopAsking(ctx context.Context) error {
 	return m.SyncAll(ctx)
 }
 
+// sayAsk puts a in this kakel's device record, as the question it asks. Where the
+// record isn't written, as this kakel lacks the data key just then, the question
+// stays as it was: kept, this kakel would wait for a yes to a question that the
+// others were never asked, and its user would see no way to ask again.
 func (m *Member) sayAsk(a *VaultAsk) error {
+	was := m.Told()
 	m.Change(func(i *Info) { i.SecretsAsk = a })
-	return m.writeDevice()
+	err := m.writeDevice()
+	if err != nil {
+		m.Change(func(i *Info) {
+			// A record written, and member.json not saved, did go out.
+			if i.SecretsAsk == a && i.DeviceRecord == was.DeviceRecord && i.DeviceRev == was.DeviceRev {
+				i.SecretsAsk = was.SecretsAsk
+			}
+		})
+	}
+	return err
 }
 
 // settleAsk ends the question once vault opens the key: the next sync sends it.
