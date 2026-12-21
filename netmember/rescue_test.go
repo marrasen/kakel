@@ -829,6 +829,31 @@ func TestTheSheetGetsOld(t *testing.T) {
 	}
 }
 
+// The first code of a network made here is kept until its user says it is on
+// paper. One who uses the sheet before saying so gets a new code, and the
+// first one, which works no more, is never handed out again in its place.
+func TestAFirstCodeNotOnPaperGivesWayToTheSheets(t *testing.T) {
+	h := newHubHome(t)
+	// As Create left it: the user never said that it is on paper.
+	if err := h.laptop.keepCode(h.code.String()); err != nil {
+		t.Fatal(err)
+	}
+	look, _ := h.laptop.Look(ctxOf(t), "")
+	out, err := h.laptop.UseSheet(ctxOf(t), SheetUse{Look: look, Code: h.code})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Code == (network.RecoveryCode{}) || out.Code == h.code {
+		t.Fatal("the sheet gave no new code")
+	}
+	if left := h.laptop.TakeLeftovers(); left.HasCode && left.Code != out.Code {
+		t.Error("the first code, which works no more, is handed out as the new one")
+	}
+	if c, ok := h.laptop.NewCode(); ok && c == h.code {
+		t.Error("the first code is still kept")
+	}
+}
+
 // thief has the stolen laptop sign a version with its admin key, which no hub
 // ever saw.
 func (h *lostHome) thief(edit func(r *network.Roster)) {
