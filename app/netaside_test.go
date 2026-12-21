@@ -73,10 +73,11 @@ func TestANetworkThatCanNeverBeReadIsSetAside(t *testing.T) {
 				mend = locksKeys(t, a)
 			} else {
 				at := filepath.Join(dir, "member.json")
-				good, err := os.ReadFile(at)
-				must(t, err)
-				// Ended first, as it may write the file.
+				// Ended first, as it may write the file: on Windows one being
+				// replaced can't be read meanwhile either.
 				netEnds(a)
+				good, err := readAgain(at)
+				must(t, err)
 				must(t, writeAgain(at, []byte("{")))
 				mend = func() { must(t, writeAgain(at, good)) }
 			}
@@ -506,4 +507,16 @@ func writeAgain(at string, b []byte) error {
 		}
 	}
 	return err
+}
+
+// readAgain reads the file, and on Windows tries again for up to ten seconds
+// while another program has it open.
+func readAgain(at string) ([]byte, error) {
+	start := time.Now()
+	b, err := os.ReadFile(at)
+	for err != nil && runtime.GOOS == "windows" && time.Since(start) < 10*time.Second {
+		time.Sleep(50 * time.Millisecond)
+		b, err = os.ReadFile(at)
+	}
+	return b, err
 }
