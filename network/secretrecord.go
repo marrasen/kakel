@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/marrasen/kakel/internal/sealbox"
@@ -40,6 +41,12 @@ const (
 	// MostSecrets is how many synced secrets a network has, deleted ones
 	// counted. A new one past it stays on its computer.
 	MostSecrets = 5000
+	// MostSecretName is the longest name, and MostSecretLogin the longest
+	// place to sign in, in bytes.
+	MostSecretName  = 1024
+	MostSecretLogin = 1024
+	// mostSecretFrom is the longest name of the computer that made a version.
+	mostSecretFrom = 256
 )
 
 // Errors of a synced secret.
@@ -127,7 +134,7 @@ func (v SecretVersion) Check() error {
 		return bad("no item")
 	case !v.Gone && v.GoneAt != 0:
 		return bad("removed time")
-	case len(v.From) > 256 || !utf8.ValidString(v.From):
+	case len(v.From) > mostSecretFrom || !utf8.ValidString(v.From):
 		return bad("name")
 	}
 	for _, id := range v.Line {
@@ -135,22 +142,85 @@ func (v SecretVersion) Check() error {
 			return bad("line")
 		}
 	}
-	if it := v.Item; it != nil {
-		switch {
-		case it.Kind == "" || len(it.Kind) > 64:
-			return bad("kind")
-		case it.Name == "" || len(it.Name) > 1024:
-			return bad("item name")
-		case !utf8.ValidString(it.Name + it.User + it.Value + it.URL + it.Notes + it.Kind):
-			return bad("text")
-		}
-		for _, l := range it.Logins {
-			if l == "" || len(l) > 1024 || !utf8.ValidString(l) {
-				return bad("place to sign in")
-			}
+	if v.Item != nil {
+		return v.Item.Check()
+	}
+	return nil
+}
+
+// Check reports whether it is an item a version can hold.
+func (it SecretItem) Check() error {
+	bad := func(why string) error { return fmt.Errorf("%w: %s", ErrMalformed, why) }
+	switch {
+	case it.Kind == "" || len(it.Kind) > 64:
+		return bad("kind")
+	case it.Name == "" || len(it.Name) > MostSecretName:
+		return bad("item name")
+	case !utf8.ValidString(it.Name + it.User + it.Value + it.URL + it.Notes + it.Kind):
+		return bad("text")
+	}
+	for _, l := range it.Logins {
+		if l == "" || len(l) > MostSecretLogin || !utf8.ValidString(l) {
+			return bad("place to sign in")
 		}
 	}
 	return nil
+}
+
+// ErrSecretTooLarge says that a version is too large to be sealed.
+var ErrSecretTooLarge = fmt.Errorf("%w: the secret is too large to sync", ErrMalformed)
+
+// Fits reports whether v is well formed and small enough to be sealed.
+func (v SecretVersion) Fits() error {
+	if err := v.Check(); err != nil {
+		return err
+	}
+	raw, err := jsonv2.Marshal(v)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrMalformed, err)
+	}
+	n := len(raw)
+	clear(raw)
+	if secretPad(n) > mostSecretPlain {
+		return ErrSecretTooLarge
+	}
+	return nil
+}
+
+// SecretItemFits reports whether it can be synced: whether every version made
+// of it fits, with the longest line, and named after the computer with the
+// longest name, as when two are kept (SecretNamedAfter).
+func SecretItemFits(it SecretItem) error {
+	if err := it.Check(); err != nil {
+		return err
+	}
+	id := strings.Repeat("0", 2*idLen)
+	v := SecretVersion{V: id, Line: slices.Repeat([]string{strings.Repeat("1", 2*idLen)}, MostSecretLine), By: id,
+		From: strings.Repeat("x", mostSecretFrom), At: 1, Item: &it}
+	return v.Fits()
+}
+
+// SecretNamedAfter is name, named after the computer called from: "GitHub
+// (robin-laptop)". A name that would be too long with it is cut, so that the
+// whole fits.
+func SecretNamedAfter(name, from string) string {
+	from = cutUTF8(from, mostSecretFrom)
+	end := " (" + from + ")"
+	if strings.HasSuffix(name, end) {
+		return name
+	}
+	return cutUTF8(name, MostSecretName-len(end)) + end
+}
+
+// cutUTF8 is s, cut to at most n bytes, not in a character.
+func cutUTF8(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
 
 // SameSecret reports whether a and b say the same: the same item, every field

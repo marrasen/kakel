@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -50,12 +51,25 @@ func (m *Member) takeOverOnly(before, after *network.Roster, removed string, rin
 		return nil, err
 	}
 	var held []network.Record
+	// Synced secrets are settled by their own rules, with the secrets open
+	// (secretrecords.go): a copy the removed kakel wrote waits beside until
+	// then, and is taken as its last head says. So no head holds the rest up
+	// over one, or names one as lost.
+	secret := map[string]bool{}
 	for _, sl := range recs {
+		if sl.Kind == network.KindSecret {
+			secret[sl.ID] = true
+		}
 		if only != "" && sl.ID != only {
 			continue
 		}
 		if _, rec, err := network.Unseal(after.Network, sl, ring); err == nil {
 			held = append(held, rec)
+		}
+	}
+	if beside, err := m.Store.Beside(); err == nil {
+		for id := range beside {
+			secret[id] = true
 		}
 	}
 	signed, err := m.Store.Heads()
@@ -71,6 +85,8 @@ func (m *Member) takeOverOnly(before, after *network.Roster, removed string, rin
 			h, err = network.OpenHead(before, sh)
 		}
 		if err == nil {
+			h.Revisions = maps.Clone(h.Revisions)
+			maps.DeleteFunc(h.Revisions, func(id string, _ uint64) bool { return secret[id] })
 			_ = heads.Add(h)
 		}
 	}

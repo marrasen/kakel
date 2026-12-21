@@ -61,9 +61,48 @@ type SecretsReport struct {
 	// Waiting counts the records with a copy sealed with a key this computer
 	// hasn't got yet, and Junk the copies that didn't open.
 	Waiting, Junk int
-	// Here counts the items that stay on this computer as they are too large,
-	// or there are too many.
+	// Here counts the items that stay on this computer as they can't be
+	// synced: too large, a name or place to sign in too long, or too many. Out
+	// says which, by their IDs in the vault file, and why (WhyNotSynced).
 	Here int
+	Out  []SecretOut
+}
+
+// SecretOut is an item of the vault file that stays on this computer though it
+// is of a kind that syncs: Item is its ID, and Why says why.
+type SecretOut struct {
+	Item string
+	Why  NotSynced
+}
+
+// NotSynced says why an item of the vault file isn't synced (WhyNotSynced).
+type NotSynced string
+
+// Why an item isn't synced.
+const (
+	// NotSyncedKind is of a kind that never syncs: not a password or a note.
+	NotSyncedKind NotSynced = "kind"
+	// NotSyncedFile opens a key file on this computer.
+	NotSyncedFile NotSynced = "file"
+	// NotSyncedHere is kept on this computer only, as the user said.
+	NotSyncedHere NotSynced = "here"
+	// NotSyncedLarge is too large: a value and notes over 60 KiB, or too
+	// much in all.
+	NotSyncedLarge NotSynced = "large"
+	// NotSyncedName has no name, or one over 1024 bytes.
+	NotSyncedName NotSynced = "name"
+	// NotSyncedLogin has an empty place to sign in, or one over 1024 bytes.
+	NotSyncedLogin NotSynced = "login"
+	// NotSyncedText has text that is not UTF-8.
+	NotSyncedText NotSynced = "text"
+	// NotSyncedMany came past the 5,000th synced record.
+	NotSyncedMany NotSynced = "many"
+)
+
+// keptOut reports whether why is one the user didn't choose: the item is of a
+// kind that syncs, and the record can't hold it.
+func (why NotSynced) keptOut() bool {
+	return why != "" && why != NotSyncedKind && why != NotSyncedFile && why != NotSyncedHere
 }
 
 // Words says r in a line for the user, "" for nothing to say.
@@ -83,7 +122,7 @@ func (r SecretsReport) Words() string {
 	add(r.PutBack, "1 put back", "%d put back")
 	add(r.KeptTwice, "1 kept twice", "%d kept twice")
 	add(r.Joined, "1 found on both and kept once", "%d found on both and kept once")
-	add(r.Here, "1 too large to sync, kept on this computer", "%d too large to sync, kept on this computer")
+	add(r.Here, "1 can't be synced and is kept on this computer", "%d can't be synced and are kept on this computer")
 	return strings.Join(out, ", ")
 }
 
@@ -138,9 +177,11 @@ type secretCopy struct {
 	sl  network.Sealed
 	rec network.Record
 	ver network.SecretVersion
-	// epoch is the secrets key's it is sealed with.
+	// epoch is the secrets key's it is sealed with, and above says that it is
+	// above every one the roster has.
 	epoch uint64
 	is    copyIs
+	above bool
 }
 
 // copyIs says how far a copy opened.
@@ -181,9 +222,76 @@ type settling struct {
 	now    int64
 	rep    *SecretsReport
 	recs   map[string]*secretRec
-	// final is what each record ends at, and splits the records made of what
-	// didn't stay, by their IDs.
+	// final is what each record ends at, by ID.
 	final map[string]network.SecretVersion
+	// notes are this kakel's own (secretsNotes), and saves the vault file's
+	// count of saves as it was read.
+	notes secretsNotes
+	saves uint64
+	// wrote are the versions made here from the vault file in this settling,
+	// by record (secretsNotes.Wrote).
+	wrote map[string]wroteNote
+	// left is read once, for copies a kakel removed since wrote: the roster
+	// versions held, the heads held, and what each kakel is called.
+	left   bool
+	hist   []*network.Roster
+	heads  []network.SignedHead
+	called func(id string) string
+}
+
+// secretsNotes is what this kakel notes of the synced secrets for itself, in
+// its store (network.Store.SecretsNotes). Nothing in it names a secret.
+type secretsNotes struct {
+	// Tick is the latest time, by this computer's clock, that a settling ran.
+	Tick int64 `json:"tick,omitzero"`
+	// Gone is, by record, how long its item has been removed, in
+	// milliseconds, as counted here (settling.age).
+	Gone map[string]int64 `json:"gone,omitempty"`
+	// Wrote is, by record, a version made here from the vault file and put in
+	// the store, that the file doesn't say yet.
+	Wrote map[string]wroteNote `json:"wrote,omitempty"`
+}
+
+// wroteNote is a version made here from the vault file, as the store got it
+// and before the file said so: a stop came between, or the user saved again
+// meanwhile. The item in the file is on it then (settling.local).
+type wroteNote struct {
+	// Local is the version's ID, and Line the start of its line.
+	Local string   `json:"local"`
+	Line  []string `json:"line,omitempty"`
+	// Mark is the version the file's mark named, Sum the item's sum, and
+	// Saves the file's count of saves, as the version was made.
+	Mark  string `json:"mark"`
+	Sum   string `json:"sum"`
+	Saves uint64 `json:"saves"`
+}
+
+// mostJump is the most a jump of the clock counts of the 30 days that a removed
+// item is kept: one that was off a long time, or set right after being behind,
+// keeps it longer, and never drops it early.
+const mostJump = 7 * 24 * time.Hour
+
+// secretsNotes reads this kakel's notes: empty when there are none, or they
+// don't read.
+func (m *Member) secretsNotes() (secretsNotes, error) {
+	var n secretsNotes
+	raw, err := m.Store.SecretsNotes()
+	if err != nil {
+		return n, err
+	}
+	if len(raw) > 0 && json.Unmarshal(raw, &n) != nil {
+		n = secretsNotes{}
+	}
+	return n, nil
+}
+
+// putSecretsNotes keeps n.
+func (m *Member) putSecretsNotes(n secretsNotes) error {
+	raw, err := json.Marshal(n)
+	if err != nil {
+		return err
+	}
+	return m.Store.PutSecretsNotes(raw)
 }
 
 // settleSecrets is one try of SettleSecrets.
@@ -201,12 +309,17 @@ func (m *Member) settleSecrets(u Unlocked, f SecretsFile) (SecretsReport, error)
 	if err != nil {
 		return rep, err
 	}
+	notes, err := m.secretsNotes()
+	if err != nil {
+		return rep, err
+	}
 	view, err := f.SyncedView(r.Network, m.Info.Device)
 	if err != nil {
 		return rep, err
 	}
 	st := &settling{m: m, r: r, dring: dring, ring: ring, newest: ring[0], now: Now().UnixMilli(), rep: &rep,
-		recs: map[string]*secretRec{}, final: map[string]network.SecretVersion{}}
+		recs: map[string]*secretRec{}, final: map[string]network.SecretVersion{}, notes: notes, saves: view.Saves,
+		wrote: map[string]wroteNote{}}
 	if err := st.load(); err != nil {
 		return rep, err
 	}
@@ -226,6 +339,8 @@ func (m *Member) settleSecrets(u Unlocked, f SecretsFile) (SecretsReport, error)
 			ids = append(ids, id)
 		}
 	}
+	// waiting are the records with a copy that waits for a key, and whether
+	// each counts towards the most records (settling.counted).
 	waiting := map[string]bool{}
 	settled := map[string][]*secretCopy{}
 	extra := map[string][]network.SecretVersion{}
@@ -239,8 +354,9 @@ func (m *Member) settleSecrets(u Unlocked, f SecretsFile) (SecretsReport, error)
 		}
 		if slices.ContainsFunc(sr.copies(), func(c *secretCopy) bool { return c.is == copyWaits }) {
 			// Row 14: nothing is settled or written until the key comes.
-			if !waiting[id] {
-				waiting[id] = true
+			if _, seen := waiting[id]; !seen {
+				waiting[id] = slices.ContainsFunc(sr.copies(), func(c *secretCopy) bool { return c.is == copyWaits && !c.above }) ||
+					sr.held != nil && sr.held.is == copyOpen
 				rep.Waiting++
 			}
 			continue
@@ -252,17 +368,20 @@ func (m *Member) settleSecrets(u Unlocked, f SecretsFile) (SecretsReport, error)
 			held = &sr.held.ver
 		}
 		var came []network.SecretVersion
+		var cs, left []*secretCopy
 		if _, done := st.final[id]; !done {
 			for _, c := range sr.came {
 				switch c.is {
 				case copyOpen:
 					came = append(came, c.ver)
+				case copyLeft:
+					left = append(left, c)
 				case copyJunk:
 					// Row 16: by its ID alone.
 					rep.Junk++
 					log.Printf("network: a copy of the synced secret %s doesn't open: it is not taken, and the copy held goes over it", id)
 				}
-				settled[id] = append(settled[id], c)
+				cs = append(cs, c)
 			}
 			if sr.held != nil && sr.held.is == copyJunk {
 				rep.Junk++
@@ -275,15 +394,37 @@ func (m *Member) settleSecrets(u Unlocked, f SecretsFile) (SecretsReport, error)
 			}
 		}
 		came = append(came, extra[id]...)
-		delete(extra, id)
 		end, splits := network.SettleSecret(id, held, came)
-		if end == nil {
+		// Row 28: a copy a kakel removed since wrote, that nothing here shows
+		// it wrote while it was in, is kept as an item of its own.
+		for _, c := range left {
+			if end != nil && (end.V == c.ver.V || end.On(c.ver.V) || network.SameSecret(*end, c.ver)) || st.seen(sr, c.ver.V) {
+				continue
+			}
+			if sp, ok := network.LeftSecret(id, c.ver, st.callLeft(c.rec.Writer)); ok {
+				log.Printf("network: a copy of the synced secret %s was written by a kakel removed since, and nothing here shows it was written before: it is kept as an item of its own", id)
+				splits = append(splits, sp)
+			}
+		}
+		if bad := misfit(end, splits); bad != nil {
+			// Never written: what came waits beside, and nothing is lost.
+			log.Printf("network: the synced secret %s can't be settled, and its copies wait: %v", id, bad)
+			if held != nil && sr.held != nil && sr.held.is == copyOpen {
+				st.final[id] = sr.held.ver
+			}
 			continue
 		}
-		if end.Gone && end.Item != nil && st.now-end.GoneAt >= network.SecretsKeptGone.Milliseconds() {
-			// Row 11: only a marker stays.
-			marker := network.SecretMarker(*end)
-			end = &marker
+		delete(extra, id)
+		if len(cs) > 0 {
+			settled[id] = append(settled[id], cs...)
+		}
+		if end == nil {
+			for _, sp := range splits {
+				rep.KeptTwice++
+				extra[sp.ID] = append(extra[sp.ID], sp.Version)
+				queue = append(queue, sp.ID)
+			}
+			continue
 		}
 		st.final[id] = *end
 		for _, sp := range splits {
@@ -292,6 +433,8 @@ func (m *Member) settleSecrets(u Unlocked, f SecretsFile) (SecretsReport, error)
 			queue = append(queue, sp.ID)
 		}
 	}
+	// Row 11: a removal 30 days old leaves only a marker.
+	st.age()
 
 	// Items of the file that aren't synced yet.
 	linked := map[string]bool{}
@@ -301,11 +444,13 @@ func (m *Member) settleSecrets(u Unlocked, f SecretsFile) (SecretsReport, error)
 	newMarks := map[string]secrets.SyncMark{}
 	var change secrets.SyncChange
 	var fresh []secrets.Export
+	out := map[string]NotSynced{}
 	for _, it := range slices.SortedFunc(maps.Values(items), func(a, b secrets.Export) int { return strings.Compare(a.ID, b.ID) }) {
-		if linked[it.ID] || !syncs(it) {
-			if !linked[it.ID] && syncsKind(it) && !it.KeepHere && it.File == "" {
-				rep.Here++
-			}
+		why := WhyNotSynced(it)
+		if why.keptOut() {
+			out[it.ID] = why
+		}
+		if linked[it.ID] || why != "" {
 			continue
 		}
 		fresh = append(fresh, it)
@@ -325,19 +470,21 @@ func (m *Member) settleSecrets(u Unlocked, f SecretsFile) (SecretsReport, error)
 					item := *prev.Item
 					item.Logins = logins
 					next.Item = &item
-					st.final[id] = next
+					if next.Fits() == nil {
+						st.final[id] = next
+					}
 				}
 				newMarks[id] = secrets.SyncMark{Item: it.ID, Record: id}
 				rep.Joined++
 				continue
 			}
 			if st.named(it.Name) {
-				it.Name = it.Name + " (" + m.Info.DeviceName + ")"
+				it.Name = network.SecretNamedAfter(it.Name, m.Info.DeviceName)
 				rep.KeptTwice++
 			}
 		}
-		if len(st.final)+len(waiting) >= network.MostSecrets {
-			rep.Here++
+		if st.counted(waiting) >= network.MostSecrets {
+			out[it.ID] = NotSyncedMany
 			continue
 		}
 		id := network.NewSecretID()
@@ -347,6 +494,18 @@ func (m *Member) settleSecrets(u Unlocked, f SecretsFile) (SecretsReport, error)
 		claimed[id] = true
 	}
 
+	// What is made here from the file is noted before the store has it, so
+	// that a stop, or another save of the file, before the file says so,
+	// doesn't make it an edit made apart (settling.local).
+	if len(st.wrote) > 0 {
+		if st.notes.Wrote == nil {
+			st.notes.Wrote = map[string]wroteNote{}
+		}
+		maps.Copy(st.notes.Wrote, st.wrote)
+		if err := m.putSecretsNotes(st.notes); err != nil {
+			return rep, err
+		}
+	}
 	// The store first, then the file: a stop between leaves the file a step
 	// behind, which the next settling puts right.
 	for _, id := range slices.Sorted(maps.Keys(st.final)) {
@@ -355,7 +514,7 @@ func (m *Member) settleSecrets(u Unlocked, f SecretsFile) (SecretsReport, error)
 		}
 	}
 	for id, cs := range settled {
-		if waiting[id] {
+		if _, w := waiting[id]; w {
 			continue
 		}
 		var sls []network.Sealed
@@ -376,10 +535,10 @@ func (m *Member) settleSecrets(u Unlocked, f SecretsFile) (SecretsReport, error)
 			mk, marked = nm, true
 		}
 		it, has := items[mk.Item]
-		if marked && has && (it.KeepHere || !syncs(it)) {
-			// Kept here, or no longer of a kind that syncs: it is this
-			// computer's own, and the mark stays only so that the record isn't
-			// added as another item.
+		if marked && has && WhyNotSynced(it) != "" {
+			// Kept here, or no longer of a kind that syncs, or one the record
+			// can't hold: it is this computer's own, and the mark stays only
+			// so that the record isn't added as another item.
 			if !end.Gone {
 				change.State.Marks = append(change.State.Marks, mk)
 			}
@@ -427,7 +586,90 @@ func (m *Member) settleSecrets(u Unlocked, f SecretsFile) (SecretsReport, error)
 	if err := f.ApplySync(view.Saves, change); err != nil {
 		return rep, err
 	}
+	// The file says all that was made from it now.
+	st.notes.Wrote = nil
+	if err := m.putSecretsNotes(st.notes); err != nil {
+		return rep, err
+	}
+	m.sayOut(out, &rep)
 	return rep, nil
+}
+
+// sayOut puts the items of the file that can't be synced in rep, and logs each
+// the first time, by its ID alone.
+func (m *Member) sayOut(out map[string]NotSynced, rep *SecretsReport) {
+	for _, id := range slices.Sorted(maps.Keys(out)) {
+		why := out[id]
+		rep.Out = append(rep.Out, SecretOut{Item: id, Why: why})
+		if m.secretsOut[id] != why {
+			log.Printf("network: the item %s of the vault file can't be synced (%s): it stays on this computer", id, why)
+		}
+	}
+	rep.Here = len(rep.Out)
+	m.secretsOut = out
+}
+
+// counted is how many records count towards the most a network has: those
+// settled, and those that wait for a key that the roster has, by waiting.
+func (st *settling) counted(waiting map[string]bool) int {
+	n := len(st.final)
+	for _, counts := range waiting {
+		if counts {
+			n++
+		}
+	}
+	return n
+}
+
+// misfit is why end, or one of splits, can't be written: nil when all can.
+func misfit(end *network.SecretVersion, splits []network.SplitSecret) error {
+	if end != nil {
+		if err := end.Fits(); err != nil {
+			return err
+		}
+	}
+	for _, sp := range splits {
+		if err := sp.Version.Fits(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// age counts how long each record's item has been removed, and leaves only a
+// marker of one removed 30 days (row 11). The days are counted here, by this
+// computer's clock, from when it first saw the removal: never from the time the
+// removal says, which a clock behind or a forged one would make long past. A
+// jump of the clock counts at most mostJump, and one back counts nothing.
+func (st *settling) age() {
+	var dt int64
+	if st.notes.Tick > 0 {
+		dt = min(max(st.now-st.notes.Tick, 0), mostJump.Milliseconds())
+	}
+	st.notes.Tick = max(st.notes.Tick, st.now)
+	gone := map[string]int64{}
+	for _, id := range slices.Sorted(maps.Keys(st.final)) {
+		end := st.final[id]
+		if !end.Gone || end.Item == nil {
+			continue
+		}
+		age, seen := st.notes.Gone[id]
+		if seen {
+			age += dt
+		}
+		if age >= network.SecretsKeptGone.Milliseconds() {
+			st.final[id] = network.SecretMarker(end)
+			continue
+		}
+		gone[id] = age
+	}
+	for id, age := range st.notes.Gone {
+		if _, ok := st.final[id]; !ok {
+			// It waits: counted again when it is settled.
+			gone[id] = age
+		}
+	}
+	st.notes.Gone = gone
 }
 
 // markFrom is how many of a version's line its mark keeps.
@@ -477,9 +719,8 @@ func (st *settling) open(sl network.Sealed, prev *network.Record, came bool) sec
 		_, rec, err = network.Unseal(st.r.Network, sl, st.dring)
 	}
 	switch {
-	case errors.Is(err, network.ErrUnknownWriter):
-		c.is = copyLeft
-		return c
+	case came && errors.Is(err, network.ErrUnknownWriter):
+		return st.openLeft(sl)
 	case errors.Is(err, network.ErrNoKey):
 		// A data key this kakel hasn't got yet.
 		c.is = copyWaits
@@ -487,16 +728,75 @@ func (st *settling) open(sl network.Sealed, prev *network.Record, came bool) sec
 	case err != nil || rec.Kind != network.KindSecret || rec.Deleted || rec.ID != sl.ID:
 		return c
 	}
+	return st.openSecret(c, rec)
+}
+
+// openSecret opens the version of rec, the record of the copy c.
+func (st *settling) openSecret(c secretCopy, rec network.Record) secretCopy {
 	c.rec = rec
 	ver, epoch, err := network.OpenSecret(st.r.Network, rec.ID, rec.Body, st.ring)
 	c.epoch = epoch
 	switch {
 	case errors.Is(err, network.ErrSecretWaits):
-		c.is = copyWaits
+		// Row 14. One sealed with a key above the roster's waits only until a
+		// sync finds the roster current (syncer.dropAboveRoster), and doesn't
+		// count towards the most records meanwhile.
+		c.is, c.above = copyWaits, aboveRoster(st.r, epoch)
 	case err == nil:
 		c.ver, c.is = ver, copyOpen
+	default:
+		c.is = copyJunk
 	}
 	return c
+}
+
+// aboveRoster reports whether epoch is above every secrets key that r, signed by
+// an admin key, has.
+func aboveRoster(r *network.Roster, epoch uint64) bool {
+	return r.Secrets != nil && epoch > r.Secrets.Epoch
+}
+
+// openLeft opens sl, a copy that a kakel removed from the network since wrote,
+// with the roster version that still listed it (row 28). It is taken as any
+// other copy when the removed kakel's last head held here names it: it wrote it
+// while it was in. Else it is copyLeft, kept as an item of its own: a removed
+// kakel's key, stolen, still signs.
+func (st *settling) openLeft(sl network.Sealed) secretCopy {
+	c := secretCopy{sl: sl, is: copyJunk}
+	if !st.left {
+		hist, err := st.m.Store.History()
+		if err != nil {
+			c.is = copyWaits
+			return c
+		}
+		heads, err := st.m.Store.Heads()
+		if err != nil {
+			c.is = copyWaits
+			return c
+		}
+		st.left, st.hist, st.heads, st.called = true, hist, heads, st.m.called()
+	}
+	rec, now, ok := openLeft(st.r, st.hist, st.dring, sl)
+	if !ok || now || rec.Kind != network.KindSecret || rec.Deleted || rec.ID != sl.ID {
+		return c
+	}
+	c = st.openSecret(c, rec)
+	if c.is != copyOpen {
+		return c
+	}
+	if old, ok := listing(st.r, st.hist, sl); !ok || !headNames(old, st.heads, rec) {
+		c.is = copyLeft
+	}
+	return c
+}
+
+// callLeft is what the removed kakel id was called, for an item of its own made
+// of what it wrote.
+func (st *settling) callLeft(id string) string {
+	if st.called == nil {
+		st.called = st.m.called()
+	}
+	return st.called(id)
 }
 
 // known is the version with the ID v among the record's copies, and those they
@@ -514,16 +814,30 @@ func (st *settling) known(sr *secretRec, v string) *network.SecretVersion {
 // local is the version that the file's item of the mark mk is, made here, when
 // it is not one the store has: an edit, a removal clicked, or one the store
 // lacks as a stop came between (rows 21, 23 and 25). nil for none.
+//
+// Where the store has a version made from this file that the file doesn't say
+// yet (wroteNote), the item is on that one: the user saved again while it was
+// settled, or a stop came between the store and the file. So a value typed
+// twice on one computer is one edit after another, never two made apart.
 func (st *settling) local(mk secrets.SyncMark, items map[string]secrets.Export, sr *secretRec) *network.SecretVersion {
 	me, name := st.m.Info.Device, st.m.Info.DeviceName
-	base := st.known(sr, mk.Version)
+	on, from, sum := mk.Version, mk.From, mk.Sum
+	if w, ok := st.notes.Wrote[mk.Record]; ok && w.Mark == mk.Version && st.saves >= w.Saves && mk.Removed == 0 {
+		on, from, sum = w.Local, w.Line, w.Sum
+	}
+	base := st.known(sr, on)
 	onBase := func() network.SecretVersion {
 		if base != nil {
 			return network.SecretOn(*base, me, name, st.now)
 		}
-		line := append([]string{mk.Version}, mk.From...)
+		line := append([]string{on}, from...)
 		line = slices.DeleteFunc(line, func(id string) bool { return !network.ValidID(id) })
 		return network.SecretVersion{V: network.NewSecretID(), Line: slices.Compact(line), By: me, From: name, At: st.now}
+	}
+	note := func(v network.SecretVersion, sum string) *network.SecretVersion {
+		st.wrote[mk.Record] = wroteNote{Local: v.V, Line: slices.Clone(v.Line[:min(len(v.Line), markFrom)]), Mark: mk.Version,
+			Sum: sum, Saves: st.saves}
+		return &v
 	}
 	if mk.Removed != 0 {
 		if base != nil && base.Gone {
@@ -537,29 +851,29 @@ func (st *settling) local(mk secrets.SyncMark, items map[string]secrets.Export, 
 		return &v
 	}
 	it, ok := items[mk.Item]
-	if !ok || it.KeepHere || !syncs(it) {
-		// Missing: put back. Kept here: its own.
+	if !ok || WhyNotSynced(it) != "" {
+		// Missing: put back. Kept here, or one the record can't hold: its own.
 		return nil
 	}
 	var baseItem *network.SecretItem
 	if base != nil {
 		baseItem = base.Item
 	}
-	if sumOf(it) != mk.Sum {
+	if sumOf(it) != sum {
 		v := onBase()
 		v.Gone, v.GoneAt, v.Item = false, 0, secretOf(it, baseItem)
-		return &v
+		return note(v, sumOf(it))
 	}
-	if base != nil || st.seen(sr, mk.Version) {
+	if base != nil || st.seen(sr, on) {
 		return nil
 	}
 	// Row 25: the file has a version the store lacks.
-	if !network.ValidID(mk.Version) {
+	if !network.ValidID(on) {
 		return nil
 	}
-	line := slices.DeleteFunc(slices.Clone(mk.From), func(id string) bool { return !network.ValidID(id) || id == mk.Version })
-	v := network.SecretVersion{V: mk.Version, Line: line, By: me, From: name, At: st.now, Item: secretOf(it, nil)}
-	return &v
+	line := slices.DeleteFunc(slices.Clone(from), func(id string) bool { return !network.ValidID(id) || id == on })
+	v := network.SecretVersion{V: on, Line: line, By: me, From: name, At: st.now, Item: secretOf(it, nil)}
+	return note(v, sumOf(it))
 }
 
 // seen reports whether a copy of the record is on the version v.
@@ -672,10 +986,32 @@ func vaultKind(kind string) bool {
 	return kind == string(secrets.Password) || kind == string(secrets.Note)
 }
 
-// syncs reports whether it is synced: a password or a note that opens no key
-// file, isn't kept here, and isn't too large.
-func syncs(it secrets.Export) bool {
-	return syncsKind(it) && it.File == "" && !it.KeepHere && len(it.Value)+len(it.Notes) <= network.MostSecretValue
+// WhyNotSynced says why the item it of the vault file isn't synced, "" when it
+// is: a password or a note that opens no key file, isn't kept here, and that a
+// record can hold. An item that isn't synced stays on this computer.
+func WhyNotSynced(it secrets.Export) NotSynced {
+	switch {
+	case !syncsKind(it):
+		return NotSyncedKind
+	case it.File != "":
+		return NotSyncedFile
+	case it.KeepHere:
+		return NotSyncedHere
+	case len(it.Value)+len(it.Notes) > network.MostSecretValue:
+		return NotSyncedLarge
+	case it.Name == "" || len(it.Name) > network.MostSecretName:
+		return NotSyncedName
+	case slices.ContainsFunc(it.Logins, func(l string) bool { return l == "" || len(l) > network.MostSecretLogin }):
+		return NotSyncedLogin
+	}
+	switch err := network.SecretItemFits(*secretOf(it, nil)); {
+	case err == nil:
+		return ""
+	case errors.Is(err, network.ErrSecretTooLarge):
+		return NotSyncedLarge
+	default:
+		return NotSyncedText
+	}
 }
 
 // secretOf is the synced item of the vault's it, with the fields of base that

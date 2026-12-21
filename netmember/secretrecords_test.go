@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -238,7 +239,7 @@ func TestSecretsEditGoesUp(t *testing.T) {
 	p.same([]string{"GitHub=two"}, p.all()...)
 	// Settled again, nothing changes and nothing goes up.
 	for _, m := range p.all() {
-		if rep := p.settle(m); rep != (SecretsReport{}) {
+		if rep := p.settle(m); !reflect.DeepEqual(rep, SecretsReport{}) {
 			t.Errorf("%s settles again: %+v", m.Info.DeviceName, rep)
 		}
 	}
@@ -322,8 +323,20 @@ func TestAfterThirtyDaysAMarker(t *testing.T) {
 	_, err := p.laptop.RemoveSecret(p.u(p.laptop), p.vault(p.laptop), it.ID)
 	p.must(err)
 	p.round()
-	defer SetNow(func() time.Time { return time.Now().Add(network.SecretsKeptGone + time.Hour) })()
+	// One jump of 30 days counts as a week: the clock may have been set right.
+	undo := SetNow(func() time.Time { return time.Now().Add(network.SecretsKeptGone + time.Hour) })
 	p.round()
+	undo()
+	if c := heldOf(t, p, p.laptop, id); c.ver.Marker() {
+		t.Error("one jump of the clock makes a marker")
+	}
+	// Each week counted, as a kakel that runs does.
+	for week := 1; week <= 4; week++ {
+		ahead := network.SecretsKeptGone + time.Hour + time.Duration(week)*7*24*time.Hour
+		undo := SetNow(func() time.Time { return time.Now().Add(ahead) })
+		p.round()
+		undo()
+	}
 	for _, m := range p.all() {
 		if c := heldOf(t, p, m, id); c.is != copyOpen || !c.ver.Marker() {
 			t.Errorf("%s holds %+v", m.Info.DeviceName, c.ver)
@@ -462,6 +475,35 @@ func TestAStopMidSaveLosesNothing(t *testing.T) {
 	}
 }
 
+// Row 21: a stop anywhere in a settling, then another edit on the same
+// computer: one item, of the last value, and nothing kept twice.
+func TestAStopBetweenTheStoreAndTheFileThenAnEdit(t *testing.T) {
+	p := newSecretsPlay(t)
+	p.letInAll()
+	p.put(p.laptop, "GitHub", "one")
+	p.round()
+	dirs := filepath.Dir(p.files[p.laptop].path)
+	for n := 0; ; n++ {
+		stopped := false
+		for _, dir := range []string{p.laptop.Dir, dirs} {
+			p.change(p.laptop, "GitHub", fmt.Sprintf("first %d %s", n, filepath.Base(dir)))
+			s, _ := stopAfter(dir, n, nil, func() error {
+				_, err := p.laptop.SettleSecrets(p.u(p.laptop), p.vault(p.laptop))
+				return err
+			})
+			stopped = stopped || s
+			p.reopen(p.laptop)
+			value := fmt.Sprintf("second %d %s", n, filepath.Base(dir))
+			p.change(p.laptop, "GitHub", value)
+			p.round()
+			p.same([]string{"GitHub=" + value}, p.all()...)
+		}
+		if !stopped {
+			return
+		}
+	}
+}
+
 // Row 19: a locked kakel keeps what comes beside, settles nothing, and its
 // own edit waiting doesn't go over another's by the clock.
 func TestALockedKakelSettlesNothing(t *testing.T) {
@@ -503,8 +545,9 @@ func TestALockedKakelSettlesNothing(t *testing.T) {
 	}
 }
 
-// Row 14: a copy sealed with a key this kakel hasn't got waits, and nothing
-// is written.
+// Row 14: a copy sealed with a key this kakel hasn't got waits, and nothing is
+// written. One above every key the roster has waits only until a sync finds the
+// roster current: then it is junk, and holds nothing back.
 func TestSecretsWaitForTheKey(t *testing.T) {
 	p := newSecretsPlay(t)
 	p.letInAll()
@@ -517,14 +560,30 @@ func TestSecretsWaitForTheKey(t *testing.T) {
 	p.writeRaw(p.desktop, id, func() (json.RawMessage, error) {
 		return network.SealSecret(roster(t, p.desktop).Network, id, v, future)
 	}, false)
-	syncOK(t, p.desktop)
-	syncOK(t, p.laptop)
+	// As a sync keeps it whose roster isn't current yet.
+	sl, ok, err := p.desktop.Store.Record(id)
+	if err != nil || !ok {
+		t.Fatalf("the desktop holds no copy: %v", err)
+	}
+	if _, err := p.laptop.Store.PutBeside(sl); err != nil {
+		t.Fatal(err)
+	}
 	rep := p.settle(p.laptop)
 	if rep.Waiting != 1 || rep.Sent != 0 {
 		t.Errorf("a copy sealed with a later key is said as %+v", rep)
 	}
 	if beside, _ := p.laptop.Store.Beside(); len(beside[id]) != 1 {
 		t.Error("it doesn't wait beside")
+	}
+	p.same(nil, p.laptop)
+	// A sync with the roster current: no such key is, and it waits no more.
+	syncOK(t, p.desktop)
+	syncOK(t, p.laptop)
+	if beside, _ := p.laptop.Store.Beside(); len(beside[id]) != 0 {
+		t.Error("with the roster current, it still waits")
+	}
+	if rep := p.settle(p.laptop); rep.Waiting != 0 {
+		t.Errorf("with the roster current it is said as %+v", rep)
 	}
 	p.same(nil, p.laptop)
 }
@@ -614,9 +673,11 @@ func TestSecretsJunkIsWrittenOver(t *testing.T) {
 }
 
 // The play: three kakels edit, remove, lock, go away, change keys, put a backup
-// back and stop in the middle of a save, at random. No value ever typed may be
-// missing from the items, the kept copies and Recently deleted together, but
-// one typed over on the same computer.
+// back, stop in the middle of a save, have their clocks moved by up to 40 days
+// either way, and one is removed from the network, at random. No value ever
+// typed may be missing from the items, the kept copies and Recently deleted
+// together, but one typed over on the same computer, or one that never left a
+// computer removed or a backup put back. Set KAKEL_SECRETS_SEEDS for more seeds.
 func TestSecretsPlay(t *testing.T) {
 	seeds := []int64{1, 2, 3}
 	if s := os.Getenv("KAKEL_SECRETS_SEEDS"); s != "" {

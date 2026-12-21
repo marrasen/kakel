@@ -2,6 +2,7 @@ package network
 
 import (
 	"cmp"
+	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"slices"
 	"strings"
@@ -10,15 +11,16 @@ import (
 
 // The rules of review/secrets-versions.md, rows 1 to 18: what a kakel that
 // holds one version of a synced item does with another that comes. Every kakel
-// that has the same two decides the same, and nothing is ever dropped: two that
-// differ are both kept.
+// that has the same versions decides the same, and nothing is ever dropped: two
+// that differ are both kept.
 
 // SecretsKeptGone is how long a removed item stays in Recently deleted before
 // only a marker is left.
 const SecretsKeptGone = 30 * 24 * time.Hour
 
 // SplitSecret is an item of its own that settling made: of two versions made
-// apart, the one that didn't stay. ID is its record's, made from the two.
+// apart, the one that didn't stay. ID is its record's, made from what it says
+// (ownItem).
 type SplitSecret struct {
 	ID      string
 	Version SecretVersion
@@ -29,20 +31,21 @@ type SplitSecret struct {
 // It returns the version the record ends at, and the items of their own that
 // were made of the others. With nothing held and nothing come it returns nil.
 //
-// held goes first, and then the others, the earliest first, so the same come
-// in any order give the same.
+// The held one is settled with the others, all in one order: the earliest
+// first, by when each was made, then by ID, then by all it says. So the same
+// versions give the same, whichever of them a kakel holds and in whatever
+// order they came.
 func SettleSecret(id string, held *SecretVersion, came []SecretVersion) (*SecretVersion, []SplitSecret) {
-	came = slices.Clone(came)
-	slices.SortFunc(came, func(a, b SecretVersion) int {
-		return cmp.Or(cmp.Compare(a.At, b.At), strings.Compare(a.V, b.V))
+	all := slices.Clone(came)
+	if held != nil {
+		all = append(all, *held)
+	}
+	slices.SortFunc(all, func(a, b SecretVersion) int {
+		return cmp.Or(cmp.Compare(a.At, b.At), strings.Compare(a.V, b.V), strings.Compare(hashOf(a), hashOf(b)))
 	})
 	var cur *SecretVersion
-	if held != nil {
-		c := *held
-		cur = &c
-	}
 	var splits []SplitSecret
-	for _, v := range came {
+	for _, v := range all {
 		if cur == nil {
 			c := v
 			cur = &c
@@ -66,12 +69,11 @@ func settleTwo(id string, a, b SecretVersion) (SecretVersion, *SplitSecret) {
 	same := SameSecret(a, b)
 	switch {
 	case a.V == b.V && same:
-		// One version. A line that differs is somebody's doing: both are kept.
-		if slices.Equal(a.Line, b.Line) {
-			return later(a, b), nil
-		}
+		// One version. A line that differs is somebody's doing: both are kept,
+		// and so are the fields this kakel doesn't know of both.
 		v := later(a, b)
 		v.Line = joinLines(nil, a.Line, b.Line)
+		v.Unknown = joinUnknown(a, b)
 		return v, nil
 	case a.V == b.V:
 		// Two with one ID and other content: one is forged. Both are kept.
@@ -84,6 +86,7 @@ func settleTwo(id string, a, b SecretVersion) (SecretVersion, *SplitSecret) {
 		v := later(a, b)
 		v.V = madeID("same", a.V, b.V)
 		v.Line = joinLines([]string{a.V, b.V}, a.Line, b.Line)
+		v.Unknown = joinUnknown(a, b)
 		v.GoneAt = max(a.GoneAt, b.GoneAt)
 		if !v.Gone {
 			v.GoneAt = 0
@@ -95,7 +98,7 @@ func settleTwo(id string, a, b SecretVersion) (SecretVersion, *SplitSecret) {
 
 // apartTwo settles a and b, made apart with other content: one stays, and the
 // other becomes an item of its own, unless there is nothing in it to keep. ka
-// and kb name them in the IDs made.
+// and kb name them in the ID of the one that stays.
 func apartTwo(id string, a, b SecretVersion, ka, kb string) (SecretVersion, *SplitSecret) {
 	var stay, other SecretVersion
 	switch {
@@ -119,31 +122,139 @@ func apartTwo(id string, a, b SecretVersion, ka, kb string) (SecretVersion, *Spl
 	out := stay
 	out.V = madeID("stay", ka, kb)
 	out.Line = joinLines([]string{a.V, b.V}, a.Line, b.Line)
+	out.Unknown = joinUnknown(a, b)
 	if other.Item == nil || stay.Item != nil && sameItem(*stay.Item, *other.Item) {
 		// Nothing in the other that the one that stays doesn't have.
 		return out, nil
 	}
-	it := *other.Item
-	it.Logins = slices.Clone(it.Logins)
-	it.Name = namedAfter(it.Name, other)
-	split := other
-	split.Item = &it
-	split.V = madeID("split-version", ka, kb)
-	split.Line = joinLines([]string{other.V}, other.Line)
-	return out, &SplitSecret{ID: madeID("split", id, ka, kb), Version: split}
+	split := ownItem(id, other, other.From)
+	return out, &split
 }
 
-// namedAfter is name, named after the computer that made v: "GitHub
-// (robin-laptop)".
-func namedAfter(name string, v SecretVersion) string {
-	from := v.From
+// ownItem is v, a version of the record id, kept as an item of its own and
+// named after the computer called from: of two made apart, the one that didn't
+// stay. The record's ID is made from id and what the item says, so two kakels
+// that keep the same come to one record, whichever way they settled. Its
+// version's ID is made from that and v's, so an old copy of it is known as old.
+func ownItem(id string, v SecretVersion, from string) SplitSecret {
+	it := *v.Item
+	it.Logins = slices.Clone(it.Logins)
 	if from == "" {
 		from = "kakel " + v.By[:min(len(v.By), 8)]
 	}
-	if strings.HasSuffix(name, " ("+from+")") {
-		return name
+	it.Name = SecretNamedAfter(it.Name, from)
+	split := v
+	split.Item = &it
+	sid := madeID("split", id, contentOf(split))
+	split.V = madeID("split-version", sid, v.V)
+	split.Line = joinLines([]string{v.V}, v.Line)
+	return SplitSecret{ID: sid, Version: split}
+}
+
+// LeftSecret is v, a version of the record id, kept as an item of its own: one
+// that a kakel removed from the network wrote, and that nothing here shows it
+// wrote while it was still in (review/secrets-versions.md, row 28). from is
+// what that kakel was called. false says that there is nothing in it to keep:
+// it is a marker.
+func LeftSecret(id string, v SecretVersion, from string) (SplitSecret, bool) {
+	if v.Item == nil {
+		return SplitSecret{}, false
 	}
-	return name + " (" + from + ")"
+	return ownItem(id, v, from), true
+}
+
+// contentOf is what v says, as SameSecret compares it, in bytes.
+func contentOf(v SecretVersion) string {
+	c := struct {
+		Gone bool        `json:"gone"`
+		Item *SecretItem `json:"item"`
+	}{Gone: v.Gone}
+	if v.Item != nil {
+		it := *v.Item
+		it.Made, it.Changed = 0, 0
+		c.Item = &it
+	}
+	raw, err := jsonv2.Marshal(c, jsonv2.Deterministic(true))
+	if err != nil {
+		return ""
+	}
+	return string(raw)
+}
+
+// joinUnknown is the fields this kakel doesn't know of a and b, as one: those
+// of either. Where both have a field, with two values, it is the later one's,
+// but for two lists: then it is every member of either, each once, in the order
+// of their bytes. A newer kakel keeps what must be joined, as the earlier values
+// of #517, in such a list, and no kakel needs to know the field to join it
+// (review/secrets-versions.md, "Fields a kakel doesn't know").
+func joinUnknown(a, b SecretVersion) jsontext.Value {
+	if !laterOf(a, b) {
+		a, b = b, a
+	}
+	fa, fb := fieldsOf(a.Unknown), fieldsOf(b.Unknown)
+	switch {
+	case fb == nil:
+		return slices.Clone(a.Unknown)
+	case fa == nil && len(a.Unknown) > 0:
+		// The later one's can't be read as fields: it is kept as it is.
+		return slices.Clone(a.Unknown)
+	}
+	out := map[string]jsontext.Value{}
+	for k, v := range fb {
+		out[k] = v
+	}
+	for k, v := range fa {
+		if w, ok := out[k]; ok && v.Kind() == '[' && w.Kind() == '[' {
+			out[k] = unionOf(v, w)
+			continue
+		}
+		out[k] = v
+	}
+	raw, err := jsonv2.Marshal(out, jsonv2.Deterministic(true))
+	if err != nil {
+		return slices.Clone(a.Unknown)
+	}
+	return raw
+}
+
+// fieldsOf is the object raw by its fields: nil for none, or for one that
+// isn't an object.
+func fieldsOf(raw jsontext.Value) map[string]jsontext.Value {
+	if len(raw) == 0 {
+		return nil
+	}
+	var out map[string]jsontext.Value
+	if jsonv2.Unmarshal(raw, &out) != nil || len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// unionOf is every member of the lists a and b, each once, in the order of
+// their bytes.
+func unionOf(a, b jsontext.Value) jsontext.Value {
+	var la, lb []jsontext.Value
+	if jsonv2.Unmarshal(a, &la) != nil || jsonv2.Unmarshal(b, &lb) != nil {
+		return a
+	}
+	seen := map[string]bool{}
+	out := []jsontext.Value{}
+	for _, v := range slices.Concat(la, lb) {
+		c := slices.Clone(v)
+		if c.Canonicalize() != nil {
+			return a
+		}
+		if !seen[string(c)] {
+			seen[string(c)] = true
+			out = append(out, c)
+		}
+	}
+	slices.SortFunc(out, func(x, y jsontext.Value) int { return strings.Compare(string(x), string(y)) })
+	raw, err := jsonv2.Marshal(out)
+	if err != nil {
+		return a
+	}
+	return raw
 }
 
 // later is the one of a and b made later, by its time, then by its ID, then

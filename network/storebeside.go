@@ -196,3 +196,33 @@ func (s *Store) BesideWaits(id string) bool {
 	f, err := s.readBeside(id)
 	return err == nil && len(f.Waiting) > 0
 }
+
+// fileSecretsNotes is what a kakel notes of its synced secrets for itself
+// alone (netmember): never sent, and read by no other kakel.
+const fileSecretsNotes = "secrets-notes.json"
+
+// SecretsNotes reads what PutSecretsNotes wrote, nil for nothing.
+func (s *Store) SecretsNotes() ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []byte
+	err := s.held(func() error {
+		raw, err := os.ReadFile(filepath.Join(s.dir, fileSecretsNotes))
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return nil
+		case err != nil:
+			return fmt.Errorf("network: read the store: %w", err)
+		}
+		out = raw
+		return nil
+	})
+	return out, err
+}
+
+// PutSecretsNotes keeps raw as the synced secrets' notes.
+func (s *Store) PutSecretsNotes(raw []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.held(func() error { return newfile.Replace(filepath.Join(s.dir, fileSecretsNotes), raw, 0o600) })
+}

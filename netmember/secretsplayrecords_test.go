@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/secrets"
@@ -23,11 +24,19 @@ type playKakel struct {
 	// it doesn't sync yet.
 	locked, off bool
 	away        int
+	// skew is how far its clock is off.
+	skew time.Duration
 	// backups are copies of its vault file, as they were.
 	backups [][]byte
-	// unsent are the values typed here that no settling sent yet.
-	unsent []string
+	// unsent are the values typed here that no settling sent yet, and unpushed
+	// those a settling sent that no sync took to the hub yet.
+	unsent, unpushed []string
 }
+
+// clockSkews are how far a computer's clock is off in the play: also more than
+// the 30 days a removed item is kept, either way.
+var clockSkews = []time.Duration{-40 * 24 * time.Hour, -3 * 24 * time.Hour, -time.Hour, 0, 0, 2 * time.Hour,
+	2 * 24 * time.Hour, 40 * 24 * time.Hour}
 
 // playSecrets plays steps steps with seed. typed are the values that must be
 // somewhere at the end: in a vault file, or in Recently deleted.
@@ -42,9 +51,17 @@ func playSecrets(t *testing.T, seed int64, steps int) {
 	for _, m := range p.all() {
 		ks = append(ks, &playKakel{m: m})
 	}
+	members := func() []*Member {
+		var out []*Member
+		for _, k := range ks {
+			out = append(out, k.m)
+		}
+		return out
+	}
 	typed := map[string]bool{}
 	var names []string
 	n := 0
+	removedOne := false
 	fresh := func(what string) string {
 		n++
 		return fmt.Sprintf("%s-%d-%d-%x", what, seed, n, rnd.Uint32())
@@ -55,12 +72,19 @@ func playSecrets(t *testing.T, seed int64, steps int) {
 			return
 		}
 		if _, err := k.m.SettleSecrets(p.u(k.m), p.vault(k.m)); err == nil {
+			k.unpushed = append(k.unpushed, k.unsent...)
 			k.unsent = nil
 		}
 	}
 	sync := func(k *playKakel) {
 		if c, err := k.m.Client(); err == nil {
-			_, _, _ = k.m.Sync(ctxOf(t), c, 0)
+			// What was sent is on the hub once nothing waits in the outbox: an
+			// edit of a secret waits there while the hub holds another copy.
+			if _, _, err := k.m.Sync(ctxOf(t), c, 0); err == nil {
+				if out, err := k.m.Store.Outbox(); err == nil && len(out) == 0 {
+					k.unpushed = nil
+				}
+			}
 			c.Close()
 		}
 	}
@@ -94,11 +118,17 @@ func playSecrets(t *testing.T, seed int64, steps int) {
 			}
 		}
 	}
+	// wallClock puts the wall clock back.
+	wallClock := func() { nowIs.Store(nil) }
+	t.Cleanup(wallClock)
 	for step := range steps {
 		k := ks[rnd.Intn(len(ks))]
+		if skew := k.skew; skew != 0 {
+			SetNow(func() time.Time { return time.Now().Add(skew) })
+		}
 		all, _ := p.vault(k.m).Everything()
-		var what string
-		switch r := rnd.Intn(20); {
+		what := "nothing"
+		switch r := rnd.Intn(22); {
 		case r < 4 && !k.locked:
 			what = "a new item"
 			name, value := fresh("name"), fresh("value")
@@ -138,6 +168,7 @@ func playSecrets(t *testing.T, seed int64, steps int) {
 					delete(typed, it.Value)
 				}
 			} else if err == nil {
+				k.unpushed = append(k.unpushed, k.unsent...)
 				k.unsent = nil
 			}
 		case r < 12:
@@ -161,12 +192,16 @@ func playSecrets(t *testing.T, seed int64, steps int) {
 			// What was typed here and never sent is lost with the file: the user
 			// put it back.
 			now, _ := p.vault(k.m).Everything()
+			inFile := func(v string) bool {
+				return slices.ContainsFunc(now, func(e secrets.Export) bool { return e.Value == v })
+			}
 			for _, v := range k.unsent {
-				if !slices.ContainsFunc(now, func(e secrets.Export) bool { return e.Value == v }) {
+				if !inFile(v) {
 					delete(typed, v)
 				}
 			}
-			k.unsent = nil
+			// Those still in it are still not sent.
+			k.unsent = slices.DeleteFunc(k.unsent, func(v string) bool { return !inFile(v) })
 			settle(k)
 		case r < 17 && !k.locked && !k.off:
 			what = "a stop in the middle of a save"
@@ -177,6 +212,7 @@ func playSecrets(t *testing.T, seed int64, steps int) {
 			stopped, _ := stopAfter(dir, rnd.Intn(6), nil, func() error {
 				_, err := k.m.SettleSecrets(p.u(k.m), p.vault(k.m))
 				if err == nil {
+					k.unpushed = append(k.unpushed, k.unsent...)
 					k.unsent = nil
 				}
 				return err
@@ -203,6 +239,32 @@ func playSecrets(t *testing.T, seed int64, steps int) {
 				}
 				mendAll()
 			}
+		case r < 19:
+			what = "a clock moved"
+			k.skew = clockSkews[rnd.Intn(len(clockSkews))]
+		case r < 20 && !removedOne && !k.off && !k.locked && len(ks) > 2:
+			// Another computer is lost, and k removes it. What was typed there
+			// and never reached the hub is lost with it; what reached the hub
+			// is not.
+			gone := ks[rnd.Intn(len(ks))]
+			if gone == k {
+				break
+			}
+			what = "a computer removed: " + gone.m.Info.DeviceName
+			removedOne = true
+			u := p.u(k.m)
+			p.must(paced(func() error {
+				_, err := k.m.Remove(ctxOf(t), RemoveRequest{Device: gone.m.Info.Device, Admin: u.Admin, Vault: u.Vault})
+				return err
+			}))
+			for _, v := range slices.Concat(gone.unsent, gone.unpushed) {
+				delete(typed, v)
+			}
+			ks = slices.DeleteFunc(ks, func(o *playKakel) bool { return o == gone })
+			for _, o := range ks {
+				p.syncPaced(o.m)
+			}
+			mendAll()
 		default:
 			what = "a sync"
 			if k.away > 0 {
@@ -214,7 +276,8 @@ func playSecrets(t *testing.T, seed int64, steps int) {
 				settle(k)
 			}
 		}
-		t.Logf("step %d: %s at %s", step, what, k.m.Info.DeviceName)
+		wallClock()
+		t.Logf("step %d: %s at %s (clock off %v)", step, what, k.m.Info.DeviceName, k.skew)
 	}
 
 	// All come back, are let in and unlocked, and settle.
@@ -225,8 +288,8 @@ func playSecrets(t *testing.T, seed int64, steps int) {
 		}
 	}
 	mendAll()
-	p.round()
-	p.round()
+	p.round(members()...)
+	p.round(members()...)
 
 	// Nothing typed is missing.
 	have := map[string]bool{}
@@ -246,8 +309,8 @@ func playSecrets(t *testing.T, seed int64, steps int) {
 		}
 	}
 	// Each has the same.
-	want := p.has(p.laptop)
-	p.same(want, p.all()...)
+	want := p.has(ks[0].m)
+	p.same(want, members()...)
 	// Nothing secret is logged.
 	out := said.String()
 	for v := range typed {
