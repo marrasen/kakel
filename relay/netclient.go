@@ -348,7 +348,9 @@ func (c *NetworkClient) Enrolment(ctx context.Context, id string) ([]byte, error
 	return out, err
 }
 
-// CloseInvite closes the invite id: its key is let in no more.
+// CloseInvite closes the invite id: its key is let in no more. Called with the
+// invite's own key, it takes the enrolment back (InviteWithdrawn). A relay of
+// an older kakel refuses that.
 func (c *NetworkClient) CloseInvite(ctx context.Context, id string) error {
 	_, err := c.do(ctx, http.MethodDelete, netEnrol+"/"+url.PathEscape(id), nil, nil)
 	return err
@@ -490,6 +492,24 @@ func (e *cutAtSignIn) Unwrap() error { return e.err }
 func cutShort(err error) bool {
 	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
 		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) || connResetOS(err)
+}
+
+// AnsweredStatus is the HTTP status that a network relay answered with, for an
+// error of a NetworkClient that is such an answer, and 0 for any other.
+func AnsweredStatus(err error) int {
+	var ref *NetRefusedError
+	if errors.As(err, &ref) {
+		return ref.Status
+	}
+	var st *NetStatusError
+	if errors.As(err, &st) {
+		return st.Status
+	}
+	var a answered
+	if errors.As(err, &a) {
+		return a.status
+	}
+	return 0
 }
 
 // KeyRefused reports whether err is the network relay turning away the

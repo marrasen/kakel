@@ -88,9 +88,9 @@ func main() {
 	// installer, and `kakel -install` and `kakel -uninstall` are done
 	// there; the installed one goes on.
 	// kakel -serve runs on a server with no screen, and is never installed so.
-	// Nor is one asked only which version it is, or for its hub's line.
+	// Nor is one asked only which version it is, or for its hub's line, or to leave its network.
 	if !app.ServeAsked(os.Args[1:]) && !app.VersionAsked(os.Args[1:]) && !app.HubClaimAsked(os.Args[1:]) &&
-		!app.AcceptHubAsked(os.Args[1:]) {
+		!app.AcceptHubAsked(os.Args[1:]) && !app.NetworkLeaveAsked(os.Args[1:]) {
 		install.Run(app.Installer())
 	}
 	err := run()
@@ -173,7 +173,7 @@ func run() error {
 	if alone, err := app.RunAlone(ctx, opts); alone {
 		return err
 	}
-	if opts.PrintsHubClaim() || opts.AcceptsHub() || opts.InstallsService() {
+	if opts.PrintsHubClaim() || opts.AcceptsHub() || opts.LeavesNetwork() || opts.InstallsService() {
 		quiet.ToParentConsole()
 	}
 	if opts.PrintsHubClaim() {
@@ -182,8 +182,15 @@ func run() error {
 	if opts.AcceptsHub() {
 		return app.AcceptHub(os.Stdin, os.Stdout)
 	}
+	if opts.LeavesNetwork() {
+		return app.LeaveNetwork(os.Stdin, os.Stdout)
+	}
 	if opts.InstallsService() {
-		return app.InstallService(os.Stdout, opts, os.Args[1:])
+		// It goes on without its terminal: a join waits for somebody elsewhere.
+		stop()
+		ctx, stop = signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return app.InstallService(ctx, os.Stdout, opts, os.Args[1:])
 	}
 	if path := os.Getenv("KAKEL_PROFILE"); path != "" {
 		f, err := os.Create(path)

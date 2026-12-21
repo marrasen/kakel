@@ -387,16 +387,23 @@ func (a *app) sheetListAsk(look netmember.SheetLook, title, yes string, always b
 const sheetListSays = "Your recovery sheet signs this list. Ticked stays in the network, and the rest is removed."
 
 // sheetListShow asks the question of sheetListAsk, with rows for look, and text
-// over them.
-func (a *app) sheetListShow(look netmember.SheetLook, rows []AskRow, title, yes, text string, then func(look netmember.SheetLook), no func()) {
+// over them, and returns the question's ID.
+func (a *app) sheetListShow(look netmember.SheetLook, rows []AskRow, title, yes, text string, then func(look netmember.SheetLook), no func()) uint64 {
 	m := a.net.m
 	var id uint64
 	id = a.askStays(Ask{Title: title, Yes: yes, Icon: "network", Wide: true, Later: AskPart{Open: true, Text: text, Rows: rows}}, func(ans AskAnswered) {
 		switch {
 		case ans.Ticking:
+			// Kept, for rows that are named later (recoverNamed), with what this
+			// computer's row says of the synced secrets as the ticks have it now.
 			look.Rows = slices.Clone(look.Rows)
 			sheetTicks(&look, ans.Rows)
-			a.askChanges(id, func(q *Ask) { q.Later.Rows = a.secretsNoted(q.Later.Rows, look, "") })
+			a.askChanges(id, func(q *Ask) {
+				q.Later.Rows = a.secretsNoted(q.Later.Rows, look, "")
+				for i := range q.Later.Rows {
+					q.Later.Rows[i].Ticked = slices.Contains(ans.Rows, q.Later.Rows[i].ID)
+				}
+			})
 			return
 		case !ans.Yes || a.net.m != m:
 			no()
@@ -406,6 +413,7 @@ func (a *app) sheetListShow(look netmember.SheetLook, rows []AskRow, title, yes,
 		sheetTicks(&look, ans.Rows)
 		then(look)
 	})
+	return id
 }
 
 // sheetLook has look made off the program's goroutine, with the hub at but not

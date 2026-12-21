@@ -971,9 +971,9 @@ func (a *app) stepsLook() {
 		return
 	}
 	s.name = NetPhoneLine{Text: "Looking up " + host + "…"}
-	ctx := a.ctx
+	look := lookupName(a.ctx, HomeHost(host))
 	go func() {
-		at, err := lookupName(ctx, HomeHost(host))
+		at, err := look()
 		a.toLoop(func() {
 			if s.nameKey != key {
 				return
@@ -1075,9 +1075,9 @@ func (a *app) hubHomeLook() {
 		return
 	}
 	a.hub.doubtLooks, a.hub.doubtLooked = true, time.Now()
-	ctx := a.ctx
+	look := lookupName(a.ctx, host)
 	go func() {
-		at, err := lookupName(ctx, host)
+		at, err := look()
 		a.toLoop(func() {
 			a.hub.doubtLooks = false
 			if a.hubHome() != host {

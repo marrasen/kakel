@@ -1,6 +1,7 @@
 package app
 
 import (
+	"crypto/ed25519"
 	"net"
 	"os"
 	"path/filepath"
@@ -1273,5 +1274,88 @@ func TestRecoverTakesAHomesNameWithOtherLetters(t *testing.T) {
 	}
 	if _, err := recoverSheet(NetworkRecover{Code: code.String(), Host: "hemma björkås"}); err == nil {
 		t.Error("what is no name is taken")
+	}
+}
+
+// handsHalf has a take the sheet, and the server that is left hand it its copy as far
+// as the list of who is in the network. What it returns hands the rest over: the names.
+func (w *lostAll) handsHalf(t *testing.T) (a *app, rest func()) {
+	t.Helper()
+	w.box.net.stop()
+	whole, err := w.box.net.m.RecoveryCopy()
+	must(t, err)
+	parts := relay.CopyInParts(whole)
+	if len(parts) < 2 {
+		t.Fatal("the copy comes in one part")
+	}
+	a = w.fresh(t)
+	a.handle(NetworkRecover{Code: w.sheet})
+	waitFor(t, a, "the recovery to wait", func() bool { return a.net.recover.r != nil && a.net.busy == "" })
+	hands := func(p relay.HubCopy) {
+		t.Helper()
+		_, err := a.net.recover.r.Gathering().Copy(t.Context(), w.box.net.m.Keys.Device.Public().(ed25519.PublicKey), p)
+		must(t, err)
+	}
+	hands(parts[0])
+	waitFor(t, a, "Next", func() bool { return a.st.Network.Recover.Ready })
+	return a, func() {
+		for _, p := range parts[1:] {
+			hands(p)
+		}
+	}
+}
+
+// named checks the names in the list of who stays.
+func (w *lostAll) named(t *testing.T, q Ask) {
+	t.Helper()
+	for id, name := range map[string]string{w.l.m.Info.Device: "laptop", w.desk.net.info.Device: w.desk.net.info.DeviceName, w.box.net.info.Device: w.box.net.info.DeviceName} {
+		if r := q.row(id); !strings.HasPrefix(r.Label, name) {
+			t.Errorf("%s is listed as %+v", name, r)
+		}
+	}
+}
+
+// A copy brings the list of who is in the network first, and what they are called after
+// that. Next, clicked in between, waits for the names.
+func TestTheListWaitsForTheNames(t *testing.T) {
+	w := loseAll(t)
+	w.die(t)
+	a, rest := w.handsHalf(t)
+	a.handle(NetworkRecoverGo{})
+	end := time.Now().Add(2 * time.Second)
+	waitFor(t, a, "a moment", func() bool { return time.Now().After(end) || len(a.st.Asks) > 0 })
+	if len(a.st.Asks) > 0 {
+		t.Errorf("without the names it lists %+v", a.st.Asks[0].part().Rows)
+	}
+	rest()
+	waitAllFor(t, time.Minute, "the list", func() bool { return len(a.st.Asks) > 0 }, a)
+	w.named(t, a.st.Asks[0])
+}
+
+// A server that stops halfway holds the list up no longer than a moment. The names that
+// come after all are filled in, and what was unticked stays so.
+func TestTheListIsNamedLater(t *testing.T) {
+	was := netmember.SettleQuiet(50 * time.Millisecond)
+	t.Cleanup(func() { netmember.SettleQuiet(was) })
+	w := loseAll(t)
+	w.die(t)
+	a, rest := w.handsHalf(t)
+	q, lost := list(t, a), w.desk.net.info.Device
+	if r := q.row(lost); !strings.HasPrefix(r.Label, "kakel ") || !r.Ticked {
+		t.Fatalf("before its name is here it is listed as %+v", r)
+	}
+	ticked := []string{}
+	for _, r := range q.part().Rows {
+		if r.Ticked && r.ID != lost {
+			ticked = append(ticked, r.ID)
+		}
+	}
+	a.handle(AskAnswered{ID: q.ID, Ticking: true, Rows: ticked})
+	rest()
+	waitFor(t, a, "the names", func() bool { return strings.HasPrefix(a.st.Asks[0].row(lost).Label, w.desk.net.info.DeviceName) })
+	now := a.st.Asks[0]
+	w.named(t, now)
+	if now.ID != q.ID || now.row(lost).Ticked || !now.row(w.l.m.Info.Device).Ticked {
+		t.Errorf("named, it lists %+v", now.part().Rows)
 	}
 }

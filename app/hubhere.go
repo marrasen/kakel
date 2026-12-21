@@ -846,7 +846,12 @@ func hubFolderAside(dir, networkID string) (string, error) {
 		}
 		to = dir + "-left-" + left + "-" + strconv.Itoa(i)
 	}
-	return to, os.Rename(dir, to)
+	err := os.Rename(dir, to)
+	if errors.Is(err, fs.ErrNotExist) {
+		// Another kakel, having this one leave, was first.
+		return "", nil
+	}
+	return to, err
 }
 
 // hubLeftName is how the folder of a hub set aside names its network.
@@ -863,8 +868,16 @@ func hubLeftName(networkID string) string {
 // network (hubSetAside).
 func (a *app) hubLeft(networkID string) []string {
 	dir, err := a.hubDir()
+	if err != nil {
+		return nil
+	}
+	return hubFoldersLeft(dir, networkID)
+}
+
+// hubFoldersLeft is hubLeft for the hub's folder dir.
+func hubFoldersLeft(dir, networkID string) []string {
 	name := hubLeftName(networkID)
-	if err != nil || name == "" {
+	if name == "" {
 		return nil
 	}
 	in, err := os.ReadDir(filepath.Dir(dir))
@@ -890,11 +903,16 @@ func (a *app) hubHosts(r *network.Roster) []string {
 
 // hubNamed is the relay of r that names this kakel as its hub's.
 func (a *app) hubNamed(r *network.Roster) (network.Relay, bool) {
-	if r == nil || a.net.info.Device == "" {
+	return hubOf(r, a.net.info.Device)
+}
+
+// hubOf is the relay of r that names the kakel device as its hub's.
+func hubOf(r *network.Roster, device string) (network.Relay, bool) {
+	if r == nil || device == "" {
 		return network.Relay{}, false
 	}
 	for _, rl := range r.Relays {
-		if rl.Hub != nil && rl.Hub.Device == a.net.info.Device {
+		if rl.Hub != nil && rl.Hub.Device == device {
 			return rl, true
 		}
 	}
@@ -1300,6 +1318,10 @@ func (a *app) hubState() *NetHubHere {
 			k = a.hubNotesAway(in)
 			k.AwayAt = in.At
 		}
+		if k.Away || k.Away6 {
+			// The others' pages say it as this one does.
+			a.hub.srv.SayAway(relay.HubAway{By: k.AwayBy, At: k.AwayAt.Unix(), V6: !k.Away})
+		}
 	}
 	problem := a.hub.problem
 	if a.hub.srv != nil && a.hub.tcpProblem != "" {
@@ -1354,8 +1376,9 @@ func (a *app) hubLastAway() (relay.AwayIn, bool) {
 	return in, false
 }
 
-// hubNotesAway keeps that in came in from outside, and gives what is kept: at the
-// first, as another comes in, and else once an hour.
+// hubNotesAway keeps that in came in from outside, and gives what is kept. It is
+// written for each new minute, which is what the page shows, so that the page doesn't
+// go back in time as the hub starts again.
 func (a *app) hubNotesAway(in relay.AwayIn) hubKept {
 	k := a.hubKept()
 	four, proven := reachedFromAway(a.hub.srv), k.Proven
@@ -1364,7 +1387,7 @@ func (a *app) hubNotesAway(in relay.AwayIn) hubKept {
 		// that called another address, as the name's old one, says nothing of it.
 		proven = by.By.String()
 	}
-	if (k.Away || !four) && (k.Away6 || !in.V6()) && in.ID == k.AwayBy && in.At.Sub(k.AwayAt) <= time.Hour && proven == k.Proven {
+	if (k.Away || !four) && (k.Away6 || !in.V6()) && in.ID == k.AwayBy && in.At.Unix()/60 <= k.AwayAt.Unix()/60 && proven == k.Proven {
 		return k
 	}
 	if four && !k.Away {

@@ -245,3 +245,45 @@ func (s *NetworkServer) LastFromAway() (AwayIn, bool) {
 // ReachedFromAway reports whether any has over IPv4, which shows that the router
 // forwards the hub's port.
 func (s *NetworkServer) ReachedFromAway() bool { return s.from(&s.fromAway4) != nil }
+
+// HubAway is what the kakels of the network are told of who came in to the hub from
+// outside: as the hub's own Network page has it.
+type HubAway struct {
+	// By is which kakel or phone came in last, by its ID, "" when that isn't
+	// known, or isn't for the kakel told to know. Its address is never said.
+	By string `json:"by,omitempty"`
+	// At is when, in Unix seconds.
+	At int64 `json:"at"`
+	// V6 says that nobody has come in but over IPv6, which says nothing of the port
+	// forward.
+	V6 bool `json:"v6,omitzero"`
+}
+
+// SayAway has the network's kakels told who came in from outside last, those online
+// now and each that comes. The page shows the minute, so one that comes again within
+// it is told of no more.
+func (s *NetworkServer) SayAway(w HubAway) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if was := s.awaySaid; was != nil && was.By == w.By && was.V6 == w.V6 && was.At/60 == w.At/60 {
+		return
+	}
+	s.awaySaid = &w
+	for id, ctl := range s.controls {
+		s.sendLocked(ctl, NetEvent{Event: EventAway, Away: s.awayForLocked(id)})
+	}
+}
+
+// awayForLocked is awaySaid as the kakel id may know it. Every kakel sees which others
+// are online. How the phones stand is for laptops and desktops alone (EventPhones), and
+// one that the roster no longer lists is nobody's to hear of.
+func (s *NetworkServer) awayForLocked(id string) *HubAway {
+	w := *s.awaySaid
+	r := s.rosters.newest()
+	known := r != nil && (slices.ContainsFunc(r.Devices, func(d network.Device) bool { return d.ID == w.By }) ||
+		s.adminLocked(id) && slices.ContainsFunc(r.Phones, func(p network.Phone) bool { return p.ID == w.By }))
+	if !known {
+		w.By = ""
+	}
+	return &w
+}

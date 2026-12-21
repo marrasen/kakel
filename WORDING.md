@@ -152,7 +152,7 @@ join one with *Join Share*.
 
 Your kakels together are **your network**, named by the user, as
 *Home*. Each is **a kakel of your network**, with a card under **Your
-kakels**. A kakel *joins* with an **invite** and is *approved*; it is
+kakels**. A kakel *joins* with an **invite** and is *let in*; it is
 *removed* with *Remove from network…*. The network meets at a **network
 relay**, listed in the Sharing pane as *\<network name\> (your kakels
 only)*, never offered for links. A machine is *shared with your
@@ -162,6 +162,16 @@ its card**: the question is *Move these kakels into your network?*, a
 line says *Move \<name\> to its card*, and its buttons are *Move
 Ticked* and *Not Now*, as the share offer's *Share Ticked*. A portable
 copy is called *\<computer\> (portable)*.
+
+A computer that joins shows **four words**, and the one that lets it in asks
+*Let \<name\> in?* with three sets of them, and *None of these*. Both say *All four
+must match*. We say *pick*
+the words, *let in* and *not let in*, never "approve", "verify", "confirm" or
+"safety number". It *waits to be let in*. Only with an older kakel do both show a
+**device key**, with *Let It In* and *Refuse*. A computer in between the two is
+*somebody in between*, never "man in the middle" or "attack". A join that gets no
+answer says *\<network name\> didn't answer*, then why, and what to do. One whose
+time is up says *The invite ran out*.
 
 An **invite** is one link, `kakel://network?…`, shown also as a QR code
 and as **one line** of text; each lets one kakel in. The launcher's line

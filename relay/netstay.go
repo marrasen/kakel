@@ -254,7 +254,7 @@ func wholeNow(event string) bool {
 	switch event {
 	// Not EventPhones: each may name an address a phone came from that the
 	// next one doesn't, and the Window Log says each.
-	case EventRoster, EventRecords, EventPresence, EventLAN:
+	case EventRoster, EventRecords, EventPresence, EventLAN, EventAway:
 		return true
 	}
 	return false

@@ -576,3 +576,33 @@ func TestReachedOverIPv6SaysWhatItDoesNotShow(t *testing.T) {
 		t.Errorf("reached over IPv4: %s", says)
 	}
 }
+
+// On a computer that doesn't run the hub, the line says who came in there from
+// outside, as the hub told it. Told of nobody, as by an older hub, or while the hub
+// doesn't answer, it says what it said before.
+func TestTheHubsLineOnTheOtherComputers(t *testing.T) {
+	at := time.Now()
+	hub := app.NetRelay{Where: "home.example.net:51820", Hub: app.NetHubIn, Reached: true, AwayBy: "cabin", AwayAt: at}
+	for _, c := range []struct {
+		name string
+		edit func(*app.NetRelay)
+		want string
+	}{
+		{"reached", func(r *app.NetRelay) { r.Away = true }, "Reached from outside: cabin, today at " + at.Format("15:04")},
+		{"over IPv6 only", func(r *app.NetRelay) { r.Away6 = true }, "Reached from outside over IPv6 only: cabin, today at " + at.Format("15:04")},
+		{"told of nobody", func(*app.NetRelay) {}, ""},
+		{"the hub doesn't answer", func(r *app.NetRelay) { r.Away, r.Reached = true, false }, ""},
+	} {
+		rl := hub
+		c.edit(&rl)
+		want := c.want
+		if want == "" {
+			want, _ = relaysWords([]app.NetRelay{rl})
+		}
+		l := newStateLine()
+		showStanding(l, app.NetworkState{In: true, Relays: []app.NetRelay{rl}})
+		if l.says.Text != want {
+			t.Errorf("%s: it says %q, want %q", c.name, l.says.Text, want)
+		}
+	}
+}

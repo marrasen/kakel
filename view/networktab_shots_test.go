@@ -88,10 +88,6 @@ func TestShotsNetwork(t *testing.T) {
 	st2.Network = app.NetworkState{Joining: true, Name: "Home", Role: "server", Fingerprint: "SHA256:+RtslJ1/QDKa7W648MCaX/ebMkBI8mQtc8PPkx4sWbE"}
 	publish(st2)
 	moving("waiting")
-	// A kakel://network link fills the Join form; the question asks.
-	st2.Network = app.NetworkState{JoinInvite: "kakel://network?v=1&invite=kakelnet1.AAAA…&name=Home", JoinFills: 1}
-	publish(st2)
-	moving("link")
 }
 
 // TestShotsNetworkPorts writes the Ports sections of Settings › Network,

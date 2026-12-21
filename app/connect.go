@@ -42,6 +42,10 @@ type Ask struct {
 	// after that by "yes" when ticked, and with no by "yes" alone. No
 	// names the button that says no, Cancel when empty.
 	Choose []string
+	// Words are answers to pick from by a button each, over one another and as
+	// wide as the question, answered by the words picked. No is then the one
+	// button under it, which has the keyboard.
+	Words []string
 	// FirstIsSafe says the first of Choose is the safe answer, such as
 	// Leave It beside Replace: Tab reaches it before the others, so Tab
 	// then Enter does what Enter alone does.
@@ -588,10 +592,7 @@ func (a *app) ask(ctx context.Context, q Ask) (AskAnswered, error) {
 	if ctx.Value(noAsking{}) != nil {
 		return AskAnswered{}, errNoAsking
 	}
-	if d, ok := ctx.Value(dialAsking{}).(*windowDial); ok {
-		d.asking.Add(1)
-		defer d.asking.Add(-1)
-	}
+	defer putsUp(ctx)()
 	q.ID = a.askIDs.Add(1)
 	reply := make(chan AskAnswered, 1)
 	a.events <- func() {

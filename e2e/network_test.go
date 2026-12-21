@@ -836,6 +836,13 @@ func (d *day) inviteFrom(l *kakel, win, kind string) string {
 	before := l.state().Copied
 	d.click(l, np, "#349", "Add a computer…", named("button", "Add a computer…"))
 	d.vaultIfAsked(l)
+	return d.copiesInvite(l, np, kind, before)
+}
+
+// copiesInvite copies the invite for a kakel of the kind named that Add a
+// computer… shows in window np of l, where before was copied last.
+func (d *day) copiesInvite(l *kakel, np, kind, before string) string {
+	d.t.Helper()
 	link := func(n node) bool { return n.shown() && strings.HasPrefix(n.Name, "kakel://network?") }
 	first := d.needs(l, np, "#349", "the invite", link)
 	if kind != "Laptop or desktop" {
@@ -854,23 +861,53 @@ func (d *day) inviteFrom(l *kakel, win, kind string) string {
 	return invite
 }
 
-// approve has the laptop approve the kakel that joined, after checking
-// the fingerprint it shows is fingerprint (#349): never approved by
-// itself.
-func (d *day) approve(fingerprint string) {
+// fourWords is a set of words to compare, as "anchor lemon quiet stone".
+var fourWords = regexp.MustCompile(`^[a-z]+ [a-z]+ [a-z]+ [a-z]+$`)
+
+// letIn has by let in the kakel called name, as a person does who looks at
+// both screens (#467): by asks which four words the other one shows, and of
+// three sets the one that shows says it shows is picked.
+func (d *day) letIn(by *kakel, name string, shows func(words string) bool) {
 	d.t.Helper()
-	d.approveOn(d.laptop, fingerprint)
+	win, ok := by.anyShows(func(n node) bool { return n.shown() && strings.Contains(n.Name, "Let "+name+" in?") }, longest)
+	if !ok {
+		d.t.Fatalf("step %d: not built yet: #467: %s doesn't ask \"Let %s in?\"", d.n, by.name, name)
+	}
+	d.needs(by, win, "#467", "None of these", named("button", "None of these"))
+	var right, seen []string
+	for _, n := range by.findAll(win, func(n node) bool { return n.shown() && fourWords.MatchString(n.Name) }) {
+		if slices.Contains(seen, n.Name) {
+			continue
+		}
+		seen = append(seen, n.Name)
+		if shows(n.Name) {
+			right = append(right, n.Name)
+		}
+	}
+	if len(seen) != 3 || len(right) != 1 {
+		d.t.Fatalf("step %d: of the sets %q, %q are the other computer's: want three sets, and one of them (#467)", d.n, seen, right)
+	}
+	d.click(by, win, "#467", "the right words", named("button", right[0]))
 }
 
-// approveOn is approve, on the kakel l.
-func (d *day) approveOn(l *kakel, fingerprint string) {
+// letInPrinted is letIn for d.server, which prints its words.
+func (d *day) letInPrinted(by *kakel) {
 	d.t.Helper()
-	win, ok := l.anyShows(func(n node) bool { return n.shown() && strings.Contains(n.Name, fingerprint) }, longest)
+	d.letIn(by, filepath.Base(d.server.home), func(words string) bool {
+		return strings.Contains(d.server.log.String(), "\n  "+words+"\n")
+	})
+}
+
+// letInByKey has by let in the kakel called name after checking that the
+// device key it shows is fingerprint: what an older kakel, which knows no
+// words, is let in by.
+func (d *day) letInByKey(by *kakel, name, fingerprint string) {
+	d.t.Helper()
+	win, ok := by.anyShows(func(n node) bool { return n.shown() && strings.Contains(n.Name, fingerprint) }, longest)
 	if !ok {
-		d.t.Fatalf("step %d: not built yet: #349: %s asks nothing naming the fingerprint %s", d.n, l.name, fingerprint)
+		d.t.Fatalf("step %d: %s asks nothing naming the fingerprint %s of %s", d.n, by.name, fingerprint, name)
 	}
-	d.click(l, win, "#349", "Approve", named("button", "Approve"))
-	d.vaultIfAsked(l)
+	d.click(by, win, "#467", "Let It In", named("button", "Let It In"))
 }
 
 // fingerprintIn is the first SHA256 fingerprint in s, "" for none.
@@ -878,19 +915,9 @@ func fingerprintIn(s string) string {
 	return regexp.MustCompile(`SHA256:[A-Za-z0-9+/=]+`).FindString(s)
 }
 
-// deviceKeyIn is the fingerprint on a "Device key:" line in s, "" for
-// none. kakel -serve prints its host key too, so only the labelled line
-// counts.
-func deviceKeyIn(s string) string {
-	if m := regexp.MustCompile(`(?m)^\s*Device key:\s*(SHA256:\S+)`).FindStringSubmatch(s); m != nil {
-		return m[1]
-	}
-	return ""
-}
-
 // Step 3: the desktop joins by pasting the invite into Settings ›
-// Network › Join (#349), and shows its fingerprint; the laptop approves
-// it.
+// Network › Join a network (#467), and shows four words; they are picked on
+// the laptop.
 func (d *day) enrolDesktop() {
 	d.t.Helper()
 	if !d.takes("network-join") {
@@ -909,36 +936,69 @@ func (d *day) enrolDesktop() {
 
 // joinAsAdmin has k, a kakel with a screen and an SSH key, join the
 // laptop's network with invite in Settings › Network, opened from window
-// win; the laptop approves it. Then devices kakels are in it.
+// win; the laptop lets it in. Then devices kakels are in it.
 func (d *day) joinAsAdmin(k *kakel, win, invite string, devices int) {
 	d.t.Helper()
 	d.joinBy(d.laptop, k, win, invite, devices)
 }
 
 // joinBy is joinAsAdmin into the network of by, which made the invite
-// and approves k.
+// and lets k in. k may be an older kakel, with a page that knows neither words
+// nor what to share.
 func (d *day) joinBy(by, k *kakel, win, invite string, devices int) {
 	d.t.Helper()
 	np := d.networkPane(k, win)
 	d.click(k, np, "#349", "Join a network", named("button", "Join a network"))
-	d.typeInto(k, np, "#349", "the invite", starting("text field", "Invite"), invite)
-	d.click(k, np, "#349", "Join", named("button", "Join"))
-	// A laptop or desktop joins with an admin key of its own, kept in
-	// its secrets, which it starts if it has none.
-	d.vaultIfAsked(k)
-	var fp string
-	_, ok := k.anyShows(func(n node) bool {
-		if f := fingerprintIn(n.Name); n.shown() && f != "" {
-			fp = f
-			return true
+	d.typeInto(k, np, "#349", "the invite", inviteField, invite)
+	const at = "#467"
+	time.Sleep(time.Second) // The page folds away what the invite needs nothing of.
+	for _, f := range []string{"Passphrase", "Passphrase again"} {
+		if k.shows(np, func(n node) bool { return n.shown() && named("text field", f)(n) }, 0) {
+			d.click(k, np, at, f, named("text field", f))
+			k.typeIn(np, vaultPassword)
 		}
-		return false
-	}, longest)
-	if !ok {
-		d.notBuilt("#349", k.name+", handed the invite, shows no fingerprint")
 	}
-	d.approveOn(by, fp)
+	// Nothing is shared: a day turns Everything on itself.
+	use := "Let my other computers use this one"
+	if k.shows(np, checked(use, true), 0) {
+		d.click(k, np, at, use+", ticked", checked(use, true))
+		d.needs(k, np, at, use+", not ticked", checked(use, false))
+	}
+	d.click(k, np, at, "Join", func(n node) bool { return named("button", "Join")(n) && !n.Disabled })
+	// An older kakel starts its secrets in a question of its own.
+	d.vaultIfAsked(k)
+	var words, fp string
+	if _, ok := k.anyShows(func(n node) bool {
+		if n.shown() && fourWords.MatchString(n.Name) {
+			words = n.Name
+		}
+		if n.shown() {
+			fp = fingerprintIn(n.Name)
+		}
+		return words != "" || fp != ""
+	}, longest); !ok {
+		d.notBuilt(at, k.name+", handed the invite, shows neither four words nor a fingerprint")
+	}
+	name := filepath.Base(k.home)
+	if words != "" {
+		d.letIn(by, name, func(w string) bool { return w == words })
+	} else {
+		d.letInByKey(by, name, fp)
+	}
+	d.vaultIfAsked(by)
 	d.joinedTo(by, k, devices)
+}
+
+// inviteField is the field an invite is pasted in, an older kakel's too.
+func inviteField(n node) bool {
+	return starting("text field", "The line")(n) || starting("text field", "Invite")(n)
+}
+
+// checked is a box or switch whose name starts with name, that is on or off.
+func checked(name string, on bool) match {
+	return func(n node) bool {
+		return n.shown() && (n.Role == "checkbox" || n.Role == "switch" || n.Role == "radio button") && strings.HasPrefix(n.Name, name) && n.Checked == on
+	}
 }
 
 // joined waits for k to be in the network with devices kakels in it.
@@ -961,8 +1021,8 @@ func (d *day) joinedTo(by, k *kakel, devices int) {
 }
 
 // Step 4: the server joins with kakel -serve -network-join (#349),
-// which prints its fingerprint on a line of its own, "Device key:
-// SHA256:…": #349 must print it so. The laptop approves it.
+// which prints four words on a line of their own (#467). They are picked on
+// the laptop.
 func (d *day) enrolServer() {
 	d.t.Helper()
 	if !d.takes("network-join", "-serve") {
@@ -979,14 +1039,8 @@ func (d *day) enrolServer() {
 		args, d.shows = append(args, "-show", shownMachine), true
 	}
 	d.server = d.w.startServer("server's kakel", d.serverHome, args...)
-	var fp string
-	d.awaitNet(d.server, "#349", "kakel -serve -network-join to print its fingerprint", longest, func() string {
-		if fp = deviceKeyIn(d.server.log.String()); fp == "" {
-			return "no \"Device key: SHA256:…\" line printed"
-		}
-		return ""
-	})
-	d.approve(fp)
+	d.letInPrinted(d.laptop)
+	d.vaultIfAsked(d.laptop)
 	d.joined(d.server, 3)
 }
 

@@ -77,14 +77,8 @@ func TestRecoverWhenEverythingIsLost(t *testing.T) {
 		invite := d.invite("Server")
 		d.serverHome = w.newComputer("server")
 		d.server = w.startServer("server's kakel", d.serverHome, "-network-join", invite)
-		var fp string
-		d.awaitNet(d.server, "#349", "its fingerprint printed", longest, func() string {
-			if fp = deviceKeyIn(d.server.log.String()); fp == "" {
-				return "none yet"
-			}
-			return ""
-		})
-		d.approve(fp)
+		d.letInPrinted(d.laptop)
+		d.vaultIfAsked(d.laptop)
 		d.joined(d.server, 2)
 		d.awaitNet(d.server, "#465", "the server to hold all of it", longest, func() string {
 			if n := d.server.state().Network; n.Roster != d.laptop.state().Network.Roster || n.Sync != d.laptop.state().Network.Sync {

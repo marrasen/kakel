@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/marrasen/kakel/netmember"
@@ -14,6 +15,20 @@ import (
 	"github.com/marrasen/kakel/relay"
 	"github.com/marrasen/kakel/secrets"
 )
+
+// sendingHook is what relay.Sending does in this package's tests, nil for
+// nothing. relay.Sending itself is set once, before any test: kakels ask it on
+// goroutines of their own, and those of one test may go on into the next.
+var sendingHook atomic.Pointer[func(k ed25519.PrivateKey)]
+
+func init() {
+	relay.Sending = func(k ed25519.PrivateKey, _ string) error {
+		if f := sendingHook.Load(); f != nil {
+			(*f)(k)
+		}
+		return nil
+	}
+}
 
 // unlockedOf is what a's secrets store gives for who opens the synced secrets.
 func unlockedOf(t *testing.T, a *app, make bool) netmember.Unlocked {
@@ -160,9 +175,7 @@ func TestKeysReplacedAtTheSecondTryStayInTheSecrets(t *testing.T) {
 	was, admin := lap.net.info, adminOf(t, desk)
 	m, key := lap.net.m, lap.net.m.Keys.Device
 	var once sync.Once
-	sending := relay.Sending
-	defer func() { relay.Sending = sending }()
-	relay.Sending = func(k ed25519.PrivateKey, door string) error {
+	push := func(k ed25519.PrivateKey) {
 		if k.Equal(key) && m.Told().NextAdminItem != "" {
 			once.Do(func() {
 				thiefPushes(t, desk, admin, func(r *network.Roster) {
@@ -170,8 +183,9 @@ func TestKeysReplacedAtTheSecondTryStayInTheSecrets(t *testing.T) {
 				})
 			})
 		}
-		return sending(k, door)
 	}
+	sendingHook.Store(&push)
+	defer sendingHook.Store(nil)
 	lap.handle(NetworkReplaceKeys{})
 	waitAll(t, "a question", func() bool { return len(lap.st.Asks) > 0 }, desk, lap)
 	lap.handle(AskAnswered{ID: lap.st.Asks[0].ID, Yes: true})

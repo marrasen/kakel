@@ -29,9 +29,18 @@ older kakel lacks the hub's door key.
   work, and whether your home's name leads there. Nothing is made before you
   click **Create**. A hub on a server, and an older `kakel -relay`, are under
   **Another computer of mine**. See USAGE.md › "Create a network".
+- **Join a network in one page.** The invite, a passphrase for your secrets, and
+  what this computer shares, with one click on **Join**. A join that gets no
+  answer says why, and what you typed stays for a new try.
+- **Four words in place of a long fingerprint.** The computer that joins shows
+  four words, and the one that lets it in asks which of three sets it shows. A
+  wrong pick lets nobody in. With a kakel of beta.32 or older, both still show
+  the fingerprint, which says nothing of whether the invite was changed on the way:
+  update both first. See USAGE.md › "Add a computer".
 - **Works at home only, or reached from outside?** Settings › Network says it
   under the network's name, with who came in last, and what to check when nobody
-  can. **Set up away from home…** does the router's steps later.
+  can. Your other computers say it too. **Set up away from home…** does the router's
+  steps later.
 - **The recovery sheet** now has all that a new computer needs: the
   network's name, the hub's address and port, the hub's door key and the
   recovery code. Copy it or save it as a file, and tick **I have it on
@@ -62,6 +71,19 @@ older kakel lacks the hub's door key.
   isn't there yet, as when the VPN isn't up, kakel keeps trying until it is.
   Before, the tunnel opened only once you connected to the server yourself.
 - **Add a kakel…** is **Add a computer…** now.
+- **Close kakel while an invite is open**, and it shows the invite, or asks its
+  question, again when you open it.
+- **`kakel -serve -install -network-join` waits until it is let in**, says how it
+  went, and only then installs. Refused, it installs nothing. `kakel -serve
+  -network-join` says it too.
+- **`kakel -network-leave` takes a server out of its network**, and says first what
+  it deletes. `-network-join` with an invite to another network than the server's
+  stops with an error, where it said that all was well.
+- A link, the launcher and `kakel -network-join` open **Join a network** filled
+  in. They join when you click **Join**, so you see first what is shared.
+- **Cancel** while a join waits takes it back on the other computer too, and an
+  invite that ran out or was refused leaves nothing behind. Before, such a join
+  could wait for ever.
 - When only your own network may use this computer, it is shared again when
   kakel starts, without asking.
 - You can let your other computers use this one before there are any.
@@ -74,6 +96,12 @@ older kakel lacks the hub's door key.
 
 ### Fixed
 
+- **Open Window on one of your kakels always answers.** Clicked while kakel
+  was quietly connecting to it again, as after a laptop moved to another
+  network, the click could be lost: nothing opened, and nothing said why. That
+  try is now yours. It opens the window in front, or says why it couldn't. A
+  kakel kept from the last run that needs your key's passphrase asks for it
+  once the network comes, also when the computer started before its Wi-Fi.
 - A tunnel to a machine reached through another kakel, with **Connect
   automatically** ticked, opens over that machine when the kakel connects. It
   opened over the kakel's own machine instead.

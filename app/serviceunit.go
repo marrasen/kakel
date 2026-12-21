@@ -10,11 +10,13 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/signal"
 	"os/user"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/marrasen/kakel/conf"
@@ -48,13 +50,13 @@ type serviceSetup struct {
 	settles time.Duration
 }
 
-// InstallService lets in the keys -allow names, starts the join
-// -network-join names, makes the hub -hub names and prints its line,
+// InstallService lets in the keys -allow names, joins the network
+// -network-join names and waits to be let in, makes the hub -hub names and prints its line,
 // writes the systemd user unit that runs kakel -serve with args, the
 // command line less -install, -allow and -network-join, and starts it.
 // It says on out what it did, and prints one sudo line when the service
 // would stop as the user logs out.
-func InstallService(out io.Writer, opts Options, args []string) error {
+func InstallService(ctx context.Context, out io.Writer, opts Options, args []string) error {
 	if runtime.GOOS != "linux" {
 		return errors.New("kakel -serve -install makes a systemd service, which is for Linux. On Windows, " +
 			"turn the hub on in Settings › Network of the desktop's kakel, which stays in the tray")
@@ -78,11 +80,12 @@ func InstallService(out io.Writer, opts Options, args []string) error {
 	if err != nil {
 		return err
 	}
-	return installService(out, opts, args, serviceSetup{exe: exe, unitDir: dir, root: root, allowedAt: allowedAt,
+	return installService(ctx, out, opts, args, serviceSetup{exe: exe, unitDir: dir, root: root, allowedAt: allowedAt,
 		systemctl: runSystemctl, lingers: userLingers, journal: serviceJournal, settles: 4 * time.Second})
 }
 
-func installService(out io.Writer, opts Options, args []string, s serviceSetup) error {
+func installService(ctx context.Context, out io.Writer, opts Options, args []string, s serviceSetup) error {
+	defer outlivesItsTerminal()()
 	if err := os.MkdirAll(s.unitDir, 0o755); err != nil {
 		return err
 	}
@@ -97,10 +100,16 @@ func installService(out io.Writer, opts Options, args []string, s serviceSetup) 
 	if err := allowKeyFiles(s.allowedAt, opts.serve.allow); err != nil {
 		return err
 	}
+	saidLinger := false
+	linger := func() {
+		if !saidLinger {
+			saidLinger = true
+			sayLinger(out, s)
+		}
+	}
 	if opts.networkJoin != "" {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-		defer cancel()
-		if err := joinAtInstall(ctx, out, s.root, opts.networkJoin); err != nil {
+		// It waits until somebody lets this computer in.
+		if err := joinAtInstall(ctx, out, s.root, opts.networkJoin, linger); err != nil {
 			return err
 		}
 	}
@@ -120,7 +129,7 @@ func installService(out io.Writer, opts Options, args []string, s serviceSetup) 
 			err = fmt.Errorf("systemctl --user %s: %w", strings.Join(step, " "), withSaid(err, said))
 			_, _ = fmt.Fprintf(out, "\nIt didn't start. To start it, now and with the computer:\n\n"+
 				"  systemctl --user daemon-reload\n  systemctl --user enable --now %s\n\n", name)
-			sayLinger(out, s)
+			linger()
 			// Why is said, and logged, once: as kakel ends with it.
 			return fmt.Errorf("kakel -serve -install: the service is written, but didn't start: %w", err)
 		}
@@ -131,14 +140,25 @@ func installService(out io.Writer, opts Options, args []string, s serviceSetup) 
 		return fmt.Errorf("kakel -serve -install: the service is written, but it ended as it started: %s", why)
 	}
 	_, _ = fmt.Fprintf(out, "Started it, and it starts with the computer.\n\n")
-	sayLinger(out, s)
+	linger()
 	if opts.serve.hub != 0 {
-		for _, say := range firewallCheck(context.Background(), opts.serve.hub, opts.serve.hubTCP) {
+		for _, say := range firewallCheck(ctx, opts.serve.hub, opts.serve.hubTCP) {
 			_, _ = fmt.Fprintf(out, "%s\n\n", say)
 		}
 	}
 	_, _ = fmt.Fprintf(out, "Read what it says:\n\n  journalctl --user -u %s\n", name)
 	return nil
+}
+
+// outlivesItsTerminal has kakel go on as the SSH connection or the terminal it was
+// started in closes, until what it returns is called: what it prints then goes
+// nowhere, where it would end it. An install that waits to be let in is to go on.
+func outlivesItsTerminal() (stop func()) {
+	// Taken in, not ignored: a program started from here, as systemctl, would
+	// inherit that.
+	gone := make(chan os.Signal, 1)
+	signal.Notify(gone, syscall.SIGPIPE, syscall.SIGHUP)
+	return func() { signal.Stop(gone) }
 }
 
 // ended watches the service name, started at began, for a moment, and
@@ -202,7 +222,7 @@ func sayLinger(out io.Writer, s serviceSetup) {
 	if err != nil {
 		log.Printf("kakel -serve -install: couldn't tell whether the service keeps running after you log out: %v", err)
 	}
-	_, _ = fmt.Fprintf(out, "It stops when you log out. To keep it running, type this once:\n\n  %s\n\n", sysunit.Linger)
+	_, _ = fmt.Fprintf(out, "The service stops when you log out. To keep it running, type this once:\n\n  %s\n\n", sysunit.Linger)
 }
 
 // withSaid adds what a command said to its error.

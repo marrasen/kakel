@@ -18,7 +18,7 @@ Tick yours in the pull request that builds it.
 - [x] #465 Everything is lost. Stage: lost. Its sheet-alone and backup-alone
   days are also in `TestRecoverWhenEverythingIsLost`, with no namespaces
 - [x] #466 Make a network, step by step. Stages: make, cabin, office
-- [ ] #467 Join in one page. Stages: laptop, cabin, office
+- [x] #467 Join in one page. Stages: laptop, cabin, office
 - [x] #468 The phone's first time. Stage: phone
 - [ ] #469 Hub and relay. No stage: it is words
 - [x] #470 Linux arm64. No stage: the test runs on one kind of computer

@@ -118,6 +118,9 @@ func PromptSize(q app.Ask, th theme.Theme) geom.Size {
 	if len(q.Choose) > 0 {
 		buttons = append(append(append([]string{}, q.Actions...), q.Choose[1:]...), no, q.Choose[0])
 	}
+	if len(q.Words) > 0 {
+		buttons = []string{no}
+	}
 	row := -widget.DialogGap.Get(l)
 	for _, b := range buttons {
 		row += wide(b) + 2*widget.ButtonPadding.Get(l) + widget.DialogGap.Get(l)
@@ -189,6 +192,13 @@ func PromptSize(q app.Ask, th theme.Theme) geom.Size {
 	if q.Also != "" {
 		// A box to tick: its label on one line beside it.
 		rows = append(rows, max(widget.ControlHeight.Get(l), widget.CheckSize.Get(l), face.Shape(q.Also, size).Height()))
+	}
+	for i := range q.Words {
+		h := widget.ButtonHeight.Get(l)
+		if i > 0 {
+			h += wordsGap.Get(l) - gap
+		}
+		rows = append(rows, h)
 	}
 	body := float32(0)
 	for i, h := range rows {

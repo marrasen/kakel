@@ -61,6 +61,9 @@ type Invite struct {
 	// holds (network/hub.go): a kakel joining there reaches the hub at
 	// once, before its public name works.
 	HubLAN []HubLAN `json:"hubLAN,omitempty"`
+	// Words says that the kakel that made the invite compares four words
+	// (JoinWords). One before them leaves it out.
+	Words bool `json:"words,omitempty"`
 }
 
 // HubLAN is where one hub answers on its LANs, over UDP.
@@ -102,6 +105,7 @@ func NewInvite(r *Roster, role Role, ttl time.Duration, now time.Time) (Invite, 
 		Secret:     secret,
 		Expires:    now.Add(ttl).Unix(),
 		DoorKey:    slices.Clone(r.DoorKey),
+		Words:      true,
 	}, nil
 }
 
@@ -141,44 +145,52 @@ func (i Invite) String() string {
 	return prefix + base64.RawURLEncoding.EncodeToString(raw)
 }
 
-// ParseInvite reads what String wrote.
+// ParseInvite reads what String wrote, also broken over lines, as mail does with
+// a long one.
 func ParseInvite(s string) (Invite, error) {
-	s = strings.TrimSpace(s)
+	i, _, err := readInvite(s)
+	return i, err
+}
+
+// readInvite is ParseInvite with the bytes that the text holds, the same however
+// it was pasted.
+func readInvite(s string) (Invite, []byte, error) {
+	s = strings.Join(strings.Fields(s), "")
 	prefix := invitePrefix
 	if strings.HasPrefix(s, invitePrefix2) {
 		prefix = invitePrefix2
 	}
 	if !strings.HasPrefix(s, prefix) {
 		if strings.HasPrefix(s, "kakelnet") {
-			return Invite{}, ErrNewerInvite
+			return Invite{}, nil, ErrNewerInvite
 		}
-		return Invite{}, ErrNotInvite
+		return Invite{}, nil, ErrNotInvite
 	}
 	// Too long to be one, it isn't decoded at all: the launcher reads
 	// whatever is pasted, on every key.
 	if len(s)-len(prefix) > base64.RawURLEncoding.EncodedLen(maxSigned) {
-		return Invite{}, ErrNotInvite
+		return Invite{}, nil, ErrNotInvite
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(s[len(prefix):])
 	if err != nil || len(raw) > maxSigned {
-		return Invite{}, ErrNotInvite
+		return Invite{}, nil, ErrNotInvite
 	}
 	var i Invite
 	if err := decodeStrict(raw, &i); err != nil {
-		return Invite{}, ErrNotInvite
+		return Invite{}, nil, ErrNotInvite
 	}
 	if !ValidID(i.Network) || len(i.Secret) != 32 || len(i.RosterHash) != sha256.Size || !joinRole(i.Role) {
-		return Invite{}, ErrNotInvite
+		return Invite{}, nil, ErrNotInvite
 	}
 	if len(i.DoorKey) != 0 && len(i.DoorKey) != DoorKeySize || len(i.HubLAN) > MostHubHosts {
-		return Invite{}, ErrNotInvite
+		return Invite{}, nil, ErrNotInvite
 	}
 	for _, l := range i.HubLAN {
 		if len(l.Addrs) > MostInviteLAN {
-			return Invite{}, ErrNotInvite
+			return Invite{}, nil, ErrNotInvite
 		}
 	}
-	return i, nil
+	return i, raw, nil
 }
 
 // Enrolment is what a joining kakel sends back through the relay: its
@@ -197,6 +209,10 @@ type Enrolment struct {
 	// key to the roster's admins. Each admin kakel holds its own admin
 	// key. OpenEnrolment clears it for a server.
 	Admin ed25519.PublicKey `json:"admin,omitempty"`
+	// KnowsWords says that the joining kakel knows the four words (JoinWords),
+	// whatever the invite says of them. It is in what the device key signs, so
+	// nobody on the way can take it out.
+	KnowsWords bool `json:"words,omitempty"`
 	// Vault is the joining laptop's or desktop's vault key, nil when it has
 	// none, as one from before there were vault keys. What its user compares
 	// before they let it in covers it, so the secrets may be given to it with
@@ -231,7 +247,12 @@ func (i Invite) Enrol(name string, d Device, deviceKey ed25519.PrivateKey, admin
 	if i.Role != RoleAdmin {
 		admin, vault = nil, nil
 	}
-	e := Enrolment{Network: i.Network, Invite: i.ID(), Name: name, Device: d, Admin: admin, Vault: vault}
+	e := Enrolment{Network: i.Network, Invite: i.ID(), Name: name, Device: d, Admin: admin, Vault: vault, KnowsWords: true}
+	return i.sealEnrolment(e, deviceKey)
+}
+
+// sealEnrolment signs and seals e for Enrol.
+func (i Invite) sealEnrolment(e Enrolment, deviceKey ed25519.PrivateKey) ([]byte, error) {
 	data, err := json.Marshal(e)
 	if err != nil {
 		return nil, fmt.Errorf("network: encode the enrolment: %w", err)
@@ -251,6 +272,35 @@ func (i Invite) Enrol(name string, d Device, deviceKey ed25519.PrivateKey, admin
 	return append(nonce, box...), nil
 }
 
+// openSealed opens an enrolment, checks that the device key in it signed it, and
+// hands back what was signed too.
+func (i Invite) openSealed(sealed []byte) (Enrolment, []byte, error) {
+	const nonceSize = 24
+	if len(sealed) < nonceSize || len(sealed) > maxSigned {
+		return Enrolment{}, nil, ErrMalformed
+	}
+	plain, err := sealbox.Open(i.derive("kakel network enrolment box v1"),
+		sealed[:nonceSize], sealed[nonceSize:], i.enrolExtra())
+	if err != nil {
+		return Enrolment{}, nil, ErrForged
+	}
+	var se signedEnrolment
+	if err := decodeStrict(plain, &se); err != nil {
+		return Enrolment{}, nil, err
+	}
+	if len(se.Data) == 0 {
+		return Enrolment{}, nil, ErrMalformed
+	}
+	var e Enrolment
+	if err := decodeStrict(se.Data, &e); err != nil {
+		return Enrolment{}, nil, err
+	}
+	if err := verify(e.Device.DeviceKey, domainEnrol, i.Network, se.Data, se.Sig); err != nil {
+		return Enrolment{}, nil, err
+	}
+	return e, se.Data, nil
+}
+
 // OpenEnrolment opens an enrolment made with this invite. It refuses
 // one that is late, or not sealed and signed as Enrol does. The device
 // it hands back has the invite's role, and none of the fields this
@@ -262,24 +312,8 @@ func (i Invite) OpenEnrolment(sealed []byte, now time.Time) (Enrolment, error) {
 	if i.Expired(now) {
 		return Enrolment{}, ErrInviteExpired
 	}
-	const nonceSize = 24
-	if len(sealed) < nonceSize || len(sealed) > maxSigned {
-		return Enrolment{}, ErrMalformed
-	}
-	plain, err := sealbox.Open(i.derive("kakel network enrolment box v1"),
-		sealed[:nonceSize], sealed[nonceSize:], i.enrolExtra())
+	e, _, err := i.openSealed(sealed)
 	if err != nil {
-		return Enrolment{}, ErrForged
-	}
-	var se signedEnrolment
-	if err := decodeStrict(plain, &se); err != nil {
-		return Enrolment{}, err
-	}
-	if len(se.Data) == 0 {
-		return Enrolment{}, ErrMalformed
-	}
-	var e Enrolment
-	if err := decodeStrict(se.Data, &e); err != nil {
 		return Enrolment{}, err
 	}
 	if len(e.Name) > 200 {
@@ -290,9 +324,6 @@ func (i Invite) OpenEnrolment(sealed []byte, now time.Time) (Enrolment, error) {
 	}
 	// The device must be one a roster would take.
 	if err := e.Device.check(); err != nil {
-		return Enrolment{}, err
-	}
-	if err := verify(e.Device.DeviceKey, domainEnrol, i.Network, se.Data, se.Sig); err != nil {
 		return Enrolment{}, err
 	}
 	// An admin brings its own admin key; a server holds none.

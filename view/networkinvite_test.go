@@ -22,13 +22,18 @@ import (
 // testInviteLink is a kakel://network link as Add a computer makes one,
 // for a kakel of role, its secret filled with fill.
 func testInviteLink(role network.Role, fill byte) string {
+	return testInviteUntil(role, fill, time.Date(2026, 12, 12, 14, 20, 0, 0, time.UTC))
+}
+
+// testInviteUntil is testInviteLink, good until until.
+func testInviteUntil(role network.Role, fill byte, until time.Time) string {
 	inv := network.Invite{
 		Network:    "0123456789abcdef0123456789abcdef",
 		Relays:     []network.Relay{{Address: "kakelrelay.example.net:45923", Pin: bytes.Repeat([]byte{0x5a}, 32)}},
 		RosterHash: bytes.Repeat([]byte{0x33}, 32),
 		Role:       role,
 		Secret:     bytes.Repeat([]byte{fill}, 32),
-		Expires:    time.Date(2026, 12, 12, 14, 20, 0, 0, time.UTC).Unix(),
+		Expires:    until.Unix(),
 	}
 	return relay.NetworkLink{Invite: inv.String(), Name: "Home"}.String()
 }
@@ -127,7 +132,7 @@ func TestTheInvitePageShowsTheLinkAsAQRCode(t *testing.T) {
 }
 
 // An invite pasted into the launcher is one line, "Join Home", which
-// joins the network as Settings › Network › Join does.
+// shows Join a network with the invite in it.
 func TestTheLauncherJoinsANetwork(t *testing.T) {
 	l, w := launcherStage(t)
 	link := testInviteLink(network.RoleAdmin, 0x11)
@@ -141,7 +146,7 @@ func TestTheLauncherJoinsANetwork(t *testing.T) {
 	}
 	w.Input(gi.KeyPress{Key: gi.KeyEnter})
 	w.Frame(time.Second / 60)
-	if in := next(t, w); in != (app.NetworkJoin{Invite: link}) {
+	if in := next(t, w); in != (app.NetworkJoinOpen{Invite: link}) {
 		t.Fatalf("Enter sent %#v", in)
 	}
 }

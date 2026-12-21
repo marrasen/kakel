@@ -458,6 +458,10 @@ func (a *app) netStay(ctx context.Context, m *netmember.Member, st *netStayHere)
 				a.netTakeRemoval(ctx, m, e.Rosters)
 			case relay.EventPhones:
 				a.phonesSeen(m, addr, e.Phones)
+			case relay.EventAway:
+				if e.Away != nil && m.SetHubAway(addr, *e.Away, time.Now()) {
+					a.events <- a.showNetwork
+				}
 			case relay.EventLAN:
 				if m.SetHubLAN(addr, e.HubLAN) && len(e.HubLAN) > 0 {
 					log.Printf("network: the hub at %s answers at home on %s", st.rl.Where(), strings.Join(e.HubLAN, ", "))
@@ -750,18 +754,30 @@ func (a *app) openAsked(ask *kakelAsk) error {
 	}
 	w := a.machines.Get(ask.id).Window
 	switch {
-	case w == nil:
-		// One on its way already may be a quiet try of a dropped connection, which says nothing as it fails
-		own := a.machines.Get(ask.id).Dialing == nil
-		if own {
-			if err := a.reachWindow(ConnectWindow{Addr: string(ask.id), ID: ask.id, win: ask.win}, false, nil); err != nil {
-				return err
+	case w == nil && a.machines.Get(ask.id).Dialing != nil:
+		// One on its way already, as a quiet try of a dropped connection, is taken over: it is the user's now, nothing
+		// that wakes or moves gives it up, and it says why should it fail
+		d := a.dials[ask.id]
+		return a.reachWindow(ConnectWindow{Addr: string(ask.id), ID: ask.id, win: ask.win}, false, func(err error) {
+			switch {
+			case err == nil:
+				again()
+			case errors.Is(err, context.Canceled) && (d == nil || !d.givenUp):
+				// Given up on by kakel, to be tried anew, as with another way in Machines: the click goes on
+				again()
+			default:
+				// It said why itself, or the user gave it up
+				a.askedDone(ask)
 			}
+		})
+	case w == nil:
+		if err := a.reachWindow(ConnectWindow{Addr: string(ask.id), ID: ask.id, win: ask.win}, false, nil); err != nil {
+			return err
 		}
 		at := a.machines.At(ask.id)
 		at.Waiters = append(at.Waiters, func(err error) {
-			if err != nil && (own || a.rejoins[ask.id] == nil || errors.Is(err, context.Canceled)) {
-				// It said why itself, or was given up on. A connection being made again by itself goes on being made.
+			if err != nil {
+				// It said why itself, or was given up on
 				a.askedDone(ask)
 				return
 			}

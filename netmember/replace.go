@@ -340,12 +340,14 @@ type Leftovers struct {
 // TakeLeftovers hands out the Leftovers, each once.
 func (m *Member) TakeLeftovers() Leftovers {
 	// None that is in use is ever among them: that key would be gone for good.
-	used := append([]string{m.Info.AdminItem, m.Info.NextAdminItem, m.Info.VaultItem, m.Info.NextVaultItem}, m.Info.OldVaultItems...)
-	out := Leftovers{KeysReplaced: m.swapped, DropAdminItems: slices.DeleteFunc(slices.Clone(m.Info.DropAdminItems), func(item string) bool {
+	// Read as it is now: the program changes it beside (SetVaultItem).
+	info := m.Told()
+	used := append([]string{info.AdminItem, info.NextAdminItem, info.VaultItem, info.NextVaultItem}, info.OldVaultItems...)
+	out := Leftovers{KeysReplaced: m.swapped, DropAdminItems: slices.DeleteFunc(slices.Clone(info.DropAdminItems), func(item string) bool {
 		return slices.Contains(used, item)
 	})}
 	m.swapped = false
-	if len(m.Info.DropAdminItems) > 0 {
+	if len(info.DropAdminItems) > 0 {
 		m.Change(func(i *Info) { i.DropAdminItems = nil })
 		_ = m.Save()
 	}

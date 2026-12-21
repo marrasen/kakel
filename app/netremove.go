@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/netmember"
@@ -114,10 +116,20 @@ func firstAnswer(ans AskAnswered) string {
 
 // capital starts s with a capital, as a sentence shown on its own.
 func capital(s string) string {
-	if s == "" {
+	first, n := utf8.DecodeRuneInString(s)
+	if n == 0 || first == utf8.RuneError {
 		return s
 	}
-	return strings.ToUpper(s[:1]) + s[1:]
+	return string(unicode.ToUpper(first)) + s[n:]
+}
+
+// lowerFirst is s with its first letter small, to go on in a sentence.
+func lowerFirst(s string) string {
+	first, n := utf8.DecodeRuneInString(s)
+	if n == 0 || first == utf8.RuneError {
+		return s
+	}
+	return string(unicode.ToLower(first)) + s[n:]
 }
 
 // netAdminKey is this kakel's admin key, out of the vault v, unlocked.
@@ -473,6 +485,11 @@ func (a *app) netForget(m *netmember.Member, also func(), done func(err error)) 
 	a.net.leaving = true
 	a.netStep(func(context.Context) error {
 		err := m.Leave()
+		if errors.Is(err, netmember.ErrNotOurs) {
+			// Nothing of m is left here.
+			log.Printf("network: leave %s: %v", netName(m.Told()), err)
+			err = nil
+		}
 		if also != nil {
 			also()
 		}

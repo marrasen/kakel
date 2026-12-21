@@ -75,12 +75,12 @@ func TestANetworkThatCantBeReadIsLeftAlone(t *testing.T) {
 	if b.st.Network.Steps != nil {
 		t.Error("Create a network opens")
 	}
-	fills := b.st.Network.JoinFills
+	fills := b.st.Network.Join.Fills
 	b.handle(NetworkCreate{Name: "Other", Here: true, Passphrase: "four small boats"})
 	b.handle(NetworkJoin{Invite: "kakel://network?invite=x"})
-	b.handle(NetworkJoinAsk{Invite: "kakel://network?invite=x"})
+	b.handle(NetworkJoinOpen{Invite: "kakel://network?invite=x"})
 	b.handle(NetworkRecover{Code: "x"})
-	if b.net.busy != "" || b.hub.srv != nil || len(b.st.Asks) != 0 || b.st.Network.JoinFills != fills {
+	if b.net.busy != "" || b.hub.srv != nil || len(b.st.Asks) != 0 || b.st.Network.Join.Fills != fills {
 		t.Errorf("something starts: %q, %+v", b.net.busy, b.st.Asks)
 	}
 	if !slices.ContainsFunc(b.st.Notices, func(n Notice) bool { return strings.Contains(n.Body, "Try again") }) {

@@ -56,10 +56,12 @@ type rejoin struct {
 	front bool
 	// opening says it is to a server connected to as kakel starts, for its tunnels, rather than one that dropped.
 	opening bool
-	// asks says the next try may ask what signing in needs, as the first one at start does. said is why the last try
-	// failed, as its log has it.
-	asks bool
-	said string
+	// asks says the next try may ask what signing in needs, as the first one at start does. unasked says no try has
+	// asked anything yet: the first may have failed at once, as the computer started before its network, and the
+	// network coming has the next one ask in its place. said is why the last try failed, as its log has it.
+	asks    bool
+	unasked bool
+	said    string
 	// saved is how Machines said it is reached as again was taken from there.
 	saved savedWay
 	// stop ends the watch for the computer waking and its network changing.
@@ -195,13 +197,14 @@ func (a *app) watchRejoin(name machines.ID, r *rejoin) {
 
 // rejoinKept connects to name as in says, as it was connected when kakel last ended: once now, and where it isn't
 // there yet, again by itself until it is, as a connection that dropped. Its tabs open then as they are there. The
-// first try may ask what signing in needs, and the ones after ask nothing.
+// first try may ask what signing in needs, and the ones after ask nothing: but for the first after the network comes,
+// where none has asked yet.
 func (a *app) rejoinKept(name machines.ID, in ConnectWindow) {
 	if a.rejoins[name] != nil || a.machines.Get(name).Window != nil {
 		return
 	}
 	in.ID, in.ViaSet, in.Only, in.InPlace, in.NoAsk = name, true, true, true, true
-	r := &rejoin{was: map[string]string{}, again: in, start: true, win: a.askedIn(), front: true, asks: true}
+	r := &rejoin{was: map[string]string{}, again: in, start: true, win: a.askedIn(), front: true, asks: true, unasked: true}
 	r.saved, _ = a.savedWay(name)
 	a.rejoins[name] = r
 	a.machines.At(name).Dropped = true
@@ -328,6 +331,10 @@ func (a *app) wokeFor(name machines.ID, r *rejoin) {
 		return
 	}
 	r.tries = 0
+	if r.unasked {
+		// What the first try would have asked, had it reached it, is asked by the next
+		r.asks = true
+	}
 	if !r.trying {
 		a.tryRejoin(name, r)
 		return
@@ -387,8 +394,13 @@ func (a *app) tryRejoin(name machines.ID, r *rejoin) {
 	if r.asks {
 		in.NoAsk = false
 	}
+	// dial is the connection the try is made on, once it is on its way
+	var dial *windowDial
 	failed := func(err error) {
 		r.trying = false
+		if dial != nil && dial.asked.Load() {
+			r.unasked = false
+		}
 		if a.rejoins[name] != r || a.gone {
 			return
 		}
@@ -435,6 +447,7 @@ func (a *app) tryRejoin(name machines.ID, r *rejoin) {
 		err = a.dialServerBack(name, r, then)
 	} else {
 		err = a.reachWindow(in, true, then)
+		dial = a.dials[name]
 	}
 	if err != nil {
 		failed(err)
