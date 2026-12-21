@@ -36,9 +36,41 @@ func (a *app) reconnectServer(name machines.ID, lived time.Duration) {
 	a.nextRejoin(name, r)
 }
 
-// dialServerBack connects to the server name again for r, asking nothing. then hears how it went.
+// connectTunnelServers connects, as kakel starts, to each saved server with a tunnel that connects automatically, and
+// tries again by itself until it is there.
+func (a *app) connectTunnelServers() {
+	for _, name := range a.tunnelServers() {
+		if a.gone || a.rejoins[name] != nil || a.machines.Get(name).Conn != nil {
+			continue
+		}
+		r := &rejoin{server: true, name: name, opening: true, asks: true}
+		a.rejoins[name] = r
+		a.machines.At(name).Dropped = true
+		log.Printf("connecting to %s as kakel starts, for its tunnels", oneLine(a.machines.Name(name)))
+		a.watchRejoin(name, r)
+		a.tryRejoin(name, r)
+	}
+}
+
+// tunnelServers are the saved servers, other than kakels, with a tunnel that connects automatically.
+func (a *app) tunnelServers() []machines.ID {
+	var out []machines.ID
+	for _, s := range a.st.SavedTunnels {
+		name := machines.ID(s.HostID)
+		if !s.Auto || slices.Contains(out, name) {
+			continue
+		}
+		if h, saved := a.machines.Saved(name); saved && !h.Window {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// dialServerBack connects to the server name again for r, asking what signing in needs only where r asks. then hears
+// how it went.
 func (a *app) dialServerBack(name machines.ID, r *rejoin, then func(error)) error {
-	in := ConnectTo{Quiet: true, Only: true, NoAsk: true, back: r}
+	in := ConnectTo{Quiet: true, Only: true, NoAsk: !r.asks, back: r}
 	if target, _, ok := a.machines.Quick(name); ok {
 		in.Target, in.As = target, name
 	} else if _, saved := a.machines.Saved(name); saved {
@@ -60,7 +92,7 @@ func (a *app) serverBack(name machines.ID, byItself bool) {
 	r.halt()
 	delete(a.rejoins, name)
 	a.rejoinTries[name] = r.tries
-	if !byItself {
+	if !byItself || r.opening {
 		return
 	}
 	a.worked("Reconnected to "+a.machines.Name(name), "", "")
@@ -80,10 +112,15 @@ func (a *app) tunnelsNotBack(name machines.ID) {
 	}
 }
 
-// stopIdleRejoin stops connecting to the server m again once no tunnel waits for it.
+// stopIdleRejoin stops connecting to the server m once no tunnel waits for it.
 func (a *app) stopIdleRejoin(m machines.ID) {
-	if r := a.rejoins[m]; r != nil && r.server && !a.tunnelsWait(m) {
-		a.stopRejoin(m, r)
+	r := a.rejoins[m]
+	if r == nil || !r.server || a.tunnelsWait(m) || r.opening && slices.Contains(a.tunnelServers(), m) {
+		return
+	}
+	a.stopRejoin(m, r)
+	if r.opening {
+		a.machines.At(m).Dropped = false
 	}
 }
 

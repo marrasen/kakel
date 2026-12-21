@@ -454,7 +454,8 @@ The whole list. The [README](README.md) has the short version.
   until asked for, because a tunnel carries whatever it carries. A
   tunnel can be kept the way a command can, and each one kept is a
   line on the palette. One kept with Connect automatically opens
-  whenever its machine connects. When the connection drops, kakel
+  whenever its machine connects. kakel connects to a saved SSH server
+  with such a tunnel as it starts. When the connection drops, kakel
   connects to the machine again by itself and opens the tunnel again.
 - **Tunnels.** A port here that stands for a service over there, a port
   over there that stands for one here, or a SOCKS5 proxy that reaches

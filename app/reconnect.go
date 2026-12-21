@@ -54,6 +54,8 @@ type rejoin struct {
 	start bool
 	win   int
 	front bool
+	// opening says it is to a server connected to as kakel starts, for its tunnels, rather than one that dropped.
+	opening bool
 	// asks says the next try may ask what signing in needs, as the first one at start does. said is why the last try
 	// failed, as its log has it.
 	asks bool
@@ -470,7 +472,11 @@ func (a *app) rejoinStuck(name machines.ID, r *rejoin, err error) {
 	a.tunnelsNotBack(name)
 	if r.server {
 		delete(a.rejoins, name)
-		log.Printf("stopped reconnecting to %s: %s", oneLine(a.machines.Name(name)), oneLine(err.Error()))
+		log.Printf("stopped connecting to %s: %s", oneLine(a.machines.Name(name)), oneLine(err.Error()))
+		if r.opening {
+			a.failed("Couldn't connect to "+a.machines.Name(name), signInWords(err)+" Connect to it to open its tunnels.")
+			return
+		}
 		a.failed("Couldn't reconnect to "+a.machines.Name(name), signInWords(err)+" Connect to it to open its tunnels again.")
 		return
 	}

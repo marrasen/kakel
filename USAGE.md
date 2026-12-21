@@ -2835,6 +2835,12 @@ to a plain SSH server. While it waits, it says Reconnecting.
   stops and says so. Connect to the server, and its tunnels open again.
 - A server with no such tunnel open is not connected to again.
 
+kakel also connects to a saved SSH server with such a tunnel as it
+starts. The first try may ask for a password or a passphrase. If the
+server isn't there yet, as when the VPN isn't up, kakel keeps trying as
+above, without asking again. Unticking Connect automatically, or
+forgetting the tunnel, stops the tries.
+
 **The first kakel in.** On a new server no key may connect yet. So the
 link carries a one-time code after the `+`. The first kakel that
 connects with it is let in, and its key is added to Everything's keys.

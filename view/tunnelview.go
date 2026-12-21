@@ -65,6 +65,9 @@ func (w *Window) tunnelFields(machine machines.ID, socks bool, was *settings.Sav
 	f.way.Label = "Direction"
 	f.auto = widget.NewCheckbox("Connect automatically")
 	f.auto.Tooltip = "Open it whenever " + called + " connects, and reconnect when the connection drops"
+	if _, _, far := machine.Far(); !far && slices.ContainsFunc(w.machineList, func(m machines.Info) bool { return m.ID == machine && !m.Window && !m.Quick }) {
+		f.auto.Tooltip = "Connect to " + called + " as kakel starts and open it, and reconnect when the connection drops"
+	}
 	f.form = widget.NewForm()
 	if was != nil {
 		f.name.SetText(was.Name, nil)
