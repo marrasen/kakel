@@ -197,7 +197,8 @@ func TestWGStackRoutes(t *testing.T) {
 		if d := time.Since(t0); d > time.Second {
 			t.Fatalf("%s: reset took %v: %v", to, d, err)
 		}
-		if !strings.Contains(err.Error(), "refused") {
+		// A reset that comes before the dial is done reads "reset by peer".
+		if !strings.Contains(err.Error(), "refused") && !strings.Contains(err.Error(), "reset by peer") {
 			t.Fatalf("%s: %v, want connection refused", to, err)
 		}
 	}
@@ -460,7 +461,8 @@ func refused(t *testing.T, dial func() (net.Conn, error)) {
 	t.Helper()
 	c, err := dial()
 	if err != nil {
-		if !strings.Contains(err.Error(), "refused") {
+		// A reset that comes before the dial is done reads "reset by peer".
+		if !strings.Contains(err.Error(), "refused") && !strings.Contains(err.Error(), "reset by peer") {
 			t.Fatalf("dial: %v, want a reset", err)
 		}
 		return
