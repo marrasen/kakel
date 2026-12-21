@@ -99,7 +99,13 @@ jobs:
           part="${{ matrix.part }}"
           case "$part" in
           app) go run ./internal/splittest -n 16 -skip "$BROWSER" ./app ;;
-          network) go run ./internal/splittest -n 8 -skip "$BROWSER" ./relay ./netmember ./remote ./serve ;;
+          network)
+            # Windows' runner is slower: a part of netmember took 561 s there
+            # in a run that passed, too near the 10 minutes each may take.
+            limit=10m
+            if [ "$RUNNER_OS" = Windows ]; then limit=15m; fi
+            go run ./internal/splittest -n 8 -timeout "$limit" -skip "$BROWSER" ./relay ./netmember ./remote ./serve
+            ;;
           browser-*) go run ./internal/splittest -n 1 -run "$BROWSER" "./${part#browser-}" ;;
           webclient*)
             # Those that took over 15 s, of 133 in all, when this was written.
