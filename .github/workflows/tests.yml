@@ -100,11 +100,12 @@ jobs:
           case "$part" in
           app) go run ./internal/splittest -n 16 -skip "$BROWSER" ./app ;;
           network)
-            # Windows' runner is slower: a part of netmember took 561 s there
-            # in a run that passed, too near the 10 minutes each may take.
-            limit=10m
-            if [ "$RUNNER_OS" = Windows ]; then limit=15m; fi
-            go run ./internal/splittest -n 8 -timeout "$limit" -skip "$BROWSER" ./relay ./netmember ./remote ./serve
+            # A part of netmember took 561 s on Windows in a run that passed,
+            # and one on Linux timed out at 600 s while TestStoppedAtEveryStep
+            # alone had run 8 minutes. Each part gets 15 minutes, and the
+            # slowest tests are dealt out first, so no two share a part.
+            slow='^(TestStoppedAtEveryStep|TestTheSheetFitsWhateverFillsTheHub|TestWhateverAThiefWhoHadTheSecretsDoes)$'
+            go run ./internal/splittest -n 8 -timeout 15m -slow "$slow" -skip "$BROWSER" ./relay ./netmember ./remote ./serve
             ;;
           browser-*) go run ./internal/splittest -n 1 -run "$BROWSER" "./${part#browser-}" ;;
           webclient*)
