@@ -885,8 +885,10 @@ func (m *Member) keepCode(code string) error {
 // found to hold later. It is kept, and handed out again after a
 // restart, until the user saved it (ForgetNewCode): the old code no
 // longer works, so this one must not be lost unseen. One that the roster
-// held no longer names is let go: a newer code replaced it, and showing
-// it would put a sheet that works no more in place of the one that does.
+// held no longer names is not handed out: a newer code replaced it, and
+// showing it would put a sheet that works no more in place of the one
+// that does. The file is left alone, for keepCode may have just put that
+// newer code in it, and the next keepCode or ForgetNewCode replaces it.
 func (m *Member) NewCode() (network.RecoveryCode, bool) {
 	raw, _, err := keyseal.Read(filepath.Join(m.Dir, codeFile), codeID(m.Info.Network))
 	if err != nil {
@@ -897,7 +899,6 @@ func (m *Member) NewCode() (network.RecoveryCode, bool) {
 		return code, false
 	}
 	if r, err := m.Roster(); err == nil && !r.IsRecoveryKey(code.AdminKey().Public().(ed25519.PublicKey)) {
-		_ = m.ForgetNewCode()
 		return network.RecoveryCode{}, false
 	}
 	return code, true
