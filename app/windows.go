@@ -753,6 +753,11 @@ func (a *app) windowGone(name machines.ID, w *machines.Window, why error) {
 	if err := a.tunnelsDiedOn(name, w.Leaving); err != nil {
 		a.failed("Trouble closing the tunnels through "+a.machines.Name(name), err.Error())
 	}
+	for key, fm := range a.fmFiles {
+		if key.Of(name) {
+			fm.way = ConnectWindow{Addr: w.Addr, KeyFile: w.KeyFile, ID: name, Via: w.Via, ViaSet: true, rejoin: a.mshares[name] != nil}
+		}
+	}
 	a.machines.Each(func(key machines.ID, m *machines.Machine) {
 		if m.Files != nil && key.Of(name) {
 			_ = m.Files.Close()

@@ -131,3 +131,49 @@ func TestAFilePaneComesBackAfterItsKakelDrops(t *testing.T) {
 	pumpBoth(t, a, b, "the files to go", func() bool { return !fm.live() })
 	pumpBoth(t, a, b, "the files to come back", fm.live)
 }
+
+// Files that end over a connection that stands are let go of, and F5 opens them again.
+func TestFilesThatEndOnTheirOwnOpenAgainWithF5(t *testing.T) {
+	a, _, name := quickTunnelApp(t, false)
+	id, fm := filePaneOf(t, a, name, func(what string, ok func() bool) { t.Helper(); waitFor(t, a, what, ok) })
+	conn := a.machines.Get(name).Conn
+	if err := a.machines.Get(name).Files.Close(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, a, "the files to go", func() bool { return !fm.live() })
+	pressF5(a, id)
+	waitFor(t, a, "the files to come back", fm.live)
+	if a.machines.Get(name).Conn != conn {
+		t.Fatal("they came back over another connection")
+	}
+}
+
+// F5 connects again to a kakel by the way it was connected to, after Disconnect too.
+func TestF5ConnectsAKakelsFilePaneAgain(t *testing.T) {
+	a, b := connectedWindows(t)
+	bound(t, a, b)
+	name := b.st.Windows[0].Name
+	id, fm := filePaneOf(t, b, name, func(what string, ok func() bool) { t.Helper(); pumpBoth(t, a, b, what, ok) })
+	w := b.machines.Get(name).Window
+	if err := b.disconnect(name); err != nil {
+		t.Fatal(err)
+	}
+	pumpBoth(t, a, b, "the files to go", func() bool { return !fm.live() && b.machines.Get(name).Window == nil })
+	if fm.way.KeyFile != w.KeyFile || fm.way.Addr != w.Addr || fm.way.Via != w.Via {
+		t.Fatalf("the way back is %+v, not that of %+v", fm.way, w)
+	}
+	pressF5(b, id)
+	pumpBoth(t, a, b, "the files to come back", fm.live)
+}
+
+// F5 connects again to a kakel of the network, which is in no list of servers.
+func TestF5ConnectsANetworkKakelsFilePaneAgain(t *testing.T) {
+	_, srv, desk := deskOnServer(t)
+	server, _ := device(desk, "server")
+	kakel := machines.NetID(server.ID)
+	id, fm := filePaneOf(t, desk, kakel, func(what string, ok func() bool) { t.Helper(); waitAll(t, what, ok, srv, desk) })
+	must(t, desk.disconnect(kakel))
+	waitAll(t, "the files to go", func() bool { return !fm.live() && desk.machines.Get(kakel).Window == nil }, srv, desk)
+	pressF5(desk, id)
+	waitAll(t, "the files to come back", fm.live, srv, desk)
+}

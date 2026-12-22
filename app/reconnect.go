@@ -533,6 +533,10 @@ func (a *app) rejoinStuck(name machines.ID, r *rejoin, err error) {
 		if !tunnels {
 			how = " Press F5 in its files to sign in."
 		}
+		if a.filesDialing(name) {
+			// F5 was pressed already, and asks now
+			return
+		}
 		a.failed("Couldn't reconnect to "+a.machines.Name(name), signInWords(err)+how)
 		return
 	}
@@ -541,8 +545,13 @@ func (a *app) rejoinStuck(name machines.ID, r *rejoin, err error) {
 	how := " Choose Reconnect in one of its panes to sign in."
 	if len(r.was) == 0 {
 		how = " Open a window on it from Machines to sign in."
+		if a.filesWait(name) {
+			how = " Press F5 in its files to sign in."
+		}
 	}
-	a.failed("Couldn't reconnect to "+a.machines.Name(name), signInWords(err)+how)
+	if !a.filesDialing(name) {
+		a.failed("Couldn't reconnect to "+a.machines.Name(name), signInWords(err)+how)
+	}
 	for _, id := range r.was {
 		if a.has(id) {
 			a.setPane(id, func(p *Pane) { p.Reconnecting = false })

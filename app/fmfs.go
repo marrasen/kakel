@@ -41,6 +41,9 @@ type fmFS struct {
 	// files are being opened, for a file manager pane that lost them. Only the
 	// program's goroutine reads and sets them.
 	dialing, opening bool
+	// way is how the kakel its files go over was connected to, zero for a
+	// server's.
+	way ConnectWindow
 	// home is guarded by mu, as it goes with the files cur holds.
 	mu   sync.Mutex
 	home string

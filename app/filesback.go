@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/marrasen/gunim"
 	"github.com/marrasen/gunim/filemanager"
@@ -42,8 +43,49 @@ func (a *app) comesBackByItself(key machines.ID) bool {
 	if window, _, far := key.Far(); far {
 		key = window
 	}
-	r := a.rejoins[key]
-	return r != nil && !r.stuck
+	// One to a kakel stays a while once it is connected, for its panes
+	r, m := a.rejoins[key], a.machines.Get(key)
+	return r != nil && !r.stuck && m.Window == nil && m.Conn == nil
+}
+
+// filesDialing reports whether F5 in a file manager pane has name connected to.
+func (a *app) filesDialing(name machines.ID) bool {
+	for key, fm := range a.fmFiles {
+		if fm.dialing && key.Of(name) {
+			return true
+		}
+	}
+	return false
+}
+
+// steadyFiles is how long files have to have been open for them to be opened again by themselves as they end over a
+// connection that stands.
+const steadyFiles = 10 * time.Second
+
+// watchFiles has f, the files of key just opened, let go of as they end, and opened again where a file manager pane
+// shows them: with the connection they go over still there, as when a server's end of them is killed.
+func (a *app) watchFiles(key machines.ID, f vfs.FS) {
+	w, ok := f.(interface{ Wait() error })
+	if !ok {
+		return
+	}
+	opened := time.Now()
+	go func() {
+		_ = w.Wait()
+		a.later(func() {
+			m := a.machines.At(key)
+			if a.gone || m.Files != f {
+				return
+			}
+			_ = f.Close()
+			m.Files = nil
+			a.forgetFar(key)
+			a.fmGone(key)
+			if fm := a.fmFiles[key]; fm != nil && a.filesWait(key) && !m.LetGo && time.Since(opened) >= steadyFiles {
+				a.reopenFiles(key, fm, nil)
+			}
+		})
+	}()
 }
 
 // tellFilePanes has the panes that lost the files of name, or of a machine reached through it, say whether they are
@@ -65,26 +107,42 @@ func (a *app) tellFilePanes(name machines.ID) {
 func (a *app) filesBack(name machines.ID) {
 	for key, fm := range a.fmFiles {
 		if key.Of(name) && !fm.live() && a.filesWait(key) {
-			a.reopenFiles(key, fm)
+			a.reopenFiles(key, fm, nil)
 		}
 	}
 }
 
+// filesSettle is how long files that couldn't be opened again wait to hear whether their connection dropped.
+const filesSettle = 500 * time.Millisecond
+
 // reopenFiles opens the files fm of key again, over the connection there is, unless they are being opened. Its panes
-// read their folders again once they are open (fmBack), and hear why they could not be.
-func (a *app) reopenFiles(key machines.ID, fm *fmFS) {
-	if fm.opening {
+// read their folders again once they are open (fmBack), and hear why they could not be. gone,
+// unless nil, runs where the connection turns out to have ended, with nothing making it again.
+func (a *app) reopenFiles(key machines.ID, fm *fmFS, gone func()) {
+	if fm.opening || a.filesOpener(key) == nil {
 		return
 	}
 	fm.opening = true
 	failed := func(err error) {
-		fm.opening = false
-		a.tellFilePanes(key)
-		if err == nil || a.comesBackByItself(key) || a.filesOpener(key) == nil {
-			// Dropped or let go of again meanwhile, which says so itself
-			return
-		}
-		a.failed("Couldn't open the files on "+a.machines.Name(key), words.UpperFirst(err.Error())+".")
+		// Where the connection dropped again, that is heard of a moment before or after
+		time.AfterFunc(filesSettle, func() {
+			a.later(func() {
+				fm.opening = false
+				if fm.live() {
+					return
+				}
+				if gone != nil && a.filesOpener(key) == nil && !a.comesBackByItself(key) {
+					gone()
+					return
+				}
+				a.tellFilePanes(key)
+				if err == nil || a.comesBackByItself(key) || a.filesOpener(key) == nil {
+					// Dropped or let go of again meanwhile, which says so itself
+					return
+				}
+				a.failed("Couldn't open the files on "+a.machines.Name(key), words.UpperFirst(err.Error())+".")
+			})
+		})
 	}
 	if err := a.withFilesHow(key, func(vfs.FS) { fm.opening = false }, failed, true); err != nil {
 		failed(err)
@@ -104,7 +162,7 @@ func (a *app) refreshAsked(w *filemanager.Window) {
 		key := a.filesKey(id)
 		if fm := a.fmFiles[key]; fm != nil && !fm.live() {
 			if a.filesOpener(key) != nil {
-				a.reopenFiles(key, fm)
+				a.reopenFiles(key, fm, func() { a.dialForFiles(w, key, fm) })
 			} else {
 				a.dialForFiles(w, key, fm)
 			}
@@ -136,7 +194,14 @@ func (a *app) dialForFiles(w *filemanager.Window, key machines.ID, fm *fmFS) {
 		w.Notify("Couldn't connect to "+a.machines.Name(to), words.UpperFirst(err.Error())+".", "warning")
 	}
 	fm.dialing = true
-	if err := a.dialAgainHow(to, true, then); err != nil {
+	dial := func() error { return a.dialAgainHow(to, true, then) }
+	if a.machines.IsKakel(to) {
+		dial = func() error { return a.reachWindow(ConnectWindow{Addr: string(to), ID: to, Only: true}, true, then) }
+	} else if _, window, quick := a.machines.Quick(to); quick && window && fm.way.Addr != "" {
+		// Not in Machines: only the last connection knew its key and what it goes through
+		dial = func() error { return a.reachWindow(fm.way, true, then) }
+	}
+	if err := dial(); err != nil {
 		then(err)
 		return
 	}
