@@ -656,3 +656,34 @@ func TestAJoinLeavesTheNextOneAlone(t *testing.T) {
 		t.Errorf("the next one is gone or changed: %v", err)
 	}
 }
+
+// One let in and taken out again before it heard that it was let in says that
+// it was removed, and not that nobody let it in: by an admin key, and by the
+// recovery sheet.
+func TestAJoinLetInAndRemovedUnheardSaysRemoved(t *testing.T) {
+	for _, sheet := range []bool{false, true} {
+		t.Run(map[bool]string{false: "admin", true: "sheet"}[sheet], func(t *testing.T) {
+			laptop, code, admin := create(t, startRelay(t))
+			k, _, a := asks(t, laptop, "cabin")
+			if err := laptop.Approve(ctxOf(t), a.Enrolment, admin); err != nil {
+				t.Fatal(err)
+			}
+			rq := RemoveRequest{Device: k.Info.Device, Admin: admin}
+			if sheet {
+				rq = RemoveRequest{Device: k.Info.Device, Code: &code}
+			}
+			if _, err := laptop.Remove(ctxOf(t), rq); err != nil {
+				t.Fatal(err)
+			}
+			var st JoinStand
+			for range refusedAfter {
+				if st = standOf(t, k, time.Now()); st != JoinWaits {
+					break
+				}
+			}
+			if st != JoinRemoved {
+				t.Fatalf("let in and removed unheard, it stands as %v", st)
+			}
+		})
+	}
+}

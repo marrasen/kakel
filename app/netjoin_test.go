@@ -698,3 +698,48 @@ func TestTellingOfACancelEnds(t *testing.T) {
 		})
 	}
 }
+
+// One let in and removed again before it heard that it was let in, as the
+// recovery sheet does to a computer that joined while its list was read, leaves
+// the network, and its user is told that it was removed: not that nobody let it
+// in.
+func TestOneRemovedBeforeItHeardIsTold(t *testing.T) {
+	for _, sheet := range []bool{false, true} {
+		t.Run(map[bool]string{false: "admin", true: "sheet"}[sheet], func(t *testing.T) {
+			l := startNetLaptop(t)
+			b := netApp(t)
+			inv := l.invite(t, network.RoleServer)
+			b.handle(NetworkJoin{Invite: inv.Link})
+			waitFor(t, b, "the join", func() bool { return b.st.Network.Joining })
+			var e network.Enrolment
+			waitFor(t, b, "the enrolment", func() bool {
+				got, ok, err := l.enrolment(t.Context(), inv.Invite.ID())
+				e = got
+				return err == nil && ok
+			})
+			// The one that joins doesn't ask how its join stands meanwhile.
+			b.net.mu.Lock()
+			err := l.approve(t.Context(), e)
+			if err == nil {
+				rq := netmember.RemoveRequest{Device: e.Device.ID, Admin: l.admin}
+				if sheet {
+					rq = netmember.RemoveRequest{Device: e.Device.ID, Code: &l.code}
+				}
+				_, err = l.m.Remove(t.Context(), rq)
+			}
+			b.net.mu.Unlock()
+			if err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, b, "the join to end", func() bool { return !b.st.Network.Joining && b.net.m == nil })
+			if !slices.ContainsFunc(b.st.Notices, func(n Notice) bool {
+				return n.Kind == NoticeFailed && n.Title == "This kakel was removed from Home" && strings.Contains(n.Body, "new invite")
+			}) {
+				t.Fatalf("its user is told %+v", b.st.Notices)
+			}
+			if p := b.st.Network.Problem; !strings.Contains(p, "was removed from Home") {
+				t.Errorf("the page says %q", p)
+			}
+		})
+	}
+}

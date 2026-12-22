@@ -72,6 +72,9 @@ const (
 	// JoinReplaced says that this join is no longer here: another kakel on this
 	// computer gave it up, or put a newer one in its place.
 	JoinReplaced
+	// JoinRemoved says that this kakel was let in, and taken out again before
+	// it heard that it was let in (removedUnheard).
+	JoinRemoved
 )
 
 // inviteClient is a client of the relay rl with the invite's own key.
@@ -91,7 +94,7 @@ func (m *Member) StandOfJoin(ctx context.Context, now time.Time) (JoinStand, err
 		return JoinReplaced, nil
 	}
 	st, err := m.standOfJoin(ctx, now)
-	if (st == JoinRefused || st == JoinRanOut) && !m.Here() {
+	if (st == JoinRefused || st == JoinRanOut || st == JoinRemoved) && !m.Here() {
 		// Why it was closed is then that it was given up here.
 		return JoinReplaced, nil
 	}
@@ -158,7 +161,73 @@ func (m *Member) standOfJoin(ctx context.Context, now time.Time) (JoinStand, err
 	if m.closedSeen++; m.closedSeen < refusedAfter {
 		return JoinWaits, err
 	}
+	if m.removedUnheard(ctx) {
+		return JoinRemoved, nil
+	}
 	return JoinRefused, nil
+}
+
+// removedUnheard reports whether this kakel, whose join waits, was let in and
+// taken out again before it heard that it was let in: the invite is used up
+// then as well. A relay of the roster that refuses its key hands it the
+// versions that did both (relay.NetworkClient.Removal), each checked here
+// along the roster the invite trusts. A version the recovery key signed that
+// leaves it out counts too, as one the sheet settled the network with may
+// have dropped the version that let it in (Member.leftByCode).
+func (m *Member) removedUnheard(ctx context.Context) bool {
+	held, err := m.Roster()
+	if err != nil {
+		return false
+	}
+	for _, rl := range held.Relays {
+		c := m.ClientOf(rl)
+		var proof []network.SignedRoster
+		err := Part(ctx, answerWithin, rl.Address, func(ctx context.Context) (err error) {
+			proof, err = c.Removal(ctx)
+			return err
+		})
+		c.Close()
+		if err == nil && provesRemoved(held, proof, m.Info.Device) {
+			return true
+		}
+		if ctx.Err() != nil {
+			return false
+		}
+	}
+	return false
+}
+
+// provesRemoved reports whether proof, checked along the roster held, lets the
+// device in and then leaves it out, or holds a version that the recovery key
+// signed and that leaves it out.
+func provesRemoved(held *network.Roster, proof []network.SignedRoster, device string) bool {
+	at := map[uint64]*network.Roster{held.Version: held}
+	letIn := uint64(0)
+	for _, sr := range proof {
+		next, err := openSigned(sr)
+		if err != nil || next.Version == 0 {
+			continue
+		}
+		parent := at[next.Version-1]
+		if parent == nil {
+			continue
+		}
+		r, err := network.Verify(parent, sr)
+		if err != nil {
+			continue
+		}
+		_, in := r.Device(device)
+		switch {
+		case in && letIn == 0:
+			letIn = r.Version
+		case !in && (letIn > 0 && r.Version >= letIn || parent.IsRecoveryKey(sr.Signer)):
+			return true
+		}
+		if at[r.Version] == nil {
+			at[r.Version] = r
+		}
+	}
+	return false
 }
 
 // knownNowhere reports whether every relay answers, and none knows this kakel.
