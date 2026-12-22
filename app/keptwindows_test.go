@@ -689,3 +689,24 @@ func TestAKakelThatSaidBeforeItDroppedIsConnectedToAgain(t *testing.T) {
 		t.Fatalf("%d drops still counted", n)
 	}
 }
+
+// The drops counted before are forgotten too when a connection that was heard is let go of rather than drops: the
+// next to drop is the first of its row.
+func TestAHeardConnectionLetGoOfStartsTheCountOfDropsAnew(t *testing.T) {
+	a, b := keepingApps(t)
+	if err := b.dialInPlace("desk", func(error) {}); err != nil {
+		t.Fatal(err)
+	}
+	pumpKept(t, a, b, "connected, and heard", func() bool {
+		w := b.machines.Get("desk").Window
+		return w != nil && w.Serve.Heard() && len(a.serving.clients) == 1
+	})
+	b.unheard["desk"] = unheardMost - 1
+	if err := b.disconnectWindow("desk"); err != nil {
+		t.Fatal(err)
+	}
+	pumpKept(t, a, b, "let go of", func() bool { return b.machines.Get("desk").Window == nil })
+	if n := b.unheard["desk"]; n != 0 {
+		t.Fatalf("%d drops still counted", n)
+	}
+}

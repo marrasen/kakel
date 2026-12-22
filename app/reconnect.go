@@ -199,7 +199,6 @@ const unheardMost = 5
 // wait for it say the connection was lost, and offer Retry, and its panes end.
 func (a *app) droppedUnheard(name machines.ID, w *machines.Window) bool {
 	if w.Serve.Heard() {
-		delete(a.unheard, name)
 		return false
 	}
 	a.unheard[name]++

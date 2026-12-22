@@ -760,6 +760,10 @@ func (a *app) windowGone(name machines.ID, w *machines.Window, why error) {
 			a.fmGone(key)
 		}
 	})
+	if w.Leaving || w.Serve.Heard() {
+		// However it ended, the drops before it were not in a row with the next.
+		delete(a.unheard, name)
+	}
 	said := "Its panes here have ended."
 	switch going := w.Serve.Going(); {
 	case goingSaid(going) != "":
