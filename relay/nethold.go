@@ -5,6 +5,7 @@ package relay
 import (
 	"bytes"
 	"cmp"
+	"crypto/sha256"
 	"encoding/hex"
 	"net/http"
 	"path/filepath"
@@ -198,7 +199,43 @@ func (rs *rosters) leaveOut(before *network.Roster, gone []*network.Roster, sign
 		}
 		before = r
 	}
+	if before != nil && len(left) > len(rs.left) {
+		rs.dropped = keptRun(before.Version, gone, signed, left[len(rs.left):])
+	}
 	rs.left = inTurn(left, mostLeftOut)
+}
+
+// droppedRun is the run of versions that the last fork the code won dropped,
+// from the one after After, as far as one that let in a device left out. A
+// kakel that one of them let in, and that never heard so, checks with them
+// that it was let in (letInProof).
+type droppedRun struct {
+	After   uint64                 `json:"after"`
+	Rosters []network.SignedRoster `json:"rosters"`
+}
+
+// mostDropped is how many bytes of versions a droppedRun keeps, from its start.
+const mostDropped = 1 << 20
+
+// keptRun is the droppedRun of gone, which followed version after, up to the
+// last that lets in one of left, nil when it comes to more than mostDropped.
+func keptRun(after uint64, gone []*network.Roster, signed []network.SignedRoster, left []leftOut) *droppedRun {
+	end := 0
+	for i, r := range gone {
+		if slices.ContainsFunc(left, func(l leftOut) bool { _, in := r.Device(l.Device); return in }) {
+			end = i + 1
+		}
+	}
+	size := 0
+	for _, sr := range signed[:end] {
+		if size += len(sr.Data) + len(sr.Sig) + len(sr.Signer); size > mostDropped {
+			return nil
+		}
+	}
+	if end == 0 {
+		return nil
+	}
+	return &droppedRun{After: after, Rosters: slices.Clone(signed[:end])}
 }
 
 // inTurn is left, at most most of them: one of each From in turn.
@@ -234,6 +271,49 @@ func (rs *rosters) leftOutProof(id string) (proof []network.SignedRoster, left b
 		return []network.SignedRoster{rs.signed[at]}, true
 	}
 	return nil, true
+}
+
+// letInProof is, for the device id that only a version dropped since let in,
+// what proves to one that holds version held that it was let in and left out:
+// the versions after held up to the one the code signed, and the run dropped up
+// to the first that lists it. Nil when the relay holds no such run or not
+// held, or they come to more than mostProofFrom.
+func (rs *rosters) letInProof(id string, held uint64) []network.SignedRoster {
+	i := slices.IndexFunc(rs.left, func(l leftOut) bool { return l.Device == id })
+	d := rs.dropped
+	if i < 0 || d == nil || d.After < held {
+		return nil
+	}
+	k, by := rs.at(held), rs.at(rs.left[i].By)
+	if k < 0 || by <= k {
+		return nil
+	}
+	lets := slices.IndexFunc(d.Rosters, func(sr network.SignedRoster) bool {
+		sum := sha256.Sum256(sr.Data)
+		r, err := network.Trust(sr, sum[:])
+		if err != nil {
+			return false
+		}
+		_, in := r.Device(id)
+		return in
+	})
+	if lets < 0 {
+		return nil
+	}
+	proof := append(slices.Clone(rs.signed[k+1:by+1]), d.Rosters[:lets+1]...)
+	if proofSize(proof) > mostProofFrom {
+		return nil
+	}
+	return proof
+}
+
+// proofSize is about how many bytes proof comes to.
+func proofSize(proof []network.SignedRoster) int {
+	size := 0
+	for _, sr := range proof {
+		size += len(sr.Data) + len(sr.Sig) + len(sr.Signer)
+	}
+	return size
 }
 
 // mostTold is how many devices told are kept, the newest.

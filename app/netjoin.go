@@ -727,14 +727,14 @@ const notLetInThere = "If you didn't let it in just now, leave the network."
 const notLetInServer = "If you didn't let it in just now, leave the network: type " + leaveCommand + " here."
 
 // netNotLetIn ends the join of m, which nobody let in, or which was let in and
-// taken out again before it heard (netmember.JoinRemoved).
+// removed again before it finished joining (netmember.JoinRemoved).
 func (a *app) netNotLetIn(m *netmember.Member, st netmember.JoinStand) {
 	a.joinOver(m.Told().AdminItem, vaultItems(m.Told())...)
 	if a.net.m != m {
 		return
 	}
 	a.netDrop()
-	title, why := notLetInWords(m.Told(), st)
+	title, why := notLetInWords(m.Told(), st, m.RemovedByCode())
 	if a.join.draft != nil {
 		// It is used up.
 		a.join.draft.Invite = ""
@@ -756,7 +756,8 @@ func (a *app) netNotLetIn(m *netmember.Member, st netmember.JoinStand) {
 func inSentence(name string) string { return capital(name) }
 
 // notLetInWords says how a join ended that nobody said yes to, and what to do.
-func notLetInWords(i netmember.Info, st netmember.JoinStand) (title, why string) {
+// byCode says that the recovery sheet removed it (netmember.JoinRemoved).
+func notLetInWords(i netmember.Info, st netmember.JoinStand, byCode bool) (title, why string) {
 	switch st {
 	case netmember.JoinReplaced:
 		return "The join of " + netName(i) + " ended here",
@@ -765,8 +766,12 @@ func notLetInWords(i netmember.Info, st netmember.JoinStand) (title, why string)
 		return "The invite ran out before anybody let this computer in",
 			"Make a new invite on a computer that is in the network, and answer there when it asks."
 	case netmember.JoinRemoved:
+		if byCode {
+			return "This kakel was removed from " + netName(i),
+				"The recovery sheet removed it before it finished joining. To come back, join with a new invite."
+		}
 		return "This kakel was removed from " + netName(i),
-			"Another kakel of yours let it in, and took it out of the network again before it heard. To come back, join with a new invite."
+			"Another kakel of yours let it in, and removed it before it finished joining. To come back, join with a new invite."
 	}
 	return inSentence(netName(i)) + " did not let this computer in",
 		"Somebody said no there, or closed the invite. If that wasn't meant, make a new invite and try again."
@@ -1082,7 +1087,7 @@ func joinAtInstall(ctx context.Context, out io.Writer, root, invite string, wait
 			return nil
 		}
 		if joinEnded(m, &st) {
-			title, why := notLetInWords(m.Told(), st)
+			title, why := notLetInWords(m.Told(), st, m.RemovedByCode())
 			_, _ = fmt.Fprintf(out, "\n%s. %s\n\n", title, why)
 			if st == netmember.JoinReplaced {
 				return errors.New("-network-join: this join ended here, so this command set up no service")

@@ -284,6 +284,12 @@ type Member struct {
 	// closedSeen counts the times in a row that the invite of a join was
 	// closed (StandOfJoin, which one goroutine calls).
 	closedSeen int
+	// refusedSeen counts the times in a row that the hubs refused the key of a
+	// join that the roster held lets in.
+	refusedSeen int
+	// removedByCode says that the join ended as JoinRemoved, and that the
+	// recovery code signed the version that took this kakel out.
+	removedByCode atomic.Bool
 	// there says that every relay of the invite answered as it was last asked, and
 	// has the enrolment.
 	there bool

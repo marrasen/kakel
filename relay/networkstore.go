@@ -54,6 +54,9 @@ type rosterFile struct {
 	Left []leftOut `json:"left,omitempty"`
 	// Told are RosterPull's.
 	Told []string `json:"told,omitempty"`
+	// Dropped is the run of versions the last fork dropped, as far as Left
+	// needs it.
+	Dropped *droppedRun `json:"dropped,omitempty"`
 }
 
 // rosters is the chain the relay serves: every version it was given,
@@ -65,7 +68,9 @@ type rosters struct {
 	vouch  *network.RecoveryVouch
 	left   []leftOut
 	told   []string
-	size   int
+	// dropped is what proves that one of left was let in.
+	dropped *droppedRun
+	size    int
 }
 
 // newest is the newest version held, nil on an empty relay.
@@ -127,12 +132,12 @@ func readRosters(path string) (*rosters, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	return &rosters{signed: f.Rosters, opened: opened, vouch: f.Vouch, left: f.Left, told: f.Told, size: len(b)}, nil
+	return &rosters{signed: f.Rosters, opened: opened, vouch: f.Vouch, left: f.Left, told: f.Told, dropped: f.Dropped, size: len(b)}, nil
 }
 
 // encode is roster.json's bytes for rs.
 func (rs *rosters) encode() ([]byte, error) {
-	return json.Marshal(rosterFile{Rosters: rs.signed, Vouch: rs.vouch, Left: rs.left, Told: rs.told})
+	return json.Marshal(rosterFile{Rosters: rs.signed, Vouch: rs.vouch, Left: rs.left, Told: rs.told, Dropped: rs.dropped})
 }
 
 // fit is roster.json's bytes for rs, at most most of them. When they

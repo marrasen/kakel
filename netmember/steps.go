@@ -918,36 +918,43 @@ func (m *Member) Told() Info {
 // once joined. A relay that does not answer yet is no error: it is
 // false, and the caller asks again.
 func (m *Member) Approved(ctx context.Context) (bool, error) {
+	in, _, err := m.approved(ctx)
+	return in, err
+}
+
+// approved is Approved, and reports too whether a hub refused this kakel's key.
+func (m *Member) approved(ctx context.Context) (in, refused bool, err error) {
 	if m.Joined() {
-		return true, nil
+		return true, false, nil
 	}
 	// Any relay in the roster's order that lets this kakel in: the one
 	// the approval went to first may be away.
 	c, err := m.answering(ctx)
 	if err != nil {
+		refused = unknownKey(err)
 		var ref *relay.NetRefusedError
 		if errors.As(err, &ref) {
-			return false, err
+			return false, refused, err
 		}
 		// Not let in yet: not approved, or the relays are away.
-		return false, nil
+		return false, refused, nil
 	}
 	defer c.Close()
 	r, err := m.Roster()
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	if _, ok := r.Device(m.Info.Device); !ok {
-		return false, nil
+		return false, false, nil
 	}
 	kp, err := c.Keys(ctx)
 	if err != nil {
-		return false, nil
+		return false, false, nil
 	}
 	i := slices.IndexFunc(kp.Keys, func(k relay.WrappedKeys) bool { return k.Epoch == r.Epoch })
 	if i < 0 || len(kp.Keys[i].Devices[m.Info.Device]) == 0 {
 		// In the roster; its key follows a moment after.
-		return false, nil
+		return false, false, nil
 	}
 	if err := m.ours(func() error {
 		if err := m.Store.PutWrappedKey(r, kp.Keys[i].Devices[m.Info.Device], m.Keys.Box); err != nil {
@@ -961,10 +968,10 @@ func (m *Member) Approved(ctx context.Context) (bool, error) {
 		m.Change(func(i *Info) { i.Joining = nil })
 		return m.Save()
 	}); err != nil {
-		return false, err
+		return false, false, err
 	}
 	_ = m.PushName(ctx)
-	return true, nil
+	return true, false, nil
 }
 
 // GaveUp reports whether a join has waited so long nobody will approve

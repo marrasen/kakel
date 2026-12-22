@@ -701,8 +701,8 @@ func TestTellingOfACancelEnds(t *testing.T) {
 
 // One let in and removed again before it heard that it was let in, as the
 // recovery sheet does to a computer that joined while its list was read, leaves
-// the network, and its user is told that it was removed: not that nobody let it
-// in.
+// the network, and its user is told that it was removed, and by whom: not that
+// nobody let it in.
 func TestOneRemovedBeforeItHeardIsTold(t *testing.T) {
 	for _, sheet := range []bool{false, true} {
 		t.Run(map[bool]string{false: "admin", true: "sheet"}[sheet], func(t *testing.T) {
@@ -732,8 +732,11 @@ func TestOneRemovedBeforeItHeardIsTold(t *testing.T) {
 				t.Fatal(err)
 			}
 			waitFor(t, b, "the join to end", func() bool { return !b.st.Network.Joining && b.net.m == nil })
+			// Who removed it: the recovery sheet, or another kakel.
+			by := map[bool]string{false: "Another kakel of yours", true: "The recovery sheet removed it"}[sheet]
 			if !slices.ContainsFunc(b.st.Notices, func(n Notice) bool {
-				return n.Kind == NoticeFailed && n.Title == "This kakel was removed from Home" && strings.Contains(n.Body, "new invite")
+				return n.Kind == NoticeFailed && n.Title == "This kakel was removed from Home" && strings.Contains(n.Body, "new invite") &&
+					strings.HasPrefix(n.Body, by)
 			}) {
 				t.Fatalf("its user is told %+v", b.st.Notices)
 			}

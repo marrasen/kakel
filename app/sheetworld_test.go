@@ -784,6 +784,12 @@ func (w *world) ends(was *network.Roster, last signed) {
 				// Its user is told once its copy is removed.
 				return false
 			}
+			if a.net.m != nil && a.st.Network.Joining {
+				if _, in := w.desk.net.roster.Device(a.net.info.Device); !in {
+					// Removed before it was in: its join ends, and its user is told.
+					return false
+				}
+			}
 			if a.net.m == nil || a.st.Network.Joining || w.cutOff(a.net.roster) {
 				continue
 			}
@@ -878,12 +884,9 @@ func (w *world) ends(was *network.Roster, last signed) {
 			continue
 		}
 		if _, in := top.Device(a.net.info.Device); a.st.Network.Joining && !in {
-			// The sheet was used before it heard that it was let in. It waits
-			// for that, and the user is told to invite it again.
-			w.says("the %s waits to be let in", n)
-			if !strings.Contains(w.log.String(), "was let in while you were looking. Invite it again.") {
-				fails("the %s waits to be let in, and nobody says that it has to be invited again", n)
-			}
+			// The sheet was used before it was in, and its join ends: its user is
+			// told that it was removed.
+			fails("the %s waits to be let in, and isn't in the network", n)
 			continue
 		}
 		if w.cutOff(a.net.roster) {
