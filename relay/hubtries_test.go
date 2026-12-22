@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"net/netip"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -83,5 +84,54 @@ func TestHubAnswersWhoJoinedAConnectionThatFails(t *testing.T) {
 	}
 	if err := <-first; err == nil {
 		t.Error("the first one got through, so this tested nothing")
+	}
+}
+
+// A try that lost, and that hears the hub only after a while, still tells the hub
+// that it ends: dropped unheard, it would leave the hub a handshake it is never
+// told of, and the hub keeps that one's place until hubShake after it last heard
+// the try.
+func TestHubIsToldOfATryThatHearsItLate(t *testing.T) {
+	n := newHubNet(t)
+	// The try that wins goes a slow way, so the other is under way by then.
+	fast, late := newUDPWay(t, n.bound), newUDPWay(t, n.bound)
+	fast.set(func() { fast.delay = 50 * time.Millisecond })
+	_, unknown, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// What the hub says the late way comes through only after 1.2 s, past the
+	// second that a try that lost went on for before it was dropped. The hub sends
+	// its first words again after 1 s and then after 4.2 s, so that is when the
+	// late try hears it.
+	deaf := time.Now().Add(1200 * time.Millisecond)
+	var last atomic.Int64
+	late.set(func() {
+		late.fromHub = func([]byte) bool { return time.Now().After(deaf) }
+		late.toHub = func([]byte) bool {
+			last.Store(time.Now().UnixNano())
+			return true
+		}
+	})
+	c := n.over(fast.name, unknown, nil)
+	c.Hub.Addrs = []string{late.name}
+	if _, err := c.Rosters(ctx(t), 0); !KeyRefused(err) {
+		t.Fatalf("it was told: %v", err)
+	}
+	c.Close()
+	h := n.hub()
+	forgot := func() bool {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return h.shaking == unfinished{} && len(h.places) == 0
+	}
+	if forgot() {
+		t.Fatal("the hub doesn't know of the late try, so this tests nothing")
+	}
+	awaitHub(t, 3*hubShake, "the hub to forget the try that heard it late", forgot)
+	// Told, the hub forgets the try as its last datagram comes; not told, only
+	// hubShake after that. Half of that tells the two apart however slow this is.
+	if after := time.Since(time.Unix(0, last.Load())); after > hubShake/2 {
+		t.Errorf("the hub forgot the late try %v after it last heard it: it wasn't told", after)
 	}
 }

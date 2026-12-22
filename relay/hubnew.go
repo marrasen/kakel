@@ -973,7 +973,7 @@ func peekHub(ctx context.Context, at *net.UDPAddr, door *hubDoor) (HubShown, boo
 			return errShown
 		},
 	}
-	c, _, err := dialHubAs(ctx, at, door, cfg, laneTyping)
+	c, _, err := dialHubAs(ctx, nil, at, door, cfg, laneTyping)
 	if err == nil {
 		_ = c.CloseWithError(hubBye, "")
 	}
