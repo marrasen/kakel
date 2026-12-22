@@ -78,9 +78,6 @@ func TestAKeptFileDeletedWhileClosedIsSaidOnThatComputerOnly(t *testing.T) {
 // isn't put back in the vault file, and the settling says that it waits. Once
 // the file reads, there is one item, kept here.
 func TestWhileTheKeptFileDoesntReadNoKeptRecordComesBack(t *testing.T) {
-	if os.Getuid() == 0 {
-		t.Skip("root reads a file of mode 0")
-	}
 	p := newSecretsPlay(t)
 	p.letInAll()
 	p.put(p.laptop, "GitHub", "one")
@@ -89,7 +86,9 @@ func TestWhileTheKeptFileDoesntReadNoKeptRecordComesBack(t *testing.T) {
 	p.change(p.laptop, "GitHub", "kept-here-secret")
 	p.round()
 	here := p.files[p.laptop].here
-	p.must(os.Chmod(here, 0))
+	whole, err := os.ReadFile(here)
+	p.must(err)
+	p.must(os.WriteFile(here, whole[:len(whole)/2], 0o600))
 	p.reopen(p.laptop)
 	rep := p.settle(p.laptop)
 	if rep.WaitHere != 1 || !strings.Contains(rep.Words(), "1 waits until the secrets kept on this computer only can be read") {
@@ -99,7 +98,7 @@ func TestWhileTheKeptFileDoesntReadNoKeptRecordComesBack(t *testing.T) {
 	if got := p.has(p.laptop); len(got) != 0 {
 		t.Errorf("while the kept file doesn't read, the laptop has %q", got)
 	}
-	p.must(os.Chmod(here, 0o600))
+	p.must(os.WriteFile(here, whole, 0o600))
 	p.reopen(p.laptop)
 	p.round()
 	if got := p.has(p.laptop); !slices.Equal(got, []string{"GitHub=kept-here-secret"}) || !p.keptHere(p.laptop, "GitHub") {
