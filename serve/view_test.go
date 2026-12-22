@@ -570,8 +570,8 @@ func TestANewClientMeetsAnOlderHost(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = w.Close() })
 	<-w.Listed()
-	if listedIDs(w) != "p1" {
-		t.Fatalf("listed %q", listedIDs(w))
+	if listedIDs(w) != "p1" || !w.Heard() {
+		t.Fatalf("listed %q, heard %v", listedIDs(w), w.Heard())
 	}
 	if got := w.Other(); got.Protocol != 0 || Update(This(), got) != Them {
 		t.Errorf("the older host is %+v", got)
@@ -587,6 +587,69 @@ func TestANewClientMeetsAnOlderHost(t *testing.T) {
 	}
 	if listedIDs(w) != "p1" {
 		t.Fatalf("listed %q after", listedIDs(w))
+	}
+}
+
+// silentHost takes the control channel and ends it before it says
+// anything, as a connection that drops a moment after it is made does.
+func silentHost(t *testing.T, key ssh.Signer) string {
+	t.Helper()
+	cfg := &ssh.ServerConfig{NoClientAuth: true}
+	cfg.AddHostKey(key)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			nc, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				_, chans, reqs, err := ssh.NewServerConn(nc, cfg)
+				if err != nil {
+					return
+				}
+				go ssh.DiscardRequests(reqs)
+				for nch := range chans {
+					if nch.ChannelType() != chanControl {
+						_ = nch.Reject(ssh.UnknownChannelType, "no")
+						continue
+					}
+					if ch, creqs, err := nch.Accept(); err == nil {
+						go ssh.DiscardRequests(creqs)
+						_ = ch.Close()
+					}
+				}
+			}()
+		}
+	}()
+	return ln.Addr().String()
+}
+
+// A window whose control channel ends before its first list is listed, so
+// nothing waits on, but not heard: it has not said it reaches nothing.
+func TestAControlChannelThatEndsFirstIsNotHeard(t *testing.T) {
+	host, err := HostKey(filepath.Join(t.TempDir(), "host_key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mine, _ := aKey(t, "")
+	w, err := Dial(context.Background(), DialConfig{Addr: silentHost(t, host), Keys: []ssh.Signer{mine},
+		HostKey: ssh.FixedHostKey(host.PublicKey())})
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	t.Cleanup(func() { _ = w.Close() })
+	select {
+	case <-w.Listed():
+	case <-time.After(10 * time.Second):
+		t.Fatal("not listed after the control channel ended")
+	}
+	if w.Heard() || w.Whole() || w.Run() != "" {
+		t.Fatalf("heard %v, whole %v, run %q", w.Heard(), w.Whole(), w.Run())
 	}
 }
 

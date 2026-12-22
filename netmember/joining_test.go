@@ -1,16 +1,19 @@
 package netmember
 
 import (
+	"crypto/ed25519"
 	"errors"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/marrasen/kakel/network"
+	"github.com/marrasen/kakel/relay"
 )
 
 // asks has a kakel called name ask to join as a server, and the laptop fetch
@@ -654,5 +657,167 @@ func TestAJoinLeavesTheNextOneAlone(t *testing.T) {
 	first.sent()
 	if m, err := Find(root); m == nil || m.Told().Folder != next.Told().Folder {
 		t.Errorf("the next one is gone or changed: %v", err)
+	}
+}
+
+// One let in and taken out again before it heard that it was let in says that
+// it was removed, and not that nobody let it in: by an admin key, and by the
+// recovery sheet.
+func TestAJoinLetInAndRemovedUnheardSaysRemoved(t *testing.T) {
+	for _, sheet := range []bool{false, true} {
+		t.Run(map[bool]string{false: "admin", true: "sheet"}[sheet], func(t *testing.T) {
+			laptop, code, admin := create(t, startRelay(t))
+			k, _, a := asks(t, laptop, "cabin")
+			if err := laptop.Approve(ctxOf(t), a.Enrolment, admin); err != nil {
+				t.Fatal(err)
+			}
+			rq := RemoveRequest{Device: k.Info.Device, Admin: admin}
+			if sheet {
+				rq = RemoveRequest{Device: k.Info.Device, Code: &code}
+			}
+			if _, err := laptop.Remove(ctxOf(t), rq); err != nil {
+				t.Fatal(err)
+			}
+			var st JoinStand
+			for range refusedAfter {
+				if st = standOf(t, k, time.Now()); st != JoinWaits {
+					break
+				}
+			}
+			if st != JoinRemoved {
+				t.Fatalf("let in and removed unheard, it stands as %v", st)
+			}
+		})
+	}
+}
+
+// One that holds the version that let it in, and is removed before its key
+// comes, says that it was removed, and does not wait for ever: by an admin key,
+// and by the recovery sheet, which it says too.
+func TestAJoinRemovedBeforeItsKeyCameSaysRemoved(t *testing.T) {
+	for _, sheet := range []bool{false, true} {
+		t.Run(map[bool]string{false: "admin", true: "sheet"}[sheet], func(t *testing.T) {
+			laptop, code, admin := create(t, startRelay(t))
+			k, _, a := asks(t, laptop, "cabin")
+			if err := laptop.Approve(ctxOf(t), a.Enrolment, admin); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := k.Pull(ctxOf(t)); err != nil {
+				t.Fatal(err)
+			}
+			if _, in := k.Device(); !in {
+				t.Fatal("it doesn't hold the version that lets it in")
+			}
+			rq := RemoveRequest{Device: k.Info.Device, Admin: admin}
+			if sheet {
+				rq = RemoveRequest{Device: k.Info.Device, Code: &code}
+			}
+			if _, err := laptop.Remove(ctxOf(t), rq); err != nil {
+				t.Fatal(err)
+			}
+			var st JoinStand
+			for range 2 * refusedAfter {
+				if st = standOf(t, k, time.Now()); st != JoinWaits {
+					break
+				}
+			}
+			if st != JoinRemoved {
+				t.Fatalf("removed before its key came, it stands as %v", st)
+			}
+			if k.RemovedByCode() != sheet {
+				t.Errorf("removed by the sheet: %v; it says by the sheet: %v", sheet, k.RemovedByCode())
+			}
+		})
+	}
+}
+
+// A join that waits while the network changes many times, and is let in and
+// removed before it heard, says that it was removed.
+func TestAJoinRemovedAfterManyChangesSaysRemoved(t *testing.T) {
+	laptop, _, admin := create(t, startRelay(t))
+	k, _, a := asks(t, laptop, "cabin")
+	cur := roster(t, laptop)
+	c := laptop.ClientOf(cur.Relays[0])
+	defer c.Close()
+	p := relay.RosterPush{Base: cur.Version}
+	for range 40 {
+		next := cur.Next()
+		next.PhoneNames = !next.PhoneNames
+		sr, after, err := network.Sign(next, admin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.Rosters, cur = append(p.Rosters, sr), after
+	}
+	if _, err := c.PushRosters(ctxOf(t), p); err != nil {
+		t.Fatal(err)
+	}
+	if err := laptop.Approve(ctxOf(t), a.Enrolment, admin); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := laptop.Remove(ctxOf(t), RemoveRequest{Device: k.Info.Device, Admin: admin}); err != nil {
+		t.Fatal(err)
+	}
+	var st JoinStand
+	for range refusedAfter {
+		if st = standOf(t, k, time.Now()); st != JoinWaits {
+			break
+		}
+	}
+	if st != JoinRemoved {
+		t.Fatalf("let in and removed after 40 changes, it stands as %v", st)
+	}
+}
+
+// A hub can't turn a join that nobody let in into one that was removed: a
+// version the recovery sheet signed that leaves it out proves nothing alone, nor
+// with one after it that lets it in. With a version that let it in and that the
+// sheet's dropped, it was removed.
+func TestASheetsVersionAloneProvesNoRemoval(t *testing.T) {
+	laptop, code, admin := create(t, startRelay(t))
+	k, _, a := asks(t, laptop, "cabin")
+	signed, rs, err := k.chain()
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := rs[len(rs)-1]
+	sign := func(on *network.Roster, key ed25519.PrivateKey, change func(r *network.Roster)) (network.SignedRoster, *network.Roster) {
+		t.Helper()
+		next := on.Next()
+		change(&next)
+		sr, r, err := network.Sign(next, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sr, r
+	}
+	letIn := func(r *network.Roster) { r.Devices = append(slices.Clone(r.Devices), a.Enrolment.Device) }
+	sheets, sheetsR := sign(held, code.AdminKey(), func(r *network.Roster) { r.PhoneNames = !r.PhoneNames })
+	if removed, _ := provesRemoved(signed, rs, []network.SignedRoster{sheets}, k.Info.Device); removed {
+		t.Error("the sheet's version alone proves that it was removed")
+	}
+	after, _ := sign(sheetsR, admin, letIn)
+	if removed, _ := provesRemoved(signed, rs, []network.SignedRoster{sheets, after}, k.Info.Device); removed {
+		t.Error("the sheet's version, and one after it that lets it in, prove that it was removed")
+	}
+	dropped, _ := sign(held, admin, letIn)
+	if removed, byCode := provesRemoved(signed, rs, []network.SignedRoster{sheets, dropped}, k.Info.Device); !removed || !byCode {
+		t.Errorf("with the version the sheet dropped, removed: %v, by the sheet: %v", removed, byCode)
+	}
+}
+
+// A join that ends as refused logs why no hub proved that it was removed.
+func TestARefusedJoinLogsWhyItWasNotRemoved(t *testing.T) {
+	laptop, _, _ := create(t, startRelay(t))
+	k, inv, _ := asks(t, laptop, "cabin")
+	if err := laptop.CloseInvite(ctxOf(t), inv.Invite.ID()); err != nil {
+		t.Fatal(err)
+	}
+	said := logTo(t)
+	if !isRefused(t, k) {
+		t.Fatal("it doesn't say that it was refused")
+	}
+	if !strings.Contains(said.String(), "whether this kakel was removed") {
+		t.Errorf("the log says %q", said.String())
 	}
 }

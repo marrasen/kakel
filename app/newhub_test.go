@@ -806,3 +806,25 @@ func TestAHubsNameKeepsItsLetters(t *testing.T) {
 	}
 	_ = b
 }
+
+// A hub that gathers reads this kakel's key while Replace Keys swaps it: under
+// -race, the read doesn't race the swap.
+func TestAGatheringReadsTheKeyAsItIsReplaced(t *testing.T) {
+	l := startNetLaptop(t)
+	a := netApp(t)
+	k, err := netmember.NewAdminKey()
+	must(t, err)
+	read := make(chan int)
+	go func() {
+		n := 0
+		for range 200 {
+			n += len(a.gathering(l.m, nil).Key)
+		}
+		read <- n
+	}()
+	_, err = l.m.ReplaceKeys(t.Context(), l.admin, k, "item 2")
+	if n := <-read; n != 200*ed25519.PrivateKeySize {
+		t.Errorf("it read %d bytes of keys", n)
+	}
+	must(t, err)
+}

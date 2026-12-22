@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	mrand "math/rand/v2"
 	"net"
 	"os"
 	"os/exec"
@@ -20,6 +19,7 @@ import (
 	"time"
 
 	"github.com/marrasen/kakel/internal/sshtest"
+	"github.com/marrasen/kakel/internal/testport"
 	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/relay"
@@ -273,19 +273,20 @@ func (d *day) startRelay() {
 // name, reached by a public name (see startRelay).
 func (d *day) startHomeRelay(name string) *netRelay {
 	d.t.Helper()
-	// Its WireGuard port is chosen once, here, so the relay keeps it when
-	// it starts again, as the phone's config names it.
+	// Its ports are chosen once, here, so the relay keeps them when it
+	// starts again, as the phone's config names them: ports the system
+	// hands out to nobody by itself meanwhile.
 	wg, extra := 0, []string(nil)
 	if d.wireGuard {
-		wg = freeUDPPort(d.t, "127.0.0.1")
+		wg = testport.UDP(d.t)
 		extra = []string{"-wireguard-listen", "127.0.0.1:" + strconv.Itoa(wg)}
 	}
 	var r *netRelay
 	if d.lan == "" {
 		d.t.Logf("this computer's default route has no private address: the relay listens on 127.0.0.1, and step 9 will be skipped")
-		r = d.w.startNetworkRelay(d.w.newComputer(name), "127.0.0.1", "127.0.0.1", freePort(d.t, "127.0.0.1"), extra...)
+		r = d.w.startNetworkRelay(d.w.newComputer(name), "127.0.0.1", "127.0.0.1", testport.TCP(d.t), extra...)
 	} else {
-		r = d.w.startNetworkRelay(d.w.newComputer(name), "", "localhost", freePort(d.t, ""), extra...)
+		r = d.w.startNetworkRelay(d.w.newComputer(name), "", "localhost", testport.TCP(d.t), extra...)
 	}
 	r.wgPort = wg
 	return r
@@ -316,28 +317,6 @@ type netRelay struct {
 	addr, pin, claim string
 }
 
-// freePort is a port nobody listens on now at host.
-func freePort(t *testing.T, host string) int {
-	t.Helper()
-	l, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = l.Close() }()
-	return l.Addr().(*net.TCPAddr).Port
-}
-
-// freeUDPPort is a UDP port nobody listens on now at host.
-func freeUDPPort(t *testing.T, host string) int {
-	t.Helper()
-	c, err := net.ListenPacket("udp", net.JoinHostPort(host, "0"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = c.Close() }()
-	return c.LocalAddr().(*net.UDPAddr).Port
-}
-
 // startNetworkRelay starts kakel -relay -network-listen on the computer
 // at home, at host and port, and waits for it to print its fingerprint.
 // Kakels reach it as name, at port. It runs with extra too.
@@ -356,7 +335,7 @@ func (r *netRelay) start() {
 	// Its public listener on a port of its own too: today's -listen
 	// defaults to 127.0.0.1:8080, which another program may hold.
 	addr := net.JoinHostPort(r.host, strconv.Itoa(r.port))
-	r.cmd = exec.Command(r.w.exe, append([]string{"-relay", "-listen", "127.0.0.1:" + strconv.Itoa(freePort(t, "127.0.0.1")),
+	r.cmd = exec.Command(r.w.exe, append([]string{"-relay", "-listen", "127.0.0.1:" + strconv.Itoa(testport.TCP(t)),
 		"-network-listen", addr, "-dir", r.dir}, r.extra...)...)
 	r.cmd.Dir, r.cmd.Env = r.home, r.w.screenless(r.home)
 	r.cmd.Stdout, r.cmd.Stderr = r.log, r.log
@@ -1454,25 +1433,14 @@ func (d *day) agentFollows() {
 // All the kakels run on this one computer, and the desktop listens on
 // 127.0.0.1 at the port the server offers: so the stand-in listens on
 // 127.0.0.2, another address of the loopback, at that port. The port
-// is one free on 127.0.0.1 too, below the ports the system hands out
-// for outgoing connections (from 32768 on Linux, 49152 on Windows), so
-// nothing takes it there before the desktop listens.
+// is one testport gives, below the ports the system hands out by itself
+// and given to no other test, so nothing takes it on 127.0.0.1 before
+// the desktop listens.
 func (d *day) portOnDesktop() {
 	d.t.Helper()
-	var l net.Listener
-	for try := 0; l == nil; try++ {
-		if try == 200 {
-			d.t.Fatal("no port free on both 127.0.0.1 and 127.0.0.2")
-		}
-		port := strconv.Itoa(20000 + mrand.IntN(12000))
-		free, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", port))
-		if err != nil {
-			continue
-		}
-		_ = free.Close()
-		if l, err = net.Listen("tcp", net.JoinHostPort("127.0.0.2", port)); err != nil {
-			l = nil
-		}
+	l, err := net.Listen("tcp", net.JoinHostPort("127.0.0.2", strconv.Itoa(testport.TCP(d.t))))
+	if err != nil {
+		d.t.Fatalf("step %d: the stand-in for T3 Code on 127.0.0.2: %v", d.n, err)
 	}
 	d.t.Cleanup(func() { _ = l.Close() })
 	go func() {

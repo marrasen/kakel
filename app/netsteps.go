@@ -367,7 +367,7 @@ func (a *app) stepsLoad(m *netmember.Member) {
 			log.Printf("network: kakel closed while it made the network, and nothing of it is left here: Create a network goes on")
 		}
 		s.Creating = false
-	case m != nil && (s.Creating || s.Made == m.Info.Network):
+	case m != nil && (s.Creating || s.Made == m.Told().Network):
 		if s.Creating {
 			// Closed between making it and saying so.
 			log.Printf("network: kakel closed as the network was made: going on from there")
@@ -801,7 +801,7 @@ func (a *app) stepsCreated(m *netmember.Member, made bool) {
 func (a *app) stepsMade(m *netmember.Member) {
 	s := &a.steps
 	d := s.Draft
-	s.Creating, s.Made, s.At, s.kept, s.AdminItem = false, m.Info.Network, StepRecovery, false, ""
+	s.Creating, s.Made, s.At, s.kept, s.AdminItem = false, m.Told().Network, StepRecovery, false, ""
 	if d.Hub != HubElse {
 		a.hubKeep(func(k *hubKept) {
 			k.On = true
@@ -818,7 +818,7 @@ func (a *app) stepsMade(m *netmember.Member) {
 // are shared once the network is synced (stepsShare).
 func (a *app) stepsFinish() {
 	s := &a.steps
-	if s.Made == "" || a.net.m == nil || a.net.m.Info.Network != s.Made {
+	if s.Made == "" || a.net.m == nil || a.net.m.Told().Network != s.Made {
 		return
 	}
 	if s.Use {
@@ -854,7 +854,7 @@ var changeInstalled = func(pick map[string]bool) error { return install.Change(i
 // synced with its hub.
 func (a *app) stepsShare() {
 	s := &a.steps
-	if len(s.Share) == 0 || a.net.m == nil || a.net.m.Info.Network != s.Made || a.book == nil || !a.netSynced1() {
+	if len(s.Share) == 0 || a.net.m == nil || a.net.m.Told().Network != s.Made || a.book == nil || !a.netSynced1() {
 		return
 	}
 	var ids []machines.ID

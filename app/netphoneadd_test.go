@@ -19,6 +19,7 @@ import (
 
 	"github.com/marrasen/kakel/e2e/wgphone"
 	"github.com/marrasen/kakel/internal/testhome"
+	"github.com/marrasen/kakel/internal/testport"
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/relay"
 	"github.com/marrasen/kakel/secrets"
@@ -127,7 +128,9 @@ func (p phoneTest) secondRelayBehind(t *testing.T, behind func(addr string) stri
 	if err != nil {
 		t.Fatal(err)
 	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	// Tests start picard again on its address, so the port is one the
+	// system hands out to nobody by itself meanwhile.
+	ln, err := net.Listen("tcp", testport.Local(testport.TCP(t)))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -169,6 +169,8 @@ func (a *app) renameServerWindow(in RenameServerWindow) error {
 	switch {
 	case w == nil:
 		return fmt.Errorf("kakel is not connected to %s", called)
+	case !w.Serve.Heard():
+		return fmt.Errorf("%s hasn't said what windows it has yet", called)
 	case !a.ownWindow(in.Machine, w):
 		return fmt.Errorf("%s is not a kakel of your own: only its own key renames its windows", called)
 	}

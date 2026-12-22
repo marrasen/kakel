@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/marrasen/kakel/e2e/wgphone"
+	"github.com/marrasen/kakel/internal/testport"
 	"github.com/marrasen/kakel/network"
 )
 
@@ -95,10 +96,14 @@ func newWGNet(t *testing.T) *wgNet {
 	return n
 }
 
-// withWireGuard starts WireGuard on the running relay, on port (0 for
-// any).
+// withWireGuard starts WireGuard on the running relay, on port, or with 0
+// on one the system hands out to nobody by itself: tests stop the relay and
+// start it again on the port it had.
 func (n *wgNet) withWireGuard(port int) {
 	n.t.Helper()
+	if port == 0 {
+		port = testport.UDP(n.t)
+	}
 	s, _ := n.running()
 	s.Log = n.logs.logf
 	s.wgServe = n.echo

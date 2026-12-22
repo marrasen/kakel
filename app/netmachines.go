@@ -283,7 +283,7 @@ func readShared(m *netmember.Member) (sharedSnap, error) {
 		if have, ok := snap.keys[b.Host]; ok {
 			k.Keys = append(k.Keys, have.Keys...)
 			k.Recs = append(k.Recs, have.Recs...)
-			if have.Rec == hostKeyRec(m.Info.Network, b.Host) {
+			if have.Rec == hostKeyRec(m.Told().Network, b.Host) {
 				k.Rec, k.Body = have.Rec, have.Body
 			}
 		}

@@ -177,6 +177,15 @@ func (s *Session) first(ctx context.Context) error {
 	for {
 		select {
 		case <-s.w.Listed():
+			if !s.w.Heard() {
+				// It went before it said anything: lost, not in
+				select {
+				case <-ended:
+					return s.endOf()
+				case <-ctx.Done():
+					return fmt.Errorf("%w: %w", ErrLost, ctx.Err())
+				}
+			}
 			if !s.w.Waiting() || s.w.WaitingFor() != "" {
 				return nil
 			}

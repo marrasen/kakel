@@ -1053,7 +1053,7 @@ func (a *app) phoneMake(add *phoneAdding, name string) {
 		if err := m.PhoneStarted(p.note()); err != nil {
 			return err
 		}
-		it, err := v.Put(secrets.Item{Name: phoneKeyName(name), Kind: secrets.PhoneKey, Phone: p.id, Network: m.Info.Network, Device: m.Info.Device,
+		it, err := v.Put(secrets.Item{Name: phoneKeyName(name), Kind: secrets.PhoneKey, Phone: p.id, Network: m.Told().Network, Device: m.Told().Device,
 			Notes: phoneKeyNotes(name)}, private)
 		if err != nil {
 			return errors.Join(err, m.PhoneSettled(p.id))

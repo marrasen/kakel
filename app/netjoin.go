@@ -511,7 +511,7 @@ func (a *app) joinLoad(m *netmember.Member) {
 		return
 	}
 	switch {
-	case m == nil || m.Info.Network != k.Network:
+	case m == nil || m.Told().Network != k.Network:
 		// kakel ended before the network was asked, or the join came to
 		// nothing.
 		if m != nil && m.Info.AdminItem == k.AdminItem {
@@ -530,7 +530,7 @@ func (a *app) joinLoad(m *netmember.Member) {
 // is in: as the steps of Create do it.
 func (a *app) joinThrough() {
 	k := a.join.kept
-	if a.net.m == nil || !a.net.m.Joined() || k.Network != a.net.m.Info.Network {
+	if a.net.m == nil || !a.net.m.Joined() || k.Network != a.net.m.Told().Network {
 		return
 	}
 	a.join = joinHere{fills: a.join.fills, typed: a.join.typed}
@@ -688,7 +688,7 @@ func (a *app) netAwaitApproval(ctx context.Context, m *netmember.Member, every t
 // place is another kakel's on this computer, and st says so then.
 func joinEnded(m *netmember.Member, st *netmember.JoinStand) bool {
 	switch *st {
-	case netmember.JoinRefused, netmember.JoinRanOut, netmember.JoinReplaced:
+	case netmember.JoinRefused, netmember.JoinRanOut, netmember.JoinReplaced, netmember.JoinRemoved:
 	default:
 		return false
 	}
@@ -707,7 +707,7 @@ func (a *app) netLetIn(m *netmember.Member) {
 		return
 	}
 	to := netName(m.Told())
-	if a.join.kept.Network != m.Info.Network && !a.opts.serve.on {
+	if a.join.kept.Network != m.Told().Network && !a.opts.serve.on {
 		// Nobody was asked what to share, as this join is of an older kakel.
 		a.netsh.offer = "join"
 	}
@@ -726,14 +726,15 @@ const notLetInThere = "If you didn't let it in just now, leave the network."
 // notLetInServer is notLetInThere on a server, which has no page to leave it on.
 const notLetInServer = "If you didn't let it in just now, leave the network: type " + leaveCommand + " here."
 
-// netNotLetIn ends the join of m, which nobody let in.
+// netNotLetIn ends the join of m, which nobody let in, or which was let in and
+// removed again before it finished joining (netmember.JoinRemoved).
 func (a *app) netNotLetIn(m *netmember.Member, st netmember.JoinStand) {
 	a.joinOver(m.Told().AdminItem, vaultItems(m.Told())...)
 	if a.net.m != m {
 		return
 	}
 	a.netDrop()
-	title, why := notLetInWords(m.Told(), st)
+	title, why := notLetInWords(m.Told(), st, m.RemovedByCode())
 	if a.join.draft != nil {
 		// It is used up.
 		a.join.draft.Invite = ""
@@ -755,7 +756,8 @@ func (a *app) netNotLetIn(m *netmember.Member, st netmember.JoinStand) {
 func inSentence(name string) string { return capital(name) }
 
 // notLetInWords says how a join ended that nobody said yes to, and what to do.
-func notLetInWords(i netmember.Info, st netmember.JoinStand) (title, why string) {
+// byCode says that the recovery sheet removed it (netmember.JoinRemoved).
+func notLetInWords(i netmember.Info, st netmember.JoinStand, byCode bool) (title, why string) {
 	switch st {
 	case netmember.JoinReplaced:
 		return "The join of " + netName(i) + " ended here",
@@ -763,6 +765,13 @@ func notLetInWords(i netmember.Info, st netmember.JoinStand) (title, why string)
 	case netmember.JoinRanOut:
 		return "The invite ran out before anybody let this computer in",
 			"Make a new invite on a computer that is in the network, and answer there when it asks."
+	case netmember.JoinRemoved:
+		if byCode {
+			return "This kakel was removed from " + netName(i),
+				"The recovery sheet removed it before it finished joining. To come back, join with a new invite."
+		}
+		return "This kakel was removed from " + netName(i),
+			"Another kakel of yours let it in, and removed it before it finished joining. To come back, join with a new invite."
 	}
 	return inSentence(netName(i)) + " did not let this computer in",
 		"Somebody said no there, or closed the invite. If that wasn't meant, make a new invite and try again."
@@ -1078,10 +1087,13 @@ func joinAtInstall(ctx context.Context, out io.Writer, root, invite string, wait
 			return nil
 		}
 		if joinEnded(m, &st) {
-			title, why := notLetInWords(m.Told(), st)
+			title, why := notLetInWords(m.Told(), st, m.RemovedByCode())
 			_, _ = fmt.Fprintf(out, "\n%s. %s\n\n", title, why)
 			if st == netmember.JoinReplaced {
 				return errors.New("-network-join: this join ended here, so this command set up no service")
+			}
+			if st == netmember.JoinRemoved {
+				return errors.New("-network-join: this computer was let in and removed again, so no service was set up")
 			}
 			return errors.New("-network-join: nobody let this computer in, so no service was set up")
 		}

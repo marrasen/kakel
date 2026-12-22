@@ -122,9 +122,7 @@ func (a *app) openTabs(name machines.ID, win int, front bool, then func()) {
 		}
 	}
 	go func() {
-		select {
-		case <-w.Serve.Listed():
-		case <-a.ctx.Done():
+		if !a.heard(w) {
 			return
 		}
 		a.events <- func() {

@@ -105,6 +105,24 @@ older kakel lacks the hub's door key.
 
 ### Fixed
 
+- A window of another kakel that drops every connection before it says what
+  windows it has no longer says "Connecting to…" for ever. kakel tries a few
+  times, waiting longer each time, then says the connection was lost and offers
+  **Retry**. A kakel that drops once, or restarts, still comes back by itself.
+  (#551)
+- A connection made just as **Replace keys** moved this computer to its new keys
+  could, rarely, read its key half replaced. It now reads the old key or the
+  new one. (#552)
+- A computer removed after it was let in, and before it had the network's key,
+  waited at "waiting to be let in" for ever. It now says that it was removed,
+  and by whom: another of your computers, or the recovery sheet. It is also told
+  after many changes to the network while it waited, and only when a hub proves
+  that it was let in. (#550)
+- **A computer let in and removed at once is told it was removed.** When a
+  computer was let in, and taken out again before it heard, as with the
+  recovery sheet used while it joined, it said that nobody let it in. It now
+  says that it was removed from the network, and that it can come back with a
+  new invite.
 - **Open Window on one of your kakels always answers.** Clicked while kakel
   was quietly connecting to it again, as after a laptop moved to another
   network, the click could be lost: nothing opened, and nothing said why. That
@@ -150,6 +168,21 @@ older kakel lacks the hub's door key.
   wait 30 seconds before it tried again.
 - Somebody you refused the moment they connected sometimes saw only a lost
   connection. Now they are told that they were refused.
+- With the kakel window and `kakel -serve` open on one computer, your other
+  computers could see that computer's old addresses for good, as each wrote a
+  record of its own for it. kakel now keeps one, the later, and puts two that
+  are out there now back to one. And one of them no longer takes back the
+  question to be let in to the synced secrets that you asked in the other, so
+  you no longer wait for a yes nobody can give. (#536)
+- In Settings › Network, a hub with no fingerprint no longer keeps an empty
+  line under its name: its icon and dot sit beside the name. When its
+  fingerprint becomes known, the line opens under the name. (#535)
+- **A window of one of your kakels opens, and is not called someone else's.**
+  Opened from the launcher just as the connection to that kakel was made, it
+  could say "is not a kakel of your own" instead. That happened when the kakel
+  said who it is a moment later, or when the connection dropped before it said
+  anything. Now it waits to hear, and one that dropped is connected to again,
+  and the window opens then. (#547)
 
 ## v0.12.2-beta.32
 

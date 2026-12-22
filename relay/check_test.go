@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/marrasen/kakel/internal/testport"
 	"github.com/marrasen/kakel/network"
 )
 
@@ -53,12 +54,7 @@ func TestCheckSaysWhatTheRelayIs(t *testing.T) {
 		t.Errorf("a hub that lost its roster: %v %v", r.State, r.Err)
 	}
 	// Nothing listens.
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	gone := ln.Addr().String()
-	_ = ln.Close()
+	gone := testport.Local(testport.TCP(t))
 	if r := CheckNetworkRelay(ctx(t), gone, pin); r.State != CheckUnreachable || r.Err == nil {
 		t.Errorf("nothing listening: %v %v", r.State, r.Err)
 	}

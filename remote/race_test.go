@@ -11,6 +11,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/marrasen/kakel/internal/testport"
 	"github.com/marrasen/kakel/serve"
 )
 
@@ -104,12 +105,7 @@ func TestALANPeerWithAnotherKeyIsDropped(t *testing.T) {
 func TestADeadLANAddressLeavesTheRelay(t *testing.T) {
 	host, key := aTestSigner(t), aTestSigner(t)
 	relayAt := aKakelServing(t, host, key)
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	dead := l.Addr().String()
-	_ = l.Close()
+	dead := testport.Local(testport.TCP(t))
 	r, went, _ := raceReach(t, host, key, relayAt, dead)
 	r.Device.HeadStart = time.Hour
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
@@ -141,12 +137,9 @@ func TestEveryWayFailingSaysTheRelays(t *testing.T) {
 // relay still waits, and wins.
 func TestALANAddressUpLateStillWins(t *testing.T) {
 	host, key := aTestSigner(t), aTestSigner(t)
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	at := l.Addr().String()
-	_ = l.Close()
+	// Nothing listens there until the kakel comes up a second later: a port
+	// the system hands out to nobody by itself meanwhile.
+	at := testport.Local(testport.TCP(t))
 	// The relay holds the stream, as it does while the kakel is away
 	// from it, and never answers.
 	hold, err := net.Listen("tcp", "127.0.0.1:0")

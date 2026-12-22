@@ -222,7 +222,7 @@ func (a *app) phoneForTake(done func(portErr, err error)) {
 	a.netStep(func(ctx context.Context) error {
 		var err error
 		found, err = m.PhoneForOff(ctx, admin, *note)
-		if note.Offer != nil && !found.KeepsPort(m.Info.Device, note.Offer.Name) {
+		if note.Offer != nil && !found.KeepsPort(m.Told().Device, note.Offer.Name) {
 			own, took, portErr = m.PhoneForPortOff(*note, shut)
 		}
 		return err
@@ -240,10 +240,10 @@ func (a *app) phoneForTake(done func(portErr, err error)) {
 		a.phoneRosterNow(m)
 		if err == nil && portErr == nil {
 			a.phoneForSettled()
-			a.phoneForEnd(*note, found, m.Info.Device)
+			a.phoneForEnd(*note, found, m.Told().Device)
 		} else {
 			left := *note
-			if note.Offer != nil && portErr == nil && !found.KeepsPort(m.Info.Device, note.Offer.Name) {
+			if note.Offer != nil && portErr == nil && !found.KeepsPort(m.Told().Device, note.Offer.Name) {
 				left.Offer = nil
 			}
 			if kerr := a.phoneForKeep(&left); kerr != nil {

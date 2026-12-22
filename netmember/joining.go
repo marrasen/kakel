@@ -1,6 +1,7 @@
 package netmember
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -72,7 +74,15 @@ const (
 	// JoinReplaced says that this join is no longer here: another kakel on this
 	// computer gave it up, or put a newer one in its place.
 	JoinReplaced
+	// JoinRemoved says that this kakel was let in, and taken out again before
+	// it had its key (removedUnheard). RemovedByCode says by whom.
+	JoinRemoved
 )
+
+// RemovedByCode reports whether the join ended as JoinRemoved, and the recovery
+// code signed the version that took this kakel out: the recovery sheet did,
+// where JoinRemoved is otherwise an admin's doing.
+func (m *Member) RemovedByCode() bool { return m.removedByCode.Load() }
 
 // inviteClient is a client of the relay rl with the invite's own key.
 func inviteClient(rl network.Relay, inv network.Invite) *relay.NetworkClient {
@@ -91,7 +101,7 @@ func (m *Member) StandOfJoin(ctx context.Context, now time.Time) (JoinStand, err
 		return JoinReplaced, nil
 	}
 	st, err := m.standOfJoin(ctx, now)
-	if (st == JoinRefused || st == JoinRanOut) && !m.Here() {
+	if (st == JoinRefused || st == JoinRanOut || st == JoinRemoved) && !m.Here() {
 		// Why it was closed is then that it was given up here.
 		return JoinReplaced, nil
 	}
@@ -99,7 +109,7 @@ func (m *Member) StandOfJoin(ctx context.Context, now time.Time) (JoinStand, err
 }
 
 func (m *Member) standOfJoin(ctx context.Context, now time.Time) (JoinStand, error) {
-	in, err := m.Approved(ctx)
+	in, refused, err := m.approved(ctx)
 	if in {
 		return JoinIn, err
 	}
@@ -107,7 +117,19 @@ func (m *Member) standOfJoin(ctx context.Context, now time.Time) (JoinStand, err
 		return JoinReplaced, nil
 	}
 	if _, listed := m.Device(); listed {
-		// Let in, and only its key is on the way.
+		// Let in, and only its key is on the way: unless it was taken out again
+		// meanwhile, and the hubs refuse its key.
+		if !refused {
+			m.refusedSeen = 0
+			return JoinWaits, err
+		}
+		if m.refusedSeen++; m.refusedSeen < refusedAfter {
+			return JoinWaits, err
+		}
+		m.refusedSeen = 0
+		if m.removedUnheard(ctx) {
+			return JoinRemoved, nil
+		}
 		return JoinWaits, err
 	}
 	j := m.Joining()
@@ -158,7 +180,122 @@ func (m *Member) standOfJoin(ctx context.Context, now time.Time) (JoinStand, err
 	if m.closedSeen++; m.closedSeen < refusedAfter {
 		return JoinWaits, err
 	}
+	if m.removedUnheard(ctx) {
+		return JoinRemoved, nil
+	}
 	return JoinRefused, nil
+}
+
+// removedUnheard reports whether this kakel, whose join waits, was let in and
+// taken out again before it had its key: the invite is used up then as well,
+// and the hubs refuse its key. A relay of the roster that refuses its key hands
+// it the versions that did both (relay.NetworkClient.RemovalAfter), from after
+// the invite's, each checked here along the chain held (provesRemoved).
+func (m *Member) removedUnheard(ctx context.Context) bool {
+	signed, rs, err := m.chain()
+	if err != nil {
+		log.Printf("network: join: read the roster held to check a removal: %v", err)
+		return false
+	}
+	for _, rl := range rs[len(rs)-1].Relays {
+		c := m.ClientOf(rl)
+		var proof []network.SignedRoster
+		err := Part(ctx, answerWithin, rl.Address, func(ctx context.Context) (err error) {
+			proof, err = c.RemovalAfter(ctx, rs[0].Version)
+			return err
+		})
+		c.Close()
+		if ctx.Err() != nil {
+			return false
+		}
+		if err != nil {
+			log.Printf("network: join: ask the hub at %s whether this kakel was removed: %v", rl.Where(), err)
+			continue
+		}
+		if removed, byCode := provesRemoved(signed, rs, proof, m.Info.Device); removed {
+			m.removedByCode.Store(byCode)
+			return true
+		}
+		log.Printf("network: join: the hub at %s says that this kakel was removed, and its %d roster versions don't prove it", rl.Where(), len(proof))
+	}
+	return false
+}
+
+// provesRemoved reports whether proof, checked along the chain held (signed and
+// rs, from the invite's roster up), takes the device out after it was let in,
+// and whether the recovery code signed the version that did. One does that
+// leaves the device out and follows one that lists it. So does one the code
+// signed that leaves it out, where a version on another line, at its height or
+// above, lists it: the version that let it in is one the sheet dropped. Only
+// versions an admin signed count, so a hub makes none up.
+func provesRemoved(signed []network.SignedRoster, rs []*network.Roster, proof []network.SignedRoster, device string) (removed, byCode bool) {
+	type node struct {
+		r      *network.Roster
+		parent *node
+		signer []byte
+	}
+	var nodes []*node
+	byHash := map[string]*node{}
+	add := func(n *node) {
+		nodes = append(nodes, n)
+		byHash[string(n.r.Hash())] = n
+	}
+	for i, r := range rs {
+		n := &node{r: r, signer: signed[i].Signer}
+		if i > 0 {
+			n.parent = nodes[i-1]
+		}
+		add(n)
+	}
+	// By height, so that the one each follows is checked before it.
+	type next struct {
+		sr network.SignedRoster
+		r  *network.Roster
+	}
+	var nexts []next
+	for _, sr := range proof {
+		if r, err := openSigned(sr); err == nil {
+			nexts = append(nexts, next{sr, r})
+		}
+	}
+	slices.SortStableFunc(nexts, func(a, b next) int { return cmp.Compare(a.r.Version, b.r.Version) })
+	for _, nx := range nexts {
+		parent := byHash[string(nx.r.Prev)]
+		if parent == nil || byHash[string(nx.r.Hash())] != nil {
+			continue
+		}
+		r, err := network.Verify(parent.r, nx.sr)
+		if err != nil {
+			continue
+		}
+		add(&node{r: r, parent: parent, signer: nx.sr.Signer})
+	}
+	in := func(r *network.Roster) bool { _, ok := r.Device(device); return ok }
+	// at is n's version at height v, or below it.
+	at := func(n *node, v uint64) *node {
+		for n != nil && n.r.Version > v {
+			n = n.parent
+		}
+		return n
+	}
+	for _, n := range nodes {
+		if n.parent == nil || in(n.r) {
+			continue
+		}
+		code := n.parent.r.IsRecoveryKey(n.signer)
+		if in(n.parent.r) {
+			return true, code
+		}
+		if !code {
+			continue
+		}
+		for _, l := range nodes {
+			if in(l.r) && l.r.Version >= n.r.Version && at(l, n.r.Version) != n {
+				return true, true
+			}
+		}
+	}
+	return false, false
 }
 
 // knownNowhere reports whether every relay answers, and none knows this kakel.

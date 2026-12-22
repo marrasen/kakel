@@ -138,7 +138,7 @@ func TestSharingTakesTheHostKeyAlong(t *testing.T) {
 	a.handle(ShareMachine{Machine: machines.ID(picard.ID)})
 	waitFor(t, a, "picard shared", func() bool { _, ok := sharedNamed(a, "picard"); return ok && a.netsh.writing == 0 })
 
-	b := filesApp(t, l.m, testhome.Dir(t))
+	b := filesApp(t, otherOnFolder(t, l.m), testhome.Dir(t))
 	b.netReadShared()
 	waitFor(t, b, "the key on the other kakel", func() bool { return len(sharedKeysOf{b}.Known("picard.example:22")) == 1 })
 	if got := (sharedKeysOf{b}).Known("picard.example:22")[0]; !bytes.Equal(got.Marshal(), key.Marshal()) {
@@ -234,7 +234,7 @@ func TestAShellOfAProfileRemovedWhileClosedIsForgotten(t *testing.T) {
 	// This kakel starts again: it never read the record with the
 	// profile.
 	dir := testhome.Dir(t)
-	b := filesApp(t, l.m, dir)
+	b := filesApp(t, otherOnFolder(t, l.m), dir)
 	readSettled(t, b)
 	if got := readHere(l.m).Machines[sh.ID].Shell; got != "" {
 		t.Fatalf("here.json keeps the shell %q of a removed profile", got)
@@ -521,7 +521,7 @@ func TestASharingWhoseHereWontSaveKeepsTheShell(t *testing.T) {
 // with the profile p-mine, picked as the shell its new terminal runs.
 func twinOfPicard(t *testing.T, l netLaptop, sh remote.Host, dir string) (*app, remote.Host) {
 	t.Helper()
-	b := filesApp(t, l.m, dir)
+	b := filesApp(t, otherOnFolder(t, l.m), dir)
 	readSettled(t, b)
 	b.handle(SetDefaultProfile{Machine: machines.ID(sh.ID), ID: ""})
 	must(t, b.book.Put(remote.Host{Name: "picard-old", Address: "picard.example"}, ""))

@@ -178,7 +178,7 @@ func hubRole(m *netmember.Member) error {
 // those of its network m, or with none the ones kept for the hub to name.
 func hubKakelKeys(dir string, m *netmember.Member) (netmember.Keys, error) {
 	if m != nil {
-		return m.Keys, nil
+		return m.KeysNow(), nil
 	}
 	return netmember.HubKeys(dir)
 }
@@ -399,7 +399,7 @@ func (a *app) hubClaimed() bool {
 		if err != nil {
 			log.Printf("hub: in the network, waiting for its key: %v", err)
 		}
-		log.Printf("hub: claimed: this kakel is in the network now, as %s", m.Info.DeviceName)
+		log.Printf("hub: claimed: this kakel is in the network now, as %s", m.Told().DeviceName)
 		_, _ = fmt.Fprintf(a.serveOut(), "The hub was claimed: this kakel is in the network now, as a server.\n")
 		a.netTake(m)
 	})

@@ -343,10 +343,9 @@ func (m *Member) TakeLeftovers() Leftovers {
 	// Read as it is now: the program changes it beside (SetVaultItem).
 	info := m.Told()
 	used := append([]string{info.AdminItem, info.NextAdminItem, info.VaultItem, info.NextVaultItem}, info.OldVaultItems...)
-	out := Leftovers{KeysReplaced: m.swapped, DropAdminItems: slices.DeleteFunc(slices.Clone(info.DropAdminItems), func(item string) bool {
+	out := Leftovers{KeysReplaced: m.swapped.Swap(false), DropAdminItems: slices.DeleteFunc(slices.Clone(info.DropAdminItems), func(item string) bool {
 		return slices.Contains(used, item)
 	})}
-	m.swapped = false
 	if len(info.DropAdminItems) > 0 {
 		m.Change(func(i *Info) { i.DropAdminItems = nil })
 		_ = m.Save()
@@ -401,7 +400,9 @@ func (m *Member) swapKeys(k Keys) error {
 		return fmt.Errorf("the roster names this kakel's new keys, but they couldn't be kept: %w", err)
 	}
 	dropVault := m.vaultDone(k.Line(m.Info.Role).ID)
+	m.keysMu.Lock()
 	m.Keys, m.KeysHow = k, how
+	m.keysMu.Unlock()
 	m.Change(func(i *Info) {
 		i.Device = k.Line(i.Role).ID
 		i.DeviceRecord, i.DeviceRev = "", 0
@@ -535,7 +536,7 @@ func (m *Member) finishKeys(ctx context.Context) {
 			return
 		}
 		if m.moveToNextKeys(keys) == nil {
-			m.swapped = true
+			m.swapped.Store(true)
 			m.finishRotation(each, nc)
 		}
 		cancel()

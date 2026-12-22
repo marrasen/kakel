@@ -334,7 +334,7 @@ func (a *app) hubSince(rl network.Relay) time.Time {
 // gathering is the hub here while it gathers, for m.
 func (a *app) gathering(m *netmember.Member, b *becoming) relay.Gathering {
 	return relay.Gathering{
-		Key:    m.Keys.Device,
+		Key:    m.KeysNow().Device,
 		After:  func(after uint64) []network.SignedRoster { rs, _ := m.Store.Rosters(after); return rs },
 		Roster: func() *network.Roster { r, _ := m.Roster(); return r },
 		Heard: func(device string) {
@@ -783,7 +783,7 @@ func (a *app) hubHooks() relay.HubHooks {
 			}
 			r := a.netHanded(ctx, m, rs)
 			return r != nil && !slices.ContainsFunc(r.Relays, func(rl network.Relay) bool {
-				return rl.Hub != nil && rl.Hub.Device == m.Info.Device
+				return rl.Hub != nil && rl.Hub.Device == m.Told().Device
 			})
 		},
 		Asked: func(device string) {
@@ -831,7 +831,7 @@ func (a *app) hubWas(m *netmember.Member) (was, handing bool) {
 		return false, false
 	}
 	now, once := m.HubNames(l.Pin)
-	lost := l.Network == m.Info.Network && !l.Holds(r.Hash())
+	lost := l.Network == m.Told().Network && !l.Holds(r.Hash())
 	return !now && (once || lost), l.Moved
 }
 
@@ -1061,7 +1061,7 @@ func (a *app) netHubAsks(ctx context.Context, m *netmember.Member, soon, often t
 	for wait := soon; sleepFor(ctx, wait); wait = min(2*wait, often) {
 		r, err := m.Roster()
 		if err != nil || !slices.ContainsFunc(r.Relays, func(rl network.Relay) bool {
-			return rl.Hub != nil && rl.Hub.Device == m.Info.Device
+			return rl.Hub != nil && rl.Hub.Device == m.Told().Device
 		}) {
 			continue
 		}

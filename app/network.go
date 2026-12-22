@@ -752,7 +752,7 @@ func (a *app) netTakes(m *netmember.Member) {
 	if a.net.stop != nil {
 		a.net.stop()
 	}
-	a.net.m, a.net.info, a.net.keysHow, a.net.print = m, m.Told(), m.KeysHow.Words(), m.Fingerprint()
+	a.net.m, a.net.info, a.net.keysHow, a.net.print = m, m.Told(), m.KeysKept().Words(), m.Fingerprint()
 	a.net.cur.Store(nil)
 	a.net.roster, _ = m.Roster()
 	a.net.names, a.net.phoneMap = m.Names(), phoneMapHere{}
@@ -803,7 +803,7 @@ func (a *app) netTakes(m *netmember.Member) {
 		// Off the roster, this kakel was removed (netRemoved), or is moving
 		// to new keys, and its addresses with it.
 		if _, in := m.Device(); in && a.net.cur.Load() == m {
-			a.net.phones.follow(m.Info.Device, m.Roster)
+			a.net.phones.follow(m.Told().Device, m.Roster)
 		}
 	})
 	a.netPortsTake(m)

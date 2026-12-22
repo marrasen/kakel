@@ -39,9 +39,6 @@ const (
 	// hubNext is how long after one of the hub's addresses the next is
 	// tried beside it.
 	hubNext = 250 * time.Millisecond
-	// hubLost is how long the tries that lost to a faster address go on, only to
-	// hear the hub and say goodbye (hubTries).
-	hubLost = time.Second
 	// hubBusyWait is how long a kakel waits about before it calls a hub
 	// again that was busy.
 	hubBusyWait = 300 * time.Millisecond
@@ -465,7 +462,12 @@ func dialHub(ctx context.Context, addrs []string, doorKey, pin []byte, key ed255
 // place for each of those handshakes until it gives up on it, after hubShake, and
 // it has few places for callers from one address (mostShownPer). A kakel that is
 // turned away, and asks again, would soon get no answer at all. So they go on
-// until they hear the hub, for hubLost at most, and then tell it that they end.
+// until they hear the hub, and then tell it that they end.
+//
+// They aren't cut off after a while either: QUIC drops a handshake it is
+// cancelled in without a word, so one that hears the hub late, as over a network
+// that loses datagrams, would leave the hub the same place. One that never hears
+// it ends when its handshake has heard nothing for hubShake, as the hub's does.
 type hubTries struct {
 	ctx  context.Context
 	stop context.CancelCauseFunc
@@ -488,7 +490,6 @@ func (t *hubTries) won() {
 	t.once.Do(func() {
 		close(t.over)
 		t.own()
-		time.AfterFunc(hubLost, func() { t.stop(nil) })
 	})
 }
 
@@ -647,10 +648,10 @@ func dialHubAt(tries *hubTries, at *net.UDPAddr, door *hubDoor, pin []byte, cfg 
 		return err
 	}
 	ctx := tries.ctx
-	c, sock, err := dialHubAs(ctx, at, door, cfg, lane)
+	c, sock, err := dialHubAs(ctx, tries.over, at, door, cfg, lane)
 	if err != nil && !tries.lost() && other.Swap(nil) != nil {
 		cfg.ServerName = door.askFor(pin)
-		c, sock, err = dialHubAs(ctx, at, door, cfg, lane)
+		c, sock, err = dialHubAs(ctx, tries.over, at, door, cfg, lane)
 	}
 	if why := other.Load(); err != nil && why != nil {
 		// In its own words, without QUIC's round them.
@@ -660,8 +661,9 @@ func dialHubAt(tries *hubTries, at *net.UDPAddr, door *hubDoor, pin []byte, cfg 
 }
 
 // dialHubAs makes a connection to the hub at one address, and waits its
-// turn at a hub that is busy with others from here.
-func dialHubAs(ctx context.Context, at *net.UDPAddr, door *hubDoor, cfg *tls.Config, lane hubLane) (*quic.Conn, *hubSocket, error) {
+// turn at a hub that is busy with others from here, unless late is closed
+// first: another try is through then.
+func dialHubAs(ctx context.Context, late <-chan struct{}, at *net.UDPAddr, door *hubDoor, cfg *tls.Config, lane hubLane) (*quic.Conn, *hubSocket, error) {
 	for {
 		c, sock, err := dialHubOnce(ctx, at, door, cfg, lane)
 		if !hubCrowded(err) {
@@ -674,6 +676,8 @@ func dialHubAs(ctx context.Context, at *net.UDPAddr, door *hubDoor, cfg *tls.Con
 		case <-time.After(hubBusyWait/2 + rand.N(hubBusyWait)):
 		case <-ctx.Done():
 			return nil, nil, hubErr("dial", err)
+		case <-late:
+			return nil, nil, errHubLate
 		}
 	}
 }

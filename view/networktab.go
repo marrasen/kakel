@@ -654,11 +654,14 @@ func (l *relayList) show(n app.NetworkState, u *gunim.UI) {
 // how the copy held stands against it, Replace certificate… and Remove.
 type relayRow struct {
 	held
+	icon *widget.Icon
 	dot  *widget.StatusDot
 	addr *widget.Label
 	// about is the fingerprint, on a line of its own, as people compare
-	// it whole.
-	about *widget.Label
+	// it whole, and printed folds it in: a hub with none has a head of
+	// one line, the icon and the dot beside its name.
+	about   *widget.Label
+	printed *widget.Fold
 	// sync says how the copy held stands against the relay, under the
 	// fingerprint, and synced folds it in.
 	sync   *widget.Label
@@ -744,10 +747,12 @@ func newRelayRow() *relayRow {
 	// what the hub says and the buttons go under the words, in from the
 	// icon: a fold shut takes no room.
 	r.addr.NoWrap, r.about.NoWrap = true, true
-	words := widget.Column(r.addr, r.about)
+	r.printed = widget.NewFold(r.about, false)
+	words := widget.Column(r.addr, r.printed)
 	words.Cross, words.Gap = widget.CrossStretch, noGap
 	r.tip = widget.NewTooltip(words, "")
-	head := widget.Row(widget.NewIcon(icon.Server, "hub"), r.tip, r.dot).Grow(r.tip, 1)
+	r.icon = widget.NewIcon(icon.Server, "hub")
+	head := widget.Row(r.icon, r.tip, r.dot).Grow(r.tip, 1)
 	head.Cross, head.Gap = widget.CrossCenter, settingsButtons
 	more := folded(r.synced, r.hub, r.lost, r.hubJoin, r.hubTCP, r.hubTCPOn, r.guard, r.guardJoin, r.moved,
 		under(buttons(r.cert, r.remove), relayButtons))
@@ -769,13 +774,20 @@ var relayButtons = theme.Insets("kakel.network.relay.buttons", geom.Insets{Top: 
 
 func (r *relayRow) show(rl app.NetRelay, can relayCan, u *gunim.UI) {
 	r.addr.Text = shownWhere(rl)
-	r.about.Text = rl.Fingerprint
+	if rl.Fingerprint != "" {
+		// The fingerprint stays as it was while its line folds away.
+		r.about.Text = rl.Fingerprint
+	}
+	r.printed.SetOpen(rl.Fingerprint != "", u)
 	if rl.Sync != "" {
 		// The words stay as they were while the line folds away.
 		r.sync.Text = rl.Sync
 	}
 	r.synced.SetOpen(rl.Sync != "", u)
-	r.tip.Text = r.addr.Text + "\n" + r.about.Text
+	r.tip.Text = r.addr.Text
+	if rl.Fingerprint != "" {
+		r.tip.Text += "\n" + rl.Fingerprint
+	}
 	r.dot.Ink, r.dot.Halo, r.dot.Label = look.Faint, false, "not reached"
 	if rl.Reached {
 		r.dot.Ink, r.dot.Halo, r.dot.Label = widget.ToastSuccessInk, true, "reached"

@@ -198,6 +198,8 @@ func (a *app) openServerWindow(in OpenServerWindow) error {
 	switch {
 	case w == nil:
 		return fmt.Errorf("kakel is not connected to %s", called)
+	case !w.Serve.Heard():
+		return fmt.Errorf("%s hasn't said what windows it has yet", called)
 	case !a.ownWindow(in.Machine, w):
 		return fmt.Errorf("%s is not a kakel of your own: only its own key opens its windows", called)
 	}
@@ -322,15 +324,15 @@ func (a *app) syncMirror(win *ownWin) {
 		// Dropped, said to change, or coming back: heard again later
 		return
 	}
+	// Asked before what it has is read: a list that arrives in between is not taken for one without the window
+	said := sw.Serve.Heard()
 	l, ok, wait := a.mirrored(win, sw)
 	if wait {
 		return
 	}
 	if !ok {
-		select {
-		case <-sw.Serve.Listed():
+		if said {
 			a.unmirror(win, "it has closed there")
-		default:
 		}
 		return
 	}

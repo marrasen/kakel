@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/marrasen/kakel/internal/testport"
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/relay"
 )
@@ -34,7 +35,9 @@ func startDirHub(t *testing.T) (*dirRelay, []byte) {
 	d := &dirRelay{dir: dir}
 	d.claim = claim
 	addr := network.HubAddress()
-	listen := "127.0.0.1:0"
+	// It starts again where it was, so on a port the system hands out to
+	// nobody by itself meanwhile.
+	listen := testport.Local(testport.UDP(t))
 	start := func(t *testing.T) {
 		t.Helper()
 		s, err := relay.NewNetworkServer(d.dir)

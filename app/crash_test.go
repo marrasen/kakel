@@ -85,12 +85,15 @@ func TestAPanicIsKeptInTheCrashLog(t *testing.T) {
 		if _, err := keepCrashesIn(path, time.Now()); err != nil {
 			t.Fatal(err)
 		}
+		// done is closed only if the line doesn't panic: closed by a defer,
+		// it would be as the panic unwinds, and this test could end and the
+		// run pass before the runtime ends it.
 		done := make(chan struct{})
 		go func() {
-			defer close(done)
 			var rows []int
 			at := -1
 			_ = rows[at]
+			close(done)
 		}()
 		<-done
 		return

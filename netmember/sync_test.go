@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/marrasen/kakel/internal/testport"
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/relay"
 )
@@ -37,7 +38,9 @@ func startDirRelay(t *testing.T) *dirRelay {
 	}
 	d := &dirRelay{dir: dir}
 	d.claim = claim
-	d.start(t, "127.0.0.1:0")
+	// Tests start it again on its address, so the port is one the system
+	// hands out to nobody by itself meanwhile.
+	d.start(t, testport.Local(testport.TCP(t)))
 	return d
 }
 

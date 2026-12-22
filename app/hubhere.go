@@ -120,13 +120,14 @@ type hubHere struct {
 	// problem says why it doesn't run, and tcpProblem why it doesn't
 	// listen on TCP; firewall what may keep the others out, as last
 	// looked; checks counts the hub's starts and stops, so a look from
-	// before is dropped; looking says a look runs now, and looked when
-	// the last one began.
+	// before is dropped; looking says a look runs now, looked when the
+	// last one began, and afterLook is called as the one running ends.
 	problem, tcpProblem string
 	firewall            []string
 	checks              int
 	looking             bool
 	looked              time.Time
+	afterLook           []func()
 	hold                holder
 	// told says the tray was turned on for it once already.
 	told bool
@@ -301,8 +302,13 @@ func (a *app) hubKept() hubKept {
 }
 
 // pickHubPort is a UDP port from hubPortLow to hubPortHigh that nothing
-// on this computer has now.
-func pickHubPort() (int, error) {
+// on this computer has now. The tests set their own, which no test in
+// another process on this computer is given too.
+var pickHubPort = pickFreeHubPort
+
+// pickFreeHubPort is a UDP port from hubPortLow to hubPortHigh that
+// nothing on this computer has now.
+func pickFreeHubPort() (int, error) {
 	for range 40 {
 		p := hubPortLow + rand.IntN(hubPortHigh-hubPortLow+1)
 		if udpPortFree(p) {
@@ -719,11 +725,13 @@ func (a *app) hubCheckFirewall() {
 				return
 			}
 			gone := make(chan bool, 1)
+			looked := make(chan struct{}, 1)
 			a.toLoop(func() {
 				gone <- a.hub.checks != n || a.hub.srv == nil
 				if a.hub.checks == n {
 					a.hubLookAtFirewall(false)
 				}
+				a.hubAfterLook(func() { looked <- struct{}{} })
 			})
 			select {
 			case g := <-gone:
@@ -733,12 +741,19 @@ func (a *app) hubCheckFirewall() {
 			case <-ctx.Done():
 				return
 			}
+			// The next wait is from the end of this look: a slow one is not
+			// cut short by the next
+			select {
+			case <-looked:
+			case <-ctx.Done():
+				return
+			}
 		}
 	}()
 }
 
 // hubFirewallAfter are the waits between the looks at the firewall
-// after the hub starts.
+// after the hub starts, each from the end of the look before.
 var hubFirewallAfter = []time.Duration{5 * time.Second, 25 * time.Second, time.Minute, 3 * time.Minute}
 
 // firewallCheck is hubFirewallCheck, or a test's.
@@ -765,6 +780,11 @@ func (a *app) hubLookAtFirewall(shown bool) {
 		a.toLoop(func() {
 			// The one look running ends: no other started meanwhile.
 			a.hub.looking = false
+			after := a.hub.afterLook
+			a.hub.afterLook = nil
+			for _, f := range after {
+				f()
+			}
 			if a.hub.checks != n {
 				// Of a hub stopped since: the one running now is
 				// looked at afresh.
@@ -783,6 +803,16 @@ func (a *app) hubLookAtFirewall(shown bool) {
 			a.showNetwork()
 		})
 	}()
+}
+
+// hubAfterLook calls f once no look at the firewall runs: as the one
+// running ends, or now.
+func (a *app) hubAfterLook(f func()) {
+	if !a.hub.looking {
+		f()
+		return
+	}
+	a.hub.afterLook = append(a.hub.afterLook, f)
 }
 
 // hubClose stops the hub, saying goodbye to the kakels first so they try

@@ -77,11 +77,11 @@ func (m *Member) LetsIn(key []byte) bool {
 
 // DeviceSigner is this kakel's device key, to sign in to another kakel
 // of the network with.
-func (m *Member) DeviceSigner() (ssh.Signer, error) { return ssh.NewSignerFromKey(m.Keys.Device) }
+func (m *Member) DeviceSigner() (ssh.Signer, error) { return ssh.NewSignerFromKey(m.keys().Device) }
 
 // HostSigner is this kakel's network host key, which it shows the kakels
 // of its network that reach it through the relay.
-func (m *Member) HostSigner() (ssh.Signer, error) { return ssh.NewSignerFromKey(m.Keys.Host) }
+func (m *Member) HostSigner() (ssh.Signer, error) { return ssh.NewSignerFromKey(m.keys().Host) }
 
 // HostKeyOf is the network host key the roster lists for device, as an
 // SSH key.

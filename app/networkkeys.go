@@ -479,7 +479,7 @@ func readAuthKeys(m *netmember.Member) (authKeysBody, error) {
 	if err != nil {
 		return b, err
 	}
-	want := authKeysRec(m.Info.Network)
+	want := authKeysRec(m.Told().Network)
 	for _, r := range recs {
 		if r.ID != want {
 			continue
