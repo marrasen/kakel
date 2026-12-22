@@ -47,6 +47,37 @@ func TestTheSecretsPaneFindsAndShowsWholly(t *testing.T) {
 	}
 }
 
+// A secret kept on this computer only says so in its row, and trouble with
+// their file folds in under the header and away again.
+func TestTheSecretsPaneSaysWhatIsKeptHere(t *testing.T) {
+	win, _, publish := windowStage(t)
+	st := app.State{
+		Panes: []app.Pane{{ID: "p1", Title: "Secrets", Kind: app.KindSecrets}}, Layout: boxLayout(&app.Box{Pane: "p1"}), Focus: "p1",
+		Secrets: app.Secrets{Exists: true, Open: true, HereTrouble: "The secrets kept on this computer only can't be read.",
+			Items: []app.SecretItem{{ID: "1", Name: "db", Kind: secrets.Password, Here: true},
+				{ID: "2", Name: "mail", Kind: secrets.Password}}},
+	}
+	publish(st)
+	p := win.secrets
+	if p == nil {
+		t.Fatal("no secrets pane")
+	}
+	if row := p.table.Row("1"); row.Cells[3] != "On this computer only" {
+		t.Errorf("the kept one's row is %q", row.Cells)
+	}
+	if row := p.table.Row("2"); row.Cells[3] != "" {
+		t.Errorf("the synced one's row is %q", row.Cells)
+	}
+	if !p.hereTroubleFold.Open() || p.hereTrouble.Text != st.Secrets.HereTrouble {
+		t.Errorf("the trouble isn't shown: %q", p.hereTrouble.Text)
+	}
+	st.Secrets.HereTrouble = ""
+	publish(st)
+	if p.hereTroubleFold.Open() {
+		t.Error("the trouble stays open once it is gone")
+	}
+}
+
 // Typed into who a secret is for, a server's name completes.
 func TestAServersNameCompletes(t *testing.T) {
 	names := []string{"prod-db", "prod-web", "desk"}

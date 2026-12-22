@@ -31,13 +31,13 @@ func TestARemoveWithTheClockBehindIsInRecentlyDeleted(t *testing.T) {
 	if _, err := p.laptop.RemoveSecret(p.u(p.laptop), p.vault(p.laptop), it.ID); err != nil {
 		t.Fatal(err)
 	}
-	gone, _ := p.laptop.RecentlyDeleted(p.u(p.laptop))
+	gone, _ := p.laptop.RecentlyDeleted(p.u(p.laptop), p.vault(p.laptop))
 	t.Logf("right after Remove, the laptop's Recently deleted: %d", len(gone))
 	syncOK(t, p.laptop)
 	undo()
 	p.round()
 	for _, m := range p.all() {
-		gone, err := m.RecentlyDeleted(p.u(m))
+		gone, err := m.RecentlyDeleted(p.u(m), p.vault(m))
 		p.must(err)
 		vals := removedValues(t, p, m)
 		t.Logf("%s: Recently deleted %d, values kept %q, items %q", m.Info.DeviceName, len(gone), vals, p.has(m))

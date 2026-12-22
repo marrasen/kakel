@@ -25,10 +25,12 @@ import (
 // files, each as a test, and the play of three kakels that do all of it at
 // random.
 
-// vaultFile is a computer's vault file, and the key that opens it.
+// vaultFile is a computer's vault file, the key that opens it, and the file of
+// the items it keeps on that computer only, in its private folder.
 type vaultFile struct {
 	path   string
 	signer ssh.Signer
+	here   string
 	v      *secrets.Vault
 }
 
@@ -51,7 +53,11 @@ func newSecretsPlay(t *testing.T, who ...*Member) *secretsPlay {
 		path := filepath.Join(t.TempDir(), secrets.Name)
 		v, err := secrets.Create(path, signer, "")
 		p.must(err)
-		p.files[m] = &vaultFile{path: path, signer: signer, v: v}
+		// The file of the items kept here beside the vault file: a stop of
+		// the vault file's folder stops both.
+		here := filepath.Join(filepath.Dir(path), secrets.HereName)
+		v.KeepHereAt(here)
+		p.files[m] = &vaultFile{path: path, signer: signer, here: here, v: v}
 	}
 	return p
 }
@@ -70,6 +76,7 @@ func (p *secretsPlay) reopen(m *Member) {
 	f := p.files[m]
 	v, err := secrets.Open(f.path)
 	p.must(err)
+	v.KeepHereAt(f.here)
 	p.must(v.Unlock([]ssh.Signer{f.signer}))
 	f.v = v
 }
@@ -294,7 +301,7 @@ func TestSecretsRemoveAndRestore(t *testing.T) {
 	p.same([]string{"Mail=two"}, p.laptop)
 	p.round()
 	p.same([]string{"Mail=two"}, p.all()...)
-	gone, err := p.desktop.RecentlyDeleted(p.u(p.desktop))
+	gone, err := p.desktop.RecentlyDeleted(p.u(p.desktop), p.vault(p.desktop))
 	p.must(err)
 	if len(gone) != 1 || gone[0].Name != "GitHub" || gone[0].From != "laptop" {
 		t.Fatalf("Recently deleted has %+v", gone)
@@ -304,7 +311,7 @@ func TestSecretsRemoveAndRestore(t *testing.T) {
 	}
 	p.round()
 	p.same([]string{"GitHub=one", "Mail=two"}, p.all()...)
-	if gone, _ := p.third.RecentlyDeleted(p.u(p.third)); len(gone) != 0 {
+	if gone, _ := p.third.RecentlyDeleted(p.u(p.third), p.vault(p.third)); len(gone) != 0 {
 		t.Errorf("put back, it is in Recently deleted still: %+v", gone)
 	}
 	// A plain item isn't synced, so Remove of the page goes to the file.
@@ -341,7 +348,7 @@ func TestAfterThirtyDaysAMarker(t *testing.T) {
 		if c := heldOf(t, p, m, id); c.is != copyOpen || !c.ver.Marker() {
 			t.Errorf("%s holds %+v", m.Info.DeviceName, c.ver)
 		}
-		if gone, _ := m.RecentlyDeleted(p.u(m)); len(gone) != 0 {
+		if gone, _ := m.RecentlyDeleted(p.u(m), p.vault(m)); len(gone) != 0 {
 			t.Errorf("after 30 days, Recently deleted has %d", len(gone))
 		}
 	}
@@ -386,11 +393,11 @@ func TestKeptHere(t *testing.T) {
 	mail := p.put(p.laptop, "Mail", "two")
 	p.round()
 	// The others keep theirs.
-	_, err := p.laptop.KeepSecretHere(p.u(p.laptop), p.vault(p.laptop), gh.ID, true)
+	_, _, err := p.laptop.KeepSecretHere(p.u(p.laptop), p.vault(p.laptop), gh.ID, true)
 	p.must(err)
 	p.change(p.laptop, "GitHub", "here alone")
 	// The others don't.
-	_, err = p.laptop.KeepSecretHere(p.u(p.laptop), p.vault(p.laptop), mail.ID, false)
+	_, _, err = p.laptop.KeepSecretHere(p.u(p.laptop), p.vault(p.laptop), mail.ID, false)
 	p.must(err)
 	p.round()
 	p.same([]string{"GitHub=here alone", "Mail=two"}, p.laptop)
@@ -721,15 +728,13 @@ func TestSecretsJunkIsWrittenOver(t *testing.T) {
 
 // The play: three kakels edit, remove, lock, go away, change keys, put a backup
 // back, stop in the middle of a save, keep items on one computer only, have an
-// older kakel save the file without the marks and without Keep on this computer
-// only, have their clocks moved by up to 40 days either way, and one is removed
+// older kakel save the file without the marks, have their clocks moved by up to 40 days either way, and one is removed
 // from the network, at random. No value ever typed may be missing from the
 // items of the vault files and Recently deleted together, but one typed over on
 // the same computer, or one that never left a computer removed or a backup put
 // back. No value typed in an item kept on one computer may ever be on another.
 // Set KAKEL_SECRETS_SEEDS for more seeds, and KAKEL_SECRETS_TRACE to a file
-// to follow each item (with KAKEL_SECRETS_TRACE_MORE, the marks and the notes
-// of the items kept here too).
+// to follow each item (with KAKEL_SECRETS_TRACE_MORE, the marks too).
 func TestSecretsPlay(t *testing.T) {
 	seeds := []int64{1, 2, 3}
 	if s := os.Getenv("KAKEL_SECRETS_SEEDS"); s != "" {

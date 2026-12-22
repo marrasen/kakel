@@ -28,8 +28,11 @@ func shareFile(p *secretsPlay, with, by *Member) {
 	f := p.files[with]
 	v, err := secrets.Open(f.path)
 	p.must(err)
+	// Each keeps what it keeps on itself only in its own private folder.
+	here := filepath.Join(p.t.TempDir(), secrets.HereName)
+	v.KeepHereAt(here)
 	p.must(v.Unlock([]ssh.Signer{f.signer}))
-	p.files[by] = &vaultFile{path: f.path, signer: f.signer, v: v}
+	p.files[by] = &vaultFile{path: f.path, signer: f.signer, here: here, v: v}
 }
 
 // turns has the laptop and the desktop, which share a file, each open it,
@@ -49,7 +52,7 @@ func (p *secretsPlay) turns(n int, syncFirst bool) {
 }
 
 // dropMarks has an older kakel save m's vault file: without the marks of any
-// device, and without Keep on this computer only.
+// device.
 func (p *secretsPlay) dropMarks(m *Member, devices ...string) {
 	p.t.Helper()
 	network := roster(p.t, m).Network
@@ -128,50 +131,110 @@ func TestTwoComputersSharingAFileKeepOneItemPerRecord(t *testing.T) {
 	}
 }
 
-// Two computers share one vault file, and an item is kept here: the file says
-// so to both. Let sync on one lets it go on the other too, also where its value
-// didn't change while it was kept, and a second Keep here keeps it again.
-func TestLettingAnItemSyncOnOneComputerOfASharedFileLetsItGoOnTheOther(t *testing.T) {
-	for _, edit := range []bool{false, true} {
-		t.Run(fmt.Sprint("edited while kept ", edit), func(t *testing.T) {
-			p := newSecretsPlay(t)
-			p.letInAll()
-			shareFile(p, p.laptop, p.desktop)
-			gh := p.put(p.laptop, "GitHub", "one")
-			p.turns(2, false)
-			_, err := p.laptop.KeepSecretHere(p.u(p.laptop), p.vault(p.laptop), gh.ID, true)
+// Two computers share one vault file, and the laptop keeps an item on itself
+// only, the others keeping theirs. The item leaves the vault file, into the
+// laptop's own: the desktop, one of the others, keeps its copy, synced, and
+// the laptop shows both. What is typed in the kept one never reaches the third.
+// Let sync puts it back in the vault file as an item of its own, as the record
+// it was is the desktop's item; Keep here again keeps it again. Remove on the
+// desktop of its synced copy removes that everywhere, and the kept one stays.
+// Keep here on the desktop of the item the laptop let sync, after Let sync on
+// the laptop, keeps it on the desktop alone (re-check 5, B2).
+func TestKeepOnOneComputerOfASharedFile(t *testing.T) {
+	p := newSecretsPlay(t)
+	p.letInAll()
+	shareFile(p, p.laptop, p.desktop)
+	p.put(p.laptop, "GitHub", "one")
+	p.put(p.laptop, "Mail", "m")
+	p.turns(2, false)
+	id := p.keep(p.laptop, "GitHub", true)
+	_, err := p.vault(p.laptop).Put(secrets.Item{ID: id, Name: "GitHub", Kind: secrets.Password, User: "robin"}, "kept-shared")
+	p.must(err)
+	p.turns(3, false)
+	p.round(p.third)
+	p.nowhereBut("kept-shared", p.third)
+	p.same([]string{"GitHub=kept-shared", "GitHub=one", "Mail=m"}, p.laptop)
+	p.same([]string{"GitHub=one", "Mail=m"}, p.desktop, p.third)
+	if l := p.leakedTo("kept-shared", p.desktop, p.third); len(l) > 0 || slices.ContainsFunc(p.inFile(p.laptop), func(e secrets.Export) bool { return e.Value == "kept-shared" }) {
+		t.Fatalf("the kept value is in the vault file, or on %q", l)
+	}
+
+	_, err = p.laptop.LetSecretSync(p.u(p.laptop), p.vault(p.laptop), id)
+	p.must(err)
+	p.turns(3, false)
+	p.round(p.third)
+	p.same([]string{"GitHub=kept-shared", "GitHub=one", "Mail=m"}, p.laptop, p.desktop, p.third)
+	if p.keptHere(p.laptop, "GitHub") {
+		t.Errorf("an item let sync is still kept here")
+	}
+
+	// Keep here again, on the desktop this time, after Let sync on the
+	// laptop, and type.
+	p.reopen(p.desktop)
+	var let secrets.Export
+	for _, e := range p.inFile(p.desktop) {
+		if e.Value == "kept-shared" {
+			let = e
+		}
+	}
+	did, _, err := p.desktop.KeepSecretHere(p.u(p.desktop), p.vault(p.desktop), let.ID, true)
+	p.must(err)
+	_, err = p.vault(p.desktop).Put(secrets.Item{ID: did, Name: "GitHub", Kind: secrets.Password, User: "robin"}, "desktop-secret")
+	p.must(err)
+	p.turns(3, false)
+	p.round(p.third)
+	if l := p.leakedTo("desktop-secret", p.laptop, p.third); len(l) > 0 {
+		t.Errorf("the value kept on the desktop reached %q", l)
+	}
+	if !p.keptHere(p.desktop, "GitHub") || !p.hasValue(p.desktop, "desktop-secret") {
+		t.Errorf("the desktop doesn't keep it: %q", p.has(p.desktop))
+	}
+
+	// Remove on the desktop of the synced copy the laptop kept away from.
+	p.reopen(p.desktop)
+	for _, e := range p.inFile(p.desktop) {
+		if e.Value == "one" {
+			_, err := p.desktop.RemoveSecret(p.u(p.desktop), p.vault(p.desktop), e.ID)
 			p.must(err)
-			want := "one"
-			if edit {
-				want = "kept-shared"
-				p.change(p.laptop, "GitHub", want)
-			}
-			p.turns(2, false)
-			p.round(p.third)
-			if edit {
-				p.nowhereBut(want, p.third)
-			}
-			if !p.keptHere(p.laptop, "GitHub") {
-				t.Fatalf("not kept: %q", p.has(p.laptop))
-			}
-			_, err = p.laptop.LetSecretSync(p.u(p.laptop), p.vault(p.laptop), gh.ID)
-			p.must(err)
-			p.turns(3, false)
-			p.round(p.third)
-			if p.keptHere(p.laptop, "GitHub") {
-				t.Errorf("the desktop kept GitHub here again after Let sync on the laptop")
-			}
-			p.same([]string{"GitHub=" + want}, p.laptop, p.third)
-			_, err = p.laptop.KeepSecretHere(p.u(p.laptop), p.vault(p.laptop), gh.ID, true)
-			p.must(err)
-			p.change(p.laptop, "GitHub", "kept-again")
-			p.turns(3, false)
-			p.round(p.third)
-			if !p.keptHere(p.laptop, "GitHub") {
-				t.Errorf("not kept after a second Keep here: %q", p.has(p.laptop))
-			}
-			p.nowhereBut("kept-again", p.third)
-		})
+		}
+	}
+	p.turns(3, false)
+	p.round(p.third)
+	p.nowhereBut("one", p.laptop, p.desktop, p.third)
+	p.nowhereBut("desktop-secret", p.laptop, p.third)
+	if p.hasValue(p.laptop, "kept-shared") != true {
+		t.Errorf("the laptop lost the item it let sync: %q", p.has(p.laptop))
+	}
+}
+
+// Keep here and Remove of the kept item on one computer of a shared file: the
+// kept item is gone, nothing is sent, and the other computer keeps its synced
+// copy, which is one of the others' (re-check 5, B3). Remove of that copy then
+// removes it everywhere, for good.
+func TestKeepThenRemoveOnOneComputerOfASharedFile(t *testing.T) {
+	p := newSecretsPlay(t)
+	p.letInAll()
+	shareFile(p, p.laptop, p.desktop)
+	p.put(p.laptop, "GitHub", "one")
+	p.put(p.laptop, "Mail", "m")
+	p.turns(2, false)
+	id := p.keep(p.laptop, "GitHub", true)
+	p.turns(1, false)
+	_, err := p.laptop.RemoveSecret(p.u(p.laptop), p.vault(p.laptop), id)
+	p.must(err)
+	p.turns(3, false)
+	p.round(p.third)
+	p.same([]string{"GitHub=one", "Mail=m"}, p.laptop, p.desktop, p.third)
+	if p.keptHere(p.laptop, "GitHub") {
+		t.Errorf("the kept item is still here")
+	}
+	gh, _ := p.item(p.laptop, "GitHub")
+	_, err = p.laptop.RemoveSecret(p.u(p.laptop), p.vault(p.laptop), gh.ID)
+	p.must(err)
+	for range 3 {
+		p.turns(2, false)
+		p.round(p.third)
+		p.same([]string{"Mail=m"}, p.laptop, p.desktop, p.third)
 	}
 }
 
@@ -229,9 +292,9 @@ func TestAComputerLetInAgainWithNoMarksWaitsForWhatItCantReadYet(t *testing.T) {
 // and remove it. On the laptop, another program writes the file anew (backup
 // A is from before), and the laptop keeps it here (backup B) and removes it.
 // A goes back, and the user types a value in GitHub, synced again; then B goes
-// back. The value typed is in the laptop's file, as a synced item beside the
-// kept one: a value typed here is never hidden behind a kept item, also where
-// every other computer removed its own (TestSecretsPlay seed 963).
+// back. The value typed is in the laptop's file, as a synced item: a value
+// typed here is never hidden behind a record kept out of the file here, also
+// where every other computer removed its own (TestSecretsPlay seed 963).
 func TestAValueTypedHereIsNeverHiddenBehindAKeptItem(t *testing.T) {
 	p := newSecretsPlay(t)
 	p.letInAll()
@@ -239,11 +302,9 @@ func TestAValueTypedHereIsNeverHiddenBehindAKeptItem(t *testing.T) {
 	p.put(p.laptop, "Mail", "m")
 	p.round()
 	for _, m := range []*Member{p.desktop, p.third} {
-		it, _ := p.item(m, "GitHub")
-		_, err := m.KeepSecretHere(p.u(m), p.vault(m), it.ID, true)
-		p.must(err)
+		id := p.keep(m, "GitHub", true)
 		p.round()
-		_, err = m.RemoveSecret(p.u(m), p.vault(m), it.ID)
+		_, err := m.RemoveSecret(p.u(m), p.vault(m), id)
 		p.must(err)
 		p.round()
 	}
@@ -251,13 +312,11 @@ func TestAValueTypedHereIsNeverHiddenBehindAKeptItem(t *testing.T) {
 	p.must(err)
 	p.writtenAnew(p.laptop, func([]secrets.Export) {})
 	p.round()
-	gh, _ := p.item(p.laptop, "GitHub")
-	_, err = p.laptop.KeepSecretHere(p.u(p.laptop), p.vault(p.laptop), gh.ID, true)
-	p.must(err)
+	id := p.keep(p.laptop, "GitHub", true)
 	p.round()
 	b, err := os.ReadFile(p.files[p.laptop].path)
 	p.must(err)
-	_, err = p.laptop.RemoveSecret(p.u(p.laptop), p.vault(p.laptop), gh.ID)
+	_, err = p.laptop.RemoveSecret(p.u(p.laptop), p.vault(p.laptop), id)
 	p.must(err)
 	p.round()
 	p.must(os.WriteFile(p.files[p.laptop].path, a, 0o600))
@@ -269,10 +328,10 @@ func TestAValueTypedHereIsNeverHiddenBehindAKeptItem(t *testing.T) {
 	p.reopen(p.laptop)
 	p.round()
 	p.round()
-	if got := p.has(p.laptop); !slices.Equal(got, []string{"GitHub=one", "GitHub=typed-here", "Mail=m"}) {
+	if got := p.has(p.laptop); !slices.Equal(got, []string{"GitHub=typed-here", "Mail=m"}) {
 		t.Errorf("the laptop has %q", got)
 	}
-	if kept := p.keptValues(p.laptop); !slices.Equal(kept, []string{"one"}) {
+	if kept := p.keptValues(p.laptop); len(kept) != 0 {
 		t.Errorf("the laptop keeps %q here", kept)
 	}
 	// Nothing about the kept item says the others changed it: the value
@@ -283,7 +342,7 @@ func TestAValueTypedHereIsNeverHiddenBehindAKeptItem(t *testing.T) {
 		}
 	}
 	p.round()
-	if got := p.has(p.laptop); !slices.Equal(got, []string{"GitHub=one", "GitHub=typed-here", "Mail=m"}) {
+	if got := p.has(p.laptop); !slices.Equal(got, []string{"GitHub=typed-here", "Mail=m"}) {
 		t.Errorf("the laptop has %q a settling later", got)
 	}
 }
@@ -294,26 +353,25 @@ func TestAValueTypedHereIsNeverHiddenBehindAKeptItem(t *testing.T) {
 func TestTheOthersCopyOfARemovedKeptItemCanBeRestored(t *testing.T) {
 	p := newSecretsPlay(t)
 	p.letInAll()
-	gh := p.put(p.laptop, "GitHub", "theirs")
+	p.put(p.laptop, "GitHub", "theirs")
 	p.round()
 	rec := p.recordOf(p.laptop, "GitHub")
-	_, err := p.laptop.KeepSecretHere(p.u(p.laptop), p.vault(p.laptop), gh.ID, true)
-	p.must(err)
+	id := p.keep(p.laptop, "GitHub", true)
 	p.change(p.laptop, "GitHub", "mine")
 	p.round()
-	_, err = p.laptop.RemoveSecret(p.u(p.laptop), p.vault(p.laptop), gh.ID)
+	_, err := p.laptop.RemoveSecret(p.u(p.laptop), p.vault(p.laptop), id)
 	p.must(err)
 	p.round()
 	if got := p.has(p.laptop); len(got) != 0 {
 		t.Fatalf("the laptop has %q after Remove", got)
 	}
-	del, err := p.laptop.RecentlyDeleted(p.u(p.laptop))
+	del, err := p.laptop.RecentlyDeleted(p.u(p.laptop), p.vault(p.laptop))
 	p.must(err)
 	if len(del) != 1 || del[0].Record != rec || del[0].Name != "GitHub" {
 		t.Fatalf("Recently deleted has %+v", del)
 	}
 	// The others don't list it: theirs is there.
-	if d, err := p.desktop.RecentlyDeleted(p.u(p.desktop)); err != nil || len(d) != 0 {
+	if d, err := p.desktop.RecentlyDeleted(p.u(p.desktop), p.vault(p.desktop)); err != nil || len(d) != 0 {
 		t.Errorf("the desktop's Recently deleted has %+v: %v", d, err)
 	}
 	_, err = p.laptop.RestoreSecret(p.u(p.laptop), p.vault(p.laptop), rec)
@@ -327,21 +385,20 @@ func TestTheOthersCopyOfARemovedKeptItemCanBeRestored(t *testing.T) {
 	p.round()
 	p.same([]string{"GitHub=theirs-2"}, p.laptop, p.desktop, p.third)
 	p.nowhereBut("mine", p.desktop, p.third)
-	if del, _ := p.laptop.RecentlyDeleted(p.u(p.laptop)); len(del) != 0 {
+	if del, _ := p.laptop.RecentlyDeleted(p.u(p.laptop), p.vault(p.laptop)); len(del) != 0 {
 		t.Errorf("Recently deleted still has %+v", del)
 	}
 }
 
-// Another program writes the file anew again and again, with one item kept
-// here: the item keeps one note, with the IDs it had, and a copy of the file
-// from before any of them still keeps it here.
-func TestAKeptItemWrittenAnewAgainAndAgainHasOneNote(t *testing.T) {
+// Another program writes the vault file anew again and again, with one item
+// kept here: nothing piles up, and a copy of the file from before any of them
+// brings nothing of the kept item back.
+func TestAKeptItemWrittenAnewAgainAndAgainPilesNothingUp(t *testing.T) {
 	p := newSecretsPlay(t)
 	p.letInAll()
-	gh := p.put(p.laptop, "GitHub", "one")
+	p.put(p.laptop, "GitHub", "one")
 	p.round()
-	_, err := p.laptop.KeepSecretHere(p.u(p.laptop), p.vault(p.laptop), gh.ID, true)
-	p.must(err)
+	p.keep(p.laptop, "GitHub", true)
 	p.change(p.laptop, "GitHub", "kept")
 	p.round()
 	first, err := os.ReadFile(p.files[p.laptop].path)
@@ -350,22 +407,17 @@ func TestAKeptItemWrittenAnewAgainAndAgainHasOneNote(t *testing.T) {
 		p.writtenAnew(p.laptop, func([]secrets.Export) {})
 		p.settle(p.laptop)
 	}
-	n, err := p.laptop.secretsNotes()
-	p.must(err)
-	if len(n.Here) != 1 {
-		t.Errorf("%d notes after 20 rewrites", len(n.Here))
-	}
 	p.round()
-	// The first copy, with the first ID, and the value as an older kakel
-	// saved it: kept by its ID.
+	p.same([]string{"GitHub=kept"}, p.laptop)
 	p.must(os.WriteFile(p.files[p.laptop].path, first, 0o600))
 	p.reopen(p.laptop)
 	p.olderSave(p.laptop)
 	p.round()
+	p.same([]string{"GitHub=kept"}, p.laptop)
 	if !p.keptHere(p.laptop, "GitHub") {
-		t.Errorf("the first copy of the file isn't kept here: %q", p.has(p.laptop))
+		t.Errorf("the item isn't kept here: %q", p.has(p.laptop))
 	}
-	p.nowhereBut("kept", p.desktop, p.third)
+	p.same([]string{"GitHub=one"}, p.desktop, p.third)
 }
 
 // An item kept here in one network stays here when the computer leaves it and
@@ -380,7 +432,7 @@ func TestAKeptItemStaysHereInTheNextNetwork(t *testing.T) {
 			gh := p.put(p.third, "GitHub", "a-one")
 			p.put(p.third, "Mail", "a-mail")
 			p.round()
-			_, err := p.third.KeepSecretHere(p.u(p.third), p.vault(p.third), gh.ID, true)
+			_, _, err := p.third.KeepSecretHere(p.u(p.third), p.vault(p.third), gh.ID, true)
 			p.must(err)
 			p.change(p.third, "GitHub", "kept-a")
 			p.round()
@@ -421,50 +473,18 @@ func TestAKeptItemStaysHereInTheNextNetwork(t *testing.T) {
 	}
 }
 
-// Remove on an item kept here, the others keeping theirs, then a backup that
-// has it puts it back, kept here, and Let sync: its value goes up as an edit of
-// the others' copy, and nothing is doubled or lost.
-func TestARemovedKeptItemPutBackAndLetGoIsAnEditOfTheOthers(t *testing.T) {
-	p := newSecretsPlay(t)
-	p.letInAll()
-	gh := p.put(p.laptop, "GitHub", "theirs")
-	p.round()
-	_, err := p.laptop.KeepSecretHere(p.u(p.laptop), p.vault(p.laptop), gh.ID, true)
-	p.must(err)
-	p.change(p.laptop, "GitHub", "mine")
-	p.round()
-	back, err := os.ReadFile(p.files[p.laptop].path)
-	p.must(err)
-	_, err = p.laptop.RemoveSecret(p.u(p.laptop), p.vault(p.laptop), gh.ID)
-	p.must(err)
-	p.round()
-	p.must(os.WriteFile(p.files[p.laptop].path, back, 0o600))
-	p.reopen(p.laptop)
-	p.round()
-	if got := p.has(p.laptop); !slices.Equal(got, []string{"GitHub=mine"}) || !p.keptHere(p.laptop, "GitHub") {
-		t.Fatalf("after the backup the laptop has %q, kept %v", got, p.keptHere(p.laptop, "GitHub"))
-	}
-	p.nowhereBut("mine", p.desktop, p.third)
-	_, err = p.laptop.LetSecretSync(p.u(p.laptop), p.vault(p.laptop), gh.ID)
-	p.must(err)
-	p.round()
-	p.round()
-	p.same([]string{"GitHub=mine"}, p.laptop, p.desktop, p.third)
-}
-
-// Remove on an item kept here by its note alone, as an older kakel saved the
-// file without its flag, at once: it goes from this computer alone.
+// Remove on an item kept here right after an older kakel saved the vault file:
+// it goes from this computer alone.
 func TestRemoveRightAfterAnOlderSaveLeavesTheOthersTheirs(t *testing.T) {
 	p := newSecretsPlay(t)
 	p.letInAll()
-	gh := p.put(p.laptop, "GitHub", "theirs")
+	p.put(p.laptop, "GitHub", "theirs")
 	p.round()
-	_, err := p.laptop.KeepSecretHere(p.u(p.laptop), p.vault(p.laptop), gh.ID, true)
-	p.must(err)
+	id := p.keep(p.laptop, "GitHub", true)
 	p.change(p.laptop, "GitHub", "mine")
 	p.round()
 	p.olderSave(p.laptop)
-	_, err = p.laptop.RemoveSecret(p.u(p.laptop), p.vault(p.laptop), gh.ID)
+	_, err := p.laptop.RemoveSecret(p.u(p.laptop), p.vault(p.laptop), id)
 	p.must(err)
 	p.round()
 	p.round()
@@ -485,18 +505,17 @@ type keptStop struct {
 }
 
 func keptStops() []keptStop {
-	keptGH := func(p *secretsPlay, others bool) secrets.Item {
-		gh := p.put(p.laptop, "GitHub", "theirs")
+	keptGH := func(p *secretsPlay, others bool) string {
+		p.put(p.laptop, "GitHub", "theirs")
 		p.put(p.laptop, "Mail", "m")
 		p.round()
-		_, err := p.laptop.KeepSecretHere(p.u(p.laptop), p.vault(p.laptop), gh.ID, others)
-		p.must(err)
+		id := p.keep(p.laptop, "GitHub", others)
 		p.change(p.laptop, "GitHub", "mine")
 		p.round()
-		return gh
+		return id
 	}
-	remove := func(p *secretsPlay, gh secrets.Item) func() error {
-		return func() error { _, err := p.laptop.RemoveSecret(p.u(p.laptop), p.vault(p.laptop), gh.ID); return err }
+	remove := func(p *secretsPlay, id string) func() error {
+		return func() error { _, err := p.laptop.RemoveSecret(p.u(p.laptop), p.vault(p.laptop), id); return err }
 	}
 	settle := func(p *secretsPlay) func() error {
 		return func() error { _, err := p.laptop.SettleSecrets(p.u(p.laptop), p.vault(p.laptop)); return err }
@@ -523,7 +542,7 @@ func keptStops() []keptStop {
 			p.put(p.laptop, "Mail", "m")
 			p.round()
 			return func() error {
-				if _, err := p.laptop.KeepSecretHere(p.u(p.laptop), p.vault(p.laptop), gh.ID, true); err != nil {
+				if _, _, err := p.laptop.KeepSecretHere(p.u(p.laptop), p.vault(p.laptop), gh.ID, true); err != nil {
 					return err
 				}
 				it, _ := p.item(p.laptop, "GitHub")
@@ -534,14 +553,31 @@ func keptStops() []keptStop {
 				return err
 			}, []string{"m"}, "mine", []string{"theirs"}
 		}},
+		{"let sync then keep here again and an edit", func(p *secretsPlay) (func() error, []string, string, []string) {
+			id := keptGH(p, true)
+			return func() error {
+				if _, err := p.laptop.LetSecretSync(p.u(p.laptop), p.vault(p.laptop), id); err != nil {
+					return err
+				}
+				again, _, err := p.laptop.KeepSecretHere(p.u(p.laptop), p.vault(p.laptop), id, true)
+				if err != nil {
+					return err
+				}
+				if _, err := p.vault(p.laptop).Put(secrets.Item{ID: again, Name: "GitHub", Kind: secrets.Password}, "mine-again"); err != nil {
+					return err
+				}
+				_, err = p.laptop.SettleSecrets(p.u(p.laptop), p.vault(p.laptop))
+				return err
+			}, []string{"m"}, "mine-again", nil
+		}},
 	}
 }
 
 // A click or a settling on an item kept here stops at each write, in the
-// network's folder (with secrets-kept-here.json beside it) or in the vault
-// file's: no value is lost, the others keep theirs, nothing kept here reaches
-// them, and the others' copy of an item removed here is never put back as the
-// kept one.
+// network's folder or in the vault file's (with the file of the items kept
+// here beside it): no value is lost, the others keep theirs, nothing kept here
+// reaches them, and the others' copy of an item removed here is never put
+// back.
 func TestAStopAtAnyWriteOfAKeptItemLosesNothing(t *testing.T) {
 	for _, c := range keptStops() {
 		for _, where := range []string{"network", "vault"} {
@@ -573,7 +609,8 @@ func TestAStopAtAnyWriteOfAKeptItemLosesNothing(t *testing.T) {
 						}
 					}
 					remove := strings.HasPrefix(c.name, "remove")
-					if !remove && !p.hasValue(p.laptop, kept) && !(stopped && strings.HasPrefix(c.name, "keep")) {
+					typed := strings.HasPrefix(c.name, "keep") || strings.HasPrefix(c.name, "let")
+					if !remove && !p.hasValue(p.laptop, kept) && !(stopped && typed) {
 						t.Errorf("stop after %d: the laptop lost its kept %s: has %q", n, kept, p.has(p.laptop))
 					}
 					if remove && p.hasValue(p.laptop, "theirs") {
@@ -620,7 +657,6 @@ func playRejoin(t *testing.T, seed int64, steps int) {
 	p := newSecretsPlay(t)
 	p.letInAll()
 	forbid, open := map[string]bool{}, map[string]bool{}
-	keptVals := map[string][]string{}
 	var backups [][]byte
 	n := 0
 	fresh := func() string { n++; return fmt.Sprintf("v%d-%d-%x", seed, n, rnd.Uint32()) }
@@ -660,18 +696,17 @@ func playRejoin(t *testing.T, seed int64, steps int) {
 				v := fresh()
 				_, err := p.vault(me).Put(it.Item, v)
 				p.must(err)
-				if it.KeepHere {
+				if it.Here {
 					forbid[v] = true
-					keptVals[it.ID] = append(keptVals[it.ID], v)
 				} else {
 					open[v] = true
 				}
-				say("step %d: edit %s %s kept=%v -> %s", step, it.ID[:6], it.Name, it.KeepHere, v)
+				say("step %d: edit %s %s kept=%v -> %s", step, it.ID[:6], it.Name, it.Here, v)
 			}
 		case r < 9:
 			if it, ok := pick(); ok {
 				others := rnd.Intn(2) == 0
-				_, err := me.KeepSecretHere(p.u(me), p.vault(me), it.ID, others)
+				_, _, err := me.KeepSecretHere(p.u(me), p.vault(me), it.ID, others)
 				say("step %d: keep %s %s others=%v: %v", step, it.ID[:6], it.Name, others, err)
 			}
 		case r < 11:
@@ -700,18 +735,38 @@ func playRejoin(t *testing.T, seed int64, steps int) {
 				if errors.Is(err, errNotSynced) {
 					err = p.vault(me).Remove(it.ID)
 				}
-				say("step %d: remove %s %s kept=%v: %v", step, it.ID[:6], it.Name, it.KeepHere, err)
+				say("step %d: remove %s %s kept=%v: %v", step, it.ID[:6], it.Name, it.Here, err)
 			}
 		case r < 18:
-			if it, ok := pick(); ok && it.KeepHere {
+			if it, ok := pick(); ok && it.Here {
 				_, err := me.LetSecretSync(p.u(me), p.vault(me), it.ID)
 				if err == nil {
+					// What it holds now may go anywhere: what it held
+					// before, while kept, never.
 					open[it.Value] = true
-					for _, v := range keptVals[it.ID] {
-						open[v] = true
-					}
 				}
 				say("step %d: let go %s %s: %v", step, it.ID[:6], it.Name, err)
+				if err == nil && rnd.Intn(2) == 0 {
+					// Let sync, then Keep here again, and type.
+					again, _, err := me.KeepSecretHere(p.u(me), p.vault(me), it.ID, rnd.Intn(2) == 0)
+					say("step %d: keep %s again: %v", step, it.ID[:6], err)
+					if err == nil {
+						v := fresh()
+						_, err := p.vault(me).Put(it.Item, v)
+						if err == nil {
+							t.Fatalf("seed %d step %d: the item let go and kept again is under its old ID still", seed, step)
+						}
+						kept, _ := p.vault(me).Everything()
+						for _, e := range kept {
+							if e.ID == again {
+								_, err = p.vault(me).Put(e.Item, v)
+							}
+						}
+						p.must(err)
+						forbid[v] = true
+						say("step %d: edit %s kept -> %s", step, again[:6], v)
+					}
+				}
 			}
 		case r < 19:
 			dall, _ := p.vault(p.desktop).Everything()
@@ -737,13 +792,15 @@ func playRejoin(t *testing.T, seed int64, steps int) {
 		now, _ := p.vault(p.third).Everything()
 		var st []string
 		for _, e := range now {
-			st = append(st, fmt.Sprintf("%s %s=%s kept=%v", e.ID[:6], e.Name, e.Value, e.KeepHere))
+			st = append(st, fmt.Sprintf("%s %s=%s kept=%v", e.ID[:6], e.Name, e.Value, e.Here))
 		}
 		say("   third: %s", strings.Join(st, "; "))
-		for _, m := range []*Member{p.laptop, p.desktop} {
+		// A kept value is in no vault file, the third's own too, and in no
+		// store's Recently deleted.
+		for _, m := range p.all() {
 			vals := removedValues(t, p, m)
-			for _, s := range p.has(m) {
-				vals = append(vals, s[strings.Index(s, "=")+1:])
+			for _, e := range p.inFile(m) {
+				vals = append(vals, e.Value)
 			}
 			for _, v := range vals {
 				if forbid[v] && !open[v] {

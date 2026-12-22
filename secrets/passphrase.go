@@ -193,6 +193,7 @@ func (v *Vault) UnlockWith(pass string) error {
 			return err
 		}
 		v.data = data
+		v.loadHere()
 		return nil
 	}
 	if !took {

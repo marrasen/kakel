@@ -28,6 +28,7 @@ import (
 	"github.com/marrasen/kakel/meter"
 	"github.com/marrasen/kakel/remote"
 	"github.com/marrasen/kakel/screen"
+	"github.com/marrasen/kakel/secrets"
 	"github.com/marrasen/kakel/serve"
 	"github.com/marrasen/kakel/settings"
 	"github.com/marrasen/kakel/themes"
@@ -1741,4 +1742,42 @@ func TestShotsFolderDrag(t *testing.T) {
 	shot("drag-folder-refused")
 	lastWindow.Input(gi.PointerUp{Pos: geom.Pt(a.X-300, a.Y+60), Button: gi.ButtonPrimary})
 	settle()
+}
+
+// TestShotsSecretsKeptHere writes the secrets pane with an item kept on this
+// computer only, and frames of the line saying their file doesn't read
+// folding in under the header, and away again.
+func TestShotsSecretsKeptHere(t *testing.T) {
+	dir := os.Getenv("KAKEL_SHOTS")
+	if dir == "" {
+		t.Skip("KAKEL_SHOTS names no folder to write the screenshots to")
+	}
+	shot := func(name string) {
+		gunimtest.WritePNG(t, filepath.Join(dir, name+".png"), gunimtest.Pixels(t, lastWindow))
+	}
+	_, _, publish := windowStageOf(t, geom.Sz(1100, 600))
+	st := shotsState()
+	st.Panes = append(st.Panes, app.Pane{ID: "sp", Title: "Secrets", Kind: app.KindSecrets})
+	st.Layout, st.Focus = boxLayout(&app.Box{Pane: "sp"}), "sp"
+	st.Secrets = app.Secrets{Exists: true, Open: true,
+		Items: []app.SecretItem{{ID: "1", Name: "GitHub", User: "robin", Kind: secrets.Password, Here: true},
+			{ID: "2", Name: "Mail", User: "robin@example.com", Kind: secrets.Password},
+			{ID: "3", Name: "Door code", Kind: secrets.Note, Here: true}}}
+	publish(st)
+	settle()
+	shot("secrets-here")
+	st.Secrets.HereTrouble = "The secrets kept on this computer only can't be read: open /home/me/.local/share/kakel/secrets-here.json: secrets: that key does not open the secrets. Nothing is changed in /home/me/.local/share/kakel/secrets-here.json."
+	publish(st)
+	for i := 1; i <= 4; i++ {
+		frames(3)
+		shot("secrets-trouble-" + strconv.Itoa(i))
+	}
+	settle()
+	shot("secrets-trouble")
+	st.Secrets.HereTrouble = ""
+	publish(st)
+	for i := 1; i <= 3; i++ {
+		frames(3)
+		shot("secrets-trouble-goes-" + strconv.Itoa(i))
+	}
 }

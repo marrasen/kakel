@@ -102,21 +102,19 @@ func stopCases() []stopCase {
 			p.change(p.laptop, "Y", "other-2")
 			it, _ := p.item(p.laptop, "X")
 			return p.laptop, func() error {
-				_, err := p.laptop.KeepSecretHere(p.u(p.laptop), p.vault(p.laptop), it.ID, false)
+				_, _, err := p.laptop.KeepSecretHere(p.u(p.laptop), p.vault(p.laptop), it.ID, false)
 				return err
 			}, []string{"lap", "other-2"}
 		}},
 		{"let go while the others changed it", func(p *secretsPlay) (*Member, func() error, []string) {
 			p.put(p.laptop, "X", "lap")
 			p.round()
-			it, _ := p.item(p.laptop, "X")
-			_, err := p.laptop.KeepSecretHere(p.u(p.laptop), p.vault(p.laptop), it.ID, true)
-			p.must(err)
+			id := p.keep(p.laptop, "X", true)
 			p.change(p.laptop, "X", "lap-kept")
 			p.round()
 			p.change(p.desktop, "X", "desk")
 			p.round()
-			return p.laptop, func() error { _, err := p.laptop.LetSecretSync(p.u(p.laptop), p.vault(p.laptop), it.ID); return err }, []string{"lap-kept", "desk"}
+			return p.laptop, func() error { _, err := p.laptop.LetSecretSync(p.u(p.laptop), p.vault(p.laptop), id); return err }, []string{"lap-kept", "desk"}
 		}},
 		{"remove with an edit apart waiting", func(p *secretsPlay) (*Member, func() error, []string) {
 			p.put(p.laptop, "X", "zero")
@@ -132,8 +130,8 @@ func stopCases() []stopCase {
 }
 
 // A stop at each write of a settling, or of a click, along the rows that write
-// more than one record, in the network's folder (with the notes of the items
-// kept here beside it) and in the vault file's: no value is lost, on any
+// more than one record, in the network's folder and in the vault file's (with
+// the file of the items kept here beside it): no value is lost, on any
 // computer.
 func TestAStopAtAnyWriteLosesNothing(t *testing.T) {
 	for _, c := range stopCases() {

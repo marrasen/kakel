@@ -36,12 +36,11 @@ func (p *secretsPlay) leakedTo(value string, ms ...*Member) []string {
 }
 
 // writtenAnew has another program write m's vault file anew: new IDs, no
-// marks, no Keep on this computer only, in the order order puts them.
+// marks, in the order order puts them. What is kept on m only isn't in it.
 func (p *secretsPlay) writtenAnew(m *Member, order func([]secrets.Export)) {
 	p.t.Helper()
 	p.must(p.vault(m).StopSyncing(roster(p.t, m).Network, m.Info.Device))
-	all, err := p.vault(m).Everything()
-	p.must(err)
+	all := p.inFile(m)
 	for _, it := range all {
 		p.must(p.vault(m).Remove(it.ID))
 	}
@@ -52,12 +51,11 @@ func (p *secretsPlay) writtenAnew(m *Member, order func([]secrets.Export)) {
 	}
 }
 
-// Row 29: an item kept here, with the others keeping their copy, is changed
+// Row 26: an item kept here, with the others keeping their copy, is changed
 // here. Another item comes with its name and the value it had before Keep here
-// (a copy the user made, or the others' copy back), and another program writes
-// the file anew, again and again. The item with the value now is the one kept
-// here, never the one with the value before: the value kept here never goes,
-// and no item piles up.
+// (a copy the user made), and another program writes the vault file anew,
+// again and again. The kept one stays here, the other syncs: the value kept
+// here never goes, and no item piles up.
 func TestAnItemWithTheKeptOnesEarlierValueDoesntTakeItsPlace(t *testing.T) {
 	for _, oldFirst := range []bool{true, false} {
 		t.Run(fmt.Sprint("the earlier value first ", oldFirst), func(t *testing.T) {
@@ -65,7 +63,7 @@ func TestAnItemWithTheKeptOnesEarlierValueDoesntTakeItsPlace(t *testing.T) {
 			p.letInAll()
 			gh := p.put(p.laptop, "GitHub", "old-open")
 			p.round()
-			_, err := p.laptop.KeepSecretHere(p.u(p.laptop), p.vault(p.laptop), gh.ID, true)
+			_, _, err := p.laptop.KeepSecretHere(p.u(p.laptop), p.vault(p.laptop), gh.ID, true)
 			p.must(err)
 			p.change(p.laptop, "GitHub", "kept-now")
 			p.round()
@@ -107,7 +105,7 @@ func (p *secretsPlay) keptValues(m *Member) []string {
 	p.must(err)
 	var out []string
 	for _, it := range all {
-		if it.KeepHere {
+		if it.Here {
 			out = append(out, it.Value)
 		}
 	}
@@ -127,10 +125,9 @@ func TestRemovingAKeptItemLeavesTheOthersTheirs(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			p := newSecretsPlay(t)
 			p.letInAll()
-			gh := p.put(p.laptop, "GitHub", "theirs-one")
+			p.put(p.laptop, "GitHub", "theirs-one")
 			p.round()
-			_, err := p.laptop.KeepSecretHere(p.u(p.laptop), p.vault(p.laptop), gh.ID, true)
-			p.must(err)
+			id := p.keep(p.laptop, "GitHub", true)
 			if c.changed {
 				p.change(p.laptop, "GitHub", "mine-only")
 			}
@@ -141,7 +138,7 @@ func TestRemovingAKeptItemLeavesTheOthersTheirs(t *testing.T) {
 				p.change(p.desktop, "GitHub", theirs)
 				p.round()
 			}
-			_, err = p.laptop.RemoveSecret(p.u(p.laptop), p.vault(p.laptop), gh.ID)
+			_, err := p.laptop.RemoveSecret(p.u(p.laptop), p.vault(p.laptop), id)
 			p.must(err)
 			p.round()
 			p.round()
@@ -186,9 +183,9 @@ func joinAdminAt(t *testing.T, laptop *Member, admin ed25519.PrivateKey, root, n
 
 // The third computer keeps an item here, is removed from the network, leaves
 // it, and is let in again, with the same vault file. The item stays here, also
-// where an older kakel saves the file, without its marks and its flag, before
-// or after the first settling: what this computer noted outlives the network's
-// folder.
+// where an older kakel saves the vault file, without its marks, before or after
+// the first settling: the file of the items kept here is in the computer's
+// private folder, not the network's.
 func TestAKeptItemStaysHereAfterLeavingAndJoiningAgain(t *testing.T) {
 	for _, how := range []string{"no older save", "an older save before the first settling", "an older save after it"} {
 		t.Run(how, func(t *testing.T) {
@@ -196,7 +193,7 @@ func TestAKeptItemStaysHereAfterLeavingAndJoiningAgain(t *testing.T) {
 			p.letInAll()
 			gh := p.put(p.third, "GitHub", "one")
 			p.round()
-			_, err := p.third.KeepSecretHere(p.u(p.third), p.vault(p.third), gh.ID, true)
+			_, _, err := p.third.KeepSecretHere(p.u(p.third), p.vault(p.third), gh.ID, true)
 			p.must(err)
 			p.change(p.third, "GitHub", "kept-on-third")
 			p.round()
@@ -239,13 +236,14 @@ func TestAKeptItemStaysHereAfterLeavingAndJoiningAgain(t *testing.T) {
 	}
 }
 
-// No value typed in an item kept on this computer only may ever be on another:
-// the laptop edits, renames, keeps, lets go and removes items, puts backups back
-// in any order, has an older kakel save the file and another program write it
-// anew, makes two items with one value or one name, and the desktop edits, at
-// random. In odd seeds the third shares the laptop's vault file, as a roaming
-// profile does, and takes its turn in each round: what it keeps here is the
-// laptop's too, and no item piles up. Set KAKEL_KEPT_SEEDS for more seeds
+// No value typed in an item kept on this computer only may ever be on another,
+// or in a vault file: the laptop edits, renames, keeps, lets go (and keeps
+// again) and removes items, puts backups of the vault file back in any order,
+// has an older kakel save the file and another program write it anew, makes
+// two items with one value or one name, and the desktop edits, at random. In
+// odd seeds the third shares the laptop's vault file, as a roaming profile
+// does, and clicks too: Keep here on one and Remove on the other, and what it
+// keeps here is its own. No item piles up. Set KAKEL_KEPT_SEEDS for more seeds
 // ("0-999", or seeds by spaces), each of 40 steps, and KAKEL_KEPT_SHOW to see
 // each step.
 func TestNoValueKeptHereGoesToAnotherComputer(t *testing.T) {
@@ -278,14 +276,17 @@ func playKept(t *testing.T, seed int64, steps int) {
 	p.letInAll()
 	lap := p.laptop
 	shared := seed%2 == 1
+	// Who clicks: the laptop, and where the third shares its vault file, the
+	// third too.
+	actors := []*Member{lap}
 	if shared {
 		shareFile(p, lap, p.third)
+		actors = append(actors, p.third)
 	}
-	// forbid are values typed into an item while kept here; open are values
-	// typed into an item that isn't (or was let go), which may go anywhere.
-	forbid, open := map[string]bool{}, map[string]bool{}
-	// keptVals are, by item ID, the values typed in it while kept here.
-	keptVals := map[string][]string{}
+	// forbid are, by value, the computer an item kept on it held the value
+	// in; open are values typed into an item that isn't kept (or that Let
+	// sync let go), which may go anywhere.
+	forbid, open := map[string]*Member{}, map[string]bool{}
 	var backups [][]byte
 	n := 0
 	fresh := func() string { n++; return fmt.Sprintf("v%d-%d-%x", seed, n, rnd.Uint32()) }
@@ -298,33 +299,50 @@ func playKept(t *testing.T, seed int64, steps int) {
 		open[v] = true
 	}
 	p.round()
+	// check fails where a value kept on one computer is in a vault file, in
+	// Recently deleted, or kept on another computer.
 	check := func(step int) {
-		for _, m := range []*Member{p.desktop, p.third} {
+		for _, m := range p.all() {
 			vals := removedValues(t, p, m)
-			if !shared || m != p.third {
-				// The third's file, shared, is the laptop's.
-				all, err := p.vault(m).Everything()
-				p.must(err)
-				for _, e := range all {
+			for _, e := range p.inFile(m) {
+				vals = append(vals, e.Value)
+			}
+			all, err := p.vault(m).Everything()
+			p.must(err)
+			for _, e := range all {
+				if e.Here && forbid[e.Value] != nil && forbid[e.Value] != m {
 					vals = append(vals, e.Value)
 				}
 			}
 			for _, v := range vals {
-				if forbid[v] && !open[v] {
-					t.Fatalf("seed %d step %d: %s, kept here, is on %s\n%s", seed, step, v, m.Info.DeviceName, strings.Join(log, "\n"))
+				if forbid[v] != nil && !open[v] {
+					t.Fatalf("seed %d step %d: %s, kept on %s, is on %s\n%s", seed, step, v, forbid[v].Info.DeviceName, m.Info.DeviceName, strings.Join(log, "\n"))
 				}
 			}
 		}
 	}
+	// edit types a new value in it, on me.
+	edit := func(step int, me *Member, it secrets.Export) {
+		v := fresh()
+		_, err := p.vault(me).Put(it.Item, v)
+		p.must(err)
+		if it.Here {
+			forbid[v] = me
+		} else {
+			open[v] = true
+		}
+		say("step %d: %s edits %s %s kept=%v -> %s", step, me.Info.DeviceName, it.ID[:6], it.Name, it.Here, v)
+	}
 	for step := range steps {
-		all, _ := p.vault(lap).Everything()
+		me := actors[rnd.Intn(len(actors))]
+		all, _ := p.vault(me).Everything()
 		pick := func() (secrets.Export, bool) {
 			if len(all) == 0 {
 				return secrets.Export{}, false
 			}
 			return all[rnd.Intn(len(all))], true
 		}
-		switch r := rnd.Intn(20); {
+		switch r := rnd.Intn(22); {
 		case r < 2:
 			// A new item, now and then with a kept value or name.
 			v, name := fresh(), names[rnd.Intn(3)]+fmt.Sprint(rnd.Intn(3))
@@ -334,35 +352,26 @@ func playKept(t *testing.T, seed int64, steps int) {
 			if it, ok := pick(); ok && rnd.Intn(3) == 0 {
 				v = it.Value
 			}
-			_, err := p.vault(lap).Put(secrets.Item{Name: name, Kind: secrets.Password, User: "robin"}, v)
+			_, err := p.vault(me).Put(secrets.Item{Name: name, Kind: secrets.Password, User: "robin"}, v)
 			p.must(err)
 			open[v] = true
-			say("step %d: new %s=%s", step, name, v)
+			say("step %d: %s new %s=%s", step, me.Info.DeviceName, name, v)
 		case r < 6:
 			if it, ok := pick(); ok {
-				v := fresh()
-				_, err := p.vault(lap).Put(it.Item, v)
-				p.must(err)
-				if it.KeepHere {
-					forbid[v] = true
-					keptVals[it.ID] = append(keptVals[it.ID], v)
-				} else {
-					open[v] = true
-				}
-				say("step %d: edit %s %s kept=%v -> %s", step, it.ID[:6], it.Name, it.KeepHere, v)
+				edit(step, me, it)
 			}
 		case r < 7:
 			if it, ok := pick(); ok {
 				it.Item.Name = names[rnd.Intn(3)] + fmt.Sprint(rnd.Intn(3))
-				_, err := p.vault(lap).Put(it.Item, it.Value)
+				_, err := p.vault(me).Put(it.Item, it.Value)
 				p.must(err)
-				say("step %d: rename %s -> %s", step, it.ID[:6], it.Item.Name)
+				say("step %d: %s renames %s -> %s", step, me.Info.DeviceName, it.ID[:6], it.Item.Name)
 			}
 		case r < 9:
 			if it, ok := pick(); ok {
 				others := rnd.Intn(2) == 0
-				_, err := lap.KeepSecretHere(p.u(lap), p.vault(lap), it.ID, others)
-				say("step %d: keep %s %s others=%v: %v", step, it.ID[:6], it.Name, others, err)
+				id, _, err := me.KeepSecretHere(p.u(me), p.vault(me), it.ID, others)
+				say("step %d: %s keeps %s %s others=%v: %v -> %s", step, me.Info.DeviceName, it.ID[:6], it.Name, others, err, id)
 			}
 		case r < 11:
 			b, err := os.ReadFile(p.files[lap].path)
@@ -373,43 +382,78 @@ func playKept(t *testing.T, seed int64, steps int) {
 			if len(backups) > 0 {
 				i := rnd.Intn(len(backups))
 				p.must(os.WriteFile(p.files[lap].path, backups[i], 0o600))
-				p.reopen(lap)
-				if shared {
-					p.reopen(p.third)
+				for _, m := range actors {
+					p.reopen(m)
 				}
 				say("step %d: backup %d put back", step, i)
 			}
 		case r < 14:
-			p.olderSave(lap)
-			say("step %d: older save", step)
+			p.olderSave(me)
+			say("step %d: older save on %s", step, me.Info.DeviceName)
 		case r < 15:
-			p.writtenAnew(lap, func(all []secrets.Export) {
+			p.writtenAnew(me, func(all []secrets.Export) {
 				rnd.Shuffle(len(all), func(i, j int) { all[i], all[j] = all[j], all[i] })
 			})
-			say("step %d: written anew", step)
+			say("step %d: written anew on %s", step, me.Info.DeviceName)
 		case r < 16:
 			if it, ok := pick(); ok {
-				_, err := lap.RemoveSecret(p.u(lap), p.vault(lap), it.ID)
+				_, err := me.RemoveSecret(p.u(me), p.vault(me), it.ID)
 				if errors.Is(err, errNotSynced) {
-					err = p.vault(lap).Remove(it.ID)
+					err = p.vault(me).Remove(it.ID)
 				}
-				say("step %d: remove %s %s kept=%v: %v", step, it.ID[:6], it.Name, it.KeepHere, err)
+				say("step %d: %s removes %s %s kept=%v: %v", step, me.Info.DeviceName, it.ID[:6], it.Name, it.Here, err)
 			}
 		case r < 17:
-			if it, ok := pick(); ok && it.KeepHere {
-				_, err := lap.LetSecretSync(p.u(lap), p.vault(lap), it.ID)
-				if err == nil {
-					// The user lets this item go: what it holds may sync, and
-					// its earlier values too, where a backup brings them back
-					// as this item.
-					open[it.Value] = true
-					for _, v := range keptVals[it.ID] {
-						open[v] = true
-					}
-				}
-				say("step %d: let go %s %s: %v", step, it.ID[:6], it.Name, err)
+			it, ok := pick()
+			if !ok || !it.Here {
+				break
 			}
-		case r < 18:
+			_, err := me.LetSecretSync(p.u(me), p.vault(me), it.ID)
+			say("step %d: %s lets %s %s go: %v", step, me.Info.DeviceName, it.ID[:6], it.Name, err)
+			if err != nil {
+				break
+			}
+			// What it holds now may go anywhere: what it held before, while
+			// kept, never.
+			open[it.Value] = true
+			if rnd.Intn(2) == 0 {
+				break
+			}
+			// Let sync, then Keep here again, and type.
+			p.round()
+			again, _, err := me.KeepSecretHere(p.u(me), p.vault(me), it.ID, rnd.Intn(2) == 0)
+			say("step %d: %s keeps %s again: %v -> %s", step, me.Info.DeviceName, it.ID[:6], err, again)
+			if err == nil {
+				it.ID, it.Here = again, true
+				edit(step, me, it)
+			}
+		case r < 18 && shared:
+			// Keep here on one computer of the shared file, and Remove of its
+			// synced copy on the other.
+			it, ok := pick()
+			if !ok || it.Here {
+				break
+			}
+			other := actors[0]
+			if other == me {
+				other = actors[1]
+			}
+			id, _, err := me.KeepSecretHere(p.u(me), p.vault(me), it.ID, rnd.Intn(2) == 0)
+			say("step %d: %s keeps %s %s: %v -> %s", step, me.Info.DeviceName, it.ID[:6], it.Name, err, id)
+			if err != nil {
+				break
+			}
+			if rnd.Intn(2) == 0 {
+				edit(step, me, secrets.Export{Item: secrets.Item{ID: id, Name: it.Name, Kind: it.Kind, User: it.User, Here: true}})
+			}
+			p.round()
+			for _, e := range p.inFile(other) {
+				if e.Name == it.Name {
+					_, err := other.RemoveSecret(p.u(other), p.vault(other), e.ID)
+					say("step %d: %s removes %s %s: %v", step, other.Info.DeviceName, e.ID[:6], e.Name, err)
+				}
+			}
+		case r < 19:
 			dall, _ := p.vault(p.desktop).Everything()
 			if len(dall) > 0 {
 				it := dall[rnd.Intn(len(dall))]
@@ -423,89 +467,87 @@ func playKept(t *testing.T, seed int64, steps int) {
 			say("step %d: round", step)
 		}
 		p.round()
-		now, _ := p.vault(lap).Everything()
-		var st []string
-		for _, e := range now {
-			st = append(st, fmt.Sprintf("%s %s=%s kept=%v", e.ID[:6], e.Name, e.Value, e.KeepHere))
+		for _, m := range actors {
+			now, _ := p.vault(m).Everything()
+			var st []string
+			for _, e := range now {
+				st = append(st, fmt.Sprintf("%s %s=%s kept=%v", e.ID[:6], e.Name, e.Value, e.Here))
+			}
+			say("   %s: %s", m.Info.DeviceName, strings.Join(st, "; "))
+			if c := len(now); c > 40 {
+				t.Fatalf("seed %d step %d: %s has %d items\n%s", seed, step, m.Info.DeviceName, c, strings.Join(log, "\n"))
+			}
 		}
-		say("   laptop: %s", strings.Join(st, "; "))
 		check(step)
-		if c := len(now); c > 40 {
-			t.Fatalf("seed %d step %d: the laptop has %d items\n%s", seed, step, c, strings.Join(log, "\n"))
-		}
 	}
 	if os.Getenv("KAKEL_KEPT_SHOW") != "" {
 		t.Log(strings.Join(log, "\n"))
 	}
 }
 
-// An item kept here, with the others removing theirs, is taken out of the file
-// by another program. A new item with its value is then kept here, and says so
-// from the first settling; LetSecretSync lets it go for good, also after an
-// older kakel saves the file.
-func TestANewItemKeptForAGoneOnesValueIsLetGoForGood(t *testing.T) {
+// An item kept here, with the others removing theirs, is removed here. A new
+// item the user makes with its value syncs, as any new item does: nothing is
+// kept here by a value.
+func TestANewItemWithARemovedKeptOnesValueSyncs(t *testing.T) {
 	p := newSecretsPlay(t)
 	p.letInAll()
-	gh := p.put(p.laptop, "GitHub", "one")
+	p.put(p.laptop, "GitHub", "one")
 	p.round()
-	_, err := p.laptop.KeepSecretHere(p.u(p.laptop), p.vault(p.laptop), gh.ID, false)
-	p.must(err)
+	id := p.keep(p.laptop, "GitHub", false)
 	p.change(p.laptop, "GitHub", "kept-gone")
 	p.round()
-	p.must(p.vault(p.laptop).Remove(gh.ID))
+	p.must(p.vault(p.laptop).Remove(id))
 	p.round()
-	bank := p.put(p.laptop, "Bank", "kept-gone")
-	p.settle(p.laptop)
-	if !p.keptHere(p.laptop, "Bank") {
-		t.Errorf("Bank isn't shown kept here after the first settling")
-	}
-	p.round()
-	p.nowhereBut("kept-gone", p.desktop, p.third)
-	_, err = p.laptop.LetSecretSync(p.u(p.laptop), p.vault(p.laptop), bank.ID)
-	p.must(err)
+	p.put(p.laptop, "Bank", "kept-gone")
 	p.round()
 	p.olderSave(p.laptop)
 	p.round()
 	p.round()
-	if p.keptHere(p.laptop, "Bank") || !p.hasValue(p.desktop, "kept-gone") {
-		t.Errorf("Bank isn't let go for good: laptop %q kept %v, desktop %q", p.has(p.laptop), p.keptHere(p.laptop, "Bank"), p.has(p.desktop))
+	if p.keptHere(p.laptop, "Bank") {
+		t.Errorf("Bank is kept here")
 	}
+	p.same([]string{"Bank=kept-gone"}, p.all()...)
 }
 
-// Row 27 with row 29: the others' copy of an item kept here comes back with a
-// backup from before the item was, the user lets it sync, and types in it.
-// Then a backup from after Keep here is put back, whose mark still says the
-// kept item is that record. The kept item stays here, and the value typed in
-// the record isn't hidden behind it: it is in the file.
+// Row 27 with row 26: a backup of the vault file from before Keep here brings
+// the synced item back beside the kept one, and the user types in it. Then a
+// backup from after Keep here is put back, which hasn't the synced item: the
+// value typed in the record isn't hidden, as the record was kept out of the
+// file here. It is in the file, and the kept item stays here.
 func TestABackupDoesntHideAValueBehindAKeptItem(t *testing.T) {
 	p := newSecretsPlay(t)
 	p.letInAll()
 	p.put(p.laptop, "Mail", "m")
+	p.put(p.laptop, "GitHub", "one")
 	p.round()
 	before, err := os.ReadFile(p.files[p.laptop].path)
 	p.must(err)
-	gh := p.put(p.laptop, "GitHub", "one")
-	p.round()
-	_, err = p.laptop.KeepSecretHere(p.u(p.laptop), p.vault(p.laptop), gh.ID, true)
-	p.must(err)
+	id := p.keep(p.laptop, "GitHub", true)
 	p.change(p.laptop, "GitHub", "kept-secret")
 	p.round()
-	marked, err := os.ReadFile(p.files[p.laptop].path)
+	after, err := os.ReadFile(p.files[p.laptop].path)
 	p.must(err)
 	p.must(os.WriteFile(p.files[p.laptop].path, before, 0o600))
 	p.reopen(p.laptop)
 	p.round()
-	came, _ := p.item(p.laptop, "GitHub")
-	_, err = p.laptop.LetSecretSync(p.u(p.laptop), p.vault(p.laptop), came.ID)
+	var came secrets.Export
+	for _, e := range p.inFile(p.laptop) {
+		if e.Name == "GitHub" {
+			came = e
+		}
+	}
+	if came.ID == "" || came.ID == id {
+		t.Fatalf("the backup didn't bring the synced GitHub back: %q", p.has(p.laptop))
+	}
+	_, err = p.vault(p.laptop).Put(came.Item, "typed-in-theirs")
 	p.must(err)
-	p.change(p.laptop, "GitHub", "typed-in-theirs")
 	p.round()
-	p.must(os.WriteFile(p.files[p.laptop].path, marked, 0o600))
+	p.must(os.WriteFile(p.files[p.laptop].path, after, 0o600))
 	p.reopen(p.laptop)
 	p.round()
 	p.round()
 	if !p.hasValue(p.laptop, "typed-in-theirs") {
-		t.Errorf("the value typed in the record is hidden behind the kept item: laptop %q", p.has(p.laptop))
+		t.Errorf("the value typed in the record is hidden: laptop %q", p.has(p.laptop))
 	}
 	if kept := p.keptValues(p.laptop); !slices.Equal(kept, []string{"kept-secret"}) {
 		t.Errorf("the values of the items kept here are %q", kept)

@@ -104,9 +104,10 @@ type Item struct {
 	// phone was never added.
 	Device string `json:"device,omitempty"`
 
-	// KeepHere says that the item stays on this computer, also while
-	// passwords and notes are synced with the user's others (sync.go).
-	KeepHere bool `json:"keepHere,omitempty"`
+	// Here says that the item is kept on this computer only (here.go):
+	// it is in this computer's own file, never in the vault file, and is
+	// never synced. It is never written: where the item is says it.
+	Here bool `json:"-"`
 
 	Made    time.Time `json:"made"`
 	Changed time.Time `json:"changed"`
@@ -195,6 +196,20 @@ type Vault struct {
 	items []entry
 	// synced is the file's Synced.
 	synced []SyncState
+
+	// herePath is the file of the items kept on this computer only, ""
+	// for none (here.go). here and hereGone are what it holds, and
+	// hereSaves its count of saves. hereErr says why it doesn't read, and
+	// hereAside where one these secrets didn't open was set aside.
+	herePath  string
+	here      []hereEntry
+	hereGone  []HereGone
+	hereSaves uint64
+	hereErr   error
+	hereAside string
+	// hereLost is when the file was found deleted while open, and written
+	// again.
+	hereLost time.Time
 
 	// saves is the count in the file as it was opened, and what the next
 	// write puts one above.
@@ -422,6 +437,7 @@ func (v *Vault) Unlock(signers []ssh.Signer) error {
 				return err
 			}
 			v.data = data
+			v.loadHere()
 			return nil
 		}
 	}
@@ -530,6 +546,10 @@ func (e entry) isVaultKey() bool {
 // refuses to replace what it did not read. What it does fix is the case
 // anybody actually meets: two windows open, minutes apart.
 func (v *Vault) refresh() {
+	// The items kept on this computer only too, after the vault file: a
+	// move between the two that a stop cut is settled by what the vault
+	// file says (settleMoves).
+	defer v.refreshHere()
 	f, err := readFile(v.path)
 	if err != nil {
 		return
@@ -625,6 +645,10 @@ func (v *Vault) Lock() {
 	}
 	v.items = nil
 	v.synced = nil
+	for i := range v.here {
+		v.here[i].Value = ""
+	}
+	v.here, v.hereGone, v.hereSaves, v.hereErr = nil, nil, 0, nil
 }
 
 // Items is what is in the vault, by name, without any of the secrets.
@@ -638,11 +662,9 @@ func (v *Vault) Items() ([]Item, error) {
 	// the file first: a secret another window added is one this one
 	// would otherwise not offer until it wrote something itself.
 	v.refresh()
-	out := make([]Item, 0, len(v.items))
-	for _, e := range v.items {
-		if e.Kind != VaultKey {
-			out = append(out, e.Item)
-		}
+	out := make([]Item, 0, len(v.items)+len(v.here))
+	for _, e := range v.all() {
+		out = append(out, e.Item)
 	}
 	slices.SortFunc(out, func(a, b Item) int {
 		if n := strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)); n != 0 {
@@ -678,12 +700,25 @@ func (v *Vault) secret(id string) (string, error) {
 	if v.data == nil {
 		return "", ErrLocked
 	}
-	for _, e := range v.items {
-		if e.ID == id && e.Kind != VaultKey {
+	for _, e := range v.all() {
+		if e.ID == id {
 			return e.Value, nil
 		}
 	}
 	return "", ErrNoSuchItem
+}
+
+// all is every item, but for the vault key: those kept on this computer
+// only first, so that an ID the vault file has too is the kept one. The
+// caller holds the lock.
+func (v *Vault) all() []entry {
+	out := v.hereItems()
+	for _, e := range v.items {
+		if e.Kind != VaultKey {
+			out = append(out, e)
+		}
+	}
+	return out
 }
 
 // PutVaultKey keeps value, the private half of this computer's vault key, which
@@ -754,7 +789,7 @@ func (v *Vault) PassphraseFor(keyFile string) (string, error) {
 	// were never shown.
 	v.refresh()
 	v.touch()
-	for _, e := range v.items {
+	for _, e := range v.all() {
 		if e.File == keyFile {
 			return e.Value, nil
 		}
@@ -776,7 +811,7 @@ func (v *Vault) PasswordFor(login string) (string, error) {
 	// Another window may have saved it a moment ago.
 	v.refresh()
 	v.touch()
-	for _, e := range v.items {
+	for _, e := range v.all() {
 		if slices.ContainsFunc(e.Logins, func(l string) bool { return SameLogin(l, login) }) {
 			return e.Value, nil
 		}
@@ -822,13 +857,25 @@ func (v *Vault) Put(it Item, value string) (Item, error) {
 	}
 	now := v.now()
 	it.Changed = now
+	if h := v.hereAt(it.ID); it.ID != "" && h >= 0 {
+		// Kept on this computer only: changed in its own file.
+		was := cloneHere(v.here)
+		it.Made, it.Here = v.here[h].Made, false
+		v.here[h].entry = entry{Item: it, Value: value}
+		if err := v.saveHere(); err != nil {
+			v.here = was
+			return Item{}, err
+		}
+		it.Here = true
+		return it, nil
+	}
 	at := -1
 	if it.ID == "" {
 		id, err := newID()
 		if err != nil {
 			return Item{}, err
 		}
-		it.ID, it.Made = id, now
+		it.ID, it.Made, it.Here = id, now, false
 	} else {
 		at = slices.IndexFunc(v.items, func(e entry) bool { return e.ID == it.ID && e.Kind != VaultKey })
 		if at < 0 {
@@ -870,6 +917,27 @@ func (v *Vault) PutDetails(it Item) (Item, error) {
 	if strings.TrimSpace(it.Name) == "" {
 		return Item{}, errors.New("secrets: an item needs a name")
 	}
+	if h := v.hereAt(it.ID); h >= 0 {
+		// Kept on this computer only: changed in its own file.
+		if it.Kind == "" {
+			it.Kind = v.here[h].Kind
+		}
+		if it.Kind == VaultKey {
+			return Item{}, errVaultKey
+		}
+		if err := v.onlyPassphraseFor(it); err != nil {
+			return Item{}, err
+		}
+		it.Made, it.Changed, it.Here = v.here[h].Made, v.now(), false
+		was := cloneHere(v.here)
+		v.here[h].Item = it
+		if err := v.saveHere(); err != nil {
+			v.here = was
+			return Item{}, err
+		}
+		it.Here = true
+		return it, nil
+	}
 	at := slices.IndexFunc(v.items, func(e entry) bool { return e.ID == it.ID && e.Kind != VaultKey })
 	if at < 0 {
 		return Item{}, ErrNoSuchItem
@@ -905,7 +973,7 @@ func (v *Vault) onlyPassphraseFor(it Item) error {
 	if it.File == "" {
 		return nil
 	}
-	for _, e := range v.items {
+	for _, e := range v.all() {
 		if e.File == it.File && e.ID != it.ID {
 			return fmt.Errorf("secrets: %s is already the passphrase for %s",
 				e.Name, it.File)
@@ -924,6 +992,9 @@ func (v *Vault) Remove(id string) error {
 	// On top of what is on the disk now, not over it.
 	v.refresh()
 	v.touch()
+	if v.hereAt(id) >= 0 {
+		return v.removeHere([]string{id})
+	}
 	at := slices.IndexFunc(v.items, func(e entry) bool { return e.ID == id })
 	if at < 0 {
 		return ErrNoSuchItem

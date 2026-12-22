@@ -74,9 +74,26 @@ func (a *app) exportSecretsTo(at string) {
 		if err != nil {
 			return err
 		}
-		a.worked("Secrets exported", fmt.Sprintf("%s in plain text, to %s. Import it as Chrome or Other CSV, then remove the file.", words.Count(len(out), "secret"), at), "")
+		said := fmt.Sprintf("%s in plain text, to %s", words.Count(len(out), "secret"), at)
+		if n := keptHere(out); n > 0 {
+			// The vault file alone never holds these: the export is their
+			// one copy anywhere else.
+			said += fmt.Sprintf(", with the %d kept on this computer only, marked so in the here column: kakel's import keeps them on this computer only again", n)
+		}
+		a.worked("Secrets exported", said+". Import it as Chrome or Other CSV, then remove the file.", "")
 		return nil
 	})
+}
+
+// keptHere counts the secrets kept on this computer only of out.
+func keptHere(out []secrets.Export) int {
+	n := 0
+	for _, e := range out {
+		if e.Here {
+			n++
+		}
+	}
+	return n
 }
 
 // importSecrets reads the secrets in a file another manager wrote.

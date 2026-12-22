@@ -23,7 +23,7 @@ func TestSyncStateIsKeptWithTheItems(t *testing.T) {
 	}
 	st := SyncState{Network: "net", Device: "dev", Marks: []SyncMark{{Item: gh.ID, Record: "r1", Version: "v1", Sum: "s"}}}
 	came := Export{Item: Item{ID: "aaaa", Name: "Mail", Kind: Note}, Value: "two"}
-	if err := v.ApplySync(view.Saves, SyncChange{State: st, Put: []Export{came}, KeepHere: []string{gh.ID}}); err != nil {
+	if err := v.ApplySync(view.Saves, SyncChange{State: st, Put: []Export{came}}); err != nil {
 		t.Fatal(err)
 	}
 	if fileVersionOf(t, path) != syncedVersion {
@@ -40,9 +40,6 @@ func TestSyncStateIsKeptWithTheItems(t *testing.T) {
 	view, err = v.SyncedView("net", "dev")
 	if err != nil || !view.Started || len(view.State.Marks) != 1 || view.State.Marks[0].Record != "r1" || len(view.Items) != 2 {
 		t.Fatalf("after a lock: %+v, %v", view, err)
-	}
-	if it := itemNamed(t, v, "GitHub"); !it.KeepHere {
-		t.Error("kept here is forgotten")
 	}
 	if other, _ := v.SyncedView("net", "other device"); other.Started {
 		t.Error("another device's state is this one's")

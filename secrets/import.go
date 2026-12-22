@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"slices"
 	"strings"
 )
@@ -41,6 +42,7 @@ var columns = map[string][]string{
 	"kind":     {"kind"},
 	"file":     {"file"},
 	"logins":   {"logins"},
+	"here":     {"here"},
 }
 
 // ErrNothingToRead says a file has no column an import could use.
@@ -126,6 +128,8 @@ func rowOf(at map[string]int, row []string) (Export, bool) {
 	}
 	// Where it signs in: it is only ever sent to the machines named.
 	e.Logins = strings.Fields(get("logins"))
+	// Kept on this computer only, as kakel's own export says.
+	e.Here = strings.EqualFold(get("here"), "yes")
 	switch {
 	case e.Kind == Note:
 		e.Value = notes
@@ -208,83 +212,113 @@ func (v *Vault) Import(in []Export, dup Duplicates) (added, skipped int, err err
 	}
 	v.refresh()
 	v.touch()
-	was := slices.Clone(v.items)
+	was, wasHere := slices.Clone(v.items), cloneHere(v.here)
+	// keptHere says whether one the file says is kept on this computer only
+	// goes in this computer's own file: never into the vault file, which
+	// syncs. A vault that keeps none here, or whose file of them doesn't
+	// read, takes it as any other, and so says the import.
+	keptHere := func() bool { return v.hereUsable() == nil }
+	inVault, inHere := false, false
 	now := v.now()
+	add := func(e Export) error {
+		id, err := newID()
+		if err != nil {
+			return err
+		}
+		it := e.Item
+		it.ID, it.Made, it.Changed = id, now, now
+		if it.Kind == "" {
+			it.Kind = Password
+		}
+		// The same guard as Put: a passphrase for a key the vault
+		// already has one for is passed over rather than refused, as the
+		// rest of the file is worth having. Keeping both is right for a
+		// password and impossible for a key's passphrase: the vault takes
+		// one per key file, and two would leave the user unable to say
+		// which locks the key.
+		if err := v.onlyPassphraseFor(it); err != nil {
+			skipped++
+			return nil
+		}
+		here := it.Here && (it.Kind == Password || it.Kind == Note) && keptHere()
+		it.Here = false
+		if here {
+			v.here = append(v.here, hereEntry{entry: entry{Item: it, Value: e.Value}})
+			inHere = true
+		} else {
+			v.items = append(v.items, entry{Item: it, Value: e.Value})
+			inVault = true
+		}
+		added++
+		return nil
+	}
+	replace := func(it Item, e Export) entry {
+		it.User, it.Changed = e.User, now
+		// Only where the file says something. A file with no notes
+		// column is not a file saying the notes are empty, and nothing
+		// on screen shows these, so emptying them is a loss nobody would
+		// see: a Chrome export over a KeePassXC import would take the
+		// recovery codes with it.
+		if e.URL != "" {
+			it.URL = e.URL
+		}
+		if e.Notes != "" {
+			it.Notes = e.Notes
+		}
+		return entry{Item: it, Value: e.Value}
+	}
 	for _, e := range in {
 		if strings.TrimSpace(e.Name) == "" || e.Kind.OfNetwork() {
 			continue
 		}
-		at := slices.IndexFunc(v.items, func(held entry) bool { return sameSecret(held.Item, e.Item) })
+		at := slices.IndexFunc(v.items, func(held entry) bool { return held.Kind != VaultKey && sameSecret(held.Item, e.Item) })
+		h := slices.IndexFunc(v.here, func(held hereEntry) bool { return sameSecret(held.Item, e.Item) })
 		switch {
-		case at < 0:
-			id, err := newID()
-			if err != nil {
-				v.items = was
+		case at < 0 && h < 0:
+			if err := add(e); err != nil {
+				v.items, v.here = was, wasHere
 				return 0, 0, err
 			}
-			it := e.Item
-			it.ID, it.Made, it.Changed = id, now, now
-			if it.Kind == "" {
-				it.Kind = Password
-			}
-			if err := v.onlyPassphraseFor(it); err != nil {
-				// A passphrase for a key the vault already has one for.
-				// Passed over rather than refused: the rest of the file
-				// is worth having.
-				skipped++
-				continue
-			}
-			v.items = append(v.items, entry{Item: it, Value: e.Value})
-			added++
 		case dup == SkipThem:
 			skipped++
+		case dup == ReplaceThem && h >= 0:
+			// Kept on this computer only: replaced there, and kept here.
+			v.here[h].entry = replace(v.here[h].Item, e)
+			inHere = true
+			added++
 		case dup == ReplaceThem:
-			it := v.items[at].Item
-			it.User, it.Changed = e.User, now
-			// Only where the file says something. A file with no notes
-			// column is not a file saying the notes are empty, and
-			// nothing on screen shows these, so emptying them is a loss
-			// nobody would see: a Chrome export over a KeePassXC import
-			// would take the recovery codes with it.
-			if e.URL != "" {
-				it.URL = e.URL
-			}
-			if e.Notes != "" {
-				it.Notes = e.Notes
-			}
-			v.items[at] = entry{Item: it, Value: e.Value}
+			v.items[at] = replace(v.items[at].Item, e)
+			inVault = true
 			added++
 		default:
-			id, err := newID()
-			if err != nil {
-				v.items = was
+			// Reading this window's own export back in with the answer it
+			// offers first comes through here.
+			if err := add(e); err != nil {
+				v.items, v.here = was, wasHere
 				return 0, 0, err
 			}
-			it := e.Item
-			it.ID, it.Made, it.Changed = id, now, now
-			if it.Kind == "" {
-				it.Kind = Password
-			}
-			// The same guard the branch above has. Keeping both is
-			// right for a password and impossible for a key's
-			// passphrase: the vault takes one per key file, and two
-			// would leave the user unable to say which locks the key.
-			// Reading this window's own export back in with the answer
-			// it offers first went straight through this branch.
-			if err := v.onlyPassphraseFor(it); err != nil {
-				skipped++
-				continue
-			}
-			v.items = append(v.items, entry{Item: it, Value: e.Value})
-			added++
 		}
 	}
 	if added == 0 {
+		v.items, v.here = was, wasHere
 		return 0, skipped, nil
 	}
-	if err := v.save(); err != nil {
-		v.items = was
-		return 0, 0, err
+	if inHere {
+		if err := v.saveHere(); err != nil {
+			v.items, v.here = was, wasHere
+			return 0, 0, err
+		}
+	}
+	if inVault {
+		if err := v.save(); err != nil {
+			v.items, v.here = was, wasHere
+			if inHere {
+				if err := v.saveHere(); err != nil {
+					log.Printf("secrets: write the secrets kept on this computer only: %v", err)
+				}
+			}
+			return 0, 0, err
+		}
 	}
 	return added, skipped, nil
 }

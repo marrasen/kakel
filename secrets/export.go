@@ -36,12 +36,11 @@ func (v *Vault) Everything() ([]Export, error) {
 	}
 	v.refresh()
 	v.touch()
-	out := make([]Export, 0, len(v.items))
-	for _, e := range v.items {
-		// The vault key is this computer's alone.
-		if e.Kind != VaultKey {
-			out = append(out, Export(e))
-		}
+	// The vault key is this computer's alone. Those kept on this computer
+	// only are in, as theirs: Item.Here.
+	var out []Export
+	for _, e := range v.all() {
+		out = append(out, Export(e))
 	}
 	return out, nil
 }
@@ -55,10 +54,12 @@ func (v *Vault) Everything() ([]Export, error) {
 // that read a Chrome export read this. Then notes, which is where a
 // note's own text goes.
 //
-// Then kind, file and logins, which are this window's own. They are what lets
-// kakel read its own export back without losing what it knows, and
-// every importer ignores a column it does not recognise.
-var csvHeader = []string{"name", "url", "username", "password", "notes", "kind", "file", "logins"}
+// Then kind, file, logins and here, which are this window's own. They are what
+// lets kakel read its own export back without losing what it knows, and
+// every importer ignores a column it does not recognise. Here says "yes" of
+// an item kept on this computer only: read back in, it is kept here again,
+// never put in the vault file that syncs.
+var csvHeader = []string{"name", "url", "username", "password", "notes", "kind", "file", "logins", "here"}
 
 // WriteCSV writes secrets as comma-separated values.
 //
@@ -99,5 +100,9 @@ func csvRow(e Export) []string {
 	if kind == "" {
 		kind = Password
 	}
-	return []string{e.Name, e.URL, e.User, password, notes, string(kind), e.File, strings.Join(e.Logins, " ")}
+	here := ""
+	if e.Here {
+		here = "yes"
+	}
+	return []string{e.Name, e.URL, e.User, password, notes, string(kind), e.File, strings.Join(e.Logins, " "), here}
 }

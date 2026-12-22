@@ -99,13 +99,18 @@ func readFile(path string) (*file, error) {
 // either. Every failure is returned: a vault whose save went wrong and
 // said nothing is a vault the user thinks holds something it does not.
 func writeFile(path string, f *file) error {
-	// A test stops a process here, as between two writes.
-	if err := newfile.Step(path); err != nil {
-		return err
-	}
 	raw, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {
 		return fmt.Errorf("secrets: write %s: %w", path, err)
+	}
+	return writeRaw(path, raw)
+}
+
+// writeRaw writes raw at path as writeFile does: whole, or not at all.
+func writeRaw(path string, raw []byte) error {
+	// A test stops a process here, as between two writes.
+	if err := newfile.Step(path); err != nil {
+		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return fmt.Errorf("secrets: create somewhere for %s: %w", path, err)
