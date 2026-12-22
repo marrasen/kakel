@@ -1,0 +1,362 @@
+package netmember
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/marrasen/kakel/network"
+	"github.com/marrasen/kakel/secrets"
+)
+
+// nowhereBut checks that no vault of ms has an item with value.
+func (p *secretsPlay) nowhereBut(value string, ms ...*Member) {
+	p.t.Helper()
+	for _, m := range ms {
+		for _, s := range p.has(m) {
+			if strings.HasSuffix(s, "="+value) {
+				p.t.Errorf("the value kept on one computer only is on %s, as %q", m.Info.DeviceName, s)
+			}
+		}
+	}
+}
+
+// olderSave saves m's vault file as an older kakel that had it open does: as
+// version 1, without the sync marks, and without Keep on this computer only.
+func (p *secretsPlay) olderSave(m *Member) {
+	p.t.Helper()
+	p.must(p.vault(m).StopSyncing(roster(p.t, m).Network, m.Info.Device))
+	all, err := p.vault(m).Everything()
+	p.must(err)
+	for _, it := range all {
+		if it.KeepHere {
+			it.KeepHere = false
+			_, err := p.vault(m).Put(it.Item, it.Value)
+			p.must(err)
+		}
+	}
+}
+
+// keptHere reports whether the item named name in m's vault is kept there only.
+func (p *secretsPlay) keptHere(m *Member, name string) bool {
+	p.t.Helper()
+	it, ok := p.item(m, name)
+	return ok && it.KeepHere
+}
+
+// Row 29: an item kept on this computer only, and an older kakel that had the
+// vault file open saves it once more, without the marks and without Keep on this
+// computer only. The item stays here, kept here, and the record the others keep
+// isn't added here as another item. Also after the older kakel renamed it and
+// changed it.
+func TestAKeptItemStaysHereWhenAnOlderKakelSaves(t *testing.T) {
+	p := newSecretsPlay(t)
+	p.letInAll()
+	gh := p.put(p.laptop, "GitHub", "one")
+	p.round()
+	_, err := p.laptop.KeepSecretHere(p.u(p.laptop), p.vault(p.laptop), gh.ID, true)
+	p.must(err)
+	p.change(p.laptop, "GitHub", "here-alone-secret")
+	p.round()
+	p.same([]string{"GitHub=one"}, p.desktop, p.third)
+
+	p.olderSave(p.laptop)
+	p.round()
+	p.round()
+	p.same([]string{"GitHub=here-alone-secret"}, p.laptop)
+	p.same([]string{"GitHub=one"}, p.desktop, p.third)
+	if !p.keptHere(p.laptop, "GitHub") {
+		t.Errorf("the file doesn't say again that it is kept here")
+	}
+
+	// Once more, and the older kakel renames it and types another value.
+	p.olderSave(p.laptop)
+	it, _ := p.item(p.laptop, "GitHub")
+	it.Name = "GitHub at work"
+	_, err = p.vault(p.laptop).Put(it.Item, "here-alone-again")
+	p.must(err)
+	p.round()
+	p.round()
+	p.same([]string{"GitHub at work=here-alone-again"}, p.laptop)
+	p.nowhereBut("here-alone-again", p.desktop, p.third)
+	p.nowhereBut("here-alone-secret", p.desktop, p.third)
+	if !p.keptHere(p.laptop, "GitHub at work") {
+		t.Errorf("the file doesn't say again that it is kept here")
+	}
+	// The others' later edits stay theirs.
+	p.change(p.desktop, "GitHub", "theirs")
+	p.round()
+	p.same([]string{"GitHub at work=here-alone-again"}, p.laptop)
+	p.same([]string{"GitHub=theirs"}, p.desktop, p.third)
+}
+
+// Row 29, where the others were asked to remove theirs.
+func TestAKeptItemTheOthersRemovedStaysHereWhenAnOlderKakelSaves(t *testing.T) {
+	p := newSecretsPlay(t)
+	p.letInAll()
+	gh := p.put(p.laptop, "GitHub", "one")
+	p.put(p.laptop, "Mail", "two")
+	p.round()
+	_, err := p.laptop.KeepSecretHere(p.u(p.laptop), p.vault(p.laptop), gh.ID, false)
+	p.must(err)
+	p.change(p.laptop, "GitHub", "here-alone-secret")
+	p.round()
+	p.same([]string{"Mail=two"}, p.desktop, p.third)
+	p.olderSave(p.laptop)
+	p.round()
+	p.round()
+	p.same([]string{"GitHub=here-alone-secret", "Mail=two"}, p.laptop)
+	p.same([]string{"Mail=two"}, p.desktop, p.third)
+}
+
+// Row 29: a backup from before the item was kept here is put back. It doesn't
+// say so, but the item stays here, and what is typed in it next isn't sent.
+func TestABackupFromBeforeKeepHereKeepsItHere(t *testing.T) {
+	p := newSecretsPlay(t)
+	p.letInAll()
+	gh := p.put(p.laptop, "GitHub", "one")
+	p.round()
+	backup, err := os.ReadFile(p.files[p.laptop].path)
+	p.must(err)
+	_, err = p.laptop.KeepSecretHere(p.u(p.laptop), p.vault(p.laptop), gh.ID, true)
+	p.must(err)
+	p.round()
+	p.must(os.WriteFile(p.files[p.laptop].path, backup, 0o600))
+	p.reopen(p.laptop)
+	if p.keptHere(p.laptop, "GitHub") {
+		t.Fatalf("the backup says it is kept here already")
+	}
+	p.round()
+	if !p.keptHere(p.laptop, "GitHub") {
+		t.Errorf("the file doesn't say again that it is kept here")
+	}
+	p.change(p.laptop, "GitHub", "here-alone-secret")
+	p.round()
+	p.round()
+	p.same([]string{"GitHub=here-alone-secret"}, p.laptop)
+	p.same([]string{"GitHub=one"}, p.desktop, p.third)
+}
+
+// Row 29: another program writes the file anew, without the marks, and gives
+// the items new IDs. The one with the value and notes of an item kept here is
+// taken for it, and stays here.
+func TestAKeptItemWrittenAnewByAnotherProgramStaysHere(t *testing.T) {
+	p := newSecretsPlay(t)
+	p.letInAll()
+	gh := p.put(p.laptop, "GitHub", "one")
+	p.round()
+	_, err := p.laptop.KeepSecretHere(p.u(p.laptop), p.vault(p.laptop), gh.ID, true)
+	p.must(err)
+	p.change(p.laptop, "GitHub", "here-alone-secret")
+	p.round()
+	p.must(p.vault(p.laptop).StopSyncing(roster(t, p.laptop).Network, p.laptop.Info.Device))
+	it, _ := p.item(p.laptop, "GitHub")
+	p.must(p.vault(p.laptop).Remove(it.ID))
+	_, err = p.vault(p.laptop).Put(secrets.Item{Name: "GitHub", Kind: secrets.Password}, "here-alone-secret")
+	p.must(err)
+	p.round()
+	p.round()
+	p.same([]string{"GitHub=here-alone-secret"}, p.laptop)
+	p.same([]string{"GitHub=one"}, p.desktop, p.third)
+}
+
+// Syncing turned off and on again keeps an item kept here, here.
+func TestAKeptItemStaysHereWhenSyncingStopsAndStartsAgain(t *testing.T) {
+	p := newSecretsPlay(t)
+	p.letInAll()
+	gh := p.put(p.laptop, "GitHub", "one")
+	p.round()
+	_, err := p.laptop.KeepSecretHere(p.u(p.laptop), p.vault(p.laptop), gh.ID, true)
+	p.must(err)
+	p.change(p.laptop, "GitHub", "here-alone-secret")
+	p.round()
+	p.must(p.vault(p.laptop).StopSyncing(roster(t, p.laptop).Network, p.laptop.Info.Device))
+	p.round()
+	p.round()
+	p.same([]string{"GitHub=here-alone-secret"}, p.laptop)
+	p.same([]string{"GitHub=one"}, p.desktop, p.third)
+}
+
+// An item kept here is let go only by LetSecretSync: a file that says it isn't
+// kept here, as it was written so, keeps it here still.
+func TestAKeptItemIsLetGoOnlyByLetSecretSync(t *testing.T) {
+	p := newSecretsPlay(t)
+	p.letInAll()
+	gh := p.put(p.laptop, "GitHub", "one")
+	p.round()
+	_, err := p.laptop.KeepSecretHere(p.u(p.laptop), p.vault(p.laptop), gh.ID, true)
+	p.must(err)
+	p.round()
+	it, _ := p.item(p.laptop, "GitHub")
+	it.KeepHere = false
+	_, err = p.vault(p.laptop).Put(it.Item, "here-alone-secret")
+	p.must(err)
+	p.round()
+	if !p.keptHere(p.laptop, "GitHub") {
+		t.Errorf("the file doesn't say again that it is kept here")
+	}
+	p.same([]string{"GitHub=one"}, p.desktop, p.third)
+
+	_, err = p.laptop.LetSecretSync(p.u(p.laptop), p.vault(p.laptop), gh.ID)
+	p.must(err)
+	p.change(p.laptop, "GitHub", "for-all-now")
+	p.round()
+	p.round()
+	if p.keptHere(p.laptop, "GitHub") {
+		t.Errorf("an item let go is kept here again")
+	}
+	p.same([]string{"GitHub=for-all-now"}, p.all()...)
+}
+
+// An item that stays here as it was made too long here, and that the others
+// change since, is said to be behind (SecretOut.Behind).
+func TestAnItemThatStaysHereSaysTheOthersChangedIt(t *testing.T) {
+	p := newSecretsPlay(t)
+	p.letInAll()
+	p.put(p.laptop, "GitHub", "one")
+	p.round()
+	it, _ := p.item(p.laptop, "GitHub")
+	it.Logins = []string{strings.Repeat("l", network.MostSecretLogin+1)}
+	_, err := p.vault(p.laptop).Put(it.Item, "one")
+	p.must(err)
+	rep := p.settle(p.laptop)
+	if len(rep.Out) != 1 || rep.Out[0].Why != NotSyncedLogin || rep.Out[0].Behind {
+		t.Fatalf("before the others changed it, Out is %+v", rep.Out)
+	}
+	p.change(p.desktop, "GitHub", "theirs")
+	p.round(p.desktop)
+	syncOK(t, p.laptop)
+	rep = p.settle(p.laptop)
+	if len(rep.Out) != 1 || rep.Out[0].Item != it.ID || !rep.Out[0].Behind {
+		t.Errorf("after the others changed it, Out is %+v", rep.Out)
+	}
+}
+
+// syncGap is Sync, step by step as it is, with gap run between the roster and
+// the records: as another kakel acts while this one syncs.
+func syncGap(t *testing.T, m *Member, gap func()) SyncReport {
+	c, err := m.Client()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	ctx := ctxOf(t)
+	rep := SyncReport{Relay: c.Addr}
+	full := true
+	if err := m.syncRoster(ctx, c, full, &rep); err != nil {
+		t.Fatal(err)
+	}
+	_ = m.fetchKeys(ctx, c)
+	gap()
+	s := &syncer{m: m, c: c, where: "hub", rep: &rep, relayHas: map[string]network.Sealed{}, relayHeads: map[string]uint64{},
+		relayOwn: map[string]uint64{}, left: map[string]uint64{}, junk: map[string]network.Sealed{}, stale: map[string]bool{}}
+	if err := s.load(); err != nil {
+		t.Fatal(err)
+	}
+	s.dropAboveRoster()
+	if _, err := s.pull(ctx, 0, &full); err != nil {
+		t.Fatal(err)
+	}
+	s.full = full
+	_ = s.pushOutbox(ctx)
+	if err := s.mend(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return rep
+}
+
+// noneWontOpen checks that rep says of no copy that it won't open.
+func noneWontOpen(t *testing.T, rep SyncReport) {
+	t.Helper()
+	for _, s := range slices.Concat(rep.Mended, rep.Problems) {
+		if strings.Contains(s, "won't open") {
+			t.Errorf("a false message: %s", s)
+		}
+	}
+}
+
+// The laptop removes the third, which gives the secrets a new key, and edits and
+// adds an item, while the desktop is between taking the roster and the records.
+// The copies sealed with the new key aren't junk: nothing is written over, and
+// nothing false is said.
+func TestANewKeyAndRemovalWhileSyncingIsNotJunk(t *testing.T) {
+	p := newSecretsPlay(t)
+	p.letInAll()
+	p.put(p.laptop, "GitHub", "one")
+	p.round()
+	rep := syncGap(t, p.desktop, func() {
+		u := p.u(p.laptop)
+		if _, err := p.laptop.Remove(ctxOf(t), RemoveRequest{Device: p.third.Info.Device, Admin: u.Admin, Vault: u.Vault}); err != nil {
+			t.Fatal(err)
+		}
+		_ = paced(func() error { _, err := p.laptop.MendSecrets(ctxOf(t), p.u(p.laptop)); return err })
+		p.change(p.laptop, "GitHub", "two")
+		p.put(p.laptop, "Bank", "new-item")
+		p.round(p.laptop)
+	})
+	noneWontOpen(t, rep)
+	p.settle(p.desktop)
+	p.round(p.desktop)
+	p.round(p.laptop, p.desktop)
+	p.same([]string{"Bank=new-item", "GitHub=two"}, p.laptop, p.desktop)
+}
+
+// As above, but only the secrets key is made new in the gap: the removal came
+// first, where the secrets were locked, and said a new key is due. The desktop
+// takes the laptop's edits in the same sync, and doesn't write its old copy over
+// them on the hub.
+func TestANewSecretsKeyWhileSyncingIsNotJunk(t *testing.T) {
+	p := newSecretsPlay(t)
+	p.letInAll()
+	p.put(p.laptop, "GitHub", "one")
+	p.round()
+	u := p.u(p.laptop)
+	if _, err := p.laptop.Remove(ctxOf(t), RemoveRequest{Device: p.third.Info.Device, Admin: u.Admin}); err != nil {
+		t.Fatal(err)
+	}
+	syncOK(t, p.desktop)
+	before := roster(t, p.desktop).Secrets.Epoch
+	rep := syncGap(t, p.desktop, func() {
+		_ = paced(func() error { _, err := p.laptop.MendSecrets(ctxOf(t), p.u(p.laptop)); return err })
+		p.change(p.laptop, "GitHub", "two")
+		p.put(p.laptop, "Bank", "new-item")
+		p.round(p.laptop)
+		if roster(t, p.laptop).Secrets.Epoch <= before {
+			t.Fatalf("the secrets have no new key")
+		}
+	})
+	noneWontOpen(t, rep)
+	if _, err := p.desktop.SettleSecrets(p.u(p.desktop), p.vault(p.desktop)); err != nil {
+		t.Fatal(err)
+	}
+	p.same([]string{"Bank=new-item", "GitHub=two"}, p.desktop)
+	p.round(p.laptop, p.desktop)
+	p.same([]string{"Bank=new-item", "GitHub=two"}, p.laptop, p.desktop)
+}
+
+// A copy sealed with a key above every one the roster has, that comes while the
+// desktop is between the roster and the records, is still junk once the roster
+// is taken again: it is written over, and the item goes on.
+func TestAFakeEpochWhileSyncingIsStillJunk(t *testing.T) {
+	p := newSecretsPlay(t)
+	p.letInAll()
+	p.put(p.laptop, "GitHub", "one")
+	p.round()
+	id := p.recordOf(p.laptop, "GitHub")
+	rep := syncGap(t, p.desktop, func() {
+		p.writeRaw(p.third, id, func() (json.RawMessage, error) {
+			return json.Marshal(network.SecretBody{Epoch: 1 << 60, Box: bytes.Repeat([]byte{1}, 300)})
+		}, false)
+		syncOK(t, p.third)
+	})
+	if !slices.ContainsFunc(rep.Mended, func(s string) bool { return strings.Contains(s, "went over it") }) {
+		t.Errorf("the junk isn't written over: %q", rep.Mended)
+	}
+	p.change(p.laptop, "GitHub", "two")
+	p.round(p.laptop, p.desktop)
+	p.round(p.laptop, p.desktop)
+	p.same([]string{"GitHub=two"}, p.laptop, p.desktop)
+}

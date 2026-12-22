@@ -89,9 +89,9 @@ copy a hub offers, or the one this kakel makes from an edit in its vault file.
 | 11 | a deletion this kakel has counted 30 days | (nothing) | a *marker* on it: gone, with no item. Its ID is made from the deletion's, so two kakels make one. The 30 days are counted by each kakel, by its own clock, from when it first saw the deletion, never from the time the deletion says: a clock behind, or a forged time, can't make one go early. A jump of the clock counts at most 7 days, and one back counts nothing, so a clock set right keeps it longer, never shorter | `TestSecretRuleMarker`, `TestAfterThirtyDaysAMarker`, `TestARemoveWithTheClockBehindIsInRecentlyDeleted` |
 | 12 | a marker | an old version it is on | keeps the marker, and writes it over on the hub (as 3). A laptop away for a year doesn't bring it back | `TestSecretRuleMarkerStays` |
 | 13 | a marker | an item apart from it | the item comes back (as 9) | `TestSecretRuleMarkerApart` |
-| 14 | anything | one sealed with a secrets key newer than those held | waits beside, untouched, until the key comes. Nothing is written. One above every key the roster has waits only until a sync takes all the roster versions the hub has: then no such key is, and it is junk (16). While it waits it doesn't count towards the 5,000 records | `TestSecretsWaitForTheKey`, `TestAFakeEpochDoesNotFreezeAnItem` |
+| 14 | anything | one sealed with a secrets key newer than those held | waits beside, untouched, until the key comes. Nothing is written. One above every key the roster has waits only until a sync takes all the roster versions the hub has, after the copy came: then no such key is, and it is junk (16). A copy pulled after the sync took the roster, and above it, is not junk yet: another kakel may have made a new key meanwhile. The sync takes the roster again, and looks again; where it can't, the copy waits, and the next sync tells. While it waits it doesn't count towards the 5,000 records | `TestSecretsWaitForTheKey`, `TestAFakeEpochDoesNotFreezeAnItem`, `TestANewSecretsKeyWhileSyncingIsNotJunk`, `TestANewKeyAndRemovalWhileSyncingIsNotJunk`, `TestAFakeEpochWhileSyncingIsStillJunk` |
 | 15 | anything | one sealed with an earlier secrets key, by a kakel still in the network | opened with the old key, which is kept for this, and sealed again with the newest | `TestSecretsSealedAgain` |
-| 16 | anything | one that doesn't open with a key that is held, one sealed with a key above every one the roster has once the roster is current, or a network deletion of a secret (no sealed one) | not taken, logged by its ID alone, and written over with the copy held | `TestSecretsJunkIsWrittenOver`, `TestAFakeEpochDoesNotFreezeAnItem` |
+| 16 | anything | one that doesn't open with a key that is held, one sealed with a key above every one the roster has once a roster taken after the copy came is current, or a network deletion of a secret (no sealed one) | not taken, logged by its ID alone, and written over with the copy held | `TestSecretsJunkIsWrittenOver`, `TestAFakeEpochDoesNotFreezeAnItem`, `TestAFakeEpochWhileSyncingIsStillJunk` |
 | 17 | A | the same ID with other content (a forged ID) | taken as apart (6): both kept | `TestSecretRuleForgedID` |
 | 18 | A, or nothing | several at once | settled one at a time, the held among them, all by `at`, then ID, then all they say. So the same versions settle the same, whichever is held and in whatever order they came | `TestSecretRuleThreeApart`, `TestThreeApartSettleTheSameWithAnyHeld`, `TestEveryHeldAndOrderSettleTheSame` |
 | 19 | (locked) | anything | kept beside the held copy, at most 32 a record, the lowest revisions going first. Nothing is settled or written | `TestALockedKakelSettlesNothing` |
@@ -127,6 +127,7 @@ file and the store are compared:
 | 24 | an item never synced, of a kind that syncs | none | a new record. The first time this computer syncs, one equal in every field but places to sign in becomes one with it (the places put together), and one with a name already there but other content is named after this computer | `TestTheFirstTimeBothHaveSome` |
 | 25 | a version the store lacks (it stopped between) | not there | the version is made again from what the file says, so a crash between the file and the store loses nothing | `TestAStopMidSaveLosesNothing` |
 | 26 | Keep on this computer only | synced | stays here alone. Asked whether the others keep it: either nothing more goes up (they keep theirs), or a deletion goes up first | `TestKeptHere` |
+| 29 | an item this kakel keeps here, without Keep on this computer only: an older kakel saved the file without its marks, another program wrote it, syncing was turned off and on, or an older copy was put back | any | still kept here: the file says so again, its mark is made again, and nothing of it is sent. Never row 24, also where the item was renamed or changed meanwhile. What this kakel noted in its store decides, not the file: only `LetSecretSync` lets an item go, and `RemoveSecret` forgets it. The item is known by its ID in the file; else by its mark, as the record the kept item was (an older copy may have it under another ID); else, for an item with no mark, by a hash of its value and notes keyed with this computer's vault key | `TestAKeptItemStaysHereWhenAnOlderKakelSaves`, `TestAKeptItemTheOthersRemovedStaysHereWhenAnOlderKakelSaves`, `TestABackupFromBeforeKeepHereKeepsItHere`, `TestAKeptItemWrittenAnewByAnotherProgramStaysHere`, `TestAKeptItemStaysHereWhenSyncingStopsAndStartsAgain`, `TestAKeptItemIsLetGoOnlyByLetSecretSync` |
 | 27 | an older copy of the file (a backup) | newer versions | the file's items are on older versions, so the newer are taken. What was changed in the backup and not sent is an edit made apart: both kept | `TestABackupIsPutBack` |
 
 The store's copy goes first, and then the file. A stop between the two leaves
@@ -151,6 +152,16 @@ again, a changed one is kept beside the synced one, named after this computer,
 and a synced one missing from the file is put back. No value is lost
 (`TestAnOlderKakelThatDropsTheMarksLosesNothing`).
 
+An item kept here is never sent that way (row 29). So that a file can't lose it,
+this kakel notes each item kept here in its own store too (`secrets-notes.json`):
+its ID in the file, the record it was and its mark, and the keyed hash of row
+29. Nothing in it names a secret, and the hash says nothing without the vault
+key. The file's flag only shows it: a file can't let an item go, as the count of
+saves can't tell an older copy (one put back starts its count where it was). So
+the page lets one go with `LetSecretSync`. An item removed while kept here is
+forgotten; one removed while syncing is off is not, and where the others' copy
+of it comes back, that copy is kept here too: the safe way.
+
 ## What is never synced
 
 Passphrases, items that open a key file (`File` set), admin keys, carried keys,
@@ -165,6 +176,9 @@ synced one; one that fails stays on this computer only, and the rest syncs. It
 is logged once, by its ID in the vault file and why, never its name. The app
 asks with `netmember.WhyNotSynced`, and each settling's report lists them
 (`SecretsReport.Out`), for #474 to show (`TestAnItemTooLongStaysHereAndTheRestSync`).
+One that was synced, and that the others changed since it stayed here, is
+`Behind` there, and logged once so: their copy isn't in the vault file, and the
+user can tell why it doesn't change here (`TestAnItemThatStaysHereSaysTheOthersChangedIt`).
 A settled version, or an item of its own, that can't be written is never
 written: the copies it came from wait beside, and nothing stops the rest.
 

@@ -673,11 +673,15 @@ func TestSecretsJunkIsWrittenOver(t *testing.T) {
 }
 
 // The play: three kakels edit, remove, lock, go away, change keys, put a backup
-// back, stop in the middle of a save, have their clocks moved by up to 40 days
-// either way, and one is removed from the network, at random. No value ever
-// typed may be missing from the items, the kept copies and Recently deleted
-// together, but one typed over on the same computer, or one that never left a
-// computer removed or a backup put back. Set KAKEL_SECRETS_SEEDS for more seeds.
+// back, stop in the middle of a save, keep items on one computer only, have an
+// older kakel save the file without the marks and without Keep on this computer
+// only, have their clocks moved by up to 40 days either way, and one is removed
+// from the network, at random. No value ever typed may be missing from the
+// items, the kept copies and Recently deleted together, but one typed over on
+// the same computer, or one that never left a computer removed or a backup put
+// back. No value typed in an item kept on one computer may ever be on another.
+// Set KAKEL_SECRETS_SEEDS for more seeds, and KAKEL_SECRETS_TRACE to a file
+// to follow each item.
 func TestSecretsPlay(t *testing.T) {
 	seeds := []int64{1, 2, 3}
 	if s := os.Getenv("KAKEL_SECRETS_SEEDS"); s != "" {

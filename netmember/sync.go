@@ -305,6 +305,11 @@ type syncer struct {
 	unkept error
 	// junk are the relay's copies that won't open, by ID.
 	junk map[string]network.Sealed
+	// above are the relay's copies of synced secrets sealed with a secrets key
+	// above the roster's, pulled after the roster was taken: the roster may
+	// have changed meanwhile, so it is taken again before they are called junk
+	// (lookAgain).
+	above []network.Sealed
 	// stale are the records the relay offered older than a head says,
 	// said already.
 	stale map[string]bool
@@ -621,10 +626,53 @@ func (s *syncer) keepBeside(heldSl network.Sealed, ok bool, sl network.Sealed) {
 		return
 	}
 	if s.aboveRoster(rec) {
-		s.junk[sl.ID] = sl
+		// The roster was taken before this copy was pulled: another kakel may
+		// have made a new secrets key since. Looked at again (lookAgain).
+		s.above = append(s.above, sl)
 		return
 	}
 	s.putBeside(sl)
+}
+
+// lookAgain takes the roster again, and looks again at each copy pulled that is
+// sealed with a secrets key above the roster that was taken before it (above).
+// One the roster taken now has a key for is kept beside, as any other. One
+// above this roster too is junk (review/secrets-versions.md, row 16): the
+// roster was taken after the copy was pulled, so no such key is. Where the
+// roster can't be taken now, each is kept beside, to wait: the next sync,
+// whose roster comes after it, tells.
+func (s *syncer) lookAgain(ctx context.Context) {
+	if len(s.above) == 0 {
+		return
+	}
+	above := s.above
+	s.above = nil
+	var again SyncReport
+	err := s.m.syncRoster(ctx, s.c, false, &again)
+	s.rep.Problems = append(s.rep.Problems, again.Problems...)
+	s.rep.Mended = append(s.rep.Mended, again.Mended...)
+	r, rerr := s.m.Roster()
+	if err != nil || rerr != nil || !again.rosterCurrent {
+		for _, sl := range above {
+			s.putBeside(sl)
+		}
+		return
+	}
+	if err := s.m.fetchKeys(ctx, s.c); err != nil {
+		s.rep.Problems = append(s.rep.Problems, fmt.Sprintf("Couldn't take the new data key from the relay at %s: %v.", s.where, err))
+	}
+	for _, sl := range above {
+		_, rec, err := network.Unseal(r.Network, sl, s.ring)
+		if err != nil {
+			s.putBeside(sl)
+			continue
+		}
+		if epoch, err := network.SecretEpoch(rec.Body); err == nil && aboveRoster(r, epoch) {
+			s.junk[sl.ID] = sl
+			continue
+		}
+		s.putBeside(sl)
+	}
 }
 
 // aboveRoster reports whether rec, a synced secret, is sealed with a secrets
@@ -1289,6 +1337,7 @@ func (s *syncer) unsettled(rec network.Record, err error) {
 // with edits waiting were settled with the outbox. An error says the relay
 // stopped answering, or ctx ended, before all were.
 func (s *syncer) mend(ctx context.Context) error {
+	s.lookAgain(ctx)
 	for id, bad := range s.junk {
 		if s.queued(id) {
 			continue

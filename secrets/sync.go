@@ -93,8 +93,9 @@ type SyncChange struct {
 	Put []Export
 	// Remove are the IDs of items to take out.
 	Remove []string
-	// KeepHere are the IDs of items to keep on this computer only.
-	KeepHere []string
+	// KeepHere are the IDs of items to keep on this computer only, and LetGo
+	// those to sync again.
+	KeepHere, LetGo []string
 }
 
 // ApplySync writes c, when the file is as it was when saves was read
@@ -132,6 +133,9 @@ func (v *Vault) ApplySync(saves uint64, c SyncChange) error {
 	for i := range v.items {
 		if slices.Contains(c.KeepHere, v.items[i].ID) && v.items[i].Kind != VaultKey {
 			v.items[i].KeepHere = true
+		}
+		if slices.Contains(c.LetGo, v.items[i].ID) {
+			v.items[i].KeepHere = false
 		}
 	}
 	at := slices.IndexFunc(v.synced, func(s SyncState) bool {

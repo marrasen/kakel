@@ -280,7 +280,7 @@ type Member struct {
 	secretsNews atomic.Pointer[func()]
 	// secretsOut are the items of the vault file that can't be synced, as the
 	// last settling found, so that each is logged once.
-	secretsOut map[string]NotSynced
+	secretsOut map[string]SecretOut
 }
 
 // Base is where networks are kept under root, which is conf.Private().

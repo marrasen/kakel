@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	mrand "math/rand"
 	"os"
 	"path/filepath"
@@ -31,6 +32,13 @@ type playKakel struct {
 	// unsent are the values typed here that no settling sent yet, and unpushed
 	// those a settling sent that no sync took to the hub yet.
 	unsent, unpushed []string
+	// keptIDs are the items kept on this computer only, by their IDs, and
+	// here the values typed in them: no other computer may ever have one.
+	// inKept are the values seen in an item kept here: one that wasn't sent
+	// before is on this computer only, and goes with a backup put back.
+	keptIDs map[string]bool
+	here    map[string]bool
+	inKept  map[string]bool
 }
 
 // clockSkews are how far a computer's clock is off in the play: also more than
@@ -49,7 +57,36 @@ func playSecrets(t *testing.T, seed int64, steps int) {
 	p.letInAll()
 	var ks []*playKakel
 	for _, m := range p.all() {
-		ks = append(ks, &playKakel{m: m})
+		ks = append(ks, &playKakel{m: m, keptIDs: map[string]bool{}, here: map[string]bool{}, inKept: map[string]bool{}})
+	}
+	// keptNames are the names of items kept on one computer only, without what
+	// a computer's name was put after: the others have another copy of each, or
+	// none.
+	keptNames := map[string]bool{}
+	// leaked checks that no value kept on one computer is on another.
+	leaked := func(step int, deep bool) {
+		for _, k := range ks {
+			for _, o := range ks {
+				if o == k || len(k.here) == 0 {
+					continue
+				}
+				all, err := p.vault(o.m).Everything()
+				p.must(err)
+				for _, e := range all {
+					if k.here[e.Value] {
+						t.Fatalf("seed %d, step %d: a value kept on %s only is on %s, as %s", seed, step, k.m.Info.DeviceName, o.m.Info.DeviceName, e.Name)
+					}
+				}
+				if !deep {
+					continue
+				}
+				for _, v := range removedValues(t, p, o.m) {
+					if k.here[v] {
+						t.Fatalf("seed %d: a value kept on %s only is in Recently deleted on %s", seed, k.m.Info.DeviceName, o.m.Info.DeviceName)
+					}
+				}
+			}
+		}
 	}
 	members := func() []*Member {
 		var out []*Member
@@ -128,7 +165,7 @@ func playSecrets(t *testing.T, seed int64, steps int) {
 		}
 		all, _ := p.vault(k.m).Everything()
 		what := "nothing"
-		switch r := rnd.Intn(22); {
+		switch r := rnd.Intn(24); {
 		case r < 4 && !k.locked:
 			what = "a new item"
 			name, value := fresh("name"), fresh("value")
@@ -149,6 +186,9 @@ func playSecrets(t *testing.T, seed int64, steps int) {
 				delete(typed, it.Value)
 				typed[value] = true
 				k.unsent = append(k.unsent, value)
+				if it.KeepHere || k.keptIDs[it.ID] {
+					k.here[value] = true
+				}
 			}
 			if rnd.Intn(2) == 0 {
 				settle(k)
@@ -156,6 +196,13 @@ func playSecrets(t *testing.T, seed int64, steps int) {
 		case r < 10 && !k.locked && len(all) > 0:
 			what = "a removal"
 			it := all[rnd.Intn(len(all))]
+			if it.KeepHere || k.keptIDs[it.ID] {
+				// Its value is on this computer only, and goes with it. An item
+				// that comes back after (the others' copy, made apart) is
+				// theirs, and synced.
+				delete(typed, it.Value)
+				delete(k.keptIDs, it.ID)
+			}
 			if k.off {
 				if p.vault(k.m).Remove(it.ID) == nil {
 					delete(typed, it.Value)
@@ -197,6 +244,16 @@ func playSecrets(t *testing.T, seed int64, steps int) {
 			}
 			for _, v := range k.unsent {
 				if !inFile(v) {
+					delete(typed, v)
+				}
+			}
+			for v := range k.here {
+				if !inFile(v) {
+					delete(typed, v)
+				}
+			}
+			for v := range k.inKept {
+				if !inFile(v) && !slices.ContainsFunc(ks, func(o *playKakel) bool { return o != k && p.hasValue(o.m, v) }) {
 					delete(typed, v)
 				}
 			}
@@ -257,7 +314,7 @@ func playSecrets(t *testing.T, seed int64, steps int) {
 				_, err := k.m.Remove(ctxOf(t), RemoveRequest{Device: gone.m.Info.Device, Admin: u.Admin, Vault: u.Vault})
 				return err
 			}))
-			for _, v := range slices.Concat(gone.unsent, gone.unpushed) {
+			for _, v := range slices.Concat(gone.unsent, gone.unpushed, slices.Collect(maps.Keys(gone.here)), slices.Collect(maps.Keys(gone.inKept))) {
 				delete(typed, v)
 			}
 			ks = slices.DeleteFunc(ks, func(o *playKakel) bool { return o == gone })
@@ -265,6 +322,24 @@ func playSecrets(t *testing.T, seed int64, steps int) {
 				p.syncPaced(o.m)
 			}
 			mendAll()
+		case r < 21 && !k.locked && !k.off && len(all) > 0:
+			// Keep on this computer only, of a synced item; the others keep
+			// theirs or not.
+			it := all[rnd.Intn(len(all))]
+			othersKeep := rnd.Intn(2) == 0
+			if _, err := k.m.KeepSecretHere(p.u(k.m), p.vault(k.m), it.ID, othersKeep); err == nil {
+				what = fmt.Sprintf("kept here (the others keep theirs: %v)", othersKeep)
+				k.keptIDs[it.ID] = true
+				base, _, _ := strings.Cut(it.Name, " (")
+				keptNames[base] = true
+				k.unpushed = append(k.unpushed, k.unsent...)
+				k.unsent = nil
+			}
+		case r < 22 && !k.locked:
+			// An older kakel that had the file open saves it: without the
+			// marks, and without Keep on this computer only.
+			what = "an older kakel saves"
+			p.olderSave(k.m)
 		default:
 			what = "a sync"
 			if k.away > 0 {
@@ -278,6 +353,44 @@ func playSecrets(t *testing.T, seed int64, steps int) {
 		}
 		wallClock()
 		t.Logf("step %d: %s at %s (clock off %v)", step, what, k.m.Info.DeviceName, k.skew)
+		if f := os.Getenv("KAKEL_SECRETS_TRACE"); f != "" {
+			// Each step, and every item after it, appended to the file f: to
+			// follow an item through a seed that fails.
+			var b strings.Builder
+			fmt.Fprintf(&b, "step %d: %s at %s\n", step, what, k.m.Info.DeviceName)
+			for _, o := range ks {
+				if o.locked {
+					fmt.Fprintf(&b, "   %s locked\n", o.m.Info.DeviceName)
+					continue
+				}
+				all, _ := p.vault(o.m).Everything()
+				for _, e := range all {
+					fmt.Fprintf(&b, "   %s %s %s=%s keep=%v keptID=%v here=%v\n", o.m.Info.DeviceName, e.ID, e.Name, e.Value, e.KeepHere, o.keptIDs[e.ID], o.here[e.Value])
+				}
+			}
+			if fh, err := os.OpenFile(f, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
+				_, _ = fh.WriteString(b.String())
+				_ = fh.Close()
+			}
+		}
+		leaked(step, false)
+		// An item kakel keeps here by its own notes (a backup put back, or the
+		// others' copy of one kept here and removed) is kept here too.
+		for _, o := range ks {
+			if o.locked {
+				continue
+			}
+			all, err := p.vault(o.m).Everything()
+			p.must(err)
+			for _, e := range all {
+				if e.KeepHere {
+					o.keptIDs[e.ID] = true
+					o.inKept[e.Value] = true
+					base, _, _ := strings.Cut(e.Name, " (")
+					keptNames[base] = true
+				}
+			}
+		}
 	}
 
 	// All come back, are let in and unlocked, and settle.
@@ -302,15 +415,35 @@ func playSecrets(t *testing.T, seed int64, steps int) {
 		for _, v := range removedValues(t, p, k.m) {
 			have[v] = true
 		}
+		if len(keptNames) > 0 {
+			// Where every computer keeps its own copy of an item, a value
+			// another sent before is in the records alone: kept, as the user
+			// chose, though in no vault file.
+			for _, v := range heldValues(t, p, k.m) {
+				have[v] = true
+			}
+		}
 	}
 	for v := range typed {
 		if !have[v] {
 			t.Errorf("seed %d: the value %s is gone", seed, v)
 		}
 	}
-	// Each has the same.
-	want := p.has(ks[0].m)
-	p.same(want, members()...)
+	leaked(steps, true)
+	// Each has the same, but for the items kept on one computer only.
+	synced := func(m *Member) []string {
+		return slices.DeleteFunc(p.has(m), func(s string) bool {
+			name, _, _ := strings.Cut(s, "=")
+			base, _, _ := strings.Cut(name, " (")
+			return keptNames[base]
+		})
+	}
+	want := synced(ks[0].m)
+	for _, k := range ks[1:] {
+		if got := synced(k.m); !slices.Equal(got, want) {
+			t.Errorf("%s has %q, not %q", k.m.Info.DeviceName, got, want)
+		}
+	}
 	// Nothing secret is logged.
 	out := said.String()
 	for v := range typed {
@@ -323,6 +456,27 @@ func playSecrets(t *testing.T, seed int64, steps int) {
 			t.Errorf("a name is in the log")
 		}
 	}
+}
+
+// hasValue reports whether m's vault has an item with the value v.
+func (p *secretsPlay) hasValue(m *Member, v string) bool {
+	all, err := p.vault(m).Everything()
+	p.must(err)
+	return slices.ContainsFunc(all, func(e secrets.Export) bool { return e.Value == v })
+}
+
+// heldValues are the values of the copies m holds of the synced records.
+func heldValues(t *testing.T, p *secretsPlay, m *Member) []string {
+	t.Helper()
+	held, err := m.Store.RecordsOf(network.KindSecret)
+	p.must(err)
+	var out []string
+	for _, sl := range held {
+		if c := heldOf(t, p, m, sl.ID); c.is == copyOpen && c.ver.Item != nil {
+			out = append(out, c.ver.Item.Value)
+		}
+	}
+	return out
 }
 
 // removedValues are the values in m's Recently deleted.
