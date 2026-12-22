@@ -501,7 +501,7 @@ func (a *app) connectThen(in ConnectTo, then func(error)) error {
 						why = err.Error()
 					}
 					if a.rejoins[name] != nil {
-						why = strings.TrimSpace(why + "\n\nReconnecting by itself, for its tunnels.")
+						why = strings.TrimSpace(why + "\n\nReconnecting by itself.")
 					}
 					a.notify("Disconnected from "+a.machines.Name(name), why, "")
 				}
@@ -509,6 +509,7 @@ func (a *app) connectThen(in ConnectTo, then func(error)) error {
 			a.dialed(logPane, name, then == nil && !in.Only, in.win)
 			a.serverBack(name, in.back != nil)
 			a.openAutoTunnels(name)
+			a.filesBack(name)
 			if then != nil {
 				then(nil)
 			}

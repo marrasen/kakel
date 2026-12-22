@@ -2963,13 +2963,20 @@ to a plain SSH server. While it waits, it says Reconnecting.
 - Disconnect, Clear, and closing the waiting tunnel stop the tries.
 - If signing in needs you, for a password that isn't saved, say, kakel
   stops and says so. Connect to the server, and its tunnels open again.
-- A server with no such tunnel open is not connected to again.
+- A server with no such tunnel, and none of its files open, is not
+  connected to again.
 
 kakel also connects to a saved SSH server with such a tunnel as it
 starts. The first try may ask for a password or a passphrase. If the
 server isn't there yet, as when the VPN isn't up, kakel keeps trying as
 above, without asking again. Unticking Connect automatically, or
 forgetting the tunnel, stops the tries.
+
+**Files come back too.** A file browser open on a server or another kakel
+connects again by itself when the connection drops, in the same way, and
+shows its folder again. While it waits, it says Reconnecting. After
+Disconnect, or when signing in needs you, it stays off: press `F5` in it
+to connect again.
 
 **The first kakel in.** On a new server no key may connect yet. So the
 link carries a one-time code after the `+`. The first kakel that
