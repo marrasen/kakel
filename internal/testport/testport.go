@@ -150,7 +150,11 @@ func lock(p int) (*os.File, bool) {
 	for range 3 {
 		f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
 		if err != nil {
-			return nil, true
+			// Not had: a file another process is clearing away, which
+			// Windows keeps "delete pending" while a scanner has it open,
+			// or no file handles left. Handed out unlocked, the port could
+			// be another process's.
+			return nil, false
 		}
 		ok, err := filelock.Try(f)
 		if errors.Is(err, filelock.ErrUnsupported) {

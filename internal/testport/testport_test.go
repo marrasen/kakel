@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/marrasen/kakel/internal/filelock"
@@ -66,8 +67,18 @@ func inDir(t *testing.T) string {
 	mu.Unlock()
 	t.Cleanup(func() {
 		mu.Lock()
+		defer mu.Unlock()
 		lockDir, cleared = wasDir, wasCleared
-		mu.Unlock()
+		// Let go of the files held in dir, or Windows can't remove it.
+		kept := held[:0]
+		for _, f := range held {
+			if strings.HasPrefix(f.Name(), dir) {
+				_ = f.Close()
+				continue
+			}
+			kept = append(kept, f)
+		}
+		held = kept
 	})
 	return dir
 }
