@@ -98,3 +98,45 @@ func TestShotsNetworkHub(t *testing.T) {
 	tab.pick(ntRecover, lastUI)
 	moving("recover")
 }
+
+// TestShotsHubFingerprint writes the hub rows in Settings › Network, one
+// with a fingerprint and one without, whose head is one line with its
+// icon and dot on its name; then frames of the second's fingerprint
+// becoming known, the line opening under its name, and going again
+// (#535). Run with KAKEL_SHOTS and DISPLAY set, as TestShots is.
+func TestShotsHubFingerprint(t *testing.T) {
+	dir := os.Getenv("KAKEL_SHOTS")
+	if dir == "" {
+		t.Skip("KAKEL_SHOTS names no folder to write the screenshots to")
+	}
+	shot := func(name string) {
+		gunimtest.WritePNG(t, filepath.Join(dir, "hubprint-"+name+".png"), gunimtest.Pixels(t, lastWindow))
+	}
+	moving := func(name string) {
+		for i := 1; i <= movingFrames; i += 3 {
+			frames(3)
+			shot(name + "-" + frameName(i))
+		}
+		settle()
+		shot(name)
+	}
+	win, _, publish := windowStageOf(t, geom.Sz(1000, 900))
+	lightShots(t, win)
+	print := "SHA256:mSpdUgWJFCZfN7RyHDwUnfZY1Sv2zgT3YPtyhmjZgjk"
+	st := app.State{Panes: []app.Pane{{ID: "p1", Kind: app.KindSettings, Title: "Settings"}}, Layout: boxLayout(&app.Box{Pane: "p1"}),
+		Focus: "p1", SettingsTab: app.SettingsTabNetwork, SettingsAsked: 1}
+	st.Network = app.NetworkState{In: true, ID: "n1", Name: "Home", Role: "admin", Admin: true,
+		Relays: []app.NetRelay{{Address: "home.example.net:7443", Fingerprint: print, Reached: true},
+			{Address: "picard.example.net:7443", Reached: true}}}
+	publish(st)
+	settle()
+	lastUI.Reveal(win.settings.network.relays.node)
+	settle()
+	shot("none")
+	st.Network.Relays[1].Fingerprint = "SHA256:cW+WhP8D9Jeb5mxnguxKUplx6qjS+L3l7dRf/xE1RWc"
+	publish(st)
+	moving("known")
+	st.Network.Relays[1].Fingerprint = ""
+	publish(st)
+	moving("gone")
+}

@@ -156,6 +156,9 @@ older kakel lacks the hub's door key.
   are out there now back to one. And one of them no longer takes back the
   question to be let in to the synced secrets that you asked in the other, so
   you no longer wait for a yes nobody can give. (#536)
+- In Settings › Network, a hub with no fingerprint no longer keeps an empty
+  line under its name: its icon and dot sit beside the name. When its
+  fingerprint becomes known, the line opens under the name. (#535)
 
 ## v0.12.2-beta.32
 
