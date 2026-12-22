@@ -21,6 +21,16 @@ older kakel lacks the hub's door key.
 
 ### Added
 
+- **Passwords and notes on all your laptops and desktops.** A switch in
+  Secrets, and in Settings › Network, keeps them the same on each. It is off
+  until you turn it on; another computer gets them only after a yes on one that
+  has them, and Refuse is the default. Your servers carry them sealed, and your
+  recovery sheet opens them. Remove keeps an item 30 days under **Recently
+  deleted**, with **Put Back**. **Keep on this computer only…** takes one out of
+  the sync. A password from another computer asks before it is first used here,
+  naming where it goes. After a computer that could read them is removed,
+  Secrets lists what to change. See USAGE.md › "Passwords and notes on all your
+  laptops and desktops".
 - **Create a network, step by step.** Seven steps: the name, the hub, your
   router, your home's name on the internet, a passphrase for your secrets, what
   to share, and the recovery sheet. **Back** keeps what you typed, and if you
@@ -105,6 +115,17 @@ older kakel lacks the hub's door key.
 
 ### Fixed
 
+- **Secrets kept on this computer only** are told apart by the system's machine
+  ID, not the computer's name: two computers sharing one secrets file, or a
+  renamed one, no longer say that kept secrets are missing.
+- A Replace import of your own export no longer loses a kept value whose synced
+  item was removed since.
+- A row marked with Space keeps its mark as it moves to this computer only, so
+  Remove removes all that were marked.
+- The Secrets pane no longer waits on a secrets file that another kakel holds:
+  it shows what it read last, and typing and terminals go on. A busy file says
+  *Your secrets are busy in another kakel. Try again in a moment.*, and the
+  passphrase you typed stays.
 - A window of another kakel that drops every connection before it says what
   windows it has no longer says "Connecting to…" for ever. kakel tries a few
   times, waiting longer each time, then says the connection was lost and offers

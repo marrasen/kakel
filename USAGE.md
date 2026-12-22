@@ -2343,6 +2343,62 @@ replace each key: make a new key, put its public key where the old one
 is (GitHub, your servers), and take the old one off. The removed kakel
 may have kept a copy.
 
+### Passwords and notes on all your laptops and desktops
+
+The passwords and notes in Secrets can be the same on your laptops and
+desktops. It is off until you turn it on: the switch **Keep passwords and notes
+the same on my laptops and desktops** is at the top of Secrets, and in Settings ›
+Network under **Passwords and notes**. Keys, and the passphrases that open them,
+stay on each computer. Your servers carry the passwords sealed, and can't read
+them.
+
+1. Turn it on, on one computer. The question says who gets them, who can't
+   read them (your servers), and that **your recovery sheet opens them too**:
+   keep the paper where only you find it.
+2. Turn it on on each of the others. Each asks the one that has them, whose
+   secrets must be unlocked. That one asks **Give robin-laptop your
+   secrets?** Its user always says yes there by hand: **Refuse** is what Enter
+   and closing the question do. A computer that it didn't let into the network
+   itself shows four words, as a join does, and you pick the same on the one
+   that asks. If it shows others, choose Refuse: somebody else may be asking in
+   its name.
+3. The first time, both keep what they had: an item with the same name and
+   different contents is kept twice, the second named after its computer, as
+   *GitHub (robin-laptop)*. The line *31 added here, 2 kept twice* has **Show**,
+   which lists only those. Remove the ones you don't need.
+
+The line under the switch says how it stands: *The same on robin-laptop.
+Checked today at 14:02.*, *Can't reach robin-laptop now…*, or *Locked. Unlock
+to get what changed on robin-laptop.* A change made on one goes to the others
+when they are next reached and unlocked. An item changed on two computers
+before they met is kept twice, and said so.
+
+- **Keep on this computer only…** in a row's ⋯ menu takes an item out of the
+  sync. It asks first, and **Remove the copy on robin-laptop** removes the
+  others' copies; without it they keep theirs, as their own. **A secret on this
+  computer only has no other copy unless you export it.** **Sync with my
+  laptops and desktops** in the same menu puts it back. See
+  [Secrets kept on this computer only](#secrets-kept-on-this-computer-only).
+- A note larger than 60 KiB stays on this computer only, and is said so.
+- **Remove** removes an item on all of them. For 30 days it is under
+  **Recently deleted**, at the top of Secrets, on all of them, and **Put Back**
+  brings it back everywhere. An item kept on this computer only is removed
+  here alone.
+- **Before a password from another computer is first used here**, kakel asks:
+  *Use the password nas on this computer?* It names where it goes, and where it
+  was saved. Away from home, an address such as 10.0.0.30 can be somebody else's
+  computer. Quick Connect, a saved server, an agent's or a tunnel's connection,
+  a pick from the saved secrets and Type all ask, once.
+- **When a computer that could read them is removed**, kakel says so, and
+  Secrets keeps a list of what it could read, the passwords that sign in to
+  your servers first. Change the important ones where you use them, then here
+  with **Edit**, which ticks them off; tick one yourself where it doesn't
+  matter. The line *robin-laptop could read 45 of these. 3 are ticked off.*
+  stays until you are done, also after a restart.
+- **Turning it off** on a computer leaves its passwords and notes there, and
+  the others keep their copies. What you change on one no longer reaches the
+  other.
+
 ### Ports of your kakels
 
 A kakel offers a port to your other kakels, as T3 Code at

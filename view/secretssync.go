@@ -255,12 +255,11 @@ func (p *secretsPane) open(name string, page gunim.Node, u *gunim.UI) {
 // deletedPage is Recently deleted: what was removed in the last 30 days,
 // with Put Back.
 type deletedPage struct {
-	node   gunim.Node
-	table  *widget.Table
-	bar    *buttonBar
-	put    *widget.Button
-	byKey  map[widget.Key]app.DeletedItem
-	listed uint64
+	node  gunim.Node
+	table *widget.Table
+	bar   *buttonBar
+	put   *widget.Button
+	byKey map[widget.Key]app.DeletedItem
 }
 
 func newDeletedPage(p *secretsPane) *deletedPage {

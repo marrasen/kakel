@@ -203,6 +203,33 @@ out: the secrets kept on this computer only can't be read. Import the file
 again once they can*. A settling that holds records back says *1 waits until
 the secrets kept on this computer only can be read*.
 
+### Synced passwords and notes
+
+The passwords and notes in Secrets are **synced**, or **kept the same**, on the
+user's laptops and desktops; never "shared", which is for windows and
+machines. The switch is *Keep passwords and notes the same on my laptops and
+desktops*, in Secrets and in Settings › Network under **Passwords and notes**.
+A computer that has them **gives** them to one that **asks**: *Give
+robin-laptop your secrets?*, with **Allow** and **Refuse**, Refuse the default.
+It is **let in** then. A server **can't read them**. The lines under the switch
+say *The same on robin-laptop. Checked today at 14:02.*, *Waiting for your yes
+on robin-desktop. Its secrets must be unlocked.*, *robin-desktop refused. Turn
+this on to ask again.*, *Can't reach robin-laptop now…* and *Locked. Unlock to
+get what changed on robin-laptop.*
+
+An item with two different contents is **kept twice**, the second named after
+its computer: *GitHub (robin-laptop)*. A removed item is under **Recently
+deleted** for 30 days, and **Put Back** brings it back; *removed for good* is
+when it goes from there. An item taken out of the sync is **kept on this
+computer only** (above), and **Sync with my laptops and desktops** lets it sync
+again. A password from another computer is **used here for the first time**
+only after *Use the password nas on this computer?*. After a removal, the
+passwords to change are **ticked off**.
+
+A secrets file that another kakel holds is **busy**: *Your secrets are busy in
+another kakel. Try again in a moment.* It never says "on this computer": on a
+shared folder that kakel can be on another.
+
 ### Your network
 
 Your kakels together are **your network**, named by the user, as
