@@ -654,9 +654,15 @@ func (l *relayList) show(n app.NetworkState, u *gunim.UI) {
 // how the copy held stands against it, Replace certificate… and Remove.
 type relayRow struct {
 	held
-	dot   *widget.StatusDot
-	addr  *widget.Label
+	dot  *widget.StatusDot
+	addr *widget.Label
+	// about is the fingerprint, on a line of its own, as people compare
+	// it whole.
 	about *widget.Label
+	// sync says how the copy held stands against the relay, under the
+	// fingerprint, and synced folds it in.
+	sync   *widget.Label
+	synced *widget.Fold
 	// tip shows the address and the fingerprint whole, cut as they are
 	// in a narrow row.
 	tip    *widget.Tooltip
@@ -696,12 +702,15 @@ func newRelayRow() *relayRow {
 		cert: widget.NewButton("Replace certificate…"), remove: widget.NewButton("Remove")}
 	r.addr.Fades, r.about.Fades = true, true
 	r.about.Size = widget.CaptionSize
+	r.sync = faintLabel("")
+	r.sync.Fades, r.sync.Size = true, widget.CaptionSize
+	r.synced = widget.NewFold(under(r.sync, relaySays), false)
 	r.guardSays = faintLabel("")
 	r.guardSays.Fades, r.guardSays.Size = true, widget.CaptionSize
 	r.join = widget.NewButton("Add to the network")
 	r.join.Icon = icon.Smartphone
 	r.join.Tooltip = "Let phones use this hub, with the WireGuard app"
-	r.guard = widget.NewFold(r.guardSays, false)
+	r.guard = widget.NewFold(under(r.guardSays, relaySays), false)
 	r.guardJoin = widget.NewFold(under(buttons(r.join), linkUnder), false)
 	r.changed = widget.NewButton("This hub's WireGuard key changed…")
 	r.changed.Icon = icon.KeyRound
@@ -709,7 +718,7 @@ func newRelayRow() *relayRow {
 	r.moved = widget.NewFold(under(buttons(r.changed), linkUnder), false)
 	r.hubSays = faintLabel("")
 	r.hubSays.Fades, r.hubSays.Size = true, widget.CaptionSize
-	r.hub = widget.NewFold(r.hubSays, false)
+	r.hub = widget.NewFold(under(r.hubSays, relaySays), false)
 	r.letIn = widget.NewButton("Let kakels in over UDP")
 	r.letIn.Icon = icon.Network
 	r.letIn.Tooltip = "Your kakels reach this hub over UDP, on the port phones use, and need no TCP port"
@@ -730,16 +739,17 @@ func newRelayRow() *relayRow {
 	r.cert.Icon = icon.RefreshCw
 	r.remove.Kind, r.remove.Icon = widget.ButtonQuietDanger, icon.Trash2
 	// The head is a kakel row's: an icon, the address over the
-	// fingerprint, each on one line and fading out where it is cut, with
-	// both whole in a tooltip, and the dot. What the hub says, and the buttons, go
-	// under the words, in from the icon: a fold shut takes no room.
+	// fingerprint, each on a line of its own and fading out where it is
+	// cut, with both whole in a tooltip, and the dot. How it stands,
+	// what the hub says and the buttons go under the words, in from the
+	// icon: a fold shut takes no room.
 	r.addr.NoWrap, r.about.NoWrap = true, true
 	words := widget.Column(r.addr, r.about)
 	words.Cross, words.Gap = widget.CrossStretch, noGap
 	r.tip = widget.NewTooltip(words, "")
 	head := widget.Row(widget.NewIcon(icon.Server, "hub"), r.tip, r.dot).Grow(r.tip, 1)
 	head.Cross, head.Gap = widget.CrossCenter, settingsButtons
-	more := folded(r.hub, r.lost, r.hubJoin, r.hubTCP, r.hubTCPOn, r.guard, r.guardJoin, r.moved,
+	more := folded(r.synced, r.hub, r.lost, r.hubJoin, r.hubTCP, r.hubTCPOn, r.guard, r.guardJoin, r.moved,
 		under(buttons(r.cert, r.remove), relayButtons))
 	r.node = folded(head, under(more, relayIndent))
 	return r
@@ -749,6 +759,10 @@ func newRelayRow() *relayRow {
 // past the icon and the gap after it.
 var relayIndent = theme.Insets("kakel.network.relay.indent", geom.Insets{Left: 24})
 
+// relaySays is the room above a line of what a hub row says, under the
+// head, another line or a button.
+var relaySays = theme.Insets("kakel.network.relay.says", geom.Insets{Top: 4})
+
 // relayButtons is the room round a hub row's buttons: above, as under a
 // link, and below, setting the row apart from the next.
 var relayButtons = theme.Insets("kakel.network.relay.buttons", geom.Insets{Top: 10, Bottom: 6})
@@ -757,8 +771,10 @@ func (r *relayRow) show(rl app.NetRelay, can relayCan, u *gunim.UI) {
 	r.addr.Text = shownWhere(rl)
 	r.about.Text = rl.Fingerprint
 	if rl.Sync != "" {
-		r.about.Text = rl.Sync + " · " + rl.Fingerprint
+		// The words stay as they were while the line folds away.
+		r.sync.Text = rl.Sync
 	}
+	r.synced.SetOpen(rl.Sync != "", u)
 	r.tip.Text = r.addr.Text + "\n" + r.about.Text
 	r.dot.Ink, r.dot.Halo, r.dot.Label = look.Faint, false, "not reached"
 	if rl.Reached {

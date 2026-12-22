@@ -84,10 +84,16 @@ func TestHubRowsKeepTheirDotAndButtons(t *testing.T) {
 			if remove.Min.Y < name.Max.Y {
 				t.Errorf("at %v, row %d's Remove %v is not under its name %v", width, i, remove, name)
 			}
+			// Remove stands in its own row, with the row's room under
+			// it, and the next row's name below that row.
+			row, _ := lastUI.Bounds(r.node)
+			if room := row.Max.Y - remove.Max.Y; room < relayButtons.Get(lastUI.Theme()).Bottom {
+				t.Errorf("at %v, row %d's Remove %v has %v under it in its row %v", width, i, remove, room, row)
+			}
 			if i+1 < len(rows) {
 				next, _ := lastUI.Bounds(rows[i+1].addr)
-				if remove.Max.Y >= next.Min.Y {
-					t.Errorf("at %v, row %d's Remove %v reaches the next row's name %v", width, i, remove, next)
+				if next.Min.Y < row.Max.Y {
+					t.Errorf("at %v, row %d reaches down to %v, past the next row's name %v", width, i, row.Max.Y, next)
 				}
 			}
 		}
