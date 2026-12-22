@@ -61,11 +61,14 @@ type networkTab struct {
 	// phones is the member page's Phones section, while it is built.
 	// phoneSeq is the last NetPhoneAdd.Seq shown, and phonesWere how many
 	// phones there were as Add a phone opened.
-	phones     *phoneList
-	addrs      *phoneAddrs
-	ports      *netPorts
-	phoneSeq   uint64
-	phonesWere int
+	phones *phoneList
+	// secretsSync is the member page's Passwords and notes, while it is
+	// built.
+	secretsSync *syncKakels
+	addrs       *phoneAddrs
+	ports       *netPorts
+	phoneSeq    uint64
+	phonesWere  int
 	// relays is the member page's list of relays, while it is built.
 	relays *relayList
 	// leave is the button that leaves the network.
@@ -477,6 +480,7 @@ func (t *networkTab) memberPage() gunim.Node {
 	split := newSplitNote()
 	paper := newSheetSection(t.w)
 	secretsSync := newSyncKakels()
+	t.secretsSync = secretsSync
 	t.sync = func(n app.NetworkState, u *gunim.UI) {
 		title.Text = netTitle(n)
 		secretsSync.show(n.Secrets, u)

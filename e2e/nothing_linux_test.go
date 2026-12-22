@@ -68,7 +68,7 @@ func nothingStages() []nothingStage {
 			real: (*newcomer).officeJoins},
 		{name: "machine", what: "a machine shared on the desktop arrives on the others", needs: []int{462}, on: true,
 			real: (*newcomer).machine, standIn: (*newcomer).machine},
-		{name: "secret", what: "a password saved on the desktop arrives on the laptop, and on no server", needs: []int{472, 473, 474},
+		{name: "secret", what: "a password saved on the desktop arrives on the laptop, and on no server", needs: []int{472, 473, 474}, on: true,
 			real: (*newcomer).secret},
 		{name: "phone", what: "a phone on mobile data opens a service in the cabin", needs: []int{462, 468}, on: true,
 			real: (*newcomer).phone},
@@ -78,8 +78,8 @@ func nothingStages() []nothingStage {
 			real: (*newcomer).remove, standIn: (*newcomer).remove},
 		{name: "newhub", what: "the desktop dies, and the laptop takes over as the hub", needs: []int{464}, on: true,
 			real: (*newcomer).newHub},
-		{name: "lost", what: "every laptop and desktop is lost, and a new computer recovers all from the cabin's copy", needs: []int{465, 474, 483},
-			real: (*newcomer).lost, standIn: (*newcomer).lost},
+		{name: "lost", what: "every laptop and desktop is lost, and a new computer recovers all from the cabin's copy", needs: []int{465, 474, 483}, on: true,
+			real: (*newcomer).lost},
 	}
 }
 
@@ -1156,6 +1156,13 @@ func (d *newcomer) secret() {
 	k.click(sw, "Save", named("button", "Save"))
 	k.find(sw, "the password saved", saying(secretName))
 	d.click(k, sw, at, "the switch to sync", checked(syncSwitch, false))
+	// It says who gets them, who can't read them, and that the recovery
+	// sheet opens them too.
+	q, ok := k.anyShows(saying("Your recovery sheet"), longest)
+	if !ok {
+		d.t.Fatalf("step %d: %s: turning syncing on asks nothing", d.n, at)
+	}
+	d.click(k, q, at, "Turn On", named("button", "Turn On"))
 	d.givesSecrets(d.laptop, d.lw, robinLaptop)
 	d.givesSecrets(d.office, d.ow, robinOffice)
 	d.synced = true
@@ -1168,7 +1175,9 @@ func (d *newcomer) secret() {
 
 // givesSecrets turns syncing on on l, called name, and has the desktop
 // give it the passwords. It joined before there was anything to sync, so
-// the desktop asks, and both show four words, as for a join.
+// the desktop asks. Where the desktop didn't let it into the network itself,
+// as the workstation, both show four words, as for a join, and Robin picks
+// the laptop's on the desktop; then Allow.
 func (d *newcomer) givesSecrets(l *kakel, lw, name string) {
 	d.t.Helper()
 	const at = "#474"
@@ -1179,16 +1188,19 @@ func (d *newcomer) givesSecrets(l *kakel, lw, name string) {
 	if !ok {
 		d.t.Fatalf("step %d: not built yet: %s: the desktop doesn't ask whether to give %s the passwords", d.n, at, name)
 	}
-	var right string
-	for _, n := range k.findAll(win, func(n node) bool { return n.shown() && fourWords.MatchString(n.Name) }) {
-		if len(l.findAll(lsw, func(m node) bool { return m.shown() && m.Name == n.Name })) > 0 {
-			right = n.Name
+	if words := k.findAll(win, func(n node) bool { return n.shown() && fourWords.MatchString(n.Name) }); len(words) > 0 {
+		var right string
+		for _, n := range words {
+			if len(l.findAll(lsw, func(m node) bool { return m.shown() && m.Name == n.Name })) > 0 {
+				right = n.Name
+			}
 		}
+		if right == "" {
+			d.t.Fatalf("step %d: the desktop shows none of %s's words (%s)", d.n, name, at)
+		}
+		d.click(k, win, at, name+"'s words", func(n node) bool { return n.shown() && n.Name == right })
 	}
-	if right == "" {
-		d.t.Fatalf("step %d: the desktop shows none of %s's words (%s)", d.n, name, at)
-	}
-	d.click(k, win, at, name+"'s words", func(n node) bool { return n.shown() && n.Name == right })
+	d.click(k, win, at, "Allow", named("button", "Allow"))
 }
 
 // secretsIn opens Secrets in window win of k, unlocked, and is the
@@ -1467,7 +1479,12 @@ func (d *newcomer) remove() {
 		if !ok {
 			d.t.Fatalf("step %d: not built yet: #474: removing %s, which could read the synced passwords, lists none to change", d.n, robinOffice)
 		}
-		d.needs(l, win, "#474", secretName+" among the passwords to change", saying(secretName))
+		d.click(l, win, "#474", "Show", named("button", "Show"))
+		list, ok := l.anyShows(saying(robinOffice+" could read these"), longest)
+		if !ok {
+			d.t.Fatalf("step %d: #474: Show opens no list of what %s could read", d.n, robinOffice)
+		}
+		d.needs(l, list, "#474", secretName+" among the passwords to change", saying(secretName))
 	}
 	removed := func() string {
 		if st := k.state(); st.Network.ID != "" || !slices.Contains(st.Notices, "This kakel was removed from "+networkName) {

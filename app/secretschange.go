@@ -81,6 +81,7 @@ func (a *app) secretsCouldRead(name string) {
 	}
 	a.sync.local.Change = &changeList{Device: name, At: time.Now(), Items: items}
 	a.secretsLocalSave()
+	a.secretsSyncShown()
 	n := len(items)
 	what := "your passwords and notes"
 	if n > 0 {

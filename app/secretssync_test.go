@@ -1,0 +1,301 @@
+package app
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/marrasen/kakel/secrets"
+)
+
+// syncPair is a desktop that runs the hub and a laptop in its network, each
+// with its secrets open, the desktop holding a password, and syncing off.
+func syncPair(t *testing.T) (desk, lap *app) {
+	t.Helper()
+	desk, lap, _ = hubAndLaptop(t)
+	for _, a := range []*app{desk, lap} {
+		a.showVault()
+		waitAll(t, "the secrets open", func() bool { return a.st.Secrets.Open }, desk, lap)
+	}
+	desk.handle(PutSecret{Name: "Bank", User: "robin", Kind: secrets.Password, Value: "correct horse"})
+	waitAll(t, "the password saved", func() bool { return hasItem(desk, "Bank") }, desk, lap)
+	return desk, lap
+}
+
+// hasItem says whether a lists an item called name.
+func hasItem(a *app, name string) bool {
+	return slices.ContainsFunc(a.st.Secrets.Items, func(it SecretItem) bool { return it.Name == name })
+}
+
+// itemOf is the item called name on a.
+func itemOf(t *testing.T, a *app, name string) SecretItem {
+	t.Helper()
+	i := slices.IndexFunc(a.st.Secrets.Items, func(it SecretItem) bool { return it.Name == name })
+	if i < 0 {
+		t.Fatalf("no %s among %+v", name, a.st.Secrets.Items)
+	}
+	return a.st.Secrets.Items[i]
+}
+
+// answerAsk answers the question title on a, once it is there, running what
+// apps post meanwhile.
+func answerAsk(t *testing.T, title string, ans AskAnswered, a *app, others ...*app) Ask {
+	t.Helper()
+	q := waitAsk(t, title, a, others...)
+	ans.ID = q.ID
+	a.handle(ans)
+	return q
+}
+
+// turnOn turns syncing on on the desktop, as its user says yes.
+func turnOn(t *testing.T, desk, lap *app) {
+	t.Helper()
+	desk.handle(SecretsSyncOn{})
+	q := answerAsk(t, "Keep passwords and notes the same?", AskAnswered{Yes: true}, desk, lap)
+	if q.Yes != "Turn On" || !slices.ContainsFunc(q.Facts, func(f AskFact) bool { return f.Name == "Your recovery sheet" }) {
+		t.Errorf("the question is %+v", q)
+	}
+	waitAll(t, "syncing on on the desktop", func() bool { return desk.st.Secrets.Sync.Syncs }, desk, lap)
+}
+
+// laptopHears waits for the laptop's switch to say that the desktop has
+// syncing on, as its user would before clicking it.
+func laptopHears(t *testing.T, desk, lap *app) {
+	t.Helper()
+	waitAll(t, "the laptop to hear of it", func() bool {
+		lap.secretsLook()
+		return strings.Contains(lap.st.Secrets.Sync.Line, "has this on")
+	}, desk, lap)
+}
+
+// The desktop turns syncing on, the laptop asks, and the desktop's user says
+// yes: the password saved on the desktop is on the laptop, and the line on
+// each says that they have the same ones.
+func TestAPasswordSavedOnTheDesktopComesToTheLaptopOnceItSaysYes(t *testing.T) {
+	desk, lap := syncPair(t)
+	if s := desk.st.Secrets.Sync; !s.Shown || s.On || !strings.Contains(s.Line, "A change on one comes to the others") {
+		t.Fatalf("before, the desktop's switch says %+v", s)
+	}
+	turnOn(t, desk, lap)
+	laptopHears(t, desk, lap)
+	lap.handle(SecretsSyncOn{})
+	waitAll(t, "the laptop to ask", func() bool { return strings.HasPrefix(lap.st.Secrets.Sync.Line, "Waiting for your yes") }, desk, lap)
+	if lap.st.Secrets.Sync.Tone != "busy" {
+		t.Errorf("the laptop's line is %+v", lap.st.Secrets.Sync)
+	}
+	q := waitAsk(t, "Give "+lap.net.info.DeviceName+" your secrets?", desk, lap)
+	if q.Yes != "Allow" || q.No != "Refuse" || !q.Careful {
+		t.Errorf("the question is %+v", q)
+	}
+	ans := AskAnswered{ID: q.ID, Yes: true}
+	if len(q.Pick) > 0 {
+		ans.Picked = lap.st.Secrets.Sync.Words
+	}
+	desk.handle(ans)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("laptop: %+v\nnotices %+v\ndesktop: %+v\nnotices %+v", lap.st.Secrets.Sync, lap.st.Notices, desk.st.Secrets.Sync, desk.st.Notices)
+		}
+	})
+	waitAll(t, "the password on the laptop", func() bool { return hasItem(lap, "Bank") }, desk, lap)
+	waitAll(t, "the laptop to say so", func() bool {
+		lap.secretsLook()
+		return lap.st.Secrets.Sync.Syncs && lap.st.Secrets.Sync.Tone == "good"
+	}, desk, lap)
+	if it := itemOf(t, lap, "Bank"); !it.Synced || it.User != "robin" {
+		t.Errorf("on the laptop it is %+v", it)
+	}
+}
+
+// A refusal reaches the laptop, which says so, and asks no more.
+func TestARefusedLaptopSaysSoAndStopsAsking(t *testing.T) {
+	desk, lap := syncPair(t)
+	turnOn(t, desk, lap)
+	laptopHears(t, desk, lap)
+	lap.handle(SecretsSyncOn{})
+	answerAsk(t, "Give "+lap.net.info.DeviceName+" your secrets?", AskAnswered{Yes: false}, desk, lap)
+	waitAll(t, "the laptop told", func() bool {
+		lap.secretsLook()
+		return strings.Contains(lap.st.Secrets.Sync.Line, "refused")
+	}, desk, lap)
+	if s := lap.st.Secrets.Sync; s.On || s.Tone != "unsure" || hasItem(lap, "Bank") {
+		t.Errorf("refused, the laptop says %+v, and has the password: %v", s, hasItem(lap, "Bank"))
+	}
+}
+
+// Turned off on the desktop, after a question that says what stays, it is
+// off there, and the password stays.
+func TestTurningItOffAsksAndKeepsThePasswords(t *testing.T) {
+	desk, lap := syncPair(t)
+	turnOn(t, desk, lap)
+	desk.handle(SecretsSyncOff{})
+	q := answerAsk(t, "Turn it off on this computer?", AskAnswered{Yes: true}, desk, lap)
+	if q.Yes != "Turn Off" || !strings.Contains(q.Text, "stay here") {
+		t.Errorf("the question is %+v", q)
+	}
+	waitAll(t, "it off", func() bool { desk.secretsLook(); return !desk.st.Secrets.Sync.On }, desk, lap)
+	if !hasItem(desk, "Bank") {
+		t.Error("the password went with it")
+	}
+}
+
+// A password removed where the secrets sync is under Recently deleted, and
+// Put Back brings it back.
+func TestARemovedPasswordIsPutBackFromRecentlyDeleted(t *testing.T) {
+	desk, lap := syncPair(t)
+	turnOn(t, desk, lap)
+	waitAll(t, "it synced", func() bool { return itemOf(t, desk, "Bank").Synced }, desk, lap)
+	desk.handle(RemoveSecret{ID: itemOf(t, desk, "Bank").ID})
+	waitAll(t, "it gone", func() bool { return !hasItem(desk, "Bank") }, desk, lap)
+	desk.handle(ShowRecentlyDeleted{})
+	waitAll(t, "it listed", func() bool { return len(desk.st.Secrets.Sync.Deleted) == 1 }, desk, lap)
+	d := desk.st.Secrets.Sync.Deleted[0]
+	if d.Name != "Bank" || !d.Here || d.Ends.Sub(d.Gone) < 29*24*60*60*1e9 {
+		t.Errorf("Recently deleted lists %+v", d)
+	}
+	desk.handle(PutSecretBack{Record: d.Record})
+	waitAll(t, "it back, and said", func() bool {
+		return hasItem(desk, "Bank") && lastSaid(desk, "is back").Title == "Bank is back"
+	}, desk, lap)
+}
+
+// Kept on this computer only, a synced password is out of the sync, and its
+// Where says so; Sync again brings it back in.
+func TestAPasswordKeptOnThisComputerOnlyAndLetSyncAgain(t *testing.T) {
+	desk, lap := syncPair(t)
+	turnOn(t, desk, lap)
+	waitAll(t, "it synced", func() bool { return itemOf(t, desk, "Bank").Synced }, desk, lap)
+	desk.handle(KeepSecretHere{ID: itemOf(t, desk, "Bank").ID, OthersKeep: true})
+	waitAll(t, "it kept here, and said", func() bool {
+		return hasItem(desk, "Bank") && itemOf(t, desk, "Bank").Here && lastSaid(desk, "on this computer only").Title == "Bank is kept on this computer only"
+	}, desk, lap)
+	if it := itemOf(t, desk, "Bank"); it.Synced {
+		t.Errorf("kept here, it is %+v", it)
+	}
+	desk.handle(LetSecretSync{ID: itemOf(t, desk, "Bank").ID})
+	waitAll(t, "it synced again", func() bool { return hasItem(desk, "Bank") && itemOf(t, desk, "Bank").Synced }, desk, lap)
+}
+
+// syncedPair is syncPair with syncing on on both, the password on the laptop.
+func syncedPair(t *testing.T) (desk, lap *app) {
+	t.Helper()
+	desk, lap = syncPair(t)
+	turnOn(t, desk, lap)
+	laptopHears(t, desk, lap)
+	lap.handle(SecretsSyncOn{})
+	q := waitAsk(t, "Give "+lap.net.info.DeviceName+" your secrets?", desk, lap)
+	ans := AskAnswered{ID: q.ID, Yes: true}
+	if len(q.Pick) > 0 {
+		ans.Picked = lap.st.Secrets.Sync.Words
+	}
+	desk.handle(ans)
+	waitAll(t, "the password on the laptop", func() bool { return hasItem(lap, "Bank") }, desk, lap)
+	return desk, lap
+}
+
+// The wrong words picked refuse the laptop, and say why.
+func TestTheWrongWordsPickedRefuseTheLaptop(t *testing.T) {
+	desk, lap := syncPair(t)
+	turnOn(t, desk, lap)
+	laptopHears(t, desk, lap)
+	lap.handle(SecretsSyncOn{})
+	q := waitAsk(t, "Give "+lap.net.info.DeviceName+" your secrets?", desk, lap)
+	if len(q.Pick) == 0 {
+		// The desktop let the laptop into the network, so it knows it and
+		// asks no words: asked as by one it didn't let in, as a workstation
+		// the laptop let in, it does.
+		asks := desk.net.m.SecretsAsks()
+		if len(asks) != 1 {
+			t.Fatalf("the desktop is asked %+v", asks)
+		}
+		ask := asks[0]
+		ask.Known = false
+		desk.secretsGiveAsk(desk.net.m, ask, "unknown")
+		waitAll(t, "the question with words", func() bool {
+			for _, x := range desk.st.Asks {
+				if len(x.Pick) > 0 {
+					q = x
+					return true
+				}
+			}
+			return false
+		}, desk, lap)
+	}
+	if len(q.Pick) != 3 || !slices.Contains(q.Pick, lap.st.Secrets.Sync.Words) || q.PickNote == "" {
+		t.Fatalf("the question is %+v, and the laptop shows %q", q, lap.st.Secrets.Sync.Words)
+	}
+	wrong := q.Pick[slices.IndexFunc(q.Pick, func(p string) bool { return p != lap.st.Secrets.Sync.Words })]
+	desk.handle(AskAnswered{ID: q.ID, Yes: true, Picked: wrong})
+	waitAll(t, "the desktop to say so", func() bool {
+		return lastSaid(desk, "doesn't get your secrets").Title != ""
+	}, desk, lap)
+	waitAll(t, "the laptop told", func() bool { lap.secretsLook(); return strings.Contains(lap.st.Secrets.Sync.Line, "refused") }, desk, lap)
+}
+
+// A password that came from another computer asks before it is first typed
+// here, saying where it goes and where it was saved; a no sends it nowhere,
+// and after a yes it asks no more.
+func TestAPasswordFromAnotherComputerAsksBeforeItsFirstUseHere(t *testing.T) {
+	_, lap := syncedPair(t)
+	id := itemOf(t, lap, "Bank").ID
+	if _, _, asks := lap.firstUse(id); !asks {
+		t.Fatal("the password from the desktop doesn't ask before its first use")
+	}
+	lap.handle(TypeSecret{ID: id, Into: "p1"})
+	q := answerAsk(t, "Use the password Bank on this computer?", AskAnswered{Yes: false}, lap)
+	if q.Yes != "Connect" || !q.Careful || len(q.Facts) == 0 || q.Facts[0].Label != "Goes to" {
+		t.Errorf("the question is %+v", q)
+	}
+	if _, _, asks := lap.firstUse(id); !asks {
+		t.Error("a no let it be used")
+	}
+	lap.handle(TypeSecret{ID: id, Into: "p1"})
+	answerAsk(t, "Use the password Bank on this computer?", AskAnswered{Yes: true}, lap)
+	waitAll(t, "it used", func() bool { _, _, asks := lap.firstUse(id); return !asks }, lap)
+	// What the desktop made there never asks.
+	if _, _, asks := lap.firstUse("nothing like it"); asks {
+		t.Error("an unknown item asks")
+	}
+}
+
+// Removing a computer that could read them lists what it could read, from a
+// question that says so; Edit ticks one off, and the list stays after a
+// restart until every one is ticked.
+func TestARemovedComputerLeavesAListToChangeThatEditTicksOff(t *testing.T) {
+	desk, lap := syncedPair(t)
+	name := lap.net.info.DeviceName
+	q := removeClick(t, desk, lap.net.info.Device)
+	desk.handle(asIs(q, "", nil, nil))
+	told := answerAsk(t, name+" is removed from Home", AskAnswered{Yes: false}, desk, lap)
+	if !strings.Contains(told.Text, "Change the important ones") || told.Yes != "Show" {
+		t.Errorf("the question is %+v", told)
+	}
+	c := desk.st.Secrets.Sync.Change
+	if c == nil || c.Device != name || c.Total != 1 || c.Ticked != 0 || len(c.Items) != 1 || c.Items[0].Name != "Bank" {
+		t.Fatalf("the list is %+v", c)
+	}
+	if !slices.ContainsFunc(desk.st.Secrets.Sync.News, func(n SecretsNews) bool { return n.Kind == NewsChange }) {
+		t.Errorf("no line asks for a look: %+v", desk.st.Secrets.Sync.News)
+	}
+	// Kept on disk: a kakel started anew has it.
+	desk.sync.local, desk.sync.read = secretsLocal{}, false
+	desk.secretsSyncShown()
+	if c := desk.st.Secrets.Sync.Change; c == nil || c.Total != 1 {
+		t.Fatalf("read again, the list is %+v", c)
+	}
+	desk.handle(PutSecret{ID: c.Items[0].ID, Name: "Bank", User: "robin", Kind: secrets.Password, Value: "battery staple"})
+	waitAll(t, "it ticked off, and the list done", func() bool { return desk.st.Secrets.Sync.Change == nil }, desk)
+	if n := lastSaid(desk, "ticked off"); n.Title == "" {
+		t.Errorf("nothing says the list is done: %+v", desk.st.Notices)
+	}
+}
+
+// A file another kakel holds is said in words of their own, which don't say
+// where that kakel is: on a shared folder it can be on another computer (#557).
+func TestASecretsFileThatIsBusyIsSaidInWordsOfItsOwn(t *testing.T) {
+	got := secretsWhy(fmt.Errorf("reading the secrets: %w", secrets.ErrBusy))
+	if got != SecretsBusy || strings.Contains(got, "this computer") {
+		t.Errorf("it says %q", got)
+	}
+}

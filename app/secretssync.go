@@ -287,6 +287,10 @@ func (a *app) secretsLooked(m *netmember.Member, out secretsLooked) {
 		if out.rep.Sent > 0 {
 			a.netKickAll()
 		}
+		if r := out.rep; r.Added+r.Changed+r.Removed+r.PutBack+r.Joined > 0 {
+			// What came is in the file: the list reads it again.
+			a.showVault()
+		}
 	case out.err != nil && !errors.Is(out.err, netmember.ErrSecretsOff) && !errors.Is(out.err, netmember.ErrNotReader):
 		s.err = out.err
 		s.look = errors.Is(out.err, netmember.ErrSecretsNew)
@@ -944,18 +948,19 @@ func (a *app) secretsGiveAsk(m *netmember.Member, ask netmember.SecretsAsk, key 
 				return
 			}
 			switch {
-			case err != nil && !errors.Is(err, errDeclined):
-				// Closed: asked again at the next unlock.
+			case errors.Is(err, errDeclined), err == nil && !ans.Yes:
+				// Refuse, or the question closed, which is a no too: Refuse
+				// is the default.
+				a.secretsRefuse(m, ask)
+			case err != nil:
+				// Gone with its window, or kakel: asked again at the next
+				// look.
 				delete(a.sync.asked, key)
-			case err == nil && ans.Yes && (right == "" || ans.Picked == right):
+			case right == "" || ans.Picked == right:
 				a.secretsGive(m, ask, name)
-			case err == nil && ans.Yes:
+			default:
 				a.failed(name+" doesn't get your secrets", "Those are not the words it showed. If you didn't pick them by mistake, remove it from your network.")
 				a.secretsRefuse(m, ask)
-			case err == nil:
-				a.secretsRefuse(m, ask)
-			default:
-				delete(a.sync.asked, key)
 			}
 		})
 	}()
