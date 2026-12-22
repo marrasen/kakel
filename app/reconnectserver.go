@@ -10,20 +10,21 @@ import (
 	"github.com/marrasen/kakel/remote"
 )
 
-// Reconnecting to servers. A connection to a server that drops with tunnels open that connect automatically is made
-// again by itself, as one to a kakel of the user's own is, and the tunnels open again over it.
+// Reconnecting to servers. A connection to a server that drops with tunnels open that connect automatically, or with
+// its files in a file manager pane, is made again by itself, as one to a kakel of the user's own is, and the tunnels
+// and files open again over it.
 
 // steadyAfter is how long a connection to a server has to last for the next drop to be tried again as soon as the first.
 const steadyAfter = time.Minute
 
-// silentFor is how long a connection with tunnels that connect automatically goes unanswered before it is closed, to
-// be made again. A variable for the tests.
+// silentFor is how long a connection with tunnels that connect automatically, or files in a file manager pane, goes
+// unanswered before it is closed, to be made again. A variable for the tests.
 var silentFor = 30 * time.Second
 
 // reconnectServer makes the dropped connection to the server name, which lasted lived, again by itself, where tunnels
-// wait for it.
+// or file manager panes wait for it.
 func (a *app) reconnectServer(name machines.ID, lived time.Duration) {
-	if a.gone || a.rejoins[name] != nil || !a.tunnelsWait(name) {
+	if a.gone || a.rejoins[name] != nil || !a.tunnelsWait(name) && !a.filesWait(name) {
 		return
 	}
 	r := &rejoin{server: true, name: name}
@@ -31,9 +32,10 @@ func (a *app) reconnectServer(name machines.ID, lived time.Duration) {
 		r.tries = a.rejoinTries[name]
 	}
 	a.rejoins[name] = r
-	log.Printf("connecting to %s again, for its tunnels", oneLine(a.machines.Name(name)))
+	log.Printf("connecting to %s again, for its tunnels or files", oneLine(a.machines.Name(name)))
 	a.watchRejoin(name, r)
 	a.nextRejoin(name, r)
+	a.tellFilePanes(name)
 }
 
 // connectTunnelServers connects, as kakel starts, to each saved server with a tunnel that connects automatically, and
@@ -112,10 +114,10 @@ func (a *app) tunnelsNotBack(name machines.ID) {
 	}
 }
 
-// stopIdleRejoin stops connecting to the server m once no tunnel waits for it.
+// stopIdleRejoin stops connecting to the server m once no tunnel or file manager pane waits for it.
 func (a *app) stopIdleRejoin(m machines.ID) {
 	r := a.rejoins[m]
-	if r == nil || !r.server || a.tunnelsWait(m) || r.opening && slices.Contains(a.tunnelServers(), m) {
+	if r == nil || !r.server || a.tunnelsWait(m) || a.filesWait(m) || r.opening && slices.Contains(a.tunnelServers(), m) {
 		return
 	}
 	a.stopRejoin(m, r)
@@ -125,10 +127,10 @@ func (a *app) stopIdleRejoin(m machines.ID) {
 }
 
 // unanswered closes conn, the connection to the server id, which has not answered for silentFor, where tunnels that
-// connect automatically are open over it, for it to be made again.
+// connect automatically, or files in a file manager pane, are open over it, for it to be made again.
 func (a *app) unanswered(id machines.ID, conn *remote.Conn) {
 	a.quiet = true
-	if a.gone || a.machines.Get(id).Conn != conn ||
+	if a.gone || a.machines.Get(id).Conn != conn || !a.filesWait(id) &&
 		!slices.ContainsFunc(a.st.Tunnels, func(t Tunnel) bool { return t.Live && t.Machine == id && a.autoTunnel(t) }) {
 		return
 	}

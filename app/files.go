@@ -280,6 +280,7 @@ func (a *app) keepFiles(machine machines.ID, f vfs.FS) vfs.FS {
 	}
 	a.machines.At(machine).Files = f
 	a.fmBack(machine, f)
+	a.watchFiles(machine, f)
 	return f
 }
 

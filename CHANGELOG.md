@@ -126,6 +126,11 @@ older kakel lacks the hub's door key.
   it shows what it read last, and typing and terminals go on. A busy file says
   *Your secrets are busy in another kakel. Try again in a moment.*, and the
   passphrase you typed stays.
+- **A file browser connects again by itself.** When the connection to its server
+  or kakel dropped, it said "Open its files again to connect again", and stayed
+  that way, also after `F5`. Now kakel connects again and the folder comes back.
+  After **Disconnect**, or when signing in needs you, `F5` connects. See
+  USAGE.md › "Files come back too".
 - A window of another kakel that drops every connection before it says what
   windows it has no longer says "Connecting to…" for ever. kakel tries a few
   times, waiting longer each time, then says the connection was lost and offers

@@ -130,7 +130,7 @@ func TestAServersFilesInTheFileManager(t *testing.T) {
 	}
 
 	m.set(nil)
-	if _, err := m.ReadDir(context.Background(), dir); err == nil || !strings.Contains(err.Error(), "connection to web ended") {
+	if _, err := m.ReadDir(context.Background(), dir); err == nil || !strings.Contains(err.Error(), "connection to web ended. Press F5") {
 		t.Fatalf("with the connection gone, a read made %v", err)
 	}
 	m.set(f)

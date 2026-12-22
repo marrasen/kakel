@@ -24,7 +24,8 @@ import (
 
 // rejoin is a dropped connection being made again: to a kakel of the user's own, or to a server.
 type rejoin struct {
-	// server says it is to a server, over SSH, which has no panes waiting: only tunnels.
+	// server says it is to a server, over SSH, which has no terminals waiting: only tunnels and file manager
+	// panes.
 	server bool
 	// name is the machine it is to.
 	name machines.ID
@@ -104,6 +105,7 @@ func (a *app) rejoinSaved(name machines.ID) {
 			}
 		}
 		a.watchRejoin(name, r)
+		a.tellFilePanes(name)
 	}
 	if !r.trying {
 		a.tryRejoin(name, r)
@@ -188,6 +190,7 @@ func (a *app) reconnectOwn(name machines.ID, w *machines.Window) {
 	}
 	a.watchRejoin(name, r)
 	a.nextRejoin(name, r)
+	a.tellFilePanes(name)
 }
 
 // unheardMost is how many connections in a row to a kakel may drop before it said what it has open: after the last,
@@ -516,7 +519,9 @@ func signInWords(err error) string {
 // reconnected from.
 func (a *app) rejoinStuck(name machines.ID, r *rejoin, err error) {
 	r.halt()
+	tunnels := a.tunnelsWait(name)
 	a.tunnelsNotBack(name)
+	defer a.tellFilePanes(name)
 	if r.server {
 		delete(a.rejoins, name)
 		log.Printf("stopped connecting to %s: %s", oneLine(a.machines.Name(name)), oneLine(err.Error()))
@@ -524,7 +529,15 @@ func (a *app) rejoinStuck(name machines.ID, r *rejoin, err error) {
 			a.failed("Couldn't connect to "+a.machines.Name(name), signInWords(err)+" Connect to it to open its tunnels.")
 			return
 		}
-		a.failed("Couldn't reconnect to "+a.machines.Name(name), signInWords(err)+" Connect to it to open its tunnels again.")
+		how := " Connect to it to open its tunnels again."
+		if !tunnels {
+			how = " Press F5 in its files to sign in."
+		}
+		if a.filesDialing(name) {
+			// F5 was pressed already, and asks now
+			return
+		}
+		a.failed("Couldn't reconnect to "+a.machines.Name(name), signInWords(err)+how)
 		return
 	}
 	r.stuck = true
@@ -532,8 +545,13 @@ func (a *app) rejoinStuck(name machines.ID, r *rejoin, err error) {
 	how := " Choose Reconnect in one of its panes to sign in."
 	if len(r.was) == 0 {
 		how = " Open a window on it from Machines to sign in."
+		if a.filesWait(name) {
+			how = " Press F5 in its files to sign in."
+		}
 	}
-	a.failed("Couldn't reconnect to "+a.machines.Name(name), signInWords(err)+how)
+	if !a.filesDialing(name) {
+		a.failed("Couldn't reconnect to "+a.machines.Name(name), signInWords(err)+how)
+	}
 	for _, id := range r.was {
 		if a.has(id) {
 			a.setPane(id, func(p *Pane) { p.Reconnecting = false })
@@ -866,6 +884,7 @@ func (a *app) stopRejoin(name machines.ID, r *rejoin) {
 	r.halt()
 	delete(a.rejoins, name)
 	a.tunnelsNotBack(name)
+	a.tellFilePanes(name)
 	if done := r.restDone; done != nil {
 		r.rest, r.restDone = nil, nil
 		done()
