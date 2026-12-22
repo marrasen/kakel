@@ -529,7 +529,7 @@ func (a *app) keptMissing(k *windowWait) {
 		return
 	}
 	if !w.Serve.Heard() {
-		a.keptFailed(k, "Couldn't open "+k.name, on+" has not said what windows it has.", nil)
+		a.keptFailed(k, "Couldn't open "+k.name, on+" hasn't said what windows it has yet.", nil)
 		return
 	}
 	_, _, names := windowThere(w, k.name)

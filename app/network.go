@@ -752,7 +752,7 @@ func (a *app) netTakes(m *netmember.Member) {
 	if a.net.stop != nil {
 		a.net.stop()
 	}
-	a.net.m, a.net.info, a.net.keysHow, a.net.print = m, m.Told(), m.KeysHow.Words(), m.Fingerprint()
+	a.net.m, a.net.info, a.net.keysHow, a.net.print = m, m.Told(), m.KeysKept().Words(), m.Fingerprint()
 	a.net.cur.Store(nil)
 	a.net.roster, _ = m.Roster()
 	a.net.names, a.net.phoneMap = m.Names(), phoneMapHere{}

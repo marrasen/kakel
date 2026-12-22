@@ -760,6 +760,10 @@ func (a *app) windowGone(name machines.ID, w *machines.Window, why error) {
 			a.fmGone(key)
 		}
 	})
+	if w.Leaving || w.Serve.Heard() {
+		// However it ended, the drops before it were not in a row with the next.
+		delete(a.unheard, name)
+	}
 	said := "Its panes here have ended."
 	switch going := w.Serve.Going(); {
 	case goingSaid(going) != "":
@@ -776,6 +780,10 @@ func (a *app) windowGone(name machines.ID, w *machines.Window, why error) {
 			log.Printf("lost the connection to the kakel %s", oneLine(a.machines.Name(name)))
 		}
 		if a.comesBack(name, w) {
+			if a.droppedUnheard(name, w) {
+				a.showWindows()
+				return
+			}
 			// The user's own: made again by itself, with nothing asked
 			log.Printf("connecting to the kakel %s again", oneLine(a.machines.Name(name)))
 			a.reconnectOwn(name, w)

@@ -722,8 +722,10 @@ type app struct {
 	heldGone bool
 	// rejoins are the dropped connections being made again by themselves, by the machine: to kakels of the user's own,
 	// and to servers with tunnels that connect automatically. rejoinTries are the tries a server's last one took.
+	// unheard counts the connections in a row to a kakel that dropped before it said what it has open.
 	rejoins     map[machines.ID]*rejoin
 	rejoinTries map[machines.ID]int
+	unheard     map[machines.ID]int
 	// kakelAsked are the windows on kakels of the network asked for and
 	// not there yet, and tabsComing the kakels whose tabs are being opened
 	// here.
@@ -1194,6 +1196,7 @@ func newApp(c gunim.Client, sh *screen.Shells) *app {
 		saying:       map[string]string{},
 		openedFor:    map[string]bool{},
 		rejoins:      map[machines.ID]*rejoin{},
+		unheard:      map[machines.ID]int{},
 		rejoinTries:  map[machines.ID]int{},
 		kakelAsked:   map[machines.ID]*kakelAsk{},
 		tabsComing:   map[machines.ID]*tabsComing{},

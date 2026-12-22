@@ -161,6 +161,8 @@ func (a *app) reconnectOwn(name machines.ID, w *machines.Window) {
 	r := &rejoin{name: name, was: map[string]string{}, run: w.Serve.Run(),
 		again: ConnectWindow{Addr: w.Addr, KeyFile: w.KeyFile, ID: name, Via: w.Via, ViaSet: true, Only: true, InPlace: true, NoAsk: true}}
 	r.saved, _ = a.savedWay(name)
+	// The waits grow on over connections that dropped before it said what it has open
+	r.tries = max(0, a.unheard[name]-1)
 	for farID, id := range w.Bound {
 		// A pane whose program ended before the drop stays ended
 		if !a.paneNamed(id).Ended || a.restarting[id] {
@@ -186,6 +188,38 @@ func (a *app) reconnectOwn(name machines.ID, w *machines.Window) {
 	}
 	a.watchRejoin(name, r)
 	a.nextRejoin(name, r)
+}
+
+// unheardMost is how many connections in a row to a kakel may drop before it said what it has open: after the last,
+// it is no longer connected to again by itself.
+const unheardMost = 5
+
+// droppedUnheard counts w, the connection to the kakel name that dropped, where it dropped before it said what it has
+// open, and reports whether it was the last of unheardMost in a row. Then it is not made again: the windows here that
+// wait for it say the connection was lost, and offer Retry, and its panes end.
+func (a *app) droppedUnheard(name machines.ID, w *machines.Window) bool {
+	if w.Serve.Heard() {
+		return false
+	}
+	a.unheard[name]++
+	if a.unheard[name] < unheardMost {
+		return false
+	}
+	delete(a.unheard, name)
+	on := a.machines.Name(name)
+	log.Printf("stopped reconnecting to the kakel %s: it dropped %d connections in a row before it said what it has open", oneLine(on), unheardMost)
+	a.machines.At(name).Dropped = false
+	for _, k := range a.kept.waits {
+		if k.machine == name && !k.failed {
+			a.keptFailed(k, "Couldn't open "+k.name, "The connection to "+on+" was lost.", nil)
+		}
+	}
+	if a.rejoins[name] != nil {
+		a.giveUpRejoin(name)
+	} else {
+		a.tunnelsNotBack(name)
+	}
+	return true
 }
 
 // watchRejoin has r tried at once as the computer wakes or its network changes, until it is halted.
@@ -546,13 +580,31 @@ func (a *app) rejoined(name machines.ID) {
 		})
 	}
 	go func() {
-		select {
-		case <-w.Serve.Listed():
-		case <-a.ctx.Done():
-			return
+		if a.heard(w) {
+			a.events <- func() { a.showAgainOn(name, w, r) }
 		}
-		a.events <- func() { a.showAgainOn(name, w, r) }
 	}()
+}
+
+// heard waits for window w to say what it has open, and reports false should kakel end first. Where w ended its list
+// before it said, as it does when the connection drops a moment after it is made, it waits for w to be let go of too,
+// or to stay for dropWait, as one that refuses to say does.
+func (a *app) heard(w *machines.Window) bool {
+	select {
+	case <-w.Serve.Listed():
+	case <-a.ctx.Done():
+		return false
+	}
+	if w.Serve.Heard() {
+		return true
+	}
+	select {
+	case <-w.Gone:
+	case <-time.After(dropWait):
+	case <-a.ctx.Done():
+		return false
+	}
+	return true
 }
 
 // showAgainOn shows each pane here that waited for r the pane it showed on window w before, or, with kakel there
@@ -562,7 +614,7 @@ func (a *app) showAgainOn(name machines.ID, w *machines.Window, r *rejoin) {
 	if a.rejoins[name] != r || a.machines.Get(name).Window != w {
 		return
 	}
-	if w.Serve.Run() == "" && r.run != "" {
+	if !w.Serve.Heard() && r.run != "" {
 		// It went before it said what it has open: it drops, and the panes wait on
 		return
 	}

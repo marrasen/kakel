@@ -890,7 +890,7 @@ func (m *Member) keepCode(code string) error {
 // that does. The file is left alone, for keepCode may have just put that
 // newer code in it, and the next keepCode or ForgetNewCode replaces it.
 func (m *Member) NewCode() (network.RecoveryCode, bool) {
-	raw, _, err := keyseal.Read(filepath.Join(m.Dir, codeFile), codeID(m.Info.Network))
+	raw, _, err := keyseal.Read(filepath.Join(m.Dir, codeFile), codeID(m.Told().Network))
 	if err != nil {
 		return network.RecoveryCode{}, false
 	}

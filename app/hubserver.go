@@ -178,7 +178,7 @@ func hubRole(m *netmember.Member) error {
 // those of its network m, or with none the ones kept for the hub to name.
 func hubKakelKeys(dir string, m *netmember.Member) (netmember.Keys, error) {
 	if m != nil {
-		return m.Keys, nil
+		return m.KeysNow(), nil
 	}
 	return netmember.HubKeys(dir)
 }

@@ -105,6 +105,14 @@ older kakel lacks the hub's door key.
 
 ### Fixed
 
+- A window of another kakel that drops every connection before it says what
+  windows it has no longer says "Connecting to…" for ever. kakel tries a few
+  times, waiting longer each time, then says the connection was lost and offers
+  **Retry**. A kakel that drops once, or restarts, still comes back by itself.
+  (#551)
+- A connection made just as **Replace keys** moved this computer to its new keys
+  could, rarely, read its key half replaced. It now reads the old key or the
+  new one. (#552)
 - **A computer let in and removed at once is told it was removed.** When a
   computer was let in, and taken out again before it heard, as with the
   recovery sheet used while it joined, it said that nobody let it in. It now

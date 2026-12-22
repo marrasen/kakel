@@ -509,6 +509,39 @@ func TestTheFirewallIsLookedAtAgain(t *testing.T) {
 	}
 }
 
+// A look at the firewall that is slow, as PowerShell is, holds the next one
+// back rather than having it skipped: each of the looks after the hub
+// starts is made, one after the other.
+func TestASlowLookAtTheFirewallHoldsTheNextBack(t *testing.T) {
+	withFakeAwake(t)
+	var mu sync.Mutex
+	looks, running, overlapped := 0, 0, false
+	was, wasAfter := firewallCheck, hubFirewallAfter
+	firewallCheck = func(context.Context, int, bool) []string {
+		mu.Lock()
+		looks++
+		running++
+		overlapped = overlapped || running > 1
+		mu.Unlock()
+		time.Sleep(20 * time.Millisecond)
+		mu.Lock()
+		running--
+		mu.Unlock()
+		return nil
+	}
+	hubFirewallAfter = []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond}
+	t.Cleanup(func() { firewallCheck, hubFirewallAfter = was, wasAfter })
+	count := func() int { mu.Lock(); defer mu.Unlock(); return looks }
+	a, _ := hubApp(t)
+	waitFor(t, a, "three looks", func() bool { return count() == 3 && !a.hub.looking })
+	time.Sleep(50 * time.Millisecond)
+	mu.Lock()
+	defer mu.Unlock()
+	if looks != 3 || overlapped {
+		t.Fatalf("looked %d times, two at once %v", looks, overlapped)
+	}
+}
+
 // With no tray to stay in, the hub keeps kakel when its last window
 // goes, and asks Exit's question: No opens a window again, Yes ends
 // kakel and the hub. The Hub section says closing asks.

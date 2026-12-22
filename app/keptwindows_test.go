@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -456,9 +457,12 @@ func TestAKakelWithNoWindowListsNone(t *testing.T) {
 
 // dropsFirst stands for the kakel served at to: each connection it takes before release is a kakel that ends the
 // control channel before it says anything of itself, with the connection held until release, which ends it. From
-// release on it carries each connection to to.
+// release on it carries each connection to to. With whole set, each connection is dropped a moment after its control
+// channel ends, rather than held. conns counts the connections it took.
 type dropsFirst struct {
 	addr    string
+	whole   atomic.Bool
+	conns   atomic.Int32
 	mu      sync.Mutex
 	freed   bool
 	held    []net.Conn
@@ -504,6 +508,7 @@ func newDropsFirst(t *testing.T, to, hostKey string) *dropsFirst {
 			if err != nil {
 				return
 			}
+			d.conns.Add(1)
 			d.mu.Lock()
 			freed := d.freed
 			if !freed {
@@ -515,7 +520,7 @@ func newDropsFirst(t *testing.T, to, hostKey string) *dropsFirst {
 				continue
 			}
 			go func() {
-				_, chans, reqs, err := ssh.NewServerConn(c, cfg)
+				sc, chans, reqs, err := ssh.NewServerConn(c, cfg)
 				if err != nil {
 					return
 				}
@@ -528,6 +533,10 @@ func newDropsFirst(t *testing.T, to, hostKey string) *dropsFirst {
 					if ch, creqs, err := nch.Accept(); err == nil {
 						go ssh.DiscardRequests(creqs)
 						_ = ch.Close()
+						if d.whole.Load() {
+							time.Sleep(20 * time.Millisecond)
+							_ = sc.Close()
+						}
 					}
 				}
 			}()
@@ -587,5 +596,117 @@ func TestAKakelThatDropsBeforeItSaysIsNotCalledAnothers(t *testing.T) {
 	pumpKept(t, a, b, "build shown", func() bool { return k.failed || shownHere(b, "build") != nil })
 	if k.failed {
 		t.Fatalf("dropped, it says %+v", b.st.Waits[k.pane])
+	}
+}
+
+// A kakel that takes every connection and drops it before it says what windows it has is connected to a few times, each
+// wait longer than the one before, and then the window says the connection was lost. Retry connects again, and once
+// the kakel says, its window opens.
+func TestAKakelThatAlwaysDropsBeforeItSaysIsTriedAFewTimes(t *testing.T) {
+	was := rejoinPaces
+	rejoinPaces = []time.Duration{50 * time.Millisecond, 150 * time.Millisecond, 300 * time.Millisecond, 600 * time.Millisecond}
+	t.Cleanup(func() { rejoinPaces = was })
+	a, b := keepingApps(t)
+	d := newDropsFirst(t, a.st.Serving.Addr, a.serving.hostKey)
+	d.whole.Store(true)
+	h, _ := b.machines.Saved("desk")
+	host, port, err := net.SplitHostPort(d.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.Address, h.Port = host, atoi(t, port)
+	if err := b.book.Put(h, h.Name); err != nil {
+		t.Fatal(err)
+	}
+	b.st.Saved = b.book.Hosts()
+	start := time.Now()
+	b.handle(OpenKeptWindow{Machine: "desk", Name: "build"})
+	pumpKept(t, a, b, "it to say the connection was lost", func() bool { k := waitHere(b); return k != nil && k.failed })
+	k := waitHere(b)
+	took := time.Since(start)
+	if st := b.st.Waits[k.pane]; st.Failed != "Couldn't open build" || st.Why != "The connection to desk was lost." {
+		t.Fatalf("it says %+v", st)
+	}
+	if n := d.conns.Load(); n != int32(unheardMost) {
+		t.Fatalf("connected %d times, not %d", n, unheardMost)
+	}
+	// The waits between grew, rather than each being the first
+	if least := rejoinPaces[0] + rejoinPaces[1] + rejoinPaces[2]; took < least {
+		t.Fatalf("it said so after %v, sooner than %v", took, least)
+	}
+	if b.rejoins["desk"] != nil {
+		t.Fatal("it is still tried")
+	}
+	n := d.conns.Load()
+	pumpFor(a, b, 2*time.Second)
+	if got := d.conns.Load(); got != n {
+		t.Fatalf("connected %d more times after it said so", got-n)
+	}
+	d.release()
+	b.handle(RetryWaiting{Pane: k.pane})
+	pumpKept(t, a, b, "build shown", func() bool { return k.failed || shownHere(b, "build") != nil })
+	if k.failed {
+		t.Fatalf("after Retry, it says %+v", b.st.Waits[k.pane])
+	}
+}
+
+// pumpFor runs a's and b's events for d.
+func pumpFor(a, b *app, d time.Duration) {
+	end := time.After(d)
+	for {
+		a.publish()
+		b.publish()
+		select {
+		case f := <-a.events:
+			f()
+		case f := <-b.events:
+			f()
+		case <-end:
+			return
+		}
+	}
+}
+
+// A kakel that said what it has open before its connection dropped starts the count of drops anew: however many
+// dropped unsaid before, it is connected to again by itself.
+func TestAKakelThatSaidBeforeItDroppedIsConnectedToAgain(t *testing.T) {
+	a, b := keepingApps(t)
+	if err := b.dialInPlace("desk", func(error) {}); err != nil {
+		t.Fatal(err)
+	}
+	pumpKept(t, a, b, "connected, and heard", func() bool {
+		w := b.machines.Get("desk").Window
+		return w != nil && w.Serve.Heard() && len(a.serving.clients) == 1
+	})
+	b.unheard["desk"] = unheardMost - 1
+	w := b.machines.Get("desk").Window
+	dropAll(a)
+	pumpKept(t, a, b, "connected again, and heard", func() bool {
+		now := b.machines.Get("desk").Window
+		return now != nil && now != w && now.Serve.Heard()
+	})
+	if n := b.unheard["desk"]; n != 0 {
+		t.Fatalf("%d drops still counted", n)
+	}
+}
+
+// The drops counted before are forgotten too when a connection that was heard is let go of rather than drops: the
+// next to drop is the first of its row.
+func TestAHeardConnectionLetGoOfStartsTheCountOfDropsAnew(t *testing.T) {
+	a, b := keepingApps(t)
+	if err := b.dialInPlace("desk", func(error) {}); err != nil {
+		t.Fatal(err)
+	}
+	pumpKept(t, a, b, "connected, and heard", func() bool {
+		w := b.machines.Get("desk").Window
+		return w != nil && w.Serve.Heard() && len(a.serving.clients) == 1
+	})
+	b.unheard["desk"] = unheardMost - 1
+	if err := b.disconnectWindow("desk"); err != nil {
+		t.Fatal(err)
+	}
+	pumpKept(t, a, b, "let go of", func() bool { return b.machines.Get("desk").Window == nil })
+	if n := b.unheard["desk"]; n != 0 {
+		t.Fatalf("%d drops still counted", n)
 	}
 }
