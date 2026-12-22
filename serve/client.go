@@ -112,8 +112,10 @@ type Window struct {
 
 	// listed is closed once the first list of what the other window has
 	// open has been read, or once none will be: listedOnce closes it.
+	// gotList tells the two apart: it is set as the first list is read.
 	listed     chan struct{}
 	listedOnce sync.Once
+	gotList    bool
 
 	// yield is DialConfig.Yield, never nil, and large holds the one large
 	// screen of its panes' that may be held at a time: see ScreenPane.
@@ -555,6 +557,7 @@ func (w *Window) watch() {
 			} else {
 				w.open, w.folders, w.machines, w.run, w.watchOnly = snap.Open, snap.Folders, snap.Machines, snap.Run, snap.Watch
 				w.waiting, w.whole, w.shared = snap.Waiting, snap.Whole, snap.Shared
+				w.gotList = true
 			}
 			w.mu.Unlock()
 			if snap.Going == "" {
@@ -574,6 +577,17 @@ func (w *Window) listedNow() { w.listedOnce.Do(func() { close(w.listed) }) }
 // names a machine by what the window calls it waits for it, bounded:
 // the list arrives a moment after the connection is made.
 func (w *Window) Listed() <-chan struct{} { return w.listed }
+
+// Heard reports whether the other window's first list has been read.
+// Listed closes without one where the window refuses to say, or where
+// the control channel ends first, as it does when the connection drops
+// a moment after it is made: then what the window would have said of
+// itself, Whole among it, is not known, rather than said to be no.
+func (w *Window) Heard() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.gotList
+}
 
 // Addr is where this window was reached.
 func (w *Window) Addr() string { return w.addr }
