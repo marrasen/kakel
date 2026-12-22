@@ -18,6 +18,7 @@ import (
 	"github.com/marrasen/gunim/install"
 
 	"github.com/marrasen/kakel/internal/keyseal"
+	"github.com/marrasen/kakel/internal/testport"
 	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/remote"
@@ -692,7 +693,7 @@ func TestTheStepShareSaysThatEverythingIsOn(t *testing.T) {
 	must(t, err)
 	must(t, os.MkdirAll(filepath.Dir(at), 0o700))
 	must(t, os.WriteFile(at, []byte("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ3rFYbVyjuUu7nAyyzVKTuqFQ8jV5mUZxV5kuWX5u4w phone\n"), 0o600))
-	must(t, a.startServing(StartServing{Port: "0"}))
+	must(t, a.startServing(StartServing{Port: strconv.Itoa(testport.TCP(t))}))
 	toShare(t, a)
 	if !a.st.Network.Steps.Everything {
 		t.Fatal("Everything is on as the steps open, and the step doesn't say so")
@@ -703,7 +704,7 @@ func TestTheStepShareSaysThatEverythingIsOn(t *testing.T) {
 	if a.st.Network.Steps.Draft.Use {
 		t.Error("what was picked is lost")
 	}
-	must(t, a.startServing(StartServing{Port: "0"}))
+	must(t, a.startServing(StartServing{Port: strconv.Itoa(testport.TCP(t))}))
 	waitFor(t, a, "the step to say that Everything is on again", func() bool { return a.st.Network.Steps.Everything })
 	madeBySteps(t, a)
 	onPaperNow(t, a)

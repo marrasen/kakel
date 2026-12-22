@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/marrasen/kakel/internal/testport"
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/relay"
 )
@@ -456,14 +457,11 @@ func TestMoveTheHubHere(t *testing.T) {
 	}
 }
 
+// freeUDP is a port for a hub to start on later: one the system hands
+// out to nobody by itself meanwhile.
 func freeUDP(t *testing.T) int {
 	t.Helper()
-	c, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = c.Close() }()
-	return c.LocalAddr().(*net.UDPAddr).Port
+	return testport.UDP(t)
 }
 
 // cutMove has the move cut as the version goes to the old hub: after it

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/marrasen/kakel/internal/keyseal"
+	"github.com/marrasen/kakel/internal/testport"
 	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/relay"
@@ -245,7 +246,9 @@ func joinOld(t *testing.T, rel *release, a, b string) {
 // beta32Hub runs the hub of beta.32, and is its claim line.
 func beta32Hub(t *testing.T) (*exec.Cmd, string) {
 	t.Helper()
-	cmd := exec.Command(beta32.program(t), "hub", t.TempDir(), "127.0.0.1:0")
+	// A test starts a hub of its own on this one's port once it is gone, so
+	// the port is one the system hands out to nobody by itself meanwhile.
+	cmd := exec.Command(beta32.program(t), "hub", t.TempDir(), testport.Local(testport.UDP(t)))
 	cmd.Env = append(os.Environ(), "KAKEL_KEYSEAL=off")
 	out, err := cmd.StdoutPipe()
 	if err != nil {

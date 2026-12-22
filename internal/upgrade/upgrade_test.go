@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/marrasen/kakel/internal/keyseal"
+	"github.com/marrasen/kakel/internal/testport"
 	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/relay"
@@ -42,7 +43,10 @@ func TestNetworkMovesToUDPAlone(t *testing.T) {
 	// The network as the released kakel makes it: its relay over TCP, an
 	// old laptop that makes the network, and an old desktop that joins.
 	var r struct{ Addr, Fingerprint, Claim string }
-	relayOld := beta31.start(t, &r, "relay", relayDir, "127.0.0.1:0")
+	// The relay starts again on its addresses as it is updated, and later,
+	// so its ports are ones the system hands out to nobody by itself
+	// meanwhile.
+	relayOld := beta31.start(t, &r, "relay", relayDir, testport.Local(testport.TCP(t)))
 	beta31.run(t, nil, "create", rootA, r.Addr, r.Fingerprint, r.Claim)
 	var inv struct{ Link, ID string }
 	beta31.run(t, &inv, "invite", rootA, "admin")
@@ -57,7 +61,7 @@ func TestNetworkMovesToUDPAlone(t *testing.T) {
 
 	// The relay is updated: the same folder, TCP as before, and QUIC on
 	// WireGuard's port without being asked.
-	rl := startRelay(t, relayDir, r.Addr, "127.0.0.1:0")
+	rl := startRelay(t, relayDir, r.Addr, testport.Local(testport.UDP(t)))
 	udpPort := rl.udpPort
 
 	// The desktop is updated, syncs over TCP as before, and its owner

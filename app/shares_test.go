@@ -4,7 +4,6 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"io"
-	"net"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -17,6 +16,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/marrasen/kakel/internal/testhome"
+	"github.com/marrasen/kakel/internal/testport"
 	"github.com/marrasen/kakel/relay"
 	"github.com/marrasen/kakel/serve"
 	"github.com/marrasen/kakel/settings"
@@ -156,7 +156,7 @@ func TestAddingAKeyToRemoteAccessLetsItIn(t *testing.T) {
 	if _, err := serve.Allow(a.serving.allowed, authorizedLine(owner.PublicKey(), "owner")); err != nil {
 		t.Fatal(err)
 	}
-	a.handle(StartServing{Port: "0"})
+	a.handle(StartServing{Port: strconv.Itoa(testport.TCP(t))})
 	if a.serving.server == nil {
 		t.Fatalf("remote access did not start: %+v", a.st.Notices)
 	}
@@ -520,12 +520,9 @@ func TestOffIsAPauseForASavedShare(t *testing.T) {
 	shares := a.settings.Shares()
 	id := shares[len(shares)-1].ID
 	a.handle(AddPerson{Text: authorizedLine(bob.PublicKey(), "bob"), Share: id})
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := l.Addr().(*net.TCPAddr).Port
-	_ = l.Close()
+	// The share listens on it, stops and listens on it again: a port the
+	// system hands out to nobody by itself meanwhile.
+	port := testport.TCP(t)
 	win, _ := a.paneWin(a.st.Panes[0].ID)
 	a.handle(EditShare{ID: id, Edit: func(sh *settings.Share) {
 		sh.Where = settings.ShareWhere{OnPort: true, Port: &port, Reach: settings.ReachHere}

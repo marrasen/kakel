@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/marrasen/kakel/internal/testhome"
+	"github.com/marrasen/kakel/internal/testport"
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/screen"
 
@@ -61,7 +62,9 @@ func servedAppWith(t *testing.T, before func(a *app)) (a *app, win *serve.Window
 	if err := os.WriteFile(a.serving.allowed, []byte(line), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	a.handle(StartServing{Port: "0"})
+	// Tests stop serving and serve again on the same port, so it is one the
+	// system hands out to nobody by itself meanwhile.
+	a.handle(StartServing{Port: strconv.Itoa(testport.TCP(t))})
 	if !a.st.Serving.On {
 		t.Fatalf("asked to serve, the window says %+v, notices %+v", a.st.Serving, a.st.Notices)
 	}
@@ -280,7 +283,7 @@ func clientOf(t *testing.T, a *app) (b *app, keyFile string) {
 	if err := a.stopServing(); err != nil {
 		t.Fatal(err)
 	}
-	a.handle(StartServing{Port: "0"})
+	a.handle(StartServing{Port: strconv.Itoa(testport.TCP(t))})
 	w := gunimtest.New(t, geom.Sz(400, 300), nil)
 	b = newApp(w.Client(), screen.NewShells())
 	b.ctx = t.Context()
