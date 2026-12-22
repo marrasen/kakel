@@ -237,6 +237,9 @@ type Member struct {
 	// beside it writes (Change). Those that write wait for each other in turns,
 	// so one of them reads it as it is.
 	infoMu sync.RWMutex
+	// seen is member.json as this kakel last read or wrote it, guarded by
+	// infoMu: what Info holds apart from it, this kakel changed (keepOthers).
+	seen *Info
 	// waitMu guards waits, the forks the recovery key signed that wait on
 	// relays that can't be read, the oldest first; waitsRead says what was
 	// kept of them before this start is read.
@@ -317,6 +320,7 @@ func Open(dir string) (*Member, error) {
 		// In its place, a recovery is over (Member.rescued).
 		m.Info.Recovering = false
 	}
+	m.seen = copyInfo(m.Info)
 	if _, err := os.Stat(filepath.Join(dir, keysFile)); errors.Is(err, fs.ErrNotExist) {
 		// A key replacement stopped after the old keys went and before
 		// the new took their place: the new ones, which the roster names.
@@ -427,15 +431,21 @@ var moveFolder = os.Rename
 // abandon takes away a folder start made, keys and all.
 func (m *Member) abandon() { _ = drop(m.Dir, m.Info.Network) }
 
-// Save writes member.json.
+// Save writes member.json, with what another kakel on the folder changed in
+// it meanwhile, where this one changed nothing (keepOthers).
 func (m *Member) Save() error {
-	m.infoMu.RLock()
+	m.infoMu.Lock()
+	defer m.infoMu.Unlock()
+	m.keepOthers()
 	b, err := json.MarshalIndent(m.Info, "", "\t")
-	m.infoMu.RUnlock()
 	if err != nil {
 		return err
 	}
-	return writeWhole(filepath.Join(m.Dir, memberFile), b)
+	if err := writeWhole(filepath.Join(m.Dir, memberFile), b); err != nil {
+		return err
+	}
+	m.seen = copyInfo(m.Info)
+	return nil
 }
 
 // WriteWhole puts body at path in one step: a crash leaves the old file
@@ -903,12 +913,27 @@ func (m *Member) PushName(ctx context.Context) error {
 // kakel lacks the data key, member.json already holds the change while the
 // record doesn't: it says so (DeviceOwed), and the next sync that can
 // writes it then (catchUpDevice).
+//
+// It writes what another kakel on the folder changed in member.json meanwhile,
+// where this one changed nothing (keepOthers), so as not to take back the
+// other's question to be let in to the synced secrets. With no record ID
+// known, as this kakel opened before the first record was written, it takes
+// over the latest of its own in the copy (ownDeviceRecord): a new one would be
+// a second, and the others would keep whichever they read last.
 func (m *Member) writeDevice() error {
+	m.readOthers()
 	body, err := m.deviceBody()
 	if err != nil {
 		return err
 	}
 	id := m.Told().DeviceRecord
+	if id == "" {
+		if r, err := m.Roster(); err == nil {
+			if ring, err := m.Store.Keyring(m.Keys.Box); err == nil {
+				id, _ = m.ownDeviceRecord(r, ring)
+			}
+		}
+	}
 	if id == "" {
 		id = network.NewOwnID(m.Info.Device)
 	}
@@ -943,7 +968,9 @@ func (m *Member) deviceBody() ([]byte, error) {
 // the copy held is sealed with a key this kakel lacks, which every kakel on
 // the folder sees alike and is mended by one write. The record written has
 // this kakel's values as they are now, so where another kakel on the folder
-// wrote it meanwhile, the later change is the one kept, once.
+// wrote it meanwhile, the later write is the one kept, once. What this kakel
+// didn't change, as a question the other asked, it takes from member.json
+// first (writeDevice).
 //
 // It does nothing without the data key of r's epoch, and after a write that
 // failed it doesn't try the same record again in this run of kakel, so a write
@@ -958,6 +985,7 @@ func (m *Member) catchUpDevice(r *network.Roster, ring network.Keyring) {
 	if _, ok := r.Device(m.Info.Device); !ok {
 		return
 	}
+	m.settleDeviceRecords(r, ring)
 	if !m.deviceOwed(r, ring) {
 		return
 	}
