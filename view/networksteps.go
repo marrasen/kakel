@@ -401,10 +401,10 @@ func (s *networkSteps) hubPage() stepPage {
 	runRow := widget.Row(run, copyRun).Grow(run, 1)
 	runRow.Cross, runRow.Gap = widget.CrossCenter, settingsControl
 	line := s.typeIn("The line, kakelhub1.…", &s.draft.Line, again)
-	relayAt := s.typeIn("The relay's address, as home.example.com:7443", &s.draft.Relay, again)
-	print := s.typeIn("Fingerprint the relay printed, SHA256:…", &s.draft.Print, again)
-	claim := s.typeIn("Claim token the relay printed", &s.draft.Claim, again)
-	older := widget.NewSection("I run an older kakel -relay there", ntColumn(
+	relayAt := s.typeIn("The hub's address, as home.example.com:7443", &s.draft.Relay, again)
+	print := s.typeIn("Fingerprint the hub printed, SHA256:…", &s.draft.Print, again)
+	claim := s.typeIn("Claim token the hub printed", &s.draft.Claim, again)
+	older := widget.NewSection("My hub there is an older kakel -relay", ntColumn(
 		faintLabel("If it prints a claim line, paste that above. If not, type what it printed here."), relayAt, print, claim),
 		s.draft.Relay != "")
 	v.enter(host, line, relayAt, print, claim)
@@ -499,7 +499,7 @@ func (s *networkSteps) routerPage() stepPage {
 	says := newPhoneLineIn(stepUnder)
 	waysBack := rich("Go ", "Back", " and put the hub in another place of yours, or on a server you rent.")
 	if away {
-		waysBack = rich("Put the hub ", "in another place of yours", ", or on a server you rent: under Relays on the Network page, choose Add a hub….")
+		waysBack = rich("Put the hub ", "in another place of yours", ", or on a server you rent: under Every hub, in order, on the Network page, choose Add a hub….")
 	}
 	ways := widget.NewFold(stepPart("What you can do", "Do one of these. Until then, your computers reach each other at home only.", numbered(
 		rich("Ask your provider for ", "a public IPv4 address", " of your own. Some give one for free."), waysBack)), false)

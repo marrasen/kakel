@@ -26,7 +26,7 @@ func TestCheckSaysWhatTheRelayIs(t *testing.T) {
 	n := newTestNet(t)
 	pin := n.relay.Pin()
 	if r := CheckNetworkRelay(ctx(t), n.addr, pin); r.State != CheckUnclaimed {
-		t.Errorf("a relay waiting for its token: %v %v", r.State, r.Err)
+		t.Errorf("a hub waiting for its token: %v %v", r.State, r.Err)
 	}
 	if r := CheckNetworkRelay(ctx(t), n.addr, nil); r.State != CheckPortOpen {
 		t.Errorf("with no fingerprint: %v %v", r.State, r.Err)
@@ -39,7 +39,7 @@ func TestCheckSaysWhatTheRelayIs(t *testing.T) {
 	// The check left no roster behind: the token still works.
 	n.pushed()
 	if r := CheckNetworkRelay(ctx(t), n.addr, pin); r.State != CheckClaimed || r.Seen != Fingerprint(pin) {
-		t.Errorf("a claimed relay: %v %v", r.State, r.Err)
+		t.Errorf("a claimed hub: %v %v", r.State, r.Err)
 	}
 	// It lost its roster and records but knows its network.
 	_ = n.relay.Close()
@@ -50,7 +50,7 @@ func TestCheckSaysWhatTheRelayIs(t *testing.T) {
 	}
 	n.start()
 	if r := CheckNetworkRelay(ctx(t), n.addr, pin); r.State != CheckEmpty || !r.State.Fine() {
-		t.Errorf("a relay that lost its roster: %v %v", r.State, r.Err)
+		t.Errorf("a hub that lost its roster: %v %v", r.State, r.Err)
 	}
 	// Nothing listens.
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -73,7 +73,7 @@ func TestCheckAnUnownedRelayWithNoToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	if r := CheckNetworkRelay(ctx(t), n.addr, n.relay.Pin()); r.State != CheckClaimed {
-		t.Errorf("a relay letting nobody in: %v %v", r.State, r.Err)
+		t.Errorf("a hub letting nobody in: %v %v", r.State, r.Err)
 	}
 }
 
@@ -138,7 +138,7 @@ func TestUsageStepsBringUpARelay(t *testing.T) {
 	cl := &NetworkClient{Addr: addr, Pin: pin, Key: m.key}
 	defer cl.Close()
 	if _, err := cl.PushRosters(ctx(t), RosterPush{Rosters: []network.SignedRoster{roster}, Claim: token}); err != nil {
-		t.Fatalf("the claim token printed did not claim the relay: %v", err)
+		t.Fatalf("the claim token printed did not claim the hub: %v", err)
 	}
 	check("It is claimed", false, "-fingerprint", fp)
 
@@ -288,6 +288,11 @@ func TestCheckSaysClaimedOnlyWhenTurnedAway(t *testing.T) {
 		{"the push dropped", split(empty, drop), CheckFailed},
 		{"the push taken", split(empty, empty), CheckFailed},
 		{"a claim token wanted", split(empty, refuse(http.StatusForbidden, claimRefused)), CheckUnclaimed},
+		// An older hub says relay, and a new hub must still read as unclaimed.
+		{"a claim token wanted, in an older hub's words", split(empty, refuse(http.StatusForbidden,
+			"a new relay takes its first roster with the claim token it printed; kakel -relay -network-claim prints a new one")), CheckUnclaimed},
+		{"a claim token wanted, in the words of a build between", split(empty, refuse(http.StatusForbidden, claimRefusedHub)), CheckUnclaimed},
+		{"a hub's claim token wanted", split(empty, refuse(http.StatusForbidden, hubClaimRefused)), CheckUnclaimed},
 		{"another 403 to the push", split(empty, refuse(http.StatusForbidden, "not yours")), CheckEmpty},
 	} {
 		addr, pin := fakeRelay(t, c.h)
@@ -326,7 +331,19 @@ func TestCheckFindsAnotherServer(t *testing.T) {
 		}
 	}()
 	r = CheckNetworkRelay(ctx(t), ln.Addr().String(), pin)
-	if r.State != CheckNoAnswer || !strings.Contains(r.Say(ln.Addr().String()), "did not answer as a kakel network relay") {
+	if r.State != CheckNoAnswer || !strings.Contains(r.Say(ln.Addr().String()), "did not answer as a kakel hub") {
 		t.Errorf("an SSH server: %v %v", r.State, r.Err)
+	}
+}
+
+// The claim refusal keeps an older kakel's words on the wire, and says
+// hub to a person.
+func TestClaimRefusedSaysHub(t *testing.T) {
+	err := &NetRefusedError{Status: http.StatusForbidden, Why: claimRefused}
+	if said := err.Error(); strings.Contains(said, "relay takes") || !strings.Contains(said, "a new hub takes its first roster") {
+		t.Errorf("said %q", said)
+	}
+	if !strings.Contains(claimRefused, "a new relay takes its first roster") {
+		t.Errorf("the words on the wire changed: %q", claimRefused)
 	}
 }

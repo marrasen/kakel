@@ -228,7 +228,7 @@ func phoneStatusWords(p app.NetPhone, now time.Time) string {
 	case len(p.Unheard) == 1:
 		return "waiting for " + p.Unheard[0] + " to say when it connected"
 	case len(p.Unheard) > 1:
-		return "waiting for the relays to say when it connected"
+		return "waiting for the hubs to say when it connected"
 	}
 	return "never connected"
 }
@@ -249,9 +249,9 @@ func phoneAgo(d time.Duration) string {
 func phoneNoteWords(p app.NetPhone) (says string, trouble bool) {
 	switch {
 	case p.CutShort && p.Here:
-		return "Adding it was cut short. kakel takes it off again once every relay answers and your secrets are unlocked, unless you choose Show the codes again… first", true
+		return "Adding it was cut short. kakel takes it off again once every hub answers and your secrets are unlocked, unless you choose Show the codes again… first", true
 	case p.CutShort:
-		return "Adding it was cut short. kakel takes it off again once every relay answers and your secrets are unlocked", true
+		return "Adding it was cut short. kakel takes it off again once every hub answers and your secrets are unlocked", true
 	case p.Lost:
 		return "codes lost: give it a new key", true
 	case !p.Known:
@@ -358,7 +358,7 @@ func (t *networkTab) phoneNamePage(n app.NetworkState) phoneStepPage {
 	})
 	again := widget.NewButton("Try again")
 	again.Icon = icon.RefreshCw
-	again.Tooltip = "Try every relay's tunnel again"
+	again.Tooltip = "Try every hub's tunnel again"
 	again.OnClick = func(u *gunim.UI) gunim.Intent { return app.NetworkPhoneTry{} }
 	cancel := widget.NewButton("Cancel")
 	cancel.OnClick = func(u *gunim.UI) gunim.Intent { return app.NetworkPhoneDone{} }
@@ -374,13 +374,13 @@ func (t *networkTab) phoneNamePage(n app.NetworkState) phoneStepPage {
 		row = []gunim.Node{back, next, again, cancel}
 	}
 	col := ntColumn(label, name,
-		faintLabel("Meanwhile kakel tries each relay's tunnel, as the phone will use it."),
+		faintLabel("Meanwhile kakel tries each hub's tunnel, as the phone will use it."),
 		list, note.fold, buttons(row...))
 	return phoneStepPage{node: col, first: name, show: func(n app.NetworkState, u *gunim.UI) {
 		add := n.PhoneAdd
 		syncPhoneRelays(list, n, u)
 		next.Disabled, next.Why = add.Why != "" || n.Busy != "", add.Why
-		again.Disabled, again.Why = !add.Again || n.Busy != "", "Every relay is fine, or still being tried"
+		again.Disabled, again.Why = !add.Again || n.Busy != "", "Every hub is fine, or still being tried"
 		if n.Busy != "" {
 			next.Why, again.Why = n.Busy, n.Busy
 		}
@@ -506,18 +506,18 @@ func (t *networkTab) phoneRelaysPage() phoneStepPage {
 	next.OnClick = func(u *gunim.UI) gunim.Intent { return app.NetworkPhoneNext{} }
 	again := widget.NewButton("Try again")
 	again.Icon = icon.RefreshCw
-	again.Tooltip = "Ask every relay again"
+	again.Tooltip = "Ask every hub again"
 	again.OnClick = func(u *gunim.UI) gunim.Intent { return app.NetworkPhoneTry{} }
 	stop := widget.NewButton("Close")
 	stop.Tooltip = "The phone stays in the network"
 	stop.OnClick = func(u *gunim.UI) gunim.Intent { return app.NetworkPhoneDone{} }
 	note := newFormNote()
-	col := ntColumn(faintLabel("Each relay has a code of its own."), list, note.fold, buttons(next, again, stop))
+	col := ntColumn(faintLabel("Each hub has a code of its own."), list, note.fold, buttons(next, again, stop))
 	return phoneStepPage{node: col, first: next, show: func(n app.NetworkState, u *gunim.UI) {
 		add := n.PhoneAdd
 		syncPhoneRelays(list, n, u)
 		next.Disabled, next.Why = add.Why != "" || n.Busy != "", add.Why
-		again.Disabled, again.Why = !add.Again || n.Busy != "", "Every relay is fine, or still being asked"
+		again.Disabled, again.Why = !add.Again || n.Busy != "", "Every hub is fine, or still being asked"
 		if n.Busy != "" {
 			next.Why, again.Why = n.Busy, n.Busy
 		}
@@ -843,7 +843,7 @@ func (t *networkTab) phoneStartPage() phoneStepPage {
 				rich("Add the page to the phone's ", "home screen", ", to find it again.")),
 			link,
 			faintLabel("The start page lists what the phone can open. Chrome says \"Not secure\" beside its address, as it is plain http: "+
-				"the tunnel under it is encrypted as far as the relay.")),
+				"the tunnel under it is encrypted as far as the hub.")),
 		buttons(done))
 	return phoneStepPage{node: node, first: done, show: func(n app.NetworkState, u *gunim.UI) {
 		text := n.PhoneAdd.Code.Text.Text()

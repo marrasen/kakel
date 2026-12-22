@@ -39,9 +39,9 @@ const (
 	phoneNotIn phoneWhy = relay.RefusePhoneNotIn
 	// Check 2: the relay that knocked is in the roster with its
 	// WireGuard key, and that key is in the entry's Via.
-	phoneRelayUnknown phoneWhy = "the relay that knocked isn't in this kakel's roster"
-	phoneRelayNoWG    phoneWhy = "the relay that knocked has no WireGuard key in the network"
-	phoneNotVia       phoneWhy = "the relay that knocked may not carry that address"
+	phoneRelayUnknown phoneWhy = "the hub that knocked isn't in this kakel's roster"
+	phoneRelayNoWG    phoneWhy = "the hub that knocked has no WireGuard key in the network"
+	phoneNotVia       phoneWhy = "the hub that knocked may not carry that address"
 	// Check 3: the address is mapped, to this kakel.
 	phoneNotMapped phoneWhy = "nothing on this kakel is mapped at that address"
 	// Check 4: this kakel offers the port now, and it isn't SOCKS.
@@ -750,7 +750,7 @@ func (a *app) phoneAsked(ctx context.Context, m *netmember.Member, c *relay.Netw
 	// answer: the start page then has http links.
 	failed := func(why string) {
 		if ctx.Err() == nil && phoneLog.say(phoneLogKey{who: "relay " + c.Addr, why: "https"}, time.Now()) {
-			log.Printf("network: tell the relay at %s which ports speak HTTPS: %s (like ones are left out for a minute)", clientWhere(m, c), why)
+			log.Printf("network: tell the hub at %s which ports speak HTTPS: %s (like ones are left out for a minute)", clientWhere(m, c), why)
 		}
 	}
 	s := &a.net.phones
@@ -796,14 +796,14 @@ func (a *app) phoneAnswer(actx context.Context, m *netmember.Member, c *relay.Ne
 // and in the Window Log, once a minute (phoneLogFor).
 func phoneRefuse(ctx context.Context, m *netmember.Member, c *relay.NetworkClient, ticket, phone, addr, why string) {
 	if phoneLog.say(phoneLogFor(c.Addr, phone, addr, why), time.Now()) {
-		log.Printf("network: refused %s's stream to %s, knocked by the relay at %s: %s (like ones are left out for a minute)",
+		log.Printf("network: refused %s's stream to %s, knocked by the hub at %s: %s (like ones are left out for a minute)",
 			phoneCalled(m, phone), phoneAddrSaid(addr), clientWhere(m, c), why)
 	}
 	rctx, cancel := context.WithTimeout(ctx, phoneDialWithin)
 	defer cancel()
 	if err := c.Refuse(rctx, ticket, why); err != nil && ctx.Err() == nil &&
 		phoneLog.say(phoneLogKey{who: "relay " + c.Addr, why: "refuse"}, time.Now()) {
-		log.Printf("network: tell the relay at %s that %s's stream is refused: %v (like ones are left out for a minute)", clientWhere(m, c), phoneCalled(m, phone), err)
+		log.Printf("network: tell the hub at %s that %s's stream is refused: %v (like ones are left out for a minute)", clientWhere(m, c), phoneCalled(m, phone), err)
 	}
 }
 
@@ -857,7 +857,7 @@ func (a *app) phoneKnock(ctx context.Context, m *netmember.Member, c *relay.Netw
 	if err != nil {
 		_ = conn.Close()
 		if ctx.Err() == nil && phoneLog.say(phoneLogKey{who: phone, addr: addr, why: "accept"}, time.Now()) {
-			log.Printf("network: %s's stream to %s through the relay at %s: %v (like ones are left out for a minute)", who, port.Name, clientWhere(m, c), err)
+			log.Printf("network: %s's stream to %s through the hub at %s: %v (like ones are left out for a minute)", who, port.Name, clientWhere(m, c), err)
 		}
 		return nil
 	}

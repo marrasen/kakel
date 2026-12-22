@@ -30,6 +30,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -59,9 +60,9 @@ var (
 	// ErrInviteGone says the relay no longer lets the invite in.
 	ErrInviteGone = errors.New("the hub doesn't know this invite: it was used already or closed, or the hub was started again since. Make a new one")
 	// ErrEmptyRelay says a relay holds no roster to recover from.
-	ErrEmptyRelay = errors.New("the relay holds no roster yet: start a kakel of yours that has a copy, so it hands the relay its copy, then try again")
+	ErrEmptyRelay = errors.New("the hub holds no roster yet: start a kakel of yours that has a copy, so it hands the hub its copy, then try again")
 	// ErrNoVouch says the relay holds no vouch for the recovery code.
-	ErrNoVouch = errors.New("the relay holds nothing the recovery code vouched for, so nothing proves this roster is yours")
+	ErrNoVouch = errors.New("the hub holds nothing the recovery code vouched for, so nothing proves this roster is yours")
 	// ErrInNetwork says this kakel is in a network already.
 	ErrInNetwork = errors.New("this kakel is in a network already")
 	// ErrNotAdmin says only an admin kakel does that.
@@ -110,6 +111,11 @@ type Info struct {
 	// carries its name to the other kakels, and DeviceRev its revision.
 	DeviceRecord string `json:"deviceRecord,omitempty"`
 	DeviceRev    uint64 `json:"deviceRev,omitempty"`
+	// DeviceOwed is set while a change to this kakel's device record didn't go
+	// out, as the record couldn't be written then (writeDevice), most often
+	// for want of the network's data key: the next sync that can writes it
+	// (catchUpDevice).
+	DeviceOwed bool `json:"deviceOwed,omitzero"`
 	// LAN are the addresses on the LAN this kakel listens on for the
 	// network's kakels, as host:port, which its device record carries.
 	LAN []string `json:"lan,omitempty"`
@@ -223,6 +229,11 @@ type Member struct {
 	KeysHow keyseal.How
 	Store   *network.Store
 
+	// deviceMu guards deviceTried, the device record that catchUpDevice
+	// couldn't write, with the epoch it tried in: it isn't tried again in this
+	// run until something about it changed.
+	deviceMu    sync.Mutex
+	deviceTried string
 	// infoMu guards Info: the app's goroutine reads it (Told) while a step
 	// beside it writes (Change). Those that write wait for each other in turns,
 	// so one of them reads it as it is.
@@ -550,7 +561,7 @@ func (m *Member) Relays() ([]network.Relay, error) {
 		return nil, err
 	}
 	if len(r.Relays) == 0 {
-		return nil, errors.New("the roster lists no relay")
+		return nil, errors.New("the roster lists no hub")
 	}
 	return slices.Clone(r.Relays), nil
 }
@@ -787,7 +798,7 @@ func (m *Member) kept(n int, err error) (took, waits bool, _ error) {
 		return n > 0, true, nil
 	}
 	if err != nil {
-		return n > 0, false, fmt.Errorf("a roster from the relay doesn't check: %w", err)
+		return n > 0, false, fmt.Errorf("a roster from the hub doesn't check: %w", err)
 	}
 	return n > 0, false, nil
 }
@@ -896,24 +907,152 @@ func (m *Member) PushName(ctx context.Context) error {
 
 // writeDevice writes this kakel's device record, with its name, the
 // addresses on its LAN and the network's name, into the outbox, and
-// saves member.json with the record's revision.
+// saves member.json with the record's revision. Where it can't, as this
+// kakel lacks the data key, member.json already holds the change while the
+// record doesn't: it says so (DeviceOwed), and the next sync that can
+// writes it then (catchUpDevice).
 func (m *Member) writeDevice() error {
-	body, err := json.Marshal(DeviceBody{Name: m.Info.DeviceName, LAN: m.Info.LAN, Network: m.Info.Name,
-		ServeKey: m.Info.ServeKey, ServeSig: m.Info.ServeSig, CodeHash: m.Info.CodeHash,
-		SecretsAsk: m.Info.SecretsAsk})
+	body, err := m.deviceBody()
 	if err != nil {
 		return err
 	}
-	id := m.Info.DeviceRecord
+	id := m.Told().DeviceRecord
 	if id == "" {
 		id = network.NewOwnID(m.Info.Device)
 	}
 	sl, err := m.Write(id, network.KindDevice, m.Info.Device, body, false)
 	if err != nil {
-		return err
+		m.Change(func(i *Info) { i.DeviceOwed = true })
+		return errors.Join(err, m.Save())
 	}
-	m.Change(func(i *Info) { i.DeviceRecord, i.DeviceRev = id, sl.Revision })
+	m.Change(func(i *Info) { i.DeviceRecord, i.DeviceRev, i.DeviceOwed = id, sl.Revision, false })
 	return m.Save()
+}
+
+// deviceBody is the body of this kakel's device record as member.json has it.
+func (m *Member) deviceBody() ([]byte, error) {
+	i := m.Told()
+	return json.Marshal(DeviceBody{Name: i.DeviceName, LAN: i.LAN, Network: i.Name,
+		ServeKey: i.ServeKey, ServeSig: i.ServeSig, CodeHash: i.CodeHash,
+		SecretsAsk: i.SecretsAsk})
+}
+
+// catchUpDevice writes this kakel's device record when a change to it didn't
+// go out: one saved in member.json while this kakel lacked the network's data
+// key (#521), which a later call with the same change sees nothing to do
+// about, as member.json has it already. r and ring are the roster and keys of
+// the sync it is part of, which then sends the record.
+//
+// It goes only by what this kakel knows it owes, not by how the record
+// differs from member.json: two kakels may run on one folder (kakel -serve
+// beside the desktop's), each with member.json as it read it, and each would
+// find the other's record behind and write it again on every sync. A record
+// is owed when a write failed (DeviceOwed), when there is none yet, or when
+// the copy held is sealed with a key this kakel lacks, which every kakel on
+// the folder sees alike and is mended by one write. The record written has
+// this kakel's values as they are now, so where another kakel on the folder
+// wrote it meanwhile, the later change is the one kept, once.
+//
+// It does nothing without the data key of r's epoch, and after a write that
+// failed it doesn't try the same record again in this run of kakel, so a write
+// that can't go through isn't tried on every sync.
+func (m *Member) catchUpDevice(r *network.Roster, ring network.Keyring) {
+	if !m.Joined() || m.Told().Recovering {
+		return
+	}
+	if _, ok := ring[r.Epoch]; !ok {
+		return
+	}
+	if _, ok := r.Device(m.Info.Device); !ok {
+		return
+	}
+	if !m.deviceOwed(r, ring) {
+		return
+	}
+	want, err := m.deviceBody()
+	if err != nil {
+		return
+	}
+	try := fmt.Sprint(r.Epoch, " ", m.Told().DeviceRecord, " ", string(want))
+	m.deviceMu.Lock()
+	tried := m.deviceTried == try
+	m.deviceMu.Unlock()
+	if tried {
+		return
+	}
+	err = m.writeDevice()
+	m.deviceMu.Lock()
+	m.deviceTried = ""
+	if err != nil {
+		m.deviceTried = try
+	}
+	m.deviceMu.Unlock()
+	if err != nil {
+		log.Printf("network: couldn't write this kakel's device record, with a change that didn't go out before: %v", err)
+	}
+}
+
+// deviceOwed says whether this kakel's device record has to be written for the
+// others to hear what member.json holds (catchUpDevice). With no record ID
+// known, a record of its own already in the copy, which another kakel on the
+// folder wrote, is taken as its record and is not owed: written again, the
+// network would hold two.
+func (m *Member) deviceOwed(r *network.Roster, ring network.Keyring) bool {
+	i := m.Told()
+	if i.DeviceOwed {
+		return true
+	}
+	if i.DeviceRecord == "" {
+		id, rev := m.ownDeviceRecord(r, ring)
+		if id == "" {
+			return true
+		}
+		m.Change(func(i *Info) {
+			if i.DeviceRecord == "" {
+				i.DeviceRecord, i.DeviceRev = id, rev
+			}
+		})
+		if err := m.Save(); err != nil {
+			log.Printf("network: keep the ID of this kakel's device record: %v", err)
+		}
+		return false
+	}
+	sl, ok, err := m.Store.Record(i.DeviceRecord)
+	if err != nil {
+		return false
+	}
+	if !ok {
+		return true
+	}
+	_, rec, err := network.Unseal(r.Network, sl, ring)
+	if err != nil {
+		// Sealed with a key this kakel lacks: written again, it opens.
+		return errors.Is(err, network.ErrNoKey)
+	}
+	return rec.Deleted
+}
+
+// ownDeviceRecord is the ID and revision of this kakel's own device record in
+// the local copy, the latest edit where it holds more than one, and "" for
+// none.
+func (m *Member) ownDeviceRecord(r *network.Roster, ring network.Keyring) (string, uint64) {
+	recs, err := m.Store.RecordsOf(network.KindDevice)
+	if err != nil {
+		return "", 0
+	}
+	var id string
+	var rev uint64
+	var at int64
+	for _, sl := range recs {
+		_, rec, err := network.Unseal(r.Network, sl, ring)
+		if err != nil || rec.Deleted || rec.Owner != m.Info.Device {
+			continue
+		}
+		if id == "" || rec.Time > at {
+			id, rev, at = rec.ID, sl.Revision, rec.Time
+		}
+	}
+	return id, rev
 }
 
 // LearnName gives this kakel the network's name from the other kakels'

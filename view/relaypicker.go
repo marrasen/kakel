@@ -39,6 +39,9 @@ type relayPicker struct {
 	usedVia machines.ID
 	// OnChange runs as the user picks another relay, or "Add a relay…".
 	OnChange func(u *gunim.UI)
+	// inNetwork says this kakel has a network, and so a hub, which
+	// check says can't stand in for a relay while the list is empty.
+	inNetwork bool
 }
 
 // newRelayPicker offers relays, with the one with the id picked chosen,
@@ -165,6 +168,9 @@ func (p *relayPicker) check() string {
 		return ""
 	}
 	if strings.TrimSpace(p.url.Text()) == "" {
+		if p.inNetwork && len(p.relays) == 0 {
+			return hubNoLink + " Paste the relay's URL, as kakel -relay printed it."
+		}
 		return "Paste the relay's URL, as kakel -relay printed it."
 	}
 	if _, err := relay.ParseURL(p.url.Text()); err != nil {

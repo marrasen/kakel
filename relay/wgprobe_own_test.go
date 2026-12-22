@@ -39,9 +39,9 @@ func TestOwnRosterHostsFindsTheEntry(t *testing.T) {
 func TestProbeEndpointRefusesOwnHost(t *testing.T) {
 	s := &NetworkServer{}
 	if _, err := s.probeEndpoint(t.Context(), "Home.Example.:51820", []string{"home.example"}); err == nil {
-		t.Fatal("probed this relay's own host by name")
+		t.Fatal("probed this hub's own host by name")
 	}
 	if _, err := s.probeEndpoint(t.Context(), "93.184.215.14:51820", []string{"no-such-host.invalid"}); err == nil {
-		t.Fatal("probed while this relay's own host couldn't be looked up")
+		t.Fatal("probed while this hub's own host couldn't be looked up")
 	}
 }

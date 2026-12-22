@@ -712,7 +712,7 @@ func TestSyncAForkWaitsWhileARelayCantBeRead(t *testing.T) {
 	if err != nil || now.Version != 2 || len(now.Relays) != 2 {
 		t.Fatalf("sync = %v, the laptop holds version %d with %d relays: want the fork left", err, now.Version, len(now.Relays))
 	}
-	if len(rep.Problems) != 1 || !strings.Contains(rep.Problems[0], "Can't check this roster against the relay at "+rb.rl.Address) ||
+	if len(rep.Problems) != 1 || !strings.Contains(rep.Problems[0], "Can't check this roster against the hub at "+rb.rl.Address) ||
 		!strings.Contains(rep.Problems[0], "trying again later") {
 		t.Fatalf("problems %q", rep.Problems)
 	}

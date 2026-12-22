@@ -20,7 +20,7 @@ Tick yours in the pull request that builds it.
 - [x] #466 Make a network, step by step. Stages: make, cabin, office
 - [x] #467 Join in one page. Stages: laptop, cabin, office
 - [x] #468 The phone's first time. Stage: phone
-- [ ] #469 Hub and relay. No stage: it is words
+- [x] #469 Hub and relay. No stage: it is words
 - [x] #470 Linux arm64. No stage: the test runs on one kind of computer
 - [ ] #471 Pushes that can't jam. No stage: it has tests of its own
 - [x] #472 Who may open secrets. Stage: secret

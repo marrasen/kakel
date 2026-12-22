@@ -79,7 +79,7 @@ func ParseClaimLine(s string) (ClaimLine, error) {
 	s, _, _ = strings.Cut(s, "\n")
 	fields := strings.Fields(s)
 	if len(fields) == 0 || fields[0] != claimLineStart {
-		return ClaimLine{}, errors.New("that is not the relay's claim line: it starts with kakel-claim")
+		return ClaimLine{}, errors.New("that is not the hub's claim line: it starts with kakel-claim")
 	}
 	var l ClaimLine
 	// An error names a field by its place and its name, never its
@@ -128,7 +128,7 @@ func ParseClaimLine(s string) (ClaimLine, error) {
 		case "fingerprint":
 			var err error
 			if l.Pin, err = ParseFingerprint(v); err != nil {
-				bad = "is not a relay's fingerprint"
+				bad = "is not a hub's fingerprint"
 			}
 		case "door":
 			var err error
@@ -157,12 +157,12 @@ func ParseClaimLine(s string) (ClaimLine, error) {
 	case l.Token == "":
 		return ClaimLine{}, errors.New("the claim line has no claim token: copy the line whole")
 	case len(l.UDP)+len(l.TCP)+len(l.Hosts) == 0:
-		return ClaimLine{}, errors.New("the claim line has no address: start the relay with -network-host, or give its address")
+		return ClaimLine{}, errors.New("the claim line has no address: start the hub with -network-host, or give its address")
 	}
 	return l, nil
 }
 
 // printClaimLine says the claim line, and what it is for.
 func printClaimLine(out io.Writer, l ClaimLine) {
-	_, _ = fmt.Fprintf(out, "kakel network relay: or paste this one line into kakel, Network › Make a network, at home:\n\n    %s\n\n", l)
+	_, _ = fmt.Fprintf(out, "kakel hub: or paste this one line into kakel, in Create a network, at home:\n\n    %s\n\n", l)
 }

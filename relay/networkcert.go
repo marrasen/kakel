@@ -94,7 +94,7 @@ func readCert(path string) (relayCert, bool, error) {
 	}
 	cert, err := tls.X509KeyPair(b, b)
 	if err != nil {
-		return relayCert{}, false, fmt.Errorf("the network relay's key in %s: %w", path, err)
+		return relayCert{}, false, fmt.Errorf("the hub's key in %s: %w", path, err)
 	}
 	sum := sha256.Sum256(cert.Certificate[0])
 	return newRelayCert(cert, sum[:]), true, nil
@@ -177,11 +177,11 @@ func (s *NetworkServer) nextCertLocked() (relayCert, error) {
 	}
 	path := filepath.Join(s.dir, NetworkNextKeyFile)
 	if err := newfile.Write(path, b, 0o600); err != nil {
-		return relayCert{}, fmt.Errorf("keep the network relay's next key: %w", err)
+		return relayCert{}, fmt.Errorf("keep the hub's next key: %w", err)
 	}
 	c, ok, err := readCert(path)
 	if err != nil || !ok {
-		return relayCert{}, fmt.Errorf("read the network relay's next key back: %w", err)
+		return relayCert{}, fmt.Errorf("read the hub's next key back: %w", err)
 	}
 	s.next = &c
 	return c, nil
@@ -211,19 +211,19 @@ func (s *NetworkServer) followPinLocked(newest *network.Roster, now time.Time) {
 	// The old one first, so a crash between leaves the relay answering
 	// on both, never on neither.
 	if err := copyFile(networkKeyPath(dir), filepath.Join(dir, NetworkOldKeyFile)); err != nil {
-		s.logf("network relay: keep the replaced certificate: %v", err)
+		s.logf("hub: keep the replaced certificate: %v", err)
 	}
 	if err := writeWhole(filepath.Join(dir, oldUntilFile), body); err != nil {
-		s.logf("network relay: keep until when the replaced certificate answers: %v", err)
+		s.logf("hub: keep until when the replaced certificate answers: %v", err)
 	}
 	if err := os.Rename(filepath.Join(dir, NetworkNextKeyFile), networkKeyPath(dir)); err != nil {
 		// In use all the same; after a restart the relay would answer
 		// on the old one only, so say it loudly.
-		s.logf("network relay: put the new certificate in place of %s: %v; it is lost when the relay restarts", NetworkKeyFile, err)
+		s.logf("hub: put the new certificate in place of %s: %v; it is lost when the hub restarts", NetworkKeyFile, err)
 	}
 	s.old = &oldCert{relayCert: s.cur, until: until, seen: map[string]bool{}}
 	s.cur, s.next = *s.next, nil
-	s.logf("network relay: the roster pins the new certificate %s; the old one answers until every kakel has come in on the new one, or %s",
+	s.logf("hub: the roster pins the new certificate %s; the old one answers until every kakel has come in on the new one, or %s",
 		Fingerprint(s.cur.pin), until.Format("2006-01-02 15:04"))
 }
 
@@ -270,7 +270,7 @@ func (s *NetworkServer) noteCertLocked(id, name string, now time.Time) {
 			_ = lc.conn.Close()
 		}
 	}
-	s.logf("network relay: the replaced certificate %s answers no more", Fingerprint(o.pin))
+	s.logf("hub: the replaced certificate %s answers no more", Fingerprint(o.pin))
 }
 
 // serveCert makes the certificate an admin kakel will pin next.
@@ -281,18 +281,18 @@ func (s *NetworkServer) serveCert(w http.ResponseWriter, r *http.Request, c call
 		return
 	}
 	if !c.isAdmin() {
-		http.Error(w, "only an admin kakel replaces the relay's certificate", http.StatusForbidden)
+		http.Error(w, "only an admin kakel replaces the hub's certificate", http.StatusForbidden)
 		return
 	}
 	s.mu.Lock()
 	next, err := s.nextCertLocked()
 	s.mu.Unlock()
 	if err != nil {
-		s.logf("network relay: %v", err)
-		answerJSON(w, http.StatusInternalServerError, NetRefused{Why: "the relay could not make a new certificate"})
+		s.logf("hub: %v", err)
+		answerJSON(w, http.StatusInternalServerError, NetRefused{Why: "the hub could not make a new certificate"})
 		return
 	}
-	s.logf("network relay: made a new certificate %s for the roster to pin", Fingerprint(next.pin))
+	s.logf("hub: made a new certificate %s for the roster to pin", Fingerprint(next.pin))
 	answerJSON(w, http.StatusOK, NetCert{Pin: bytes.Clone(next.pin)})
 }
 
@@ -305,7 +305,7 @@ func (c *NetworkClient) NewCert(ctx context.Context) ([]byte, error) {
 		return nil, err
 	}
 	if len(out.Pin) != sha256.Size {
-		return nil, fmt.Errorf("network relay %s: a garbled certificate pin", c.where())
+		return nil, fmt.Errorf("hub %s: a garbled certificate pin", c.where())
 	}
 	return out.Pin, nil
 }

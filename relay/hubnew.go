@@ -463,7 +463,7 @@ func (s *NetworkServer) keepsOutLocked(cur, next *network.Roster, sr *network.Si
 // one off might cut off who uses it.
 func (s *NetworkServer) untrueLocked(next *network.Roster, mine, now *network.Relay) string {
 	if s.wg == nil || s.wg.hub == nil {
-		return "that roster changes what is said of this relay as a hub, and it runs none"
+		return "that roster changes what is said of this computer as a hub, and it runs none"
 	}
 	port := int(s.wg.bound.Port())
 	was := network.Hub{Port: port}
@@ -610,7 +610,7 @@ func (s *NetworkServer) serveMove(w http.ResponseWriter, r *http.Request, c call
 		}
 		s.syncPhones("")
 		if drops {
-			s.logf("network relay: %s takes this hub's place, or takes it off the network, and the hub said yes", c.device.ID)
+			s.logf("hub: %s takes this hub's place, or takes it off the network, and the hub said yes", c.device.ID)
 			if hook != nil {
 				hook(c.device.ID)
 			}
@@ -634,7 +634,7 @@ func (s *NetworkServer) serveMove(w http.ResponseWriter, r *http.Request, c call
 		if s.wireGuard() != nil {
 			priv, _, err := wireGuardKey(filepath.Join(s.dir, WireGuardKeyFile), s.logf)
 			if err != nil {
-				s.logf("network relay: hand the WireGuard key over: %v", err)
+				s.logf("hub: hand the WireGuard key over: %v", err)
 				answerJSON(w, http.StatusInternalServerError, NetRefused{Why: "the old hub couldn't read its WireGuard key"})
 				return
 			}
@@ -643,7 +643,7 @@ func (s *NetworkServer) serveMove(w http.ResponseWriter, r *http.Request, c call
 		answerJSON(w, http.StatusOK, out)
 	case http.MethodDelete:
 		w.WriteHeader(http.StatusNoContent)
-		s.logf("network relay: the new hub runs: this one is done")
+		s.logf("hub: the new hub runs: this one is done")
 		if hook != nil {
 			// The answer goes out first.
 			time.AfterFunc(movedAfter, hook)

@@ -72,7 +72,7 @@ func TestAddKeyKeepsTheLineUntilItIsListed(t *testing.T) {
 func TestTheSameProblemAgainFlashesTheLine(t *testing.T) {
 	f := newFormNote()
 	moves := func() bool { return f.says.Step(time.Millisecond) }
-	st := app.NetworkState{Problem: "The relay can't be reached.", Form: "relay", Problems: 1}
+	st := app.NetworkState{Problem: "The hub can't be reached.", Form: "relay", Problems: 1}
 	f.show("relay", st, nil)
 	if !f.fold.Open() || moves() {
 		t.Fatalf("the first problem: open %v, flashing %v", f.fold.Open(), moves())

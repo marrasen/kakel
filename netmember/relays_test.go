@@ -140,7 +140,7 @@ func TestASecondRelayCarriesTheNetwork(t *testing.T) {
 	if r, _ := laptop.Roster(); len(r.Relays) != 1 || r.Relays[0].Address != picard.rl.Address {
 		t.Fatalf("the roster lists %+v, want picard alone", r.Relays)
 	}
-	if err := laptop.RemoveRelay(ctx, picard.rl.Address, admin); err == nil || !strings.Contains(err.Error(), "only relay") {
+	if err := laptop.RemoveRelay(ctx, picard.rl.Address, admin); err == nil || !strings.Contains(err.Error(), "only hub") {
 		t.Fatalf("the last relay: %v", err)
 	}
 	// Picard carried the change to the desktop.

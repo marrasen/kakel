@@ -295,7 +295,7 @@ func (a *app) networkRecover(in NetworkRecover) {
 		}
 	} else if sheet.Relay != "" && sheet.Port == 0 {
 		if typed, err = relayFrom(sheet.Relay, sheet.Print); err != nil {
-			a.netProblem(recoverForm, fmt.Errorf("the relay on the sheet can't be read: %w", err))
+			a.netProblem(recoverForm, fmt.Errorf("the hub on the sheet can't be read: %w", err))
 			return
 		}
 	}
@@ -526,7 +526,7 @@ func throughWords(st netmember.RescueState) string {
 	case len(st.Through.Pin) == 0:
 		return ""
 	case st.Through.Hub == nil:
-		return "the relay at " + st.At
+		return "the hub at " + st.At
 	}
 	if host, _, err := net.SplitHostPort(st.At); err == nil {
 		return "the hub at " + host
@@ -989,7 +989,7 @@ func (a *app) recoverSilentAsk(r *netmember.Rescue, e *errSilent) {
 	gone, title, says := "It is gone for good", "Your hub doesn't answer", capital(e.Error())
 	it, they := "it", "it"
 	if e.state.Through.Hub == nil {
-		title = "Your relay doesn't answer"
+		title = "Your hub doesn't answer"
 	}
 	if len(e.state.Living) > 1 {
 		var names []string
@@ -1035,7 +1035,7 @@ func (a *app) recoverSilentAsk(r *netmember.Rescue, e *errSilent) {
 // livingCalled is rl, which gave the network, in a sentence.
 func (a *app) livingCalled(rl network.Relay) string {
 	if rl.Hub == nil {
-		return "the relay at " + rl.Where()
+		return "the hub at " + rl.Where()
 	}
 	return a.hubCalled(rl)
 }
@@ -1354,7 +1354,7 @@ func (a *app) recoverDone(m *netmember.Member, lost netmember.Lost, hubErr error
 		})
 		body = "This computer is its hub now. " + a.hubForwardWords(rl.Hub.Port)
 		if alone {
-			body = "This computer is its hub now. The network had only a relay, so your other computers don't find this one by themselves: on each, leave the network, and invite it again."
+			body = "This computer is its hub now. The network had only an older hub, with no UDP port, so your other computers don't find this one by themselves: on each, leave the network, and invite it again."
 		}
 		// Its key for phones went with the old hub.
 		phones = a.phonesRescan()
@@ -1511,7 +1511,7 @@ func SheetReads(text string) (says string, lacks bool) {
 		return "The line “" + bad[0] + "” can't be read: check it for typing mistakes.", false
 	}
 	if s.Relay != "" && s.Port == 0 {
-		return "The sheet of " + hubNetName(s.Name) + ", with the relay at " + s.Relay + ".", false
+		return "The sheet of " + hubNetName(s.Name) + ", with the hub at " + s.Relay + ".", false
 	}
 	if s.Port == 0 || len(s.Door) == 0 {
 		return "The code is right. This sheet doesn't say all that finds your other computers: type the rest, if you know it. A backup file needs the code alone.", true

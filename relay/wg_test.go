@@ -86,7 +86,7 @@ func (l *wgLog) await(t *testing.T, within time.Duration, words ...string) {
 func newWGNet(t *testing.T) *wgNet {
 	t.Helper()
 	if os.Geteuid() == 0 {
-		t.Skip("the relay's WireGuard must run as a normal user: run the tests as one")
+		t.Skip("the hub's WireGuard must run as a normal user: run the tests as one")
 	}
 	n := &wgNet{testNet: newTestNet(t), logs: &wgLog{}}
 	n.withWireGuard(0)
@@ -199,6 +199,11 @@ func (n *wgNet) up(p testPhone) *wgphone.Phone {
 	return ph
 }
 
+// handshakeRetried is long enough for a phone's second try at a
+// handshake. WireGuard tries again 5 s after a first try that got no
+// answer (REKEY_TIMEOUT), and up to a third of a second later than that.
+const handshakeRetried = 10 * time.Second
+
 // echoes dials 10.98.99.2:3773 through ph and checks the relay echoes.
 func echoes(t *testing.T, ph *wgphone.Phone) net.Conn {
 	t.Helper()
@@ -275,10 +280,10 @@ func TestWGStrangerGetsNoAnswer(t *testing.T) {
 	}
 	_ = c.SetReadDeadline(time.Now().Add(time.Second))
 	if k, err := c.Read(make([]byte, 2048)); err == nil {
-		t.Fatalf("the relay answered a stranger %d bytes", k)
+		t.Fatalf("the hub answered a stranger %d bytes", k)
 	}
 	if n.requests.Load() != 0 {
-		t.Fatal("a stranger's connection reached the relay")
+		t.Fatal("a stranger's connection reached the hub")
 	}
 }
 
@@ -331,7 +336,7 @@ func TestWGRemovedPhoneIsCut(t *testing.T) {
 	n.mu.Unlock()
 	_ = relaySide.SetReadDeadline(time.Now().Add(time.Second))
 	if _, err := relaySide.Read(make([]byte, 1)); err == nil {
-		t.Fatal("the relay's side of the connection still reads")
+		t.Fatal("the hub's side of the connection still reads")
 	}
 	for s.wg.stack.Live() != 0 {
 		if time.Since(start) > time.Second {
@@ -423,7 +428,7 @@ func TestWGNotThisRelaysKey(t *testing.T) {
 	n.push(func(r *network.Roster) { r.Phones = []network.Phone{pixel.entry()} })
 	n.logs.await(t, time.Second, "WireGuard serves no phones", "no WireGuard key yet", "Add to the network")
 	if err := n.up(pixel).AwaitHandshake(2 * time.Second); err == nil {
-		t.Fatal("a relay without its key in the roster took a phone")
+		t.Fatal("a hub without its key in the roster took a phone")
 	}
 
 	n.push(n.ownWG(n.key[:]))
@@ -436,13 +441,13 @@ func TestWGNotThisRelaysKey(t *testing.T) {
 	_, other := wgKey(t)
 	n.push(n.ownWG(other[:]))
 	n.logs.await(t, time.Second, "WireGuard serves no phones", base64.StdEncoding.EncodeToString(other[:]),
-		"This relay's WireGuard key changed")
+		"This hub's WireGuard key changed")
 	if s, _ := n.running(); s.wg.stack.Live() != 0 {
-		t.Fatal("the phone's connection outlived the relay's key in the roster")
+		t.Fatal("the phone's connection outlived the hub's key in the roster")
 	}
 	ph.Close()
 	if err := n.up(pixel).AwaitHandshake(2 * time.Second); err == nil {
-		t.Fatal("a relay whose roster entry names another key took a phone")
+		t.Fatal("a hub whose roster entry names another key took a phone")
 	}
 }
 
@@ -474,7 +479,7 @@ func TestWGRestartKeepsPhones(t *testing.T) {
 	n.withWireGuard(port)
 	n.logs.await(t, time.Second, "WireGuard serves 1 phone from its stored roster")
 	if n.key != key {
-		t.Fatal("the relay's WireGuard key changed when it started again")
+		t.Fatal("the hub's WireGuard key changed when it started again")
 	}
 	again := n.up(pixel)
 	if err := again.AwaitHandshake(2 * time.Second); err != nil {
@@ -496,7 +501,7 @@ func TestWGRestartKeepsPhones(t *testing.T) {
 			t.Errorf("the log holds %q:\n%s", secret, logged)
 		}
 	}
-	t.Logf("the relay logged:\n%s", logged)
+	t.Logf("the hub logged:\n%s", logged)
 }
 
 // The wireguard door answers the key and port to admin kakels only.
@@ -516,7 +521,7 @@ func TestWGDoor(t *testing.T) {
 	plain := newTestNet(t)
 	plain.pushed()
 	if _, err := plain.client(plain.laptop.key).WireGuard(ctx(t)); err == nil || !strings.Contains(err.Error(), "-wireguard-listen") {
-		t.Errorf("a relay without WireGuard: %v", err)
+		t.Errorf("a hub without WireGuard: %v", err)
 	}
 }
 
@@ -587,7 +592,7 @@ func TestWGErrorsRateLimited(t *testing.T) {
 // IPv6.
 func TestWGListenNamedAddressOnly(t *testing.T) {
 	if os.Geteuid() == 0 {
-		t.Skip("the relay's WireGuard must run as a normal user: run the tests as one")
+		t.Skip("the hub's WireGuard must run as a normal user: run the tests as one")
 	}
 	if c, err := net.ListenUDP("udp6", &net.UDPAddr{IP: net.IPv6unspecified}); err != nil {
 		t.Skipf("no IPv6 here: %v", err)

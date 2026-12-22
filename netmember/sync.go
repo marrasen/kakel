@@ -165,7 +165,7 @@ func (m *Member) Sync(ctx context.Context, c *relay.NetworkClient, since uint64)
 	}
 	// A removal started a new epoch: its key, wrapped for this kakel.
 	if err := m.fetchKeys(ctx, c); err != nil {
-		rep.Problems = append(rep.Problems, fmt.Sprintf("Couldn't take the new data key from the relay at %s: %v.", where, err))
+		rep.Problems = append(rep.Problems, fmt.Sprintf("Couldn't take the new data key from the hub at %s: %v.", where, err))
 	}
 	s := &syncer{m: m, c: c, where: where, rep: &rep, relayHas: map[string]network.Sealed{}, relayHeads: map[string]uint64{},
 		relayOwn: map[string]uint64{}, left: map[string]uint64{}, junk: map[string]network.Sealed{}, stale: map[string]bool{}}
@@ -188,6 +188,9 @@ func (m *Member) Sync(ctx context.Context, c *relay.NetworkClient, since uint64)
 		// yet.
 		s.behind()
 	}
+	// A change to this kakel's own device record that couldn't be written
+	// before, as it lacked the data key it may hold now, goes with this push.
+	m.catchUpDevice(s.r, s.ring)
 	var errs []error
 	if err := s.pushOutbox(ctx); err != nil {
 		errs = append(errs, err)
@@ -379,9 +382,9 @@ func (s *syncer) keepTaken() {
 // cantKeep says that what, which came from the relay, couldn't be kept, as
 // err says.
 func (s *syncer) cantKeep(what string, err error) {
-	s.rep.Problems = append(s.rep.Problems, fmt.Sprintf("Couldn't keep %s from the relay: %v.", what, err))
+	s.rep.Problems = append(s.rep.Problems, fmt.Sprintf("Couldn't keep %s from the hub: %v.", what, err))
 	if s.unkept == nil {
-		s.unkept = fmt.Errorf("couldn't keep all that came from the relay at %s: %w", s.where, err)
+		s.unkept = fmt.Errorf("couldn't keep all that came from the hub at %s: %w", s.where, err)
 	}
 }
 
@@ -570,11 +573,11 @@ func (s *syncer) take(sl network.Sealed) {
 			// home relay while picard took the edits: its heads are as
 			// old as its copy, and this kakel holds the copy the newer
 			// head names, which it gives the relay (refill).
-			s.rep.Mended = append(s.rep.Mended, fmt.Sprintf("The relay at %s held revision %d of %s, from before a later edit: this kakel gives it its newer copy.",
+			s.rep.Mended = append(s.rep.Mended, fmt.Sprintf("The hub at %s held revision %d of %s, from before a later edit: this kakel gives it its newer copy.",
 				s.where, rec.Revision, whatRecord(rec)))
 			return
 		}
-		s.rep.Stale = append(s.rep.Stale, fmt.Sprintf("The relay at %s offered revision %d of %s, older than a head says: refused (%v).",
+		s.rep.Stale = append(s.rep.Stale, fmt.Sprintf("The hub at %s offered revision %d of %s, older than a head says: refused (%v).",
 			s.where, rec.Revision, whatRecord(rec), err))
 		return
 	}
@@ -816,7 +819,7 @@ func (s *syncer) clash(heldSl network.Sealed, heldRec network.Record, rel networ
 		s.unsettled(win, err)
 		return
 	} else if err != nil {
-		s.rep.Problems = append(s.rep.Problems, fmt.Sprintf("The relay at %s holds a copy of %s made apart from this kakel's, and this kakel couldn't put the later one on top: %v.",
+		s.rep.Problems = append(s.rep.Problems, fmt.Sprintf("The hub at %s holds a copy of %s made apart from this kakel's, and this kakel couldn't put the later one on top: %v.",
 			s.where, whatRecord(win), err))
 		return
 	}
@@ -932,7 +935,7 @@ func (s *syncer) behind() {
 			continue
 		}
 		s.stale[l.id] = true
-		s.rep.Stale = append(s.rep.Stale, fmt.Sprintf("The relay at %s holds back %s: %s head names revision %d, and this kakel holds %s.",
+		s.rep.Stale = append(s.rep.Stale, fmt.Sprintf("The hub at %s holds back %s: %s head names revision %d, and this kakel holds %s.",
 			s.where, l.what, s.whose(l.writer, false), l.want, heldWords(l.held)))
 	}
 }
@@ -1177,21 +1180,21 @@ func (s *syncer) pushEdits(ctx context.Context) error {
 			}
 			went, err := p.send(ctx, part, heads)
 			if err != nil {
-				return fmt.Errorf("the relay at %s didn't take this kakel's edits: %w", s.where, err)
+				return fmt.Errorf("the hub at %s didn't take this kakel's edits: %w", s.where, err)
 			}
 			if went && len(heads) > 0 {
 				s.headWent(head)
 			}
 		}
 		if p.left != nil {
-			return fmt.Errorf("the relay at %s didn't take %d of this kakel's edits: %w", s.where, p.nLeft, p.left)
+			return fmt.Errorf("the hub at %s didn't take %d of this kakel's edits: %w", s.where, p.nLeft, p.left)
 		}
 		if len(p.clashed) == 0 {
 			return nil
 		}
 		// Settled on the next round, against what it holds.
 	}
-	return fmt.Errorf("the relay at %s kept holding other revisions of this kakel's edits; they wait for the next sync", s.where)
+	return fmt.Errorf("the hub at %s kept holding other revisions of this kakel's edits; they wait for the next sync", s.where)
 }
 
 // editsWent takes the edits in part, which the relay took, out of the
@@ -1305,7 +1308,7 @@ func (s *syncer) settle(mine, theirs network.Sealed) {
 		return
 	}
 	if err != nil {
-		s.rep.Mended = append(s.rep.Mended, fmt.Sprintf("The relay at %s held a copy of %s that won't open (%v): this kakel's edit goes over it.",
+		s.rep.Mended = append(s.rep.Mended, fmt.Sprintf("The hub at %s held a copy of %s that won't open (%v): this kakel's edit goes over it.",
 			s.where, whatRecord(mineRec), err))
 	} else if !sameEdit(theirRec, mineRec) {
 		s.rep.Lost = append(s.rep.Lost, s.lostWords(theirRec, mineRec))
@@ -1322,13 +1325,13 @@ type settledOn struct {
 // relay's copy, as err says: it waits, and the sync is made again.
 func (s *syncer) unsettled(rec network.Record, err error) {
 	if s.unkept == nil {
-		s.unkept = fmt.Errorf("an edit wasn't settled with the relay at %s: %w", s.where, err)
+		s.unkept = fmt.Errorf("an edit wasn't settled with the hub at %s: %w", s.where, err)
 	}
 	if errors.Is(err, network.ErrChanged) {
 		// Another process on this copy made an edit meanwhile.
 		return
 	}
-	s.rep.Problems = append(s.rep.Problems, fmt.Sprintf("Couldn't put this kakel's edit of %s on top of the relay's: %v.", whatRecord(rec), err))
+	s.rep.Problems = append(s.rep.Problems, fmt.Sprintf("Couldn't put this kakel's edit of %s on top of the hub's: %v.", whatRecord(rec), err))
 }
 
 // mend writes over each copy on the relay that won't open, with the
@@ -1344,7 +1347,7 @@ func (s *syncer) mend(ctx context.Context) error {
 		}
 		heldSl, heldRec, ok := s.held(id)
 		if !ok {
-			s.rep.Mended = append(s.rep.Mended, fmt.Sprintf("The relay at %s holds a copy of %s that won't open, and this kakel has none to put in its place.",
+			s.rep.Mended = append(s.rep.Mended, fmt.Sprintf("The hub at %s holds a copy of %s that won't open, and this kakel has none to put in its place.",
 				s.where, recordWords(bad.Kind, id)))
 			continue
 		}
@@ -1356,7 +1359,7 @@ func (s *syncer) mend(ctx context.Context) error {
 				continue
 			}
 			if err != nil {
-				s.rep.Mended = append(s.rep.Mended, fmt.Sprintf("The relay at %s holds a copy of %s that won't open, and this kakel may not write it again: %v.",
+				s.rep.Mended = append(s.rep.Mended, fmt.Sprintf("The hub at %s holds a copy of %s that won't open, and this kakel may not write it again: %v.",
 					s.where, whatRecord(heldRec), err))
 				continue
 			}
@@ -1364,15 +1367,15 @@ func (s *syncer) mend(ctx context.Context) error {
 		}
 		err := pushRecords(s.c, ctx, relay.RecordPush{Records: []relay.PushedRecord{{Base: bad.Revision, Sealed: up}}})
 		if err != nil && !errors.Is(err, relay.ErrNetRefused) && !tooLarge(err) {
-			return fmt.Errorf("the relay at %s holds copies that won't open, and didn't take this kakel's over them: %w", s.where, err)
+			return fmt.Errorf("the hub at %s holds copies that won't open, and didn't take this kakel's over them: %w", s.where, err)
 		}
 		if err != nil {
-			s.rep.Mended = append(s.rep.Mended, fmt.Sprintf("The relay at %s holds a copy of %s that won't open, and didn't take this kakel's copy over it: %v.",
+			s.rep.Mended = append(s.rep.Mended, fmt.Sprintf("The hub at %s holds a copy of %s that won't open, and didn't take this kakel's copy over it: %v.",
 				s.where, whatRecord(heldRec), err))
 			continue
 		}
 		s.relayHas[id] = up
-		s.rep.Mended = append(s.rep.Mended, fmt.Sprintf("The relay at %s held a copy of %s that won't open: this kakel's copy went over it.",
+		s.rep.Mended = append(s.rep.Mended, fmt.Sprintf("The hub at %s held a copy of %s that won't open: this kakel's copy went over it.",
 			s.where, whatRecord(heldRec)))
 	}
 	return nil
@@ -1450,7 +1453,7 @@ func (s *syncer) refill(ctx context.Context) error {
 		}
 	}
 	lacks := func(err error) error {
-		return fmt.Errorf("the relay at %s lacks records this kakel holds, and has not taken them all back: %w", s.where, err)
+		return fmt.Errorf("the hub at %s lacks records this kakel holds, and has not taken them all back: %w", s.where, err)
 	}
 	p := &pusher{s: s, took: s.gave, refuse: func(pr relay.PushedRecord, why string) {
 		s.putAside(pr, string(pr.Sealed.Sig), why, false)
@@ -1474,7 +1477,7 @@ func (s *syncer) refill(ctx context.Context) error {
 		}
 	}
 	for _, pr := range p.clashed {
-		s.rep.Problems = append(s.rep.Problems, fmt.Sprintf("The relay at %s didn't take back %s: it holds another copy by now.", s.where, recordWords(pr.Sealed.Kind, pr.Sealed.ID)))
+		s.rep.Problems = append(s.rep.Problems, fmt.Sprintf("The hub at %s didn't take back %s: it holds another copy by now.", s.where, recordWords(pr.Sealed.Kind, pr.Sealed.ID)))
 	}
 	// Each alone, as one may be as large as a push: it names everything
 	// its writer wrote. One the relay won't take keeps none of the others
@@ -1555,11 +1558,11 @@ func (s *syncer) split(rel network.Sealed) {
 		s.unsettled(heldRec, err)
 		return
 	} else if err != nil {
-		s.rep.Problems = append(s.rep.Problems, fmt.Sprintf("The relay at %s holds another copy of %s at the same revision, and this kakel may not write it again: %v.",
+		s.rep.Problems = append(s.rep.Problems, fmt.Sprintf("The hub at %s holds another copy of %s at the same revision, and this kakel may not write it again: %v.",
 			s.where, whatRecord(heldRec), err))
 		return
 	}
-	s.rep.Mended = append(s.rep.Mended, fmt.Sprintf("The relay at %s held another copy of %s at the same revision: this kakel's, made later, goes over it.",
+	s.rep.Mended = append(s.rep.Mended, fmt.Sprintf("The hub at %s held another copy of %s at the same revision: this kakel's, made later, goes over it.",
 		s.where, whatRecord(heldRec)))
 }
 
@@ -1726,10 +1729,10 @@ func (m *Member) syncRoster(ctx context.Context, c *relay.NetworkClient, full bo
 		// It may have been away while this kakel replaced its keys.
 		if tried, why := m.catchUpWithOld(ctx, c, rep); tried {
 			if p, err = c.Rosters(ctx, after); err == nil {
-				rep.Mended = append(rep.Mended, fmt.Sprintf("The relay at %s was away when this kakel's keys were replaced: "+
+				rep.Mended = append(rep.Mended, fmt.Sprintf("The hub at %s was away when this kakel's keys were replaced: "+
 					"this kakel signed in with its old keys once to give it the roster versions it missed.", m.relayAt(c.Addr, c.Pin).Where()))
 			} else if why != nil {
-				err = fmt.Errorf("%w (and with the old keys, kept for a relay that was away during a key replacement: %v)", err, why)
+				err = fmt.Errorf("%w (and with the old keys, kept for a hub that was away during a key replacement: %v)", err, why)
 			} else {
 				err = fmt.Errorf("%w (its old keys got in, but it still turns the keys in use away)", err)
 			}
@@ -1763,7 +1766,7 @@ func (m *Member) syncRoster(ctx context.Context, c *relay.NetworkClient, full bo
 		rep.Problems = append(rep.Problems, err.Error())
 	default:
 		m.sawOther(p.Rosters, err)
-		errs = append(errs, fmt.Errorf("a roster version from the relay at %s doesn't check: %w", m.relayAt(c.Addr, c.Pin).Where(), err))
+		errs = append(errs, fmt.Errorf("a roster version from the hub at %s doesn't check: %w", m.relayAt(c.Addr, c.Pin).Where(), err))
 	}
 	m.keepVouch(ctx, c, p, full)
 	if full {
@@ -1896,7 +1899,7 @@ func (m *Member) refillRoster(ctx context.Context, c *relay.NetworkClient, their
 			// versions it holds are checked as they are taken.
 			return false, nil
 		}
-		return false, fmt.Errorf("the relay at %s lacks roster versions this kakel holds, and didn't take them back: %w", m.relayAt(c.Addr, c.Pin).Where(), err)
+		return false, fmt.Errorf("the hub at %s lacks roster versions this kakel holds, and didn't take them back: %w", m.relayAt(c.Addr, c.Pin).Where(), err)
 	}
 	return true, nil
 }
@@ -2262,7 +2265,7 @@ type forkWaitsError struct {
 }
 
 func (e *forkWaitsError) Error() string {
-	return fmt.Sprintf("Can't check this roster against the relay at %s (%v); trying again later.", strings.Join(e.shown, " or "), e.err)
+	return fmt.Sprintf("Can't check this roster against the hub at %s (%v); trying again later.", strings.Join(e.shown, " or "), e.err)
 }
 
 func (e *forkWaitsError) Unwrap() error { return e.err }

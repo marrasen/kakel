@@ -570,6 +570,12 @@ see As the guest, in kakel below.
 
 ### Relays
 
+The page starts with what a relay is: *A relay is a web server that runs
+kakel -relay. Links, shares, and kakels you reach with a code all go through
+one.* In a network it adds: *Your own kakels and phones in your network meet
+at its hub, not at a relay.* A browser can't reach a hub, so a link needs a
+relay even in a network.
+
 A relay joins two ends that cannot reach each other: both reach the
 relay instead (see Running a relay). Everything, saved shares, window
 links and Connect to Another kakel all pick from one list: Set up ›
@@ -644,7 +650,7 @@ that serves through a relay, or a kakel of your network by the name it
 goes by, so `~/.ssh/config` holds no secret. It looks as Machines does:
 a machine saved in Machines first, a kakel of your network last. A name
 two kakels of your network share is refused, and it says which they are.
-A kakel of your network is reached through the network's relays, tried
+A kakel of your network is reached through the network's hubs, tried
 in order as kakel's own windows try them, never directly at home, and
 `-proxy` counts for it too.
 
@@ -772,8 +778,8 @@ removed from your network loses the share too, and one that replaced its
 keys has to be ticked again. While this computer is asleep or offline
 the agent is told so, and the same code works again once it is back.
 
-The connection goes through your network relay, which cannot read it,
-also when both computers are at home: with no relay reached, the agent
+The connection goes through your network's hub, which cannot read it,
+also when both computers are at home: with no hub reached, the agent
 waits. Programs run by your user on the other computer can use the share
 if they have its code, as on this one. **New Code** gives the share
 another, on every kakel.
@@ -1075,6 +1081,11 @@ always matches the host.
 
 ## Running a relay
 
+A relay is a web server, over HTTPS, that brings windows to people's
+browsers: share links and the web client. Your own kakels and phones
+meet at your network's hub instead: see [Your kakel
+network](#your-kakel-network). One server can run both.
+
 A relay joins two kakels that cannot reach each other: both
 reach the relay instead, over WebSockets on HTTPS, which gets through
 HTTP proxies. It runs on a server with no screen:
@@ -1094,7 +1105,7 @@ The secret is kept in `relay_secret` in kakel's private directory (or
 
 To run it as a systemd service, add `-install` to its options: it
 writes the unit and says how to start it. See [Setting up your network
-relays](#setting-up-your-network-relays).
+hubs](#setting-up-your-network-hubs).
 
 The relay only carries bytes. The two kakels speak SSH to each other
 through it, so it cannot read what passes, and the one connected to
@@ -1137,11 +1148,12 @@ machine alone:
 
 Its URL is then `http://127.0.0.1:8080/k/` and the secret it prints.
 
-### A network relay for your own kakels
+### An older hub: kakel -relay -network-listen
 
-`-network-listen` runs a network relay as well: the one your own kakels
-use to find each other and keep their shared config. It answers only
-the kakels in your network.
+`-network-listen` runs a hub as well, the older kind: the one your own
+kakels use to find each other and keep their shared config. It answers
+only the kakels in your network. A new hub on a server runs with `kakel
+-serve -hub` instead: see [The hub on a server](#the-hub-on-a-server).
 
     kakel -relay -listen 127.0.0.1:8080 -network-listen :7443
 
@@ -1154,76 +1166,76 @@ shows it while making the network.
 `-wireguard-listen :51820` beside it lets your phones in too, through
 the WireGuard app: see [Phones on your
 network](#phones-on-your-network). It needs no root. WireGuard is a
-tunnel: an encrypted way in, here from a phone to the relay. It runs
-over UDP, so the relay has a UDP port beside its TCP port.
+tunnel: an encrypted way in, here from a phone to the hub. It runs
+over UDP, so the hub has a UDP port beside its TCP port.
 
 It speaks TLS 1.3 with a key of its own, kept in `network_tls.pem` in
 `-dir`. Your network's roster pins that key, so keep the file. A
-caller that does not name the relay as kakel does gets the connection
+caller that does not name the hub as kakel does gets the connection
 closed without a byte. One that names it but shows no key of your
 kakels fails the handshake. So a scanner learns only that the port is
 open. The name it checks travels in the clear, so anyone watching the
-network between a kakel and the relay can read it: it hides the relay
+network between a kakel and the hub can read it: it hides the hub
 from scanners, not from someone who watches the traffic.
 
-A new relay belongs to no network yet. When it starts it prints a
+A new hub belongs to no network yet. When it starts it prints a
 claim token, as `abcd-efgh-…`. Give it to kakel when making the
-network: the first roster a relay takes must carry it, and it works
+network: the first roster a hub takes must carry it, and it works
 once. Each start makes a new one, and so does
 
     kakel -relay -network-claim
 
 which prints it and stops. Until a token is waiting, nobody gets past
-the handshake of an empty relay.
+the handshake of an empty hub.
 
 It keeps the roster in `roster.json`, the sealed config in
 `records.log`, and the network's data keys in `keys.json`, beside the
 key. Each data key in `keys.json` is wrapped for your kakels and the
-recovery code, so the relay cannot open it. It cannot read the config,
+recovery code, so the hub cannot open it. It cannot read the config,
 and it holds no key that could add a kakel: each kakel checks every
 roster version itself. Once it has taken a roster it writes
 `network_owner` beside the key: which network it belongs to, the first
-roster version it took, and the network's recovery key. Keep it with the key. A relay
+roster version it took, and the network's recovery key. Keep it with the key. A hub
 that lost `roster.json` and `records.log` but kept `network_owner`
 takes back that network's roster from the first of your kakels that
 reaches it, with no token: from the first version it took, or from a
-version the recovery code vouched for. To give the relay to another
+version the recovery code vouched for. To give the hub to another
 network, remove `network_owner` and start it again for a new token.
 
-A relay added later starts from the roster version it was given. It
+A hub added later starts from the roster version it was given. It
 cannot help a fresh kakel recover with a code made for an older version.
 
-**What to back up.** Keep these files from the relay's `-dir`
+**What to back up.** Keep these files from the hub's `-dir`
 together:
 
-- `network_tls.pem`: the relay's key. The roster pins it, so a relay
-  that lost it is a new relay to your kakels.
-- `network_owner`: which network the relay belongs to.
+- `network_tls.pem`: the hub's key. The roster pins it, so a hub
+  that lost it is a new hub to your kakels.
+- `network_owner`: which network the hub belongs to.
 - `roster.json`: the roster.
 - `records.log`: the sealed config.
 - `keys.json`: the data keys. Without it, the keys of older epochs are
-  lost: the relay keeps each one wrapped for your kakels and for the
+  lost: the hub keeps each one wrapped for your kakels and for the
   recovery code, so a kakel that joins later, or a recovery with the
   code, can't open records sealed in those epochs and not sealed again
   since. An epoch is the time between two new data keys: removing a
   kakel or replacing a kakel's keys starts a new one.
-- `wireguard_key`, if phones use the relay: its WireGuard key. Every
-  phone's code for this relay names it, so a relay that lost it lets no
+- `wireguard_key`, if phones use the hub: its WireGuard key. Every
+  phone's code for this hub names it, so a hub that lost it lets no
   phone in until you scan that code again. See [When a key is
   lost](#when-a-key-is-lost). Keep it to yourself: whoever reads it can
-  pose as this relay to your phones.
+  pose as this hub to your phones.
 - `door_key`, if it takes kakels over UDP: see [Over UDP
   alone](#over-udp-alone). Once the roster names the network's door
-  key, the relay takes it back from your kakels, so a lost `door_key`
+  key, the hub takes it back from your kakels, so a lost `door_key`
   costs nothing then.
 - `relay_secret`, if it runs a public relay too.
 
 `network_claim` needs no backup: it holds only the hash of a claim
 token not yet used, and the next start makes a new one.
 
-### Setting up your network relays
+### Setting up your network hubs
 
-Run the network relay at home first, and on picard (or any server of
+Run the network hub at home first, and on picard (or any server of
 yours) second. Each needs one TCP port that the internet reaches. The
 examples use 7443; any free port works, but it stays fixed, since the
 port forward and your network's roster name it.
@@ -1233,8 +1245,8 @@ examples use 51820. Pick another if the box runs a WireGuard of its own
 there. It stays fixed too, since every phone's code names it. With no
 phones, leave out `-wireguard-listen` and the UDP lines below.
 
-Two commands help. `-install` writes a systemd unit that runs the relay
-with the options given beside it, and stops. `-check` tests a relay
+Two commands help. `-install` writes a systemd unit that runs the hub
+with the options given beside it, and stops. `-check` tests a hub
 from outside:
 
     kakel -relay -check home.example.net:7443 -fingerprint SHA256:…
@@ -1243,26 +1255,26 @@ It says one of these:
 
 - **cannot be reached**: no connection. Check the port forward, the
   firewall, and that the name points at the right address.
-- **did not answer as a kakel network relay**: the port is open, but no
-  relay with that fingerprint answers. The fingerprint is wrong, or
+- **did not answer as a kakel hub**: the port is open, but no
+  hub with that fingerprint answers. The fingerprint is wrong, or
   something else listens on the port.
 - **answered with fingerprint …, not the one given**: another program,
   such as a web server, answers there. Do not use it.
-- **unclaimed**: your relay, waiting for its claim token.
-- **claimed**: your relay, and it turned away the check's made-up key.
+- **unclaimed**: your hub, waiting for its claim token.
+- **claimed**: your hub, and it turned away the check's made-up key.
   That means it belongs to a network, or it belongs to none but no
   claim token waits: the token printed was used or replaced. For the
-  second, start the relay again, or run `kakel -relay -network-claim`,
+  second, start the hub again, or run `kakel -relay -network-claim`,
   for a new token.
-- **holds no roster**: your relay belongs to a network but lost its
+- **holds no roster**: your hub belongs to a network but lost its
   roster. It takes it back from the first of your kakels to reach it.
-- **the check could not finish**: your relay answered, but then timed
+- **the check could not finish**: your hub answered, but then timed
   out, dropped the connection, or said it was busy. Try again; if it
-  goes on, read the relay's log.
+  goes on, read the hub's log.
 
 Without `-fingerprint` it only says whether the port is open. It asks
-the relay nothing a stranger could not, so it works from anywhere and
-shows strangers nothing new. It exits with an error when the relay
+the hub nothing a stranger could not, so it works from anywhere and
+shows strangers nothing new. It exits with an error when the hub
 cannot be used, so a script can tell.
 
 **At home.** On the box that will run it, a Linux machine that stays
@@ -1276,7 +1288,7 @@ on:
         sudo loginctl enable-linger "$USER"
 
    `-install` writes `~/.config/systemd/user/kakel-relay.service`.
-   The unit names `-dir` as a full path, so the relay finds its key
+   The unit names `-dir` as a full path, so the hub finds its key
    whatever folder it starts in. `loginctl enable-linger` keeps it
    running when you are logged out. After you update kakel, restart it
    to run the new program: `systemctl --user restart kakel-relay`.
@@ -1290,11 +1302,11 @@ on:
 
    With `-wireguard-listen` it also says this, and the key's public half:
 
-        kakel network relay: WireGuard for phones on UDP [::]:51820, port 51820, its public key …
+        kakel hub: WireGuard for phones on UDP [::]:51820, port 51820, its public key …
 
    `WireGuard serves no phones`, with a reason, is normal until you have
-   added the relay's WireGuard to the network. You need not copy that
-   key: kakel asks the relay for it.
+   added the hub's WireGuard to the network. You need not copy that
+   key: kakel asks the hub for it.
 
 3. Give the box a fixed address on your home network: a DHCP
    reservation in the router does it.
@@ -1320,9 +1332,9 @@ on:
         kakel -relay -check home.example.net:7443 -fingerprint SHA256:…
 
    It should say **unclaimed**.
-7. Make the network in kakel, and give it the relay's address,
+7. Make the network in kakel, and give it the hub's address,
    `home.example.net:7443`, and its claim token. Check the fingerprint
-   kakel shows against the one the relay printed. The token works
+   kakel shows against the one the hub printed. The token works
    once. When it is lost or used up, print a new one, with the `-dir`
    from the unit's `ExecStart` line:
 
@@ -1334,10 +1346,10 @@ on:
 stranger, so a port scan can't tell whether the UDP port is open. kakel
 tries it for you as you [add a phone](#add-a-phone).
 
-**A relay that runs already.** Update its program first: one from before
+**A hub that runs already.** Update its program first: one from before
 phones doesn't know `-wireguard-listen`. Then write its unit again, with
 the options it had and the new one. `-install` replaces a unit it wrote
-itself. Give `-dir` again if you gave it before, or the relay starts
+itself. Give `-dir` again if you gave it before, or the hub starts
 with none of its files. Its fingerprint and its network stay as they
 are.
 
@@ -1347,7 +1359,7 @@ are.
 
 Open the UDP port, as in step 4.
 
-**On Windows or macOS.** The relay runs there too, but `-install` is for
+**On Windows or macOS.** The hub runs there too, but `-install` is for
 Linux alone. Start it in a terminal and leave it running, or have the
 system start the same line with the computer:
 
@@ -1359,8 +1371,8 @@ firewall:
 
 - **Windows**: let both ports in, in a PowerShell run as administrator:
 
-        New-NetFirewallRule -DisplayName "kakel relay" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 7443
-        New-NetFirewallRule -DisplayName "kakel relay, phones" -Direction Inbound -Action Allow -Protocol UDP -LocalPort 51820
+        New-NetFirewallRule -DisplayName "kakel hub" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 7443
+        New-NetFirewallRule -DisplayName "kakel hub, phones" -Direction Inbound -Action Allow -Protocol UDP -LocalPort 51820
 
 - **macOS**: its firewall goes by program, not by port, and is off
   unless you turned it on. If it is on, let kakel in:
@@ -1368,14 +1380,14 @@ firewall:
         sudo /usr/libexec/ApplicationFirewall/socketfilterfw --add "$(command -v kakel)"
         sudo /usr/libexec/ApplicationFirewall/socketfilterfw --unblockapp "$(command -v kakel)"
 
-A computer that sleeps takes its relay with it.
+A computer that sleeps takes its hub with it.
 
 **On picard, beside Caddy.** picard already runs the public relay for
 share links: `kakel-relay.service`, with `-listen 127.0.0.1:8087 -dir
 ~/kakel-relay`, behind Caddy. Left as it is, it keeps working as before:
-it runs no network relay until `-network-listen` is added.
+it runs no network hub until `-network-listen` is added.
 
-The network relay listens on its own port, straight on the internet,
+The network hub listens on its own port, straight on the internet,
 not behind Caddy. Caddy would end the TLS itself, and kakel would see
 Caddy's certificate rather than the one it pins. Pick a port Caddy does
 not use, as 7443, and open it in picard's firewall if it has one (with
@@ -1384,14 +1396,14 @@ ufw: `sudo ufw allow 7443/tcp`). For phones, open the UDP port too:
 firewall of their own, in their web panel: open both ports there too.
 Caddy has no part in the UDP port. Then either:
 
-- **Add it to the relay that runs.** Open the unit with
+- **Add it to the hub that runs.** Open the unit with
   `sudo systemctl edit --full kakel-relay`, add
   `-network-listen :7443 -wireguard-listen :51820` to the end of its
   `ExecStart` line, and
   `sudo systemctl restart kakel-relay`. One program then does both
-  jobs, and keeps the network relay's files in `~/kakel-relay` beside
+  jobs, and keeps the network hub's files in `~/kakel-relay` beside
   `relay_secret`.
-- **Or run a second unit** for the network relay alone, beside the
+- **Or run a second unit** for the network hub alone, beside the
   first:
 
         sudo ~/kakel-relay/kakel-relay -network-listen :7443 -wireguard-listen :51820 -dir "$HOME/kakel-network-relay" -install -system -name kakel-network-relay
@@ -1406,15 +1418,15 @@ Caddy has no part in the UDP port. Then either:
   gives the new unit a name of its own.
 
 picard has no kakel installed. It runs `~/kakel-relay/kakel-relay`, a
-program that is the relay alone, built from a small `main` that calls
+program that is the hub alone, built from a small `main` that calls
 `relay.Main`. Either way, rebuild that program first from a kakel
-release that has the network relay, or it does not know
+release that has the network hub, or it does not know
 `-network-listen`, `-wireguard-listen`, `-install` or `-check`. The full path is needed:
 sudo looks for programs only in its own list of folders. On a machine
 with kakel installed, name kakel the same way:
 `sudo "$(command -v kakel)" -relay …`.
 
-After you update the program, restart the relay to run the new one:
+After you update the program, restart the hub to run the new one:
 `sudo systemctl restart kakel-relay`, and `kakel-network-relay` too if
 you made it.
 
@@ -1426,17 +1438,17 @@ server give the token soon, or print a new one when you are ready:
 picard needs no port forward or dynamic DNS: it has a name already.
 Check it as at home, with `picard.example.net:7443` and its own
 fingerprint. It prints its own claim token. Give it on a laptop or
-desktop of your network: Settings › Network › Relays › **Add a
-relay…** asks for picard's address, as `picard.example.net:7443`, its
+desktop of your network: Settings › Network › Every hub, in order › **Add a
+hub…** asks for picard's address, as `picard.example.net:7443`, its
 fingerprint and that token. See [The network's
-relays](#the-networks-relays) below.
+hubs](#the-networks-hubs) below.
 
 ### Over UDP alone
 
-A network relay started with `-wireguard-listen` lets your kakels in
+A network hub started with `-wireguard-listen` lets your kakels in
 on that same UDP port too, over QUIC. QUIC is a way to run encrypted
-connections over UDP. So the relay needs one port forward, UDP, and no
-TCP port. kakel calls such a relay a hub. It is on by default;
+connections over UDP. So the hub needs one port forward, UDP, and no
+TCP port. It is on by default;
 `-network-quic=false` turns it off.
 
 The hub keeps its key, `network_tls.pem`, as before, and checks one
@@ -1446,21 +1458,21 @@ answers nothing without the tag, so a scan of the UDP port learns
 nothing. Once your network's roster names a door key, the hub takes it
 and writes it over its own. Back up `door_key` with the other files.
 
-When it starts, the relay prints its UDP port, and its door key while
+When it starts, the hub prints its UDP port, and its door key while
 no network has claimed it:
 
-    kakel network relay: QUIC for your kakels on UDP [::]:51820, port 51820, its door key …
+    kakel hub: QUIC for your kakels on UDP [::]:51820, port 51820, its door key …
 
 Once claimed, it says only where the key is kept, so the key doesn't
 land in the journal at each start: `… its door key kept in
 /path/to/dir/door_key`. `kakel -relay -network-claim` prints it again
 in the claim line.
 
-`-network-host home.example.net` tells the relay its public name.
+`-network-host home.example.net` tells the hub its public name.
 Give several, comma separated, up to 8. An admin kakel copies them into
 the roster, so kakels elsewhere know where to find it. Without it, the
-admin kakel uses the name your kakels reach the relay by over TCP. A
-new relay set up on UDP alone needs it, or its public name typed when
+admin kakel uses the name your kakels reach the hub by over TCP. A
+new hub set up on UDP alone needs it, or its public name typed when
 the network is made.
 
 How a kakel reaches a hub. It tries the hub's addresses at home and its
@@ -1476,8 +1488,8 @@ out.
 
 When the hub can't be reached, kakel says: *No answer over UDP: the
 hub is off, its port is not forwarded to it, or this network blocks
-UDP. kakel can't tell which from here.* It says so on the relay's row
-in Settings › Network › Relays, and in the Window Log. The cards of your
+UDP. kakel can't tell which from here.* It says so on the hub's row
+in Settings › Network › Every hub, in order, and in the Window Log. The cards of your
 other kakels in Machines then say *Can't reach the hub, last seen 18:40*,
 since nothing tells whether they are on. One you are connected to at home
 still says that it is online. Some networks,
@@ -1485,8 +1497,8 @@ as at hotels and some offices, let no UDP out. There, a hub that keeps
 its TCP port still works; one on UDP alone does not, until you are on
 another network.
 
-**A new relay on UDP alone.** Set it up at home as in [Setting up your
-network relays](#setting-up-your-network-relays), with these changes:
+**A new hub on UDP alone.** Set it up at home as in [Setting up your
+network hubs](#setting-up-your-network-hubs), with these changes:
 
 1. Start it with its public name:
 
@@ -1495,12 +1507,12 @@ network relays](#setting-up-your-network-relays), with these changes:
    `-network-listen` still names a TCP port. Leave it unforwarded.
 2. Forward UDP port 51820 alone, from the internet to 51820 on the box.
    No TCP line.
-3. The relay prints one line beside its claim token:
+3. The hub prints one line beside its claim token:
 
         kakel-claim udp=… host=home.example.net port=51820 fingerprint=SHA256:… door=… token=…
 
-   With `-install`, the relay runs as a service, and the line is in its
-   log: `journalctl --user -u kakel-relay`. Each start of the relay
+   With `-install`, the hub runs as a service, and the line is in its
+   log: `journalctl --user -u kakel-relay`. Each start of the hub
    makes a new token, so take the newest line. For a fresh one without
    a restart, run `kakel -relay -network-claim` with the same flags the
    service runs with, as
@@ -1512,48 +1524,48 @@ network relays](#setting-up-your-network-relays), with these changes:
    Network › **Create a network**. In the step Hub, pick **Another
    computer of mine**, and paste the whole line into the field for the
    line. Type its name on the internet too if the line has none. kakel
-   claims the relay over your home network.
+   claims the hub over your home network.
 4. Invite and join your other kakels as in [Add a computer](#add-a-computer).
    A kakel somewhere else joins over UDP.
 
-An invite to a network whose relays are all on UDP alone starts
+An invite to a network whose hubs are all on UDP alone starts
 `kakelnet2.`, not `kakelnet1.`. A kakel too old to reach such a network
 says the invite is from a newer kakel, and to update.
 
 **Move a network you have to UDP alone.** Do it in this order. Each
 step keeps the network working.
 
-1. Update kakel on the box that runs the relay, and restart the relay.
-   It needs `-wireguard-listen`: if it has none, add it as in [A relay
-   that runs already](#setting-up-your-network-relays), with
-   `-network-host home.example.net` beside it. The relay keeps its
+1. Update kakel on the box that runs the hub, and restart the hub.
+   It needs `-wireguard-listen`: if it has none, add it as in [A hub
+   that runs already](#setting-up-your-network-hubs), with
+   `-network-host home.example.net` beside it. The hub keeps its
    fingerprint and its files.
 2. Forward the UDP port, as in step 4 of the set-up at home, if phones
    didn't need it already.
 3. Update kakel on a laptop or desktop with the network's admin key.
-   Settings › Network › Relays shows **Let kakels in over UDP** on the
-   relay's row. Click it, and say yes. It writes the hub into the
+   Settings › Network › Every hub, in order shows **Let kakels in over UDP** on the
+   hub's row. Click it, and say yes. It writes the hub into the
    roster. Your kakels keep using TCP too.
 4. Update kakel on each of your other kakels. A kakel not yet updated
    keeps working over TCP, and passes the hub on in the roster.
 5. Try UDP from outside your home: put a laptop on your phone's
-   hotspot, open kakel, and see the relay answer. Until a kakel has,
+   hotspot, open kakel, and see the hub answer. Until a kakel has,
    **Stop using TCP…** says so and asks you to try first.
-6. When they are all updated, click **Stop using TCP…** on the relay's
+6. When they are all updated, click **Stop using TCP…** on the hub's
    row. Your kakels then use UDP alone for it, and new invites start
    `kakelnet2.`. Make a new recovery sheet when kakel says that yours is
    old: a recovery over UDP needs the door key that stands on it (see
    [Everything is lost](#everything-is-lost)).
 7. Remove the TCP port forward from the router. A kakel still on the
-   old release can't reach the relay from then on. **Use TCP again…**
+   old release can't reach the hub from then on. **Use TCP again…**
    undoes step 6, while the port is still forwarded. A kakel that
-   can't reach the relay over UDP from where it is still tries the TCP
-   port, 5 seconds after UDP, as long as the relay's own address is in
+   can't reach the hub over UDP from where it is still tries the TCP
+   port, 5 seconds after UDP, as long as the hub's own address is in
    the roster. So a kakel that was away learns of **Use TCP again…**.
 
 **When the hub's address changed.** At home kakel finds the hub again
 by itself. From outside, when the name in the roster no longer leads to
-it, the relay's row says it can't be reached and has a field: **The
+it, the hub's row says it can't be reached and has a field: **The
 hub's new address**. Type a name or address there, with its port if it
 changed, and click **Connect**. kakel tries it, keeps it when the hub
 answers there with its pinned key, and on an admin kakel puts it first
@@ -1619,7 +1631,7 @@ from there.
 
 **A second hub.** In a network that has a hub, start the second one the
 same way on another server, and paste its line into Settings › Network ›
-Relays › **Add a hub…**. The roster names it after the hubs it has, and
+Every hub, in order › **Add a hub…**. The roster names it after the hubs it has, and
 its kakel joins. Your kakels then meet at either. A server already in
 the network can run a hub too: start it with `-hub`, and paste the line
 it prints the same way.
@@ -1630,7 +1642,7 @@ the rest.
 
 ### Another computer as the hub
 
-Settings › Network › **Hub** says which computer is the hub. A laptop or
+Settings › Network › **The hub** says which computer is the hub. A laptop or
 desktop can take its place there. Afterwards, forward the UDP port on
 your router to the new hub, and no longer to the old one. The new hub
 keeps the old one's port and public name.
@@ -1658,7 +1670,7 @@ If kakel is closed halfway, the move goes on when it starts again.
    **Show the codes again…** from each phone's menu.
 
 **I don't have the sheet** goes on without it. That works only when no other
-hub or relay of the network runs, as one of those takes a new hub only with
+hub of the network runs, as one of those takes a new hub only with
 the sheet. Then your other computers
 can't tell that it is you. Each laptop and desktop asks *Did you do
 this?*, about a minute after it finds the new hub. Say Yes there. On each
@@ -1686,7 +1698,7 @@ start `kakel -serve` without `-hub` from then on.
 to give the network another hub first.
 
 **Taking one of several hubs off.** Click **Remove** on its row under
-Relays. A hub that runs says yes itself, and nobody is asked anything. A
+Every hub, in order. A hub that runs says yes itself, and nobody is asked anything. A
 dead one can't: the question then shows a field for your recovery sheet,
 and you get a new sheet. It can't be done without the sheet, so that nobody
 does it with a computer of yours they took.
@@ -1696,14 +1708,14 @@ a notice, with which computer signed it, when:
 
 - a computer is let in, removed, or gets new keys;
 - the phones are taken off, or get new codes;
-- a hub or relay is added, taken off, moved, replaced, or gets another
+- a hub is added, taken off, moved, replaced, or gets another
   address or port;
 - an admin key is added that belongs to none of your computers.
 
 The Window Log keeps them all. Many changes at once become one notice. If
 that wasn't you, remove that computer from the network.
 
-**The hub says itself how it is reached.** Your other computers and a relay
+**The hub says itself how it is reached.** Your other computers and a hub
 refuse a change of its port, names or key for phones that the hub didn't say
 yes to, unless your recovery sheet signed it. If the network is wrong about it
 all the same, the computer that runs the hub puts it right by itself, and says
@@ -1764,7 +1776,7 @@ the network, with **Leave…** in Settings › Network, and join again with a ne
 invite.
 
 A computer running an older kakel can't check who named a new hub.
-Update your computers before you move or replace the hub. A network relay
+Update your computers before you move or replace the hub. A network hub
 that runs v0.12.2-beta.31 or older loses the old hub's yes. Your computers
 wait a minute for it to come another way before they ask. If one still asks
 *Did you do this?* after a move of yours, say Yes there.
@@ -1795,8 +1807,8 @@ is made once, when you click **Create** in step 6. Nothing is made before that.
    - **Another computer of mine**: one without a screen, or one you are not
      at. The page shows the command to run there. Paste the line it prints:
      see [The hub on a server](#the-hub-on-a-server). For an older `kakel
-     -relay`, paste its `kakel-claim` line there, or open **I run an older
-     kakel -relay there** and type its address, its fingerprint and the claim
+     -relay`, paste its `kakel-claim` line there, or open **My hub there is
+     an older kakel -relay** and type its address, its fingerprint and the claim
      token it printed.
    - **Later**: your computers reach each other at home only, while this
      one is on.
@@ -1902,7 +1914,7 @@ them, and go on saying it after a restart. That takes this version of kakel on
 both. With an older one at either end, they say whether they reach the hub, as
 before. A server isn't told which phone came in.
 
-Only a hub in kakel tells them. A relay of its own, started with `kakel -relay`,
+Only a hub in kakel tells them. An older hub, started with `kakel -relay`,
 doesn't say who came in from outside.
 
 If the laptop can't get in, open **It didn't work** and check:
@@ -1976,7 +1988,7 @@ Then, on the new computer:
   service](#as-a-systemd-service)), also if your SSH connection ended meanwhile.
   Without `-install` it waits the same way, and then serves. A server in a
   network needs no `-relay` and no `-port`: your kakels reach it through the
-  network's hub or relays, and directly at home.
+  network's hubs, and directly at home.
 
 These open the same page with the invite filled in, for you to click **Join**:
 the invite pasted into the launcher (**Join Home**, or **Join Network** for a
@@ -2092,8 +2104,8 @@ name ends in "(portable)".
 
 ### Kakels you saved before
 
-A kakel you saved before the network, by an address or a relay code,
-moves to its card once it joins. Your kakel finds it by its host key,
+A kakel you saved before the network, by an address or through a relay
+with a code, moves to its card once it joins. Your kakel finds it by its host key,
 never by name, and asks once: **Move these kakels into your network?**
 Each one ticked keeps its name, its folder and its kept tunnels, and
 leaves the saved list. One connected now is connected again through the
@@ -2102,64 +2114,64 @@ Log says what moved. Not Now leaves it saved, and kakel asks again when
 it next starts.
 
 A portable copy carries the host key of the kakel it was made from.
-When two of your kakels give one host key, the relay code tells them
-apart. When nothing does, kakel leaves the saved kakel as it is, and
+When two of your kakels give one host key, the code you saved it with
+tells them apart. When nothing does, kakel leaves the saved kakel as it is, and
 says so in the Window Log.
 
-### The network's relays
+### The network's hubs
 
-The roster lists the network's relays, in order, each with the
+The roster lists the network's hubs, in order, each with the
 fingerprint of its certificate. The network gives each kakel their
 addresses and fingerprints, so there is nothing to type on the kakels
-that join. Your kakels try the relays in that order: with the first
-one down, they meet at the next. Through a relay, a file copy runs on a
+that join. Your kakels try the hubs in that order: with the first
+one down, they meet at the next. Through a hub, a file copy runs on a
 connection of its own, so it doesn't queue behind typing.
 
-Settings › Network › **Relays** lists them, each with a dot that is
+Settings › Network › **Every hub, in order** lists them, each with a dot that is
 lit while this kakel is connected there, its fingerprint, and how this
 kakel's copy of the config stands against it. Only a laptop or desktop
 holding the network's admin key changes the list:
 
 - **Add a hub…** opens a form for a hub's `kakelhub1.` line: see [The
   hub on a server](#the-hub-on-a-server). Pasted, the fields for the
-  fingerprint and the token fold away. For a relay, type its address
+  fingerprint and the token fold away. For a hub, type its address
   instead, as `picard.example.net:7443`, the fingerprint it printed,
-  and its claim token. Start the relay first, as in [Setting up your
-  network relays](#setting-up-your-network-relays). A new hub or relay
-  goes last in the order, and there is no way to move it up. A relay
+  and its claim token. Start the hub first, as in [Setting up your
+  network hubs](#setting-up-your-network-hubs). A new hub
+  goes last in the order, and there is no way to move it up. A hub
   that belonged to this network before takes it back with no token.
-- **Replace certificate…** on a relay's row has that relay make a new
+- **Replace certificate…** on a hub's row has that hub make a new
   certificate, and signs its fingerprint into the roster in place of
   the old. Your kakels follow with no question. The old certificate
   keeps answering until every kakel has moved, or a week has passed.
-- **Remove** on a relay's row takes it off the roster, after asking.
-  Your kakels stop using it. The relay keeps what it holds until you
-  wipe it. The network keeps one relay at least, so the last one can't
+- **Remove** on a hub's row takes it off the roster, after asking.
+  Your kakels stop using it. The hub keeps what it holds until you
+  wipe it. The network keeps one hub at least, so the last one can't
   be removed.
 
-The Sharing pane lists the network's relays under Set up › Relays,
+The Sharing pane lists the network's hubs under Set up › Relays,
 named after the network, as "Home (your kakels only)", with nothing to
 pick or remove there. Only your kakels reach them. Shares and links
 never use them.
 
 ### Direct at home
 
-On a home network your kakels reach each other without the relay.
+On a home network your kakels reach each other without the hub.
 kakel then listens on that network for your kakels alone, while
-Everything is on. A kakel card's chip says "direct" or the relay's
+Everything is on. A kakel card's chip says "direct" or the hub's
 name, with the time a round trip takes. Once a network is home, your
-kakels on it reach each other even with the relays down or the internet
+kakels on it reach each other even with the hubs down or the internet
 out. On Windows, kakel explains the firewall question before it comes.
 
 kakel takes a network as home in one of three ways:
 
-- **By itself**, when it reaches the relay there at a private address.
-  The relay tells your kakels its own LAN addresses, so this works when
+- **By itself**, when it reaches the hub there at a private address.
+  The hub tells your kakels its own LAN addresses, so this works when
   the roster names it by a public name, as `home.example.net:7443`,
-  too. kakel tries the relay at each of those addresses that lies in a
-  network it is on, and checks the relay's fingerprint. A café with
+  too. kakel tries the hub at each of those addresses that lies in a
+  network it is on, and checks the hub's fingerprint. A café with
   the same addresses makes nothing home: the fingerprint decides. This
-  needs a relay from this release or newer.
+  needs a hub from this release or newer.
 - **In Settings › Network › Direct at home**, with the switch **This
   network is home**. Never mark a café's network as home.
 - **On a server**, with `kakel -serve -home`. It takes each network the
@@ -2173,7 +2185,7 @@ can't have a home network.
 
 Direct at home is built on Linux and Windows. On macOS it isn't yet:
 kakel there can't read the gateway, so your kakels reach a Mac through
-the relay. Settings › Network says so.
+the hub. Settings › Network says so.
 
 ### Shared machines
 
@@ -2316,7 +2328,7 @@ lending must be on.
 key, this section lists your other kakels, with a tick for each key
 file in `~/.ssh`: **Carry \<key\> to \<kakel\>**. Ticked, the private
 key is opened here, with its passphrase, and sent inside the SSH
-connection between the two kakels, so the relay sees none of it. The
+connection between the two kakels, so the hub sees none of it. The
 other kakel seals it in a vault of its own, which its device key opens.
 It then signs in with the key with every laptop closed and nothing
 typed. Untick it to take the key out again.
@@ -2387,7 +2399,7 @@ A port `-use-port` turned on is taken again at the next start.
 
 Plain ssh reaches a kakel of your network too, with `kakel -relay-pipe
 <name>`: see [Tunnels with plain ssh](#tunnels-with-plain-ssh). It
-tries the network's relays in order. Let your own ssh key in on that
+tries the network's hubs in order. Let your own ssh key in on that
 kakel first.
 
 ### Phones on your network
@@ -2395,36 +2407,36 @@ kakel first.
 A phone opens T3 Code, or any other port your kakels offer, from mobile
 data or Wi-Fi. It needs no kakel and no Tailscale, just the **WireGuard**
 app from the Play Store or App Store. The phone's tunnel ends at one of
-your network relays, and the relay carries each connection to the kakel
+your network hubs, and the hub carries each connection to the kakel
 that offers the port.
 
-In short: run the relay's WireGuard, give a port a **phone address**,
+In short: run the hub's WireGuard, give a port a **phone address**,
 add the phone, and scan its codes. All of it is in Settings › Network, on
 a laptop or desktop holding the network's admin key. A server only lists
 the phones and addresses. Each change asks to unlock your secrets if
 they are locked, as the admin key is there.
 
-The examples have two relays, `home.example.net:7443` at home and
-`picard.example.net:7443` on a rented server. For phones, a relay and its
-tunnel are named by the first part of the relay's host name: **home** and
+The examples have two hubs, `home.example.net:7443` at home and
+`picard.example.net:7443` on a rented server. For phones, a hub and its
+tunnel are named by the first part of the hub's host name: **home** and
 **picard**. They are not named after your network: that name is sealed,
-and the relays never learn it. Two relays with the same first part show
-their whole names, and a relay named by a bare address shows that.
+and the hubs never learn it. Two hubs with the same first part show
+their whole names, and a hub named by a bare address shows that.
 
-#### Let a relay take phones
+#### Let a hub take phones
 
-Start the relay with `-wireguard-listen :51820`, and open UDP 51820 to it:
-see [Setting up your network relays](#setting-up-your-network-relays).
-Then look at its row in Settings › Network › Relays:
+Start the hub with `-wireguard-listen :51820`, and open UDP 51820 to it:
+see [Setting up your network hubs](#setting-up-your-network-hubs).
+Then look at its row in Settings › Network › Every hub, in order:
 
 - *runs WireGuard · not in the network yet*: click **Add to the
-  network**. That writes the relay's WireGuard key and port in the
+  network**. That writes the hub's WireGuard key and port in the
   roster.
 - *WireGuard for phones, on UDP 51820*: it is ready.
 - Neither line: it isn't reached now, it runs without
   `-wireguard-listen`, or its program is too old.
 
-If the roster names the relay by an address no phone on mobile data can
+If the roster names the hub by an address no phone on mobile data can
 reach, as `192.168.1.5:7443`, `nas.local:7443` or a Tailscale `100.…`
 address, kakel asks for a **public name or address** that leads to it, as
 `home.example.net`. Give it without a port. Phones use that name, and
@@ -2445,8 +2457,8 @@ Phones reach the phone addresses and nothing else. The list starts empty.
    address…**.
 4. Pick the kakel and the port. kakel fills in a free address. You can
    change it.
-5. Check the relays after **Carried by**. A lit one carries the address.
-   A new address starts with your first relay alone.
+5. Check the hubs after **Carried by**. A lit one carries the address.
+   A new address starts with your first hub alone.
 6. Click **Add**.
 
 **A port keeps its own number.** T3 Code at `127.0.0.1:3773` on the
@@ -2463,44 +2475,44 @@ has **Copy link**, or **Copy ssh command** for SSH, **Name…** and
 kakel is offline, Everything is off there, or the port is no longer
 offered.
 
-**Carried by: which relays may carry an address.** Click a relay to have
+**Carried by: which hubs may carry an address.** Click a hub to have
 it carry the address. kakel says first what that means, with **Allow** and
 **Cancel**. Think before you let a rented server carry T3 Code:
 
-- The relay ends the tunnel, so it **can read what the phone sends**, and
+- The hub ends the tunnel, so it **can read what the phone sends**, and
   what comes back. Plain `http` pages, their sign-ins and their text are
   open to it.
-- Whoever controls the relay can **open the addresses it carries as if
+- Whoever controls the hub can **open the addresses it carries as if
   they were your phone**. T3 Code runs commands on your computer, so they
   could too.
-- **SSH is safe through any relay.** It is encrypted all the way to the
+- **SSH is safe through any hub.** It is encrypted all the way to the
   kakel's SSH server and has a sign-in of its own.
 
 So let home carry T3 Code, and let picard carry SSH. Let picard carry T3
 Code only if you trust that server as you trust your own computer. The
-relay refuses an address it may not carry, and the kakel offering the port
+hub refuses an address it may not carry, and the kakel offering the port
 checks it again. **New addresses are carried by home.** says where a new
-one starts, and **Change…** beside it picks other relays.
+one starts, and **Change…** beside it picks other hubs.
 
 #### Add a phone
 
 While no phone address is set up, the page first asks what the phone is for.
 Tick the ports your kakels offer, or type one more of this computer's. A
 port typed there is offered to your kakels, so they can turn it on, and all
-your phones can open it. Every relay carries what you pick here. If the
+your phones can open it. Every hub carries what you pick here. If the
 phone isn't added after all, kakel takes back what the page offered.
 
 1. Settings › Network › Phones › **Add a phone…**. Type what you call it,
-   as pixel. Meanwhile kakel tries each relay's tunnel and says how it
+   as pixel. Meanwhile kakel tries each hub's tunnel and says how it
    went:
    - *Home answers on UDP 51820 from outside (picard tried it).* One
-     relay tried the other over the internet. The phone will get in on
+     hub tried the other over the internet. The phone will get in on
      mobile data.
    - *From the internet, home's tunnel can't be reached: check the router
-     forwards UDP 51820 to the relay's box.* Fix the forward or the
+     forwards UDP 51820 to the hub's box.* Fix the forward or the
      firewall, and click **Try again**.
-   - *There is no other relay to try UDP 51820 from outside.* You have
-     one relay. Try the phone on mobile data.
+   - *There is no other hub to try UDP 51820 from outside.* You have
+     one hub. Try the phone on mobile data.
    - *Home also answers from this Wi-Fi.* The phone can use home at home
      too.
    - *From this Wi-Fi, home's tunnel can't be reached: the router doesn't
@@ -2524,24 +2536,24 @@ network, and **Show the codes again…** has the rest.
 
 #### The start page
 
-`http://10.98.99.1` works while a tunnel is on. It says which relay you are
+`http://10.98.99.1` works while a tunnel is on. It says which hub you are
 in through, and lists every phone address, with a link to each page and an
 `ssh` line for SSH. A port its kakel offers at 443 has an `https` link,
 and the others `http`. A browser may warn about the `https` one, as the
 certificate there is for another name. A green dot means that the port's
-kakel is on this relay now. An address this relay doesn't carry is grey,
+kakel is on this hub now. An address this hub doesn't carry is grey,
 as *Only through home*.
 
-The page doesn't say which kakel a service is on. A relay isn't told your
+The page doesn't say which kakel a service is on. A hub isn't told your
 kakels' names, so it can't. T3 Code on desktop and T3 Code on nas are both
 *T3 Code*, and only the address tells them apart. **Phone addresses** says
 which is which. To tell them apart on the phone too, offer the ports under
 names of their own, as *T3 Code nas*, or turn names on: see [Names instead
-of numbers](#names-instead-of-numbers). The relays are told either one.
+of numbers](#names-instead-of-numbers). The hubs are told either one.
 
 When an address can't be reached, the phone gets a short page that says
 why: the kakel is away, with when it was last seen, Everything is off
-there, the port is no longer offered, or this relay doesn't carry it and
+there, the port is no longer offered, or this hub doesn't carry it and
 which tunnel to turn on. SSH gets no page: its connection is closed at
 once.
 
@@ -2550,7 +2562,7 @@ their computer's own address, as T3 Code's
 `http://192.168.1.20:3773/pair#token=…`. The phone can't reach that
 address. Paste the link there, and the page opens it at the phone address
 with the same port. The change is made on the phone, and the part after
-`#`, which holds the token, isn't sent to the relay as the link opens.
+`#`, which holds the token, isn't sent to the hub as the link opens.
 
 The page opens the link at once when one service alone is known to be on
 its port. Otherwise it asks which one you mean, as it always does for a link
@@ -2562,7 +2574,7 @@ In an app that asks for an address, give the phone address with its port, as
 `http://10.98.99.2:3773`.
 
 The pages are plain `http`, so Chrome shows "Not secure". The tunnel is
-encrypted as far as the relay. From there the connection goes on to the
+encrypted as far as the hub. From there the connection goes on to the
 kakel over TLS.
 
 #### Which tunnel to turn on
@@ -2571,7 +2583,7 @@ Both tunnels give the phone the same addresses, so links and home screen
 icons work through either.
 
 - **home** is the one to leave on. It carries your addresses from the
-  start, and its relay is your own box.
+  start, and its hub is your own box.
 - **picard** is for when home is out: the power, the internet line or the
   box. It is also for your own Wi-Fi when the router doesn't send home's
   tunnel back in. It carries the addresses you let it.
@@ -2611,11 +2623,11 @@ the web for the name.
 
 It has a cost:
 
-- The phone asks the relay for **every** name it looks up while the tunnel
-  is on, not just yours. The relay sees them all.
-- If the relay is down, the phone can look up nothing until you turn the
+- The phone asks the hub for **every** name it looks up while the tunnel
+  is on, not just yours. The hub sees them all.
+- If the hub is down, the phone can look up nothing until you turn the
   tunnel off.
-- Every relay is told the names, with your kakels' names in them.
+- Every hub is told the names, with your kakels' names in them.
 
 A phone added while names were off doesn't know them. Choose **Show the
 codes again…** from its menu, delete its old tunnels in the WireGuard app,
@@ -2628,13 +2640,13 @@ work on it. The addresses always do.
 
 #### Your phones
 
-Each phone has a row under Phones. It says which relay it came in by last,
+Each phone has a row under Phones. It says which hub it came in by last,
 as *through home · handshake 2 min ago*. A handshake is the tunnel
 starting up or renewing its keys. The dot is lit when the last one is under
 3 minutes old. The tooltip says where the phone came in from.
 
 **Is somebody else using the code?** The Window Log has a line each time a
-phone comes in through another relay, or from another address, than the
+phone comes in through another hub, or from another address, than the
 last time. The line says when, and where it was before:
 
     the phone pixel came in through home from 198.51.100.7:40112 at
@@ -2652,28 +2664,28 @@ has its code. Choose **Give it a new key…**.
 - A phone has one line a minute at most. Its next line has every move since,
   or the first and the newest ones and how many more there were.
 - kakel remembers where each phone was. A move made while kakel was closed
-  gets its line once kakel reaches the relay. A relay tells only where the
-  phone came from last, so what it did before that is in the relay's log
+  gets its line once kakel reaches the hub. A hub tells only where the
+  phone came from last, so what it did before that is in the hub's log
   alone.
-- A copy used at the same time as your phone, from the same relay, may show
-  only now and then: kakel hears from a relay every 15 seconds.
+- A copy used at the same time as your phone, from the same hub, may show
+  only now and then: kakel hears from a hub every 15 seconds.
 - Only a laptop or desktop in the network hears of the phones.
 
 The ⋯ menu has:
 
 - **Rename…**: the name is for your kakels. The phone stays as it is.
-- **Show the codes again…**: for a tunnel you skipped, a relay you added
+- **Show the codes again…**: for a tunnel you skipped, a hub you added
   since, or a WireGuard app installed anew. If the app has a tunnel of that
   name, delete it first. Only the kakel that keeps the phone's key shows
   them, and the menu elsewhere says which that is.
-- **Give it a new key…**: the old codes stop working on every relay, and
+- **Give it a new key…**: the old codes stop working on every hub, and
   kakel shows new ones. Do this when somebody else may have seen a code.
 - **Remove from network…**: for a lost or sold phone. Its tunnels stop on
-  every relay at once and its open connections end. What it opened before,
+  every hub at once and its open connections end. What it opened before,
   it may have kept. Delete the tunnels in the WireGuard app by hand.
 
-If a relay is out of reach as you remove a phone or give it a new key,
-kakel says so. The old key works on that relay until a kakel of yours
+If a hub is out of reach as you remove a phone or give it a new key,
+kakel says so. The old key works on that hub until a kakel of yours
 reaches it again, but your kakels refuse a removed phone once they know.
 
 #### When a key is lost
@@ -2694,14 +2706,14 @@ key back.
   new codes to scan. If this kakel holds no admin key, there is no
   tick: give each phone a new key after.
 
-**A relay's WireGuard key** is the file `wireguard_key` in its `-dir`. Back
-it up with the relay's other files. A relay that lost it makes a new one at
-its next start, and no phone gets in by it. Its row under Relays then says
+**A hub's WireGuard key** is the file `wireguard_key` in its `-dir`. Back
+it up with the hub's other files. A hub that lost it makes a new one at
+its next start, and no phone gets in by it. Its row under Every hub, in order then says
 *its WireGuard key is not the one the network has for it*. If you know why
-it changed, click **This relay's WireGuard key changed…**. Then choose
-**Show the codes again…** for each phone, delete that relay's old tunnel in
+it changed, click **This hub's WireGuard key changed…**. Then choose
+**Show the codes again…** for each phone, delete that hub's old tunnel in
 the WireGuard app, and scan its new code. Its other tunnels work on. If you
-changed nothing on that relay, find out why first: whoever holds the new
+changed nothing on that hub, find out why first: whoever holds the new
 key reads what phones send through it.
 
 ### Remove, replace and recover
@@ -2717,7 +2729,7 @@ key reads what phones send through it.
   allowed anywhere for 10 minutes, and the ports of your kakels it
   turned on. Removing can't take back what it
   copied. If it keeps the keys of phones, the question names them: see
-  [When a key is lost](#when-a-key-is-lost). From then on the relay refuses it, your kakels hang up on it,
+  [When a key is lost](#when-a-key-is-lost). From then on the hub refuses it, your kakels hang up on it,
   and what changes after is sealed with a new key it never gets. Its key
   leaves the shared machines, and a forwarded agent no longer answers
   it. Replace any key carried to it, as above. Removing the last laptop
@@ -2729,7 +2741,7 @@ key reads what phones send through it.
   a [server](#a-server-leaves-its-network), takes this kakel out of its
   network, here only: it removes the kakel's own copy and its keys, the
   admin key and phone keys in your secrets, and the hub on this computer,
-  after asking. No hub or relay needs to answer. Use it when the relay
+  after asking. No hub needs to answer. Use it when the hub
   refuses this kakel and nobody can remove it. What couldn't be removed is
   named afterwards, as keys in secrets that are locked. Your other kakels
   still list it, so remove it there too. To come back, join with a new
@@ -2740,8 +2752,8 @@ key reads what phones send through it.
   into the roster. The old ones are refused from then on, and the
   network's data key is replaced too. Your other kakels follow with no
   question.
-- **Replace certificate…** on a relay's row in Settings › Network ›
-  Relays, as above.
+- **Replace certificate…** on a hub's row in Settings › Network ›
+  Every hub, in order, as above.
 - **Recover a network**, when every laptop and desktop is lost: see
   [Everything is lost](#everything-is-lost).
 
@@ -2755,8 +2767,8 @@ backup, nobody can either: the sheet holds the key, not your network.
 
 **The recovery sheet** is shown when you make a network, and each time its
 code is replaced. It says the network's name, the hub's address and UDP
-port, the hub's door key and the recovery code. A network with a relay has
-the relay's address and fingerprint on it too. Print it or write it down.
+port, the hub's door key and the recovery code. A network with a hub has
+the hub's address and fingerprint on it too. Print it or write it down.
 **Copy** and **Save as a file…** help with that: whoever has the file can
 take over your network, so delete it once it is printed. kakel doesn't keep
 the code, so it can't show it again.
@@ -2806,7 +2818,7 @@ only with the old sheet: save a new one.
    question. Your phones need new codes: choose **Show the codes again…**
    from each phone's menu.
 
-If a hub or relay of the network still runs, kakel finds it with the sheet
+If a hub of the network still runs, kakel finds it with the sheet
 and recovers through it, and it stays your hub. Only a hub that your network
 names counts, and the newest list that anybody has. Untick that hub in the list,
 and this computer takes its place. When the list says that it has to stay
@@ -2814,17 +2826,18 @@ ticked now, its row says why, and what to do later. If it doesn't answer as you
 click **Next**, kakel asks: turn it on and **Try again**, or say that **It is
 gone for good**. Then this computer takes its place, and the list says so. A
 sheet of an older
-kakel doesn't say where the relay is: click **My relay still runs…** and type
+kakel doesn't say where the hub is: click **My hub still runs…** and type
 its address and fingerprint. For one on UDP alone, give its UDP port in the
 address, as `home.example.net:51820`, and its door key: `kakel -relay` keeps
-it in `door_key` in its `-dir`. An older relay gives the computers' names only
+it in `door_key` in its `-dir`. An older hub gives the computers' names only
 once this computer is in the network. Then the list says so, and you can leave
-all ticked, and remove the lost ones afterwards. Keep that hub or relay ticked
+all ticked, and remove the lost ones afterwards. Keep that hub ticked
 too: without it the names and the shared machines are lost. Move the hub
 afterwards.
 
-**A network with only a relay** comes back through that relay, or from a backup
-file. If the relay is gone, the computers that are left don't find the new one
+**A network whose only hub is an older one on a server**, run with
+`kakel -relay -network-listen`, comes back through that hub, or from a backup
+file. If the hub is gone, the computers that are left don't find the new one
 by themselves. On each, leave the network, and invite it again.
 
 What can go wrong:
@@ -2835,7 +2848,7 @@ What can go wrong:
   **Cancel** to correct them: what you typed is still there.
 - **The sheet was replaced by a newer one.** A computer that calls proves so,
   and hands over nothing. Look for the newer sheet.
-- **It takes long.** kakel asks all hubs and relays at once, and gives them 15
+- **It takes long.** kakel asks all hubs at once, and gives them 15
   seconds. **Cancel** works meanwhile. Those that don't answer are named over
   the list.
 - **The UDP port is in use** on this computer. Close what uses it, and kakel
@@ -2854,9 +2867,9 @@ What can go wrong:
 - **You opened an old backup.** What changed after it is lost, unless a
   computer that is left knows it. Computers that joined later must join again.
 
-If kakel can't check the recovery against every relay for an hour, Settings ›
+If kakel can't check the recovery against every hub for an hour, Settings ›
 Network says *A recovery waits*, with **Take it anyway**: take it only if those
-relays are lost for good, since someone may be blocking them.
+hubs are lost for good, since someone may be blocking them.
 
 **What a thief gets.** A backup file opens only with the code. What each
 kakel keeps for a recovery is of no use without the code either. Your kakels
@@ -2867,10 +2880,10 @@ a backup, has your network.
 ### Share links beside the network
 
 Share links to people work as before. A link always goes through a
-public relay from the relay list, never through a network relay. So a
+public relay from the relay list, never through a hub. So a
 phone on mobile data opens a link to a window on a server kakel and
 types there, while your laptop's network kakels keep working through
-the network relay. People are never part of the network: they are
+the hub. People are never part of the network: they are
 guests on a link.
 
 ## Running kakel on a server

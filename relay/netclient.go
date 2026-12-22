@@ -71,7 +71,7 @@ type NetworkClient struct {
 
 // ErrNetRefused is what a push the relay turned away is: see
 // *NetRefusedError for why, and what it holds.
-var ErrNetRefused = errors.New("the network relay refused it")
+var ErrNetRefused = errors.New("the hub refused it")
 
 // NetRefusedError is a push the relay turned away, with its answer.
 type NetRefusedError struct {
@@ -79,7 +79,15 @@ type NetRefusedError struct {
 	NetRefused
 }
 
-func (e *NetRefusedError) Error() string { return "the network relay refused it: " + e.Why }
+func (e *NetRefusedError) Error() string {
+	why := e.Why
+	if why == claimRefused {
+		// The words on the wire say relay, as older kakels compare them;
+		// a person reads hub.
+		why = claimRefusedHub
+	}
+	return "the hub refused it: " + why
+}
 
 // Is makes errors.Is(err, ErrNetRefused) true.
 func (e *NetRefusedError) Is(target error) bool { return target == ErrNetRefused }
@@ -235,12 +243,12 @@ func (c *NetworkClient) do(ctx context.Context, method, door string, in, out any
 		if fresh.Load() && !heard.Load() && cutShort(err) {
 			err = &cutAtSignIn{err}
 		}
-		return 0, fmt.Errorf("network relay %s: %w", c.where(), err)
+		return 0, fmt.Errorf("hub %s: %w", c.where(), err)
 	}
 	resp.Body = heardReader{resp.Body, further}
 	defer func() { _ = resp.Body.Close() }()
 	if err := Answered(c.Key, door); err != nil {
-		return 0, fmt.Errorf("network relay %s: %w", c.where(), err)
+		return 0, fmt.Errorf("hub %s: %w", c.where(), err)
 	}
 	kind, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	if resp.StatusCode >= 300 {
@@ -250,7 +258,7 @@ func (c *NetworkClient) do(ctx context.Context, method, door string, in, out any
 				return resp.StatusCode, &NetRefusedError{Status: resp.StatusCode, NetRefused: r}
 			}
 		}
-		return resp.StatusCode, &NetStatusError{Status: resp.StatusCode, err: fmt.Errorf("network relay %s: %w", c.where(), said(resp, nil))}
+		return resp.StatusCode, &NetStatusError{Status: resp.StatusCode, err: fmt.Errorf("hub %s: %w", c.where(), said(resp, nil))}
 	}
 	if out == nil || resp.StatusCode == http.StatusNoContent {
 		return resp.StatusCode, nil
@@ -266,7 +274,7 @@ func (c *NetworkClient) do(ctx context.Context, method, door string, in, out any
 		err = json.Unmarshal(raw, out)
 	}
 	if err != nil {
-		return resp.StatusCode, fmt.Errorf("network relay %s: a garbled answer: %w", c.where(), err)
+		return resp.StatusCode, fmt.Errorf("hub %s: a garbled answer: %w", c.where(), err)
 	}
 	return resp.StatusCode, nil
 }
@@ -377,7 +385,7 @@ func (c *NetworkClient) Control(ctx context.Context) (*NetControl, error) {
 	}
 	ws, err := c.dialer.open(ctx, c.wsTo(door), nil)
 	if err != nil {
-		return nil, fmt.Errorf("network relay %s: %w", c.where(), err)
+		return nil, fmt.Errorf("hub %s: %w", c.where(), err)
 	}
 	ws.SetReadLimit(1 << 20)
 	cctx, cancel := context.WithCancel(context.Background())
@@ -393,7 +401,7 @@ func (n *NetControl) Next(ctx context.Context) (NetEvent, error) {
 	}
 	var e NetEvent
 	if err := json.Unmarshal(b, &e); err != nil {
-		return NetEvent{}, fmt.Errorf("the network relay sent a garbled event: %w", err)
+		return NetEvent{}, fmt.Errorf("the hub sent a garbled event: %w", err)
 	}
 	if e.Knock != "" && (e.Copies || e.Addr != "") {
 		n.c.tickets.note(e.Knock)
@@ -427,7 +435,7 @@ func (c *NetworkClient) Join(ctx context.Context, device string) (net.Conn, erro
 		if err.Error() == joinRefused {
 			err = refusedJoin{err}
 		}
-		return nil, fmt.Errorf("network relay %s: %w", c.where(), err)
+		return nil, fmt.Errorf("hub %s: %w", c.where(), err)
 	}
 	return stream(ws, linkAddr(device)), nil
 }
@@ -444,7 +452,7 @@ func (c *NetworkClient) Accept(ctx context.Context, ticket, from string) (net.Co
 	}
 	ws, err := d.open(ctx, c.wsTo(netAccept+"/"+url.PathEscape(ticket)), nil)
 	if err != nil {
-		return nil, fmt.Errorf("network relay %s: %w", c.where(), err)
+		return nil, fmt.Errorf("hub %s: %w", c.where(), err)
 	}
 	return stream(ws, linkAddr(from)), nil
 }
@@ -482,7 +490,7 @@ func (c *NetworkClient) AnswerPorts(ctx context.Context, ticket string, ports ma
 type cutAtSignIn struct{ err error }
 
 func (e *cutAtSignIn) Error() string {
-	return "the relay closed the connection before it answered: " + e.err.Error()
+	return "the hub closed the connection before it answered: " + e.err.Error()
 }
 
 func (e *cutAtSignIn) Unwrap() error { return e.err }

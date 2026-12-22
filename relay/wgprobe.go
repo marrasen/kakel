@@ -120,7 +120,7 @@ func (p *wgProbes) start(by string, now time.Time) error {
 	case len(b.starts) >= wgProbesPerMinute:
 		return fmt.Errorf("a kakel may ask for %d probes a minute; wait a moment", wgProbesPerMinute)
 	case p.running >= wgProbesAtOnce:
-		return errors.New("the relay runs as many probes as it may; try again in a moment")
+		return errors.New("the hub runs as many probes as it may; try again in a moment")
 	}
 	b.running = true
 	b.starts = append(b.starts, now)
@@ -199,26 +199,26 @@ func (s *NetworkServer) serveWGProbe(w http.ResponseWriter, r *http.Request, c c
 		return
 	}
 	if !c.isAdmin() {
-		s.logf("network relay: WireGuard: refused %s's probe: not an admin kakel", callerName(c))
-		http.Error(w, "only an admin kakel asks the relay to probe another", http.StatusForbidden)
+		s.logf("hub: WireGuard: refused %s's probe: not an admin kakel", callerName(c))
+		http.Error(w, "only an admin kakel asks the hub to probe another", http.StatusForbidden)
 		return
 	}
 	by := c.device.ID
 	who := network.IDPrefix(by) + "…"
 	var ask WGProbeAsk
 	if !readBody(w, r, 4<<10, &ask) {
-		s.logf("network relay: WireGuard: refused %s's probe: the request is not what wgprobe takes", who)
+		s.logf("hub: WireGuard: refused %s's probe: the request is not what wgprobe takes", who)
 		return
 	}
 	a := ask.Addr
 	if len(ask.Key) != 32 || len(ask.Private) != 32 || !a.Is4() || !wgTestRange.Contains(a) || a.As4()[3] < 2 || a.As4()[3] == 255 {
-		s.logf("network relay: WireGuard: refused %s's probe: a key of %d bytes, a private key of %d bytes, test address %s",
+		s.logf("hub: WireGuard: refused %s's probe: a key of %d bytes, a private key of %d bytes, test address %s",
 			who, len(ask.Key), len(ask.Private), a)
 		http.Error(w, "wgprobe takes the target's endpoint and WireGuard key, and the probe's private key and test address", http.StatusBadRequest)
 		return
 	}
 	if err := s.probes.start(by, time.Now()); err != nil {
-		s.logf("network relay: WireGuard: refused %s's probe: %v", who, err)
+		s.logf("hub: WireGuard: refused %s's probe: %v", who, err)
 		http.Error(w, err.Error(), http.StatusTooManyRequests)
 		return
 	}
@@ -249,13 +249,13 @@ func (s *NetworkServer) serveWGProbe(w http.ResponseWriter, r *http.Request, c c
 	}
 	s.mu.Unlock()
 	if wg := s.wireGuard(); wg != nil && bytes.Equal(ask.Key, wg.pub[:]) {
-		s.logf("network relay: WireGuard: refused %s's probe: it names this relay's own WireGuard key", who)
-		http.Error(w, "that is this relay's own WireGuard: probe it from another relay", http.StatusForbidden)
+		s.logf("hub: WireGuard: refused %s's probe: it names this hub's own WireGuard key", who)
+		http.Error(w, "that is this hub's own WireGuard: probe it from another hub", http.StatusForbidden)
 		return
 	}
 	if !known {
-		s.logf("network relay: WireGuard: refused %s's probe of relay %s: no roster relay has that endpoint and key", who, target)
-		http.Error(w, "no relay in the roster has that WireGuard endpoint and key", http.StatusForbidden)
+		s.logf("hub: WireGuard: refused %s's probe of hub %s: no roster hub has that endpoint and key", who, target)
+		http.Error(w, "no hub in the roster has that WireGuard endpoint and key", http.StatusForbidden)
 		return
 	}
 
@@ -266,22 +266,22 @@ func (s *NetworkServer) serveWGProbe(w http.ResponseWriter, r *http.Request, c c
 	var refused *probeRefused
 	switch {
 	case errors.As(err, &refused):
-		s.logf("network relay: WireGuard: refused %s's probe of relay %s: %v", who, target, err)
+		s.logf("hub: WireGuard: refused %s's probe of hub %s: %v", who, target, err)
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	case err != nil:
-		s.logf("network relay: WireGuard: %s's probe of relay %s: %v", who, target, err)
+		s.logf("hub: WireGuard: %s's probe of hub %s: %v", who, target, err)
 		answerJSON(w, http.StatusOK, WGProbeResult{Error: err.Error(), MS: time.Since(start).Milliseconds(), NoName: errors.Is(err, ErrWGNoName)})
 		return
 	}
 	err = probeOnce(ctx, ask, ep)
 	took := time.Since(start)
 	if err != nil {
-		s.logf("network relay: WireGuard: %s's probe of relay %s at %s failed after %v: %v", who, target, ep, took.Round(time.Millisecond), err)
+		s.logf("hub: WireGuard: %s's probe of hub %s at %s failed after %v: %v", who, target, ep, took.Round(time.Millisecond), err)
 		answerJSON(w, http.StatusOK, WGProbeResult{Error: err.Error(), MS: took.Milliseconds()})
 		return
 	}
-	s.logf("network relay: WireGuard: %s's probe of relay %s at %s answered in %v", who, target, ep, took.Round(time.Millisecond))
+	s.logf("hub: WireGuard: %s's probe of hub %s at %s answered in %v", who, target, ep, took.Round(time.Millisecond))
 	answerJSON(w, http.StatusOK, WGProbeResult{OK: true, MS: took.Milliseconds()})
 }
 
@@ -371,7 +371,7 @@ func (s *NetworkServer) probeEndpoint(ctx context.Context, endpoint string, ownH
 			continue
 		}
 		if strings.EqualFold(strings.TrimSuffix(h, "."), strings.TrimSuffix(host, ".")) {
-			return netip.AddrPort{}, &probeRefused{"the endpoint is this relay's own host"}
+			return netip.AddrPort{}, &probeRefused{"the endpoint is this hub's own host"}
 		}
 		// A name of its own that can't be looked up now leaves this
 		// relay's own addresses unknown: refuse, rather than probe what
@@ -380,7 +380,7 @@ func (s *NetworkServer) probeEndpoint(ctx context.Context, endpoint string, ownH
 		as, err := network.LookupHost(lctx, h)
 		cancel()
 		if err != nil || len(as) == 0 {
-			return netip.AddrPort{}, &probeRefused{"this relay's own address can't be looked up now: try again later"}
+			return netip.AddrPort{}, &probeRefused{"this hub's own address can't be looked up now: try again later"}
 		}
 		for _, a := range as {
 			own = append(own, a.Unmap().WithZone(""))
@@ -394,7 +394,7 @@ func (s *NetworkServer) probeEndpoint(ctx context.Context, endpoint string, ownH
 		case network.NotPublic(a.String()):
 			return netip.AddrPort{}, &probeRefused{fmt.Sprintf("the endpoint is at %s, which is not a public address", a)}
 		case slices.Contains(own, a):
-			return netip.AddrPort{}, &probeRefused{fmt.Sprintf("the endpoint is at %s, this relay's own address", a)}
+			return netip.AddrPort{}, &probeRefused{fmt.Sprintf("the endpoint is at %s, this hub's own address", a)}
 		}
 	}
 	return netip.AddrPortFrom(addrs[0].Unmap().WithZone(""), uint16(port)), nil
@@ -468,12 +468,12 @@ func probeOnce(ctx context.Context, ask WGProbeAsk, ep netip.AddrPort) error {
 		if ctx.Err() != nil {
 			return fmt.Errorf("no answer within %v", wgProbeWithin)
 		}
-		return errors.New("the relay's test page did not answer")
+		return errors.New("the hub's test page did not answer")
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
 	if resp.StatusCode != http.StatusOK || string(body) != WGTestPage {
-		return fmt.Errorf("the relay's test page answered %s, not the test page", resp.Status)
+		return fmt.Errorf("the hub's test page answered %s, not the test page", resp.Status)
 	}
 	return nil
 }

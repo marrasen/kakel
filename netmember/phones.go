@@ -144,7 +144,7 @@ func wgKeyUsed(r *network.Roster, key []byte) string {
 	}
 	for _, rl := range r.Relays {
 		if rl.WireGuard != nil && bytes.Equal(rl.WireGuard.Key, key) {
-			return "the relay at " + rl.Where()
+			return "the hub at " + rl.Where()
 		}
 	}
 	return ""
@@ -413,7 +413,7 @@ func (m *Member) EveryRelayHolds(ctx context.Context) error {
 		})
 		c.Close()
 		if err != nil {
-			errs[i] = fmt.Errorf("%s, the relay at %s, didn't take the change: %w", names[i], rl.Where(), err)
+			errs[i] = fmt.Errorf("%s, the hub at %s, didn't take the change: %w", names[i], rl.Where(), err)
 		}
 	}
 	return errors.Join(errs...)
@@ -611,7 +611,7 @@ const phoneStartName = "start.kakel"
 // NoWireGuard says that what can't be reached by phones, as the relay
 // called relay, which would carry it, runs no WireGuard, and what to do.
 func NoWireGuard(relay, what string) error {
-	return fmt.Errorf("%s doesn't run WireGuard yet, so no phone could reach %s. Start %s's relay with -wireguard-listen, then add the address",
+	return fmt.Errorf("%s doesn't run WireGuard yet, so no phone could reach %s. Start %s's hub with -wireguard-listen, then add the address",
 		relay, what, relay)
 }
 
@@ -702,7 +702,7 @@ func (m *Member) checkPhoneAddr(r *network.Roster, a network.PhoneAddr) error {
 		}
 	}
 	if len(a.Via) == 0 {
-		return fmt.Errorf("tick a relay to carry %s at %s: no relay carries it now", what, a.Addr)
+		return fmt.Errorf("tick a hub to carry %s at %s: no hub carries it now", what, a.Addr)
 	}
 	if len(wg) == 0 && len(r.Relays) > 0 {
 		return NoWireGuard(m.relayName(r, r.Relays[0]), what)
@@ -711,7 +711,7 @@ func (m *Member) checkPhoneAddr(r *network.Roster, a network.PhoneAddr) error {
 	for _, rl := range wg {
 		names = append(names, m.relayName(r, rl))
 	}
-	return fmt.Errorf("none of the relays ticked for %s runs WireGuard in the network, so no phone could reach it: tick %s",
+	return fmt.Errorf("none of the hubs ticked for %s runs WireGuard in the network, so no phone could reach it: tick %s",
 		what, strings.Join(names, " or "))
 }
 
@@ -849,11 +849,11 @@ func (m *Member) SetRelayWireGuard(ctx context.Context, admin ed25519.PrivateKey
 	_, err := m.changeRoster(ctx, admin, nil, func(next *network.Roster) (bool, error) {
 		i := slices.IndexFunc(next.Relays, func(x network.Relay) bool { return x.Address == addr })
 		if i < 0 {
-			return false, fmt.Errorf("the roster lists no relay at %s", network.Relay{Address: addr}.Where())
+			return false, fmt.Errorf("the roster lists no hub at %s", network.Relay{Address: addr}.Where())
 		}
 		rl := &next.Relays[i]
 		if rl.WireGuard != nil && len(rl.WireGuard.Key) > 0 && !bytes.Equal(rl.WireGuard.Key, wg.Key) {
-			return false, fmt.Errorf("the relay at %s has another WireGuard key in the network: say its key changed instead", rl.Where())
+			return false, fmt.Errorf("the hub at %s has another WireGuard key in the network: say its key changed instead", rl.Where())
 		}
 		if rl.WireGuard == nil || !bytes.Equal(rl.WireGuard.Key, wg.Key) {
 			if who := wgKeyUsed(next, wg.Key); who != "" {
@@ -882,7 +882,7 @@ func (m *Member) SetRelayWireGuard(ctx context.Context, admin ed25519.PrivateKey
 		set.Relays = slices.DeleteFunc(slices.Clone(set.Relays), func(r string) bool { return r == addr })
 		set.Via = append(slices.Clone(set.Via), slices.Clone(wg.Key))
 		if err := m.SetPhoneSettings(set); err != nil {
-			log.Printf("network: keep that the relay at %s carries new phone addresses: %v", m.whereIs(addr), err)
+			log.Printf("network: keep that the hub at %s carries new phone addresses: %v", m.whereIs(addr), err)
 		}
 	}
 	return nil
@@ -909,11 +909,11 @@ func (m *Member) ChangeRelayWireGuard(ctx context.Context, admin ed25519.Private
 		old = nil
 		i := slices.IndexFunc(next.Relays, func(x network.Relay) bool { return x.Address == addr })
 		if i < 0 {
-			return false, fmt.Errorf("the roster lists no relay at %s", network.Relay{Address: addr}.Where())
+			return false, fmt.Errorf("the roster lists no hub at %s", network.Relay{Address: addr}.Where())
 		}
 		rl := &next.Relays[i]
 		if rl.WireGuard == nil {
-			return false, fmt.Errorf("the relay at %s has no WireGuard key in the network yet: add it to the network first", rl.Where())
+			return false, fmt.Errorf("the hub at %s has no WireGuard key in the network yet: add it to the network first", rl.Where())
 		}
 		if bytes.Equal(rl.WireGuard.Key, key) {
 			return false, nil
@@ -939,7 +939,7 @@ func (m *Member) ChangeRelayWireGuard(ctx context.Context, admin ed25519.Private
 		return err
 	}
 	// The relays new addresses start with name the relay by its key too.
-	const again = "pick the relays new addresses start with again, in Phone addresses"
+	const again = "pick the hubs new addresses start with again, in Phone addresses"
 	set, ok := m.PhoneSettings()
 	if !ok {
 		return nil
@@ -952,7 +952,7 @@ func (m *Member) ChangeRelayWireGuard(ctx context.Context, admin ed25519.Private
 	}
 	if changed {
 		if err := m.SetPhoneSettings(set); err != nil {
-			return fmt.Errorf("the relay's new key is in the network, but the relays new addresses start with still name its old one: %s: %w", again, err)
+			return fmt.Errorf("the hub's new key is in the network, but the hubs new addresses start with still name its old one: %s: %w", again, err)
 		}
 		return nil
 	}
@@ -964,7 +964,7 @@ func (m *Member) ChangeRelayWireGuard(ctx context.Context, admin ed25519.Private
 	}
 	for _, v := range set.Via {
 		if !slices.ContainsFunc(r.Relays, func(x network.Relay) bool { return x.WireGuard != nil && bytes.Equal(x.WireGuard.Key, v) }) {
-			return fmt.Errorf("the relays new addresses start with name a relay key the network no longer has: %s", again)
+			return fmt.Errorf("the hubs new addresses start with name a hub key the network no longer has: %s", again)
 		}
 	}
 	return nil

@@ -94,7 +94,7 @@ func NewNetworkClaim(dir string) (string, error) {
 		return "", err
 	}
 	if owner != nil {
-		return "", fmt.Errorf("the network relay belongs to network %s already; to give it to another, remove %s in %s",
+		return "", fmt.Errorf("the hub belongs to network %s already; to give it to another, remove %s in %s",
 			owner.Network, NetworkOwnerFile, dir)
 	}
 	token, sum, err := newClaim()
@@ -166,7 +166,7 @@ func readOwner(dir string) (*networkOwner, error) {
 	var o networkOwner
 	if err := json.Unmarshal(b, &o); err != nil || !network.ValidID(o.Network) ||
 		len(o.Genesis) != sha256.Size || len(o.RecoveryKey) != ed25519.PublicKeySize {
-		return nil, fmt.Errorf("%s in %s is not what a network relay writes", NetworkOwnerFile, dir)
+		return nil, fmt.Errorf("%s in %s is not what a hub writes", NetworkOwnerFile, dir)
 	}
 	return &o, nil
 }
@@ -201,12 +201,12 @@ func ownerFor(chain []*network.Roster) *networkOwner {
 // a vouch the recorded recovery key made for a version in it.
 func (o *networkOwner) takesBack(chain []*network.Roster, vouch *network.RecoveryVouch) string {
 	if chain[0].Network != o.Network {
-		return "this relay belongs to another network"
+		return "this hub belongs to another network"
 	}
 	if o.Newest > 0 && !slices.ContainsFunc(chain, func(r *network.Roster) bool {
 		return r.Version == o.Newest && bytes.Equal(r.Hash(), o.NewestHash)
 	}) {
-		return fmt.Sprintf("this relay held version %d of the roster; it takes back only a chain that reaches it", o.Newest)
+		return fmt.Sprintf("this hub held version %d of the roster; it takes back only a chain that reaches it", o.Newest)
 	}
 	if bytes.Equal(chain[0].Hash(), o.Genesis) {
 		return ""
@@ -219,5 +219,5 @@ func (o *networkOwner) takesBack(chain []*network.Roster, vouch *network.Recover
 			}
 		}
 	}
-	return "this relay lost its roster: it takes the network's chain back from its first version, or with the recovery code's vouch"
+	return "this hub lost its roster: it takes the network's chain back from its first version, or with the recovery code's vouch"
 }

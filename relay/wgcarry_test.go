@@ -350,7 +350,7 @@ func TestWGPhoneRefusedByTheRelay(t *testing.T) {
 	}
 	for _, c := range []struct{ to, why, says string }{
 		{"10.98.99.3:80", wgNotCarried, "doesn't carry it"},
-		{"10.98.99.4:80", wgAway, "its kakel isn't on this relay now"},
+		{"10.98.99.4:80", wgAway, "its kakel isn't on this hub now"},
 		{"10.98.99.5:80", wgTooOld, "its kakel is too old for phones"},
 	} {
 		if page := phonePage(t, ph, "http://"+c.to+"/", http.StatusServiceUnavailable); !strings.Contains(page, c.says) {
@@ -634,7 +634,7 @@ func TestWGPhoneTiming(t *testing.T) {
 	phoneGet(t, ph, "http://"+t3At+"/")
 	far := ttfb(t, ph, "http://"+t3At+"/", 21)
 
-	t.Logf("time to first byte, median of 21, each on a new connection: straight %v; through the relay, kakel on loopback %v; kakel on a 7 ms link %v",
+	t.Logf("time to first byte, median of 21, each on a new connection: straight %v; through the hub, kakel on loopback %v; kakel on a 7 ms link %v",
 		direct.Round(10*time.Microsecond), loop.Round(10*time.Microsecond), far.Round(10*time.Microsecond))
 	if loop > time.Second || far > 2*time.Second {
 		t.Errorf("too slow: %v, %v", loop, far)

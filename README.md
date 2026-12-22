@@ -223,7 +223,7 @@ kakel is gridterm, renamed, with its window rebuilt on gunim.
 | | |
 |---|---|
 | [FEATURES.md](FEATURES.md) | everything it does, in full |
-| [USAGE.md](USAGE.md) | keys, shortcuts, layouts, sharing, agents, relays |
+| [USAGE.md](USAGE.md) | keys, shortcuts, layouts, sharing, agents, relays, your network and its hub |
 | [BUILDING.md](BUILDING.md) | building it, and building a release |
 | [DESIGN.md](DESIGN.md) | why the code is the shape it is |
 | [GAPS.md](GAPS.md) | what is not there yet |

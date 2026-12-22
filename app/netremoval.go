@@ -151,7 +151,7 @@ func (a *app) removalCame(rm *removal) {
 	for _, c := range rm.came {
 		r := AskRow{ID: cameID(c), Label: "Remove " + a.kakelCalled(c.Device.ID) + " too"}
 		if c.Relay != nil {
-			r.Label = "Remove the relay at " + c.Relay.Where() + " too"
+			r.Label = "Remove the hub at " + c.Relay.Where() + " too"
 			if c.Relay.Hub != nil {
 				r.Label = "Remove " + a.hubCalled(*c.Relay) + " too"
 			}
@@ -817,7 +817,7 @@ func (a *app) removalWent(rm *removal, req netmember.RemoveRequest, look *netmem
 	}
 	why := capital(err.Error()) + "."
 	if look != nil && !look.Answered {
-		why += " No hub or relay of the network answers now. Try again once one does."
+		why += " No hub of the network answers now. Try again once one does."
 	}
 	if rm.ask == 0 {
 		// It was closed meanwhile: what is left to do is asked again.
@@ -858,7 +858,7 @@ func (a *app) removalDone(rm *removal, req netmember.RemoveRequest, out netmembe
 		others = append(others, rm.name)
 	}
 	for _, addr := range req.Relays {
-		others = append(others, "the hub or relay at "+network.Relay{Address: addr}.Where())
+		others = append(others, "the hub at "+network.Relay{Address: addr}.Where())
 	}
 	if req.Look != nil {
 		for _, w := range req.Look.Rows {
@@ -883,7 +883,7 @@ func (a *app) removalDone(rm *removal, req netmember.RemoveRequest, out netmembe
 			case w.Kind == netmember.SheetNames:
 				others = append(others, "the names for the phones' addresses")
 			case w.Hub.Hub == nil:
-				others = append(others, "the relay at "+w.Hub.Where())
+				others = append(others, "the hub at "+w.Hub.Where())
 			case !slices.ContainsFunc(out.Gone, func(d network.Device) bool { return d.ID == w.Hub.Hub.Device }):
 				others = append(others, "the hub at "+w.Hub.Where())
 			}
@@ -908,9 +908,9 @@ func (a *app) removalDone(rm *removal, req netmember.RemoveRequest, out netmembe
 		if len(gone) > 1 {
 			is, them = "are", "them"
 		}
-		say("%s %s out of %s: the relay refuses %s, your kakels hang up on %s, and what changes from now on is sealed with a new key.", wordsAnd(gone), is, netw, them, them)
+		say("%s %s out of %s: the hub refuses %s, your kakels hang up on %s, and what changes from now on is sealed with a new key.", wordsAnd(gone), is, netw, them, them)
 	} else {
-		say("Your kakels use the other relays and hubs now.")
+		say("Your kakels use the other hubs now.")
 	}
 	if rm.d.ID == "" {
 		others = others[1:]

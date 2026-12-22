@@ -103,20 +103,20 @@ func TestSyncWords(t *testing.T) {
 	}{
 		{true, true, 0, 0, "", "", "Synced", "synced"},
 		{true, false, 0, 0, "", "", "Syncing…", "busy"},
-		{false, false, 2, 0, "", "", "2 changes waiting: the relay can't be reached", "waiting"},
-		{false, true, 1, 0, "", "", "1 change waiting: the relay can't be reached", "waiting"},
-		{false, false, 0, 0, "", "", "The relay can't be reached: working from this kakel's copy", "away"},
-		{true, true, 0, 0, "", "x", "Refused an old copy the relay offered: see the Window Log", "problem"},
-		{true, false, 3, 0, "refused", "", "3 changes waiting: the relay didn't take them, see the Window Log", "waiting"},
+		{false, false, 2, 0, "", "", "2 changes waiting: the hub can't be reached", "waiting"},
+		{false, true, 1, 0, "", "", "1 change waiting: the hub can't be reached", "waiting"},
+		{false, false, 0, 0, "", "", "The hub can't be reached: working from this kakel's copy", "away"},
+		{true, true, 0, 0, "", "x", "Refused an old copy the hub offered: see the Window Log", "problem"},
+		{true, false, 3, 0, "refused", "", "3 changes waiting: the hub didn't take them, see the Window Log", "waiting"},
 		{true, false, 3, 0, "", "", "Sending 3 changes…", "busy"},
 		{true, false, 1, 0, "", "", "Sending 1 change…", "busy"},
 		{true, false, 0, 0, "refused", "", "Not synced: see the Window Log", "problem"},
-		{true, true, 0, 1, "", "", "The relay didn't take 1 change: see the Window Log", "problem"},
-		{true, true, 0, 2, "", "", "The relay didn't take 2 changes: see the Window Log", "problem"},
+		{true, true, 0, 1, "", "", "The hub didn't take 1 change: see the Window Log", "problem"},
+		{true, true, 0, 2, "", "", "The hub didn't take 2 changes: see the Window Log", "problem"},
 		{true, true, 1, 2, "", "", "Sending 1 change…", "busy"},
 		{true, false, 0, 2, "", "", "Syncing…", "busy"},
 	} {
-		words, tone := syncWords("the relay", c.reached, c.synced, c.waiting, c.aside, c.problem, c.stale)
+		words, tone := syncWords("the hub", c.reached, c.synced, c.waiting, c.aside, c.problem, c.stale)
 		if words != c.words || tone != c.tone {
 			t.Errorf("%+v: %q, %q", c, words, tone)
 		}
@@ -155,7 +155,7 @@ func TestTheAppSaysWhatTheRelayWontTake(t *testing.T) {
 	write(map[string]string{large: strings.Repeat("very long ", 40000), small: "picard"})
 	refresh()
 	waitAll(t, "the desktop to say what the relay didn't take", func() bool {
-		return desk.st.Network.Sync == "The relay didn't take 1 change: see the Window Log" && desk.st.Network.SyncTone == "problem"
+		return desk.st.Network.Sync == "The hub didn't take 1 change: see the Window Log" && desk.st.Network.SyncTone == "problem"
 	}, desk)
 	if !strings.Contains(logged.String(), "the shared machine "+large) || strings.Contains(logged.String(), "very long") {
 		t.Fatalf("the Window Log says:\n%.2000s", logged.String())
@@ -400,14 +400,14 @@ func TestARecoveryThatWaitedIsTakenOnlyByTheClick(t *testing.T) {
 		r := desk.net.roster
 		return r != nil && len(r.Relays) == 1 && len(desk.st.Network.ForkWait) == 0
 	}, desk)
-	if !strings.Contains(logged.String(), "took the recovery anyway, as asked in Settings › Network, without checking it against the relay at "+rb.Address) {
+	if !strings.Contains(logged.String(), "took the recovery anyway, as asked in Settings › Network, without checking it against the hub at "+rb.Address) {
 		t.Fatalf("not in the Window Log:\n%s", logged.String())
 	}
 }
 
-// What can't be reached is named as it is: the hub, the relay, one or the
-// other. Nothing is said to be out of reach while one answers, before any
-// was tried, or where one turns this kakel away.
+// What can't be reached is named as a hub, also an older kakel's network
+// relay (WORDING.md): the hub, or the hubs. Nothing is said to be out of
+// reach while one answers, before any was tried, or where one turns this kakel away.
 func TestWhatCantBeReachedIsNamed(t *testing.T) {
 	hub, hub2 := network.Relay{Address: "a", Hub: &network.Hub{}}, network.Relay{Address: "b", Hub: &network.Hub{}}
 	relay, relay2 := network.Relay{Address: "c"}, network.Relay{Address: "d"}
@@ -419,10 +419,10 @@ func TestWhatCantBeReachedIsNamed(t *testing.T) {
 		foot   string
 	}{
 		{[]network.Relay{hub}, []netRelayHere{down}, "the hub", "The hub can't be reached: working from this kakel's copy"},
-		{[]network.Relay{relay}, []netRelayHere{down}, "the relay", "The relay can't be reached: working from this kakel's copy"},
-		{[]network.Relay{hub, relay}, []netRelayHere{down, down}, "the hub or the relay", "The hub and the relay can't be reached: working from this kakel's copy"},
+		{[]network.Relay{relay}, []netRelayHere{down}, "the hub", "The hub can't be reached: working from this kakel's copy"},
+		{[]network.Relay{hub, relay}, []netRelayHere{down, down}, "the hubs", "The hubs can't be reached: working from this kakel's copy"},
 		{[]network.Relay{hub, hub2}, []netRelayHere{down, down}, "the hubs", "The hubs can't be reached: working from this kakel's copy"},
-		{[]network.Relay{relay, hub, relay2}, []netRelayHere{down, down, down}, "the hub or the relays", "The hub and the relays can't be reached: working from this kakel's copy"},
+		{[]network.Relay{relay, hub, relay2}, []netRelayHere{down, down, down}, "the hubs", "The hubs can't be reached: working from this kakel's copy"},
 		{[]network.Relay{hub, relay}, []netRelayHere{down, up}, "", ""},
 		{[]network.Relay{hub, relay}, []netRelayHere{down, fresh}, "", ""},
 		{[]network.Relay{hub, relay}, []netRelayHere{down, refused}, "", ""},

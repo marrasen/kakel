@@ -106,7 +106,7 @@ func (s *serveOptions) flags(fs *flag.FlagSet) {
 	fs.BoolVar(&s.on, "serve", false,
 		"run as a service on a server with no screen: no window, Everything on through the relay;"+
 			" prints the link to connect with. In a network of kakels it needs no -relay or -port:"+
-			" your kakels reach it through the network's relays, and directly at home")
+			" your kakels reach it through the network's hubs, and directly at home")
 	fs.StringVar(&s.relay, "relay", "", "with -serve, the relay to serve through; the default relay when empty")
 	fs.IntVar(&s.port, "port", 0, "with -serve, listen on this port too, on every network")
 	fs.StringVar(&s.allow, "allow", "", "with -serve, let the keys in these .pub files connect, comma separated")
@@ -129,7 +129,7 @@ func (s *serveOptions) flags(fs *flag.FlagSet) {
 		})
 	fs.BoolVar(&s.home, "home", false,
 		"with -serve in a network, take each network this computer is on as home, as Settings › Network › Direct at home"+
-			" does: your kakels on the same LAN reach it directly, without the relay. A start without -home"+
+			" does: your kakels on the same LAN reach it directly, without the hub. A start without -home"+
 			" takes away the marks -home made; marks made in Settings stay, and -home leaves a network"+
 			" Settings marked not home as it is")
 	fs.Func("use-port", "with -serve in a network, turn on a port another kakel offers, as 'nas/T3 Code': the kakel's name,"+

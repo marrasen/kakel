@@ -126,7 +126,7 @@ func (a *app) relayHub(addr string) {
 						return err
 					}
 					if len(info.Door) == 0 {
-						return errors.New("the relay runs no QUIC now: start it with -wireguard-listen, and without -network-quic=false")
+						return errors.New("the hub runs no QUIC now: start it with -wireguard-listen, and without -network-quic=false")
 					}
 					if rl.WireGuard == nil || !slices.Equal(rl.WireGuard.Key, info.Key) {
 						if err := m.SetRelayWireGuard(ctx, admin, addr, relayWGKeepingHost(rl, info.Key, info.Port)); err != nil {
@@ -146,7 +146,7 @@ func (a *app) relayHub(addr string) {
 						a.failed(what, err.Error())
 						return
 					}
-					log.Printf("network: kakels reach the relay at %s over UDP port %d now, at %s", a.relayWhere(addr), port, strings.Join(hosts, ", "))
+					log.Printf("network: kakels reach the hub at %s over UDP port %d now, at %s", a.relayWhere(addr), port, strings.Join(hosts, ", "))
 					a.worked(capital(name)+" takes your kakels over UDP",
 						"Your kakels try UDP port "+strconv.Itoa(port)+" first now, and TCP after.", "")
 				})
@@ -180,7 +180,7 @@ func (a *app) relayHubTCP(addr string, on bool) {
 		if on {
 			q = Ask{Title: "Use TCP for " + name + " again?", Icon: "network",
 				Text: "Your kakels try TCP port " + tcpPort + " again, half a second after UDP, and older kakels use it. " +
-					"Forward the TCP port on your router to the relay again first.",
+					"Forward the TCP port on your router to the hub again first.",
 				Yes: "Use TCP again"}
 		}
 		ans, err := a.ask(a.ctx, q)
@@ -203,11 +203,11 @@ func (a *app) relayHubTCP(addr string, on bool) {
 						return
 					}
 					if on {
-						log.Printf("network: kakels reach the relay at %s over TCP again", rl.Where())
+						log.Printf("network: kakels reach the hub at %s over TCP again", rl.Where())
 						a.worked("Your kakels use TCP for "+name+" again", "", "")
 						return
 					}
-					log.Printf("network: kakels reach the relay at %s over UDP alone now", rl.Where())
+					log.Printf("network: kakels reach the hub at %s over UDP alone now", rl.Where())
 					a.worked("Your kakels use UDP alone for "+name, "You can close TCP port "+tcpPort+" on your router now.", "")
 				})
 			a.showNetwork()
@@ -273,7 +273,7 @@ func stopTCPWords(name, tcpPort string, udpPort int, tried4, tried6 bool) string
 		s += "This kakel hasn't reached " + name + " over UDP from outside your home yet, so it isn't known that the UDP port forward works. " + try
 	}
 	return s + "Close the TCP port on your router after. A kakel older than this one reaches " + name + " over TCP only: update it first. " +
-		"To recover the network over UDP one day, you need its door key, kept in the file door_key in the relay's -dir: keep a copy with your recovery code."
+		"To recover the network over UDP one day, you need its door key, kept in the file door_key in the hub's -dir: keep a copy with your recovery code."
 }
 
 // hubAtFrom reads an address given by hand for the hub rl: host, or
@@ -465,7 +465,7 @@ func hubFromClaim(line, host string) (network.Relay, []byte, []string, string, e
 			case err != nil || n < 1 || n > 65535:
 				return network.Relay{}, nil, nil, "", fmt.Errorf("%q is no port: give one from 1 to 65535, or the name alone", p)
 			case port != 0 && n != port:
-				return network.Relay{}, nil, nil, "", fmt.Errorf("the relay listens on UDP port %d, not %d: forward port %d on your router to it, "+
+				return network.Relay{}, nil, nil, "", fmt.Errorf("the hub listens on UDP port %d, not %d: forward port %d on your router to it, "+
 					"and give the name alone", port, n, port)
 			}
 			host, port = h, n
@@ -482,7 +482,7 @@ func hubFromClaim(line, host string) (network.Relay, []byte, []string, string, e
 		return network.Relay{}, nil, nil, "", errors.New("the claim line has no UDP port: copy the line whole")
 	}
 	if len(hosts) == 0 && len(l.UDP) == 0 {
-		return network.Relay{}, nil, nil, "", errors.New("give the relay's public name, as home.example.net")
+		return network.Relay{}, nil, nil, "", errors.New("give the hub's public name, as home.example.net")
 	}
 	rl := network.Relay{Address: network.HubAddress(), Pin: l.Pin, Hub: &network.Hub{Port: port, Hosts: hosts}}
 	return rl, l.Door, l.UDP, l.Token, nil

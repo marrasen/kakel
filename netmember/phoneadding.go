@@ -225,12 +225,12 @@ func (m *Member) agreed(ctx context.Context) (*network.Roster, error) {
 				return nil
 			})
 			if err != nil {
-				return nil, fmt.Errorf("%s, the relay at %s, can't be asked: %w", names[i], rl.Where(), err)
+				return nil, fmt.Errorf("%s, the hub at %s, can't be asked: %w", names[i], rl.Where(), err)
 			}
 		}
 		if same {
 			return before, nil
 		}
 	}
-	return nil, errors.New("the relays don't hold the same version of the network yet")
+	return nil, errors.New("the hubs don't hold the same version of the network yet")
 }

@@ -46,7 +46,7 @@ func PipeTo(ctx context.Context, args []string, in io.Reader, out io.Writer, say
 	fs.Usage = func() {
 		_, _ = fmt.Fprintln(says, "kakel -relay-pipe [-proxy URL] <relay URL>#<code> carries standard input and output to a kakel sharing through a relay, as an ssh ProxyCommand.")
 		_, _ = fmt.Fprintln(says, "kakel -relay-pipe [-proxy URL] <name> does the same for a kakel saved in Machines that serves through a relay, or one of your network, by its name.")
-		_, _ = fmt.Fprintln(says, "Machines comes first. A kakel of your network is reached through the network's relay only, never directly at home, and -proxy counts for it too.")
+		_, _ = fmt.Fprintln(says, "Machines comes first. A kakel of your network is reached through the network's hub only, never directly at home, and -proxy counts for it too.")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args[1:]); err != nil {

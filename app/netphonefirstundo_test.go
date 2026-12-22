@@ -208,7 +208,7 @@ func TestAHubGoneLeavesNothingOffered(t *testing.T) {
 	_ = p.srv.Close()
 	waitFor(t, a, "the phone not added", func() bool { return strings.Contains(a.st.Network.Problem, "ouldn't add pixel") })
 	waitFor(t, a, "what phones can still open said", func() bool {
-		return strings.Contains(a.st.Network.Problem, "kakel takes it back once your relays answer")
+		return strings.Contains(a.st.Network.Problem, "kakel takes it back once your hubs answer")
 	})
 	noInvalid(t, p)
 	if !p.offersT3(t) {
@@ -239,7 +239,7 @@ func TestNothingIsOfferedWithARelayAway(t *testing.T) {
 	}
 	a.handle(NetworkPhoneTry{})
 	waitFor(t, a, "the relay away", func() bool {
-		return strings.Contains(a.st.Network.PhoneAdd.Relays[1].Says.Text, "A phone, and what it opens, can be added once every relay answers.")
+		return strings.Contains(a.st.Network.PhoneAdd.Relays[1].Says.Text, "A phone, and what it opens, can be added once every hub answers.")
 	})
 }
 

@@ -318,7 +318,7 @@ var (
 	ErrHubUnasked = errors.New("that roster changes a hub of the network, or takes it off, and neither that hub nor the recovery code said yes")
 	ErrNotItsOwn  = errors.New("network: the roster changes what is said of another laptop, desktop or server, which only that one does")
 	ErrEpochJump  = errors.New("network: the roster skips a data key")
-	ErrSameRelay  = errors.New("network: the roster lists two relays at one address")
+	ErrSameRelay  = errors.New("network: the roster lists two hubs at one address")
 	ErrTooLarge   = errors.New("network: the roster is far larger than any network needs")
 	ErrLooseKey   = errors.New("network: the roster adds an admin key that belongs to no computer")
 )

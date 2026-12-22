@@ -42,7 +42,7 @@ func newHubElseSection() *hubElseSection {
 	h.isGone.Fades = true
 	h.moveAt = widget.NewFold(ntColumn(h.moveSays, buttons(h.move)), false)
 	h.takeAt = widget.NewFold(ntColumn(h.isGone, buttons(h.take)), false)
-	h.fold = widget.NewFold(section("Hub", "Where your computers and phones meet.",
+	h.fold = widget.NewFold(section("The hub", "Where your computers and phones meet. Another of your computers runs it.",
 		folded(h.state.node, h.moveAt, h.takeAt)), false)
 	return h
 }

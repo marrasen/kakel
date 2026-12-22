@@ -115,7 +115,7 @@ func TestANameLikeALabelIsReadBack(t *testing.T) {
 	hub, plain := testSheet(t), testSheet(t)
 	plain.SheetFacts = SheetFacts{Relay: "relay.example.net:443", Print: "SHA256:" + strings.Repeat("Q", 43)}
 	for _, name := range []string{"Door key: x", "Door key: red", "UDP port: 5", "Hub address: h.example, UDP port: 5", "Recovery code: none",
-		"Relay: a", "Network: Home", "Your home: a.b, UDP port 5", "Code: 1 Door key: 2"} {
+		"Relay: a", "Hub over TCP: a", "Hub fingerprint: b", "Network: Home", "Your home: a.b, UDP port 5", "Code: 1 Door key: 2"} {
 		for kind, sheet := range map[string]Sheet{"hub": hub, "relay": plain} {
 			sheet.Name = name
 			got, bad, err := ReadSheet(sheet.Text())
@@ -139,8 +139,26 @@ func TestTheSheetOfARelayPromisesNoComputerThatIsLeft(t *testing.T) {
 	if s := hub.Text(); !strings.Contains(s, "as long as one other computer of the network, or a backup file, is left.") {
 		t.Errorf("with a hub: %s", s)
 	}
-	if s := relay.Text(); strings.Contains(s, "other computer") || !strings.Contains(s, "as long as your relay still runs, or a backup file is left.") {
-		t.Errorf("with only a relay: %s", s)
+	if s := relay.Text(); strings.Contains(s, "other computer") || !strings.Contains(s, "as long as your hub still runs, or a backup file is left.") {
+		t.Errorf("with only a hub: %s", s)
+	}
+}
+
+// A sheet from an older kakel called its hub over TCP a relay: it is read as
+// one of today.
+func TestAnOlderSheetsRelayIsReadAsItsHub(t *testing.T) {
+	sheet := testSheet(t)
+	sheet.SheetFacts = SheetFacts{Name: "Home", Relay: "home.example.net:7443", Print: "SHA256:" + strings.Repeat("Q", 43)}
+	now := sheet.Text()
+	old := strings.NewReplacer("Hub over TCP:", "Relay:", "Hub fingerprint:", "Relay fingerprint:").Replace(now)
+	if old == now {
+		t.Fatalf("the sheet names no hub over TCP:\n%s", now)
+	}
+	for _, text := range []string{now, old} {
+		got, bad, err := ReadSheet(text)
+		if err != nil || len(bad) > 0 || got.Relay != sheet.Relay || got.Print != sheet.Print || got.Name != "Home" {
+			t.Errorf("%+v %v %v from:\n%s", got.SheetFacts, bad, err, text)
+		}
 	}
 }
 
@@ -152,6 +170,7 @@ func FuzzReadSheet(f *testing.F) {
 	f.Add(s.Text())
 	f.Add("Network: Home\nHub address: home.example.net\nUDP port: 1\nDoor key: AAAA-BBBB-CCCC-DDDD\nRecovery code: A")
 	f.Add("Relay: h:1\nRelay fingerprint: x\nCode: " + n.code.String())
+	f.Add("Hub over TCP: h:1\nHub fingerprint: x\nCode: " + n.code.String())
 	f.Add("Your home: a.b, UDP port 5\nRecovery code: " + n.code.String())
 	f.Fuzz(func(t *testing.T, text string) {
 		if s, _, err := ReadSheet(text); err == nil {

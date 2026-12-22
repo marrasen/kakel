@@ -745,9 +745,13 @@ func (m *Member) sayAsk(a *VaultAsk) error {
 		m.Change(func(i *Info) {
 			// A record written, and member.json not saved, did go out.
 			if i.SecretsAsk == a && i.DeviceRecord == was.DeviceRecord && i.DeviceRev == was.DeviceRev {
-				i.SecretsAsk = was.SecretsAsk
+				// With the question as it was, the record owes no more than
+				// it did before.
+				i.SecretsAsk, i.DeviceOwed = was.SecretsAsk, was.DeviceOwed
 			}
 		})
+		// writeDevice saved member.json with the question that didn't go out.
+		err = errors.Join(err, m.Save())
 	}
 	return err
 }

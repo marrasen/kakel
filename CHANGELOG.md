@@ -70,6 +70,15 @@ older kakel lacks the hub's door key.
 - **Saved servers with such a tunnel connect as kakel starts.** If the server
   isn't there yet, as when the VPN isn't up, kakel keeps trying until it is.
   Before, the tunnel opened only once you connected to the server yourself.
+- **Hub and relay.** The place where your kakels and phones meet is called the
+  hub everywhere now. Settings › Network lists **Every hub, in order**, also
+  those run with `kakel -relay -network-listen`, whose lines now start `kakel
+  hub:`. A new recovery sheet says *Hub over TCP* and *Hub fingerprint*, and
+  an older one still reads. An older kakel skips those two lines, so recover a
+  network whose hub takes TCP alone with this kakel or a newer one. "Relay"
+  means only the web server that shares windows with a browser. The Sharing
+  pane's Relays page says what a relay is, and, in a network, that your kakels
+  meet at its hub instead.
 - **Add a kakel…** is **Add a computer…** now.
 - **Close kakel while an invite is open**, and it shows the invite, or asks its
   question, again when you open it.
@@ -88,10 +97,10 @@ older kakel lacks the hub's door key.
   kakel starts, without asking.
 - You can let your other computers use this one before there are any.
 - **Recover with a code** is **Recover a network** now. It works with no
-  relay or hub left. One that still runs is found with the sheet.
+  hub left. One that still runs is found with the sheet.
 - A recovery always lists the whole network first, and gives it a new key,
   so computers you leave out can't read what comes after.
-- A hub or relay now lets whoever has the recovery code read its sealed
+- A hub now lets whoever has the recovery code read its sealed
   records, so the list can show names. The code could open them before too.
 
 ### Fixed
@@ -111,6 +120,12 @@ older kakel lacks the hub's door key.
   laptop or desktop, and invite it again.
 - The recovery sheet now also removes a stolen computer whose admin key was
   written into the line of one of your own.
+- After you used the recovery sheet, kakel could later show your first recovery
+  code again in place of the new one. That happened when you hadn't yet ticked
+  **I have it on paper**, and the old code no longer works. It now shows only
+  the code that works.
+- On Windows, a laptop that moved to another network could still be looked for
+  at your home address, so your other computers couldn't reach it.
 - **Your computers connect again after a restart.** A kakel that was
   connected comes back by itself, also when it starts later than this one.
   Before, kakel tried once as it started, said "Couldn't connect", and
