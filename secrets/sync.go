@@ -31,6 +31,10 @@ type SyncMark struct {
 	// Removed is when Remove was clicked, in Unix milliseconds, 0 for never:
 	// the item is gone from the vault, and its removal is to be sent.
 	Removed int64 `json:"removed,omitempty"`
+	// Let says that the item was kept on this computer only, and was let
+	// sync again while it was Version: another computer that shares the file
+	// lets it go too (netmember).
+	Let bool `json:"let,omitempty"`
 }
 
 // SyncState is all that a vault keeps of the syncing of one network, on one
@@ -49,6 +53,10 @@ type SyncView struct {
 	// none: it is the first time.
 	State   SyncState
 	Started bool
+	// Others are the states of the same network on other devices: another
+	// computer that shares the file, or this one before it left the network
+	// and was let in again, under another device ID.
+	Others []SyncState
 	// Saves is the file's count of saves then, for ApplySync.
 	Saves uint64
 }
@@ -76,8 +84,11 @@ func (v *Vault) SyncedView(network, device string) (SyncView, error) {
 		}
 	}
 	for _, st := range v.synced {
-		if st.Network == network && st.Device == device {
+		switch {
+		case st.Network == network && st.Device == device:
 			out.State, out.Started = st.clone(), true
+		case st.Network == network:
+			out.Others = append(out.Others, st.clone())
 		}
 	}
 	return out, nil

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -225,4 +226,56 @@ func (s *Store) PutSecretsNotes(raw []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.held(func() error { return newfile.Replace(filepath.Join(s.dir, fileSecretsNotes), raw, 0o600) })
+}
+
+// fileSecretsUnread names the synced secrets a hub holds that this kakel
+// couldn't take, as they are sealed with a data key it hasn't got: one from
+// before it joined, until a kakel that has it seals them again with the newest.
+const fileSecretsUnread = "secrets-unread.json"
+
+// SecretsUnread reads what PutSecretsUnread wrote: by record, when it was first
+// found unread here (Unix ms). Empty for none, and for a file that doesn't read.
+func (s *Store) SecretsUnread() (map[string]int64, error) {
+	raw, err := s.readSmall(fileSecretsUnread)
+	if err != nil || raw == nil {
+		return nil, err
+	}
+	var out map[string]int64
+	if json.Unmarshal(raw, &out) != nil {
+		// Written anew by the next sync.
+		log.Printf("network: the note of the synced secrets that can't be read yet doesn't read, and is started anew")
+		return nil, nil
+	}
+	return out, nil
+}
+
+// PutSecretsUnread keeps unread as the synced secrets that couldn't be taken
+// (SecretsUnread).
+func (s *Store) PutSecretsUnread(unread map[string]int64) error {
+	raw, err := json.Marshal(unread)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.held(func() error { return newfile.Replace(filepath.Join(s.dir, fileSecretsUnread), raw, 0o600) })
+}
+
+// readSmall reads the store's file name, nil for none.
+func (s *Store) readSmall(name string) ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []byte
+	err := s.held(func() error {
+		raw, err := os.ReadFile(filepath.Join(s.dir, name))
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return nil
+		case err != nil:
+			return fmt.Errorf("network: read the store: %w", err)
+		}
+		out = raw
+		return nil
+	})
+	return out, err
 }

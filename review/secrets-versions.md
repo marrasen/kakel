@@ -116,25 +116,64 @@ after each sync while the store is open, and after each edit.
 What was synced is kept in the file too, sealed with the rest, by network and by
 device, as two computers may share one file: for each item, its record, the
 version it was last the same as and what that one was made from. With that the
-file and the store are compared:
+file and the store are compared.
+
+**One file, one record per item.** Two computers may share one file: on Windows
+the vault is in the roaming profile and the network's folder in the local one,
+so a roaming profile does exactly that. A computer let in again after a removal
+is a new device too, with the marks of the device it was still in the file.
+Each device reads the marks of the others of the same network, and:
+
+- An item it doesn't mark, that another device marks as a record it doesn't
+  mark yet, is that record here too: it takes that mark, never makes a new
+  record that the other's comes back beside. Of several, the mark the item is
+  as now goes first, then one on a version the store has. A version the store
+  lacks yet is made again from what the file says (row 25), and is the same
+  version as the other's when that comes.
+- An item that another device of the network marks as a record this one has
+  in the file as another item, or keeps out of it (a kept item removed here),
+  is that device's: it isn't made a record here, which that device would put
+  in the file as another item, turn after turn. A device that has left the
+  network keeps nothing so.
+- Where this device and another of the network mark one item as two records,
+  as a file put back or Keep here on one of them may leave it, the device with
+  the lower ID keeps its mark and the other drops its own; the item then takes
+  the other's mark where it can, and the record it was goes in the file as
+  any record not in it.
+- Where its own mark is on a version that another's mark on the same item is
+  on, and the item is as the other's says, the item is that newer version: no
+  edit made here.
+- An item it marks that is gone without a click is first looked for under
+  another ID (row 22): one that another device marks as the record, then one
+  just as the mark knew it.
+- Keep on this computer only is in the file, so it is on both. Let sync on one
+  says so in its mark (`let`), and the other lets the item go too, as it does
+  where the other synced the item as it is on the version it was kept at
+  (`TestLettingAnItemSyncOnOneComputerOfASharedFileLetsItGoOnTheOther`).
+
+So a shared file settles to one item per record, and stays there
+(`TestTwoComputersSharingAFileKeepOneItemPerRecord`, and odd seeds of
+`TestNoValueKeptHereGoesToAnotherComputer`, where the third shares the
+laptop's file).
 
 | # | The vault file | The store | What is done | Test |
 |---|---|---|---|---|
 | 20 | an item, as its version | that version, or one on it | the newest goes in the file | `TestSecretsEditGoesUp` |
 | 21 | an item changed since its version | any | an edit: a new version on that one, settled as an arrival. Where the store has a version made from this file that the file doesn't say yet (the user saved again while it was settled, or a stop came between the store and the file), the edit is on that one: two saves on one computer are one edit after another, never two made apart. This kakel notes such a version in its store before the store has it, with the file's count of saves, and forgets it once the file says so; a file with fewer saves is an older copy, as row 27 | `TestSecretsEditGoesUp`, `TestTypedTwiceWhileSettlingIsOneItem`, `TestAStopBetweenTheStoreAndTheFileThenAnEdit` |
-| 22 | an item gone without a click | not gone | **put back**. An item missing from a file is never taken for deleted | `TestAMissingItemIsPutBack` |
+| 22 | an item gone without a click | not gone | **put back**. An item missing from a file is never taken for deleted. Where the item is in the file under another ID, as another program wrote it anew, the mark moves to that item instead: one another device of the network marks as the record, or one just as the mark knew it | `TestAMissingItemIsPutBack`, `TestTwoComputersSharingAFileKeepOneItemPerRecord` |
 | 23 | Remove was clicked | any | a deletion on the version it was, settled as an arrival | `TestSecretsRemoveAndRestore` |
-| 24 | an item never synced, of a kind that syncs | none | a new record. The first time this computer syncs, one equal in every field but places to sign in becomes one with it (the places put together), and one with a name already there but other content is named after this computer | `TestTheFirstTimeBothHaveSome` |
+| 24 | an item never synced, of a kind that syncs | none | a new record. One equal in every field but places to sign in to a record not in the file becomes one with it (the places put together): the first time this computer syncs, and later too, where the file lost its marks or the record came only now; after the first time, never one this kakel keeps out of the file (rows 26 and 29). The first time, one with a name already there but other content is named after this computer. While a record of the network can't be read here yet, no new record is made: its copies wait for a secrets key (row 14), or the hub holds them sealed with a data key from before this kakel was let in, which it doesn't get, until a kakel that has it seals them again with the newest. The sync notes those (`secrets-unread.json` in the store), for 7 days at most, as a copy a thief put there never opens. So a computer let in after a removal doesn't make each of its items a record that the network's comes back beside | `TestTheFirstTimeBothHaveSome`, `TestAComputerLetInAgainAndAgainKeepsOneOfEachItem`, `TestAComputerLetInAgainWithNoMarksWaitsForWhatItCantReadYet` |
 | 25 | a version the store lacks (it stopped between) | not there | the version is made again from what the file says, so a crash between the file and the store loses nothing | `TestAStopMidSaveLosesNothing` |
-| 26 | Keep on this computer only | synced | stays here alone. Asked whether the others keep it: either nothing more goes up (they keep theirs), or a deletion goes up first. Remove on it later takes it from this computer alone: nothing is sent, the others keep theirs, and their copy isn't put in the file here as another item | `TestKeptHere`, `TestRemovingAKeptItemLeavesTheOthersTheirs` |
-| 29 | an item this kakel keeps here, without Keep on this computer only: an older kakel saved the file without its marks, another program wrote it, syncing was turned off and on, or an older copy was put back | any | still kept here: the file says so again, its mark is made again, and nothing of it is sent. Never row 24, also where the item was renamed or changed meanwhile. What this kakel noted decides, not the file: only `LetSecretSync` lets an item go, and after `RemoveSecret` it is known by its ID alone. A kept item known by its ID is the record its note says: a mark an older copy of the file has on it for another record goes, so that record isn't hidden behind it (`TestABackupDoesntHideAValueBehindAKeptItem`). The item is known by its ID in the file; else by its mark, as the record the kept item was (an older copy may have it under another ID); else, for an item with no mark, by a hash of its value and notes, now or before, keyed with this computer's vault key (and its name, hashed so too). Each match is tried for every item before a weaker one: by ID or mark, by name and value now, by value now, by name and an earlier value, by an earlier value; so an item with a value the kept one had before (the others' copy, or one the user made) never takes the place of the one with its value now. A note is never dropped as another item is taken for it. Taken by a value, it moves to that item, and the note it was stays, known by its ID alone: the kept one may come back as its own ID from another copy of the file, and one kept item has one note a value can take, so nothing piles up as the file is written anew again and again. Taken by a record, that item gets a note of its own, and the first stays as it was | `TestAKeptItemStaysHereWhenAnOlderKakelSaves`, `TestAKeptItemTheOthersRemovedStaysHereWhenAnOlderKakelSaves`, `TestABackupFromBeforeKeepHereKeepsItHere`, `TestAKeptItemWrittenAnewByAnotherProgramStaysHere`, `TestAKeptItemStaysHereWhenSyncingStopsAndStartsAgain`, `TestAKeptItemIsLetGoOnlyByLetSecretSync`, `TestAKeptItemsNoteStaysWhenTheOthersCopyComesBack`, `TestLettingGoTheOthersCopyKeepsTheKeptOneHere`, `TestABackupOfAKeptItemRemovedSinceKeepsItHere`, `TestOfTwoItemsWithOneValueTheOneWithTheKeptOnesNameStaysHere`, `TestAnItemWithTheKeptOnesEarlierValueDoesntTakeItsPlace`, `TestAKeptItemStaysHereAfterLeavingAndJoiningAgain`, `TestNoValueKeptHereGoesToAnotherComputer` |
+| 26 | Keep on this computer only | synced | stays here alone. Asked whether the others keep it: either nothing more goes up (they keep theirs), or a deletion goes up first. Remove on it later takes it from this computer alone: nothing is sent, the others keep theirs, and their copy isn't put in the file here as another item. Their copy is in Recently deleted here for 30 days, and RestoreSecret puts it in the file, synced | `TestKeptHere`, `TestRemovingAKeptItemLeavesTheOthersTheirs`, `TestTheOthersCopyOfARemovedKeptItemCanBeRestored` |
+| 29 | an item this kakel keeps here, without Keep on this computer only: an older kakel saved the file without its marks, another program wrote it, syncing was turned off and on, or an older copy was put back | any | still kept here: the file says so again, its mark is made again, and nothing of it is sent. Never row 24, also where the item was renamed or changed meanwhile. What this kakel noted decides, not the file: only `LetSecretSync` lets an item go, and after `RemoveSecret` it is known by its ID alone. A kept item known by its ID is the record its note says: a mark an older copy of the file has on it for another record goes, so that record isn't hidden behind it (`TestABackupDoesntHideAValueBehindAKeptItem`). The item is known by its ID in the file; else by its mark, as the record the kept item was (an older copy may have it under another ID); else, for an item with no mark, by a hash of its value and notes, now or before, keyed with this computer's vault key (and its name, hashed so too). Each match is tried for every item before a weaker one: by ID or mark, by name and value now, by value now, by name and an earlier value, by an earlier value; so an item with a value the kept one had before (the others' copy, or one the user made) never takes the place of the one with its value now. A note is never dropped as another item is taken for it. Taken by a value, it moves to that item, with the ID it was known by among the IDs the item had before (the last 64), by which it is known as by its own: the kept one may come back as that ID from another copy of the file, and one kept item has one note, so nothing piles up as the file is written anew again and again (`TestAKeptItemWrittenAnewAgainAndAgainHasOneNote`). Taken by a record, that item gets a note of its own, and the first stays as it was. **A value typed here is never hidden.** Where the record a kept item's mark, or a removed one's note, names has a newer version made on this computer than the one they say, the user typed it here in a synced item since (a backup put the kept item back over it): that version goes in the file as a synced item of its own, beside the kept one, which loses the mark. The others' changes stay theirs (`Behind`, below) (`TestAValueTypedHereIsNeverHiddenBehindAKeptItem`) | `TestAKeptItemStaysHereWhenAnOlderKakelSaves`, `TestAKeptItemTheOthersRemovedStaysHereWhenAnOlderKakelSaves`, `TestAKeptItemStaysHereInTheNextNetwork`, `TestNoValueKeptHereLeavesWhenTheComputerJoinsAgain`, `TestABackupFromBeforeKeepHereKeepsItHere`, `TestAKeptItemWrittenAnewByAnotherProgramStaysHere`, `TestAKeptItemStaysHereWhenSyncingStopsAndStartsAgain`, `TestAKeptItemIsLetGoOnlyByLetSecretSync`, `TestAKeptItemsNoteStaysWhenTheOthersCopyComesBack`, `TestLettingGoTheOthersCopyKeepsTheKeptOneHere`, `TestABackupOfAKeptItemRemovedSinceKeepsItHere`, `TestOfTwoItemsWithOneValueTheOneWithTheKeptOnesNameStaysHere`, `TestAnItemWithTheKeptOnesEarlierValueDoesntTakeItsPlace`, `TestAKeptItemStaysHereAfterLeavingAndJoiningAgain`, `TestNoValueKeptHereGoesToAnotherComputer` |
 | 27 | an older copy of the file (a backup) | newer versions | the file's items are on older versions, so the newer are taken. What was changed in the backup and not sent is an edit made apart: both kept | `TestABackupIsPutBack` |
 
 The store's copy goes first, and then the file. A stop between the two leaves
 the file a step behind the store, which the next settle puts right (row 20). The
 user's own edit was in the file before either. A stop at any write of a settling, or of
 a click, along the rows that write more than one record, loses no value on any
-computer (`TestAStopAtAnyWriteLosesNothing`).
+computer (`TestAStopAtAnyWriteLosesNothing`, and for items kept here
+`TestAStopAtAnyWriteOfAKeptItemLosesNothing`).
 
 Within the store the copy held is written before the outbox. A stop between the
 two leaves the outbox with an older edit of this kakel's: where the hub holds a
@@ -182,8 +221,11 @@ one item in a settling, the strongest match first (row 29).
 An item removed while kept here (`RemoveSecret`, also one with no mark, as the
 others removed theirs) goes from this computer alone: its mark goes with it,
 never marked removed, so nothing is sent and the others keep what they have
-(row 26). Where it had a mark, the record it was is noted, so that the others'
-copy isn't put in the file here as another item. It is noted by its ID alone
+(row 26). Where it had a mark, the record it was is noted, and when, so that the
+others' copy isn't put in the file here as another item, and is in Recently
+deleted here meanwhile. That is noted before the file is written: a stop
+between leaves the item in the file, kept here as it was, never the others'
+copy put back as the kept one. It is noted by its ID alone
 from then on: a new item with
 its value syncs (`TestRemovingAKeptItemTheOthersRemovedForgetsIt`), and a
 backup that has that very item keeps it here
@@ -216,8 +258,10 @@ is logged once, by its ID in the vault file and why, never its name. The app
 asks with `netmember.WhyNotSynced`, and each settling's report lists them
 (`SecretsReport.Out`), for #474 to show (`TestAnItemTooLongStaysHereAndTheRestSync`).
 One that was synced, and that the others changed since it stayed here, is
-`Behind` there, and logged once so: their copy isn't in the vault file, and the
-user can tell why it doesn't change here (`TestAnItemThatStaysHereSaysTheOthersChangedIt`).
+`Behind` there, and logged once so: the synced copy isn't in the vault file, and
+the user can tell why it doesn't change here (`TestAnItemThatStaysHereSaysTheOthersChangedIt`).
+A change made on this computer is never behind a kept item: it goes in the file
+beside it (row 29).
 A settled version, or an item of its own, that can't be written is never
 written: the copies it came from wait beside, and nothing stops the rest.
 

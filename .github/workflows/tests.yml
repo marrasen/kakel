@@ -107,7 +107,7 @@ jobs:
             # With the secrets tests, eight parts on one Windows machine ran
             # past 15 minutes (TestAStopAtAnyWriteLosesNothing alone 8.5), so
             # two machines share them.
-            slow='^(TestStoppedAtEveryStep|TestTheSheetFitsWhateverFillsTheHub|TestWhateverAThiefWhoHadTheSecretsDoes|TestSecretsPlay|TestAStopAtAnyWriteLosesNothing)$'
+            slow='^(TestStoppedAtEveryStep|TestTheSheetFitsWhateverFillsTheHub|TestWhateverAThiefWhoHadTheSecretsDoes|TestSecretsPlay|TestAStopAtAnyWriteLosesNothing|TestAStopAtAnyWriteOfAKeptItemLosesNothing|TestAComputerLetInAgainAndAgainKeepsOneOfEachItem)$'
             go run ./internal/splittest -n 8 -machine "${part#* }" -timeout 15m -slow "$slow" -skip "$BROWSER" ./relay ./netmember ./remote ./serve
             ;;
           browser-*) go run ./internal/splittest -n 1 -run "$BROWSER" "./${part#browser-}" ;;

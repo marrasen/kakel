@@ -243,8 +243,11 @@ func TestAKeptItemStaysHereAfterLeavingAndJoiningAgain(t *testing.T) {
 // the laptop edits, renames, keeps, lets go and removes items, puts backups back
 // in any order, has an older kakel save the file and another program write it
 // anew, makes two items with one value or one name, and the desktop edits, at
-// random. Set KAKEL_KEPT_SEEDS for more seeds ("0-999", or seeds by spaces),
-// each of 40 steps, and KAKEL_KEPT_SHOW to see each step.
+// random. In odd seeds the third shares the laptop's vault file, as a roaming
+// profile does, and takes its turn in each round: what it keeps here is the
+// laptop's too, and no item piles up. Set KAKEL_KEPT_SEEDS for more seeds
+// ("0-999", or seeds by spaces), each of 40 steps, and KAKEL_KEPT_SHOW to see
+// each step.
 func TestNoValueKeptHereGoesToAnotherComputer(t *testing.T) {
 	seeds, steps := []int64{0, 1}, 15
 	if s := os.Getenv("KAKEL_KEPT_SEEDS"); s != "" {
@@ -274,6 +277,10 @@ func playKept(t *testing.T, seed int64, steps int) {
 	p := newSecretsPlay(t)
 	p.letInAll()
 	lap := p.laptop
+	shared := seed%2 == 1
+	if shared {
+		shareFile(p, lap, p.third)
+	}
 	// forbid are values typed into an item while kept here; open are values
 	// typed into an item that isn't (or was let go), which may go anywhere.
 	forbid, open := map[string]bool{}, map[string]bool{}
@@ -293,11 +300,14 @@ func playKept(t *testing.T, seed int64, steps int) {
 	p.round()
 	check := func(step int) {
 		for _, m := range []*Member{p.desktop, p.third} {
-			all, err := p.vault(m).Everything()
-			p.must(err)
 			vals := removedValues(t, p, m)
-			for _, e := range all {
-				vals = append(vals, e.Value)
+			if !shared || m != p.third {
+				// The third's file, shared, is the laptop's.
+				all, err := p.vault(m).Everything()
+				p.must(err)
+				for _, e := range all {
+					vals = append(vals, e.Value)
+				}
 			}
 			for _, v := range vals {
 				if forbid[v] && !open[v] {
@@ -364,6 +374,9 @@ func playKept(t *testing.T, seed int64, steps int) {
 				i := rnd.Intn(len(backups))
 				p.must(os.WriteFile(p.files[lap].path, backups[i], 0o600))
 				p.reopen(lap)
+				if shared {
+					p.reopen(p.third)
+				}
 				say("step %d: backup %d put back", step, i)
 			}
 		case r < 14:
@@ -417,6 +430,9 @@ func playKept(t *testing.T, seed int64, steps int) {
 		}
 		say("   laptop: %s", strings.Join(st, "; "))
 		check(step)
+		if c := len(now); c > 40 {
+			t.Fatalf("seed %d step %d: the laptop has %d items\n%s", seed, step, c, strings.Join(log, "\n"))
+		}
 	}
 	if os.Getenv("KAKEL_KEPT_SHOW") != "" {
 		t.Log(strings.Join(log, "\n"))
