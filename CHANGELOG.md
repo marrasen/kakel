@@ -113,6 +113,11 @@ older kakel lacks the hub's door key.
 - A connection made just as **Replace keys** moved this computer to its new keys
   could, rarely, read its key half replaced. It now reads the old key or the
   new one. (#552)
+- **A computer let in and removed at once is told it was removed.** When a
+  computer was let in, and taken out again before it heard, as with the
+  recovery sheet used while it joined, it said that nobody let it in. It now
+  says that it was removed from the network, and that it can come back with a
+  new invite.
 - **Open Window on one of your kakels always answers.** Clicked while kakel
   was quietly connecting to it again, as after a laptop moved to another
   network, the click could be lost: nothing opened, and nothing said why. That

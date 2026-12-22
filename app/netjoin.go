@@ -688,7 +688,7 @@ func (a *app) netAwaitApproval(ctx context.Context, m *netmember.Member, every t
 // place is another kakel's on this computer, and st says so then.
 func joinEnded(m *netmember.Member, st *netmember.JoinStand) bool {
 	switch *st {
-	case netmember.JoinRefused, netmember.JoinRanOut, netmember.JoinReplaced:
+	case netmember.JoinRefused, netmember.JoinRanOut, netmember.JoinReplaced, netmember.JoinRemoved:
 	default:
 		return false
 	}
@@ -726,7 +726,8 @@ const notLetInThere = "If you didn't let it in just now, leave the network."
 // notLetInServer is notLetInThere on a server, which has no page to leave it on.
 const notLetInServer = "If you didn't let it in just now, leave the network: type " + leaveCommand + " here."
 
-// netNotLetIn ends the join of m, which nobody let in.
+// netNotLetIn ends the join of m, which nobody let in, or which was let in and
+// taken out again before it heard (netmember.JoinRemoved).
 func (a *app) netNotLetIn(m *netmember.Member, st netmember.JoinStand) {
 	a.joinOver(m.Told().AdminItem, vaultItems(m.Told())...)
 	if a.net.m != m {
@@ -763,6 +764,9 @@ func notLetInWords(i netmember.Info, st netmember.JoinStand) (title, why string)
 	case netmember.JoinRanOut:
 		return "The invite ran out before anybody let this computer in",
 			"Make a new invite on a computer that is in the network, and answer there when it asks."
+	case netmember.JoinRemoved:
+		return "This kakel was removed from " + netName(i),
+			"Another kakel of yours let it in, and took it out of the network again before it heard. To come back, join with a new invite."
 	}
 	return inSentence(netName(i)) + " did not let this computer in",
 		"Somebody said no there, or closed the invite. If that wasn't meant, make a new invite and try again."
@@ -1082,6 +1086,9 @@ func joinAtInstall(ctx context.Context, out io.Writer, root, invite string, wait
 			_, _ = fmt.Fprintf(out, "\n%s. %s\n\n", title, why)
 			if st == netmember.JoinReplaced {
 				return errors.New("-network-join: this join ended here, so this command set up no service")
+			}
+			if st == netmember.JoinRemoved {
+				return errors.New("-network-join: this computer was let in and removed again, so no service was set up")
 			}
 			return errors.New("-network-join: nobody let this computer in, so no service was set up")
 		}
