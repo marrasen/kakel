@@ -155,16 +155,21 @@ func TestAHubWithNoFingerprintHasAHeadOfOneLine(t *testing.T) {
 	// and shows midway.
 	st.Network.Relays[1].Fingerprint = print
 	publish(st)
+	// The dot glides on its own, so the words' own height is watched
+	// too: a fold that jumped open would still move the dot.
 	var last float32
-	var mid bool
+	var mid, wordsMid bool
 	for range movingFrames {
 		frames(1)
-		_, d, _ := measure(picard)
+		_, d, h := measure(picard)
 		if d < last-0.5 {
 			t.Fatalf("the dot went back up from %v to %v", last, d)
 		}
 		if d > 1 && d < homeDot-1 {
 			mid = true
+		}
+		if h > 1 && h < homeTall-1 {
+			wordsMid = true
 		}
 		last = d
 	}
@@ -172,22 +177,36 @@ func TestAHubWithNoFingerprintHasAHeadOfOneLine(t *testing.T) {
 	if !mid {
 		t.Error("the dot never showed midway: the fingerprint's line jumped in")
 	}
+	if !wordsMid {
+		t.Error("the words never showed midway: the fingerprint's line jumped in")
+	}
 	if _, d, h := measure(picard); d < homeDot-0.5 || h < homeTall-0.5 {
 		t.Errorf("with its fingerprint known, picard's dot is %v off and its words %v taller, want %v and %v as home's", d, h, homeDot, homeTall)
 	}
 	// And it goes again: back to one line, over frames.
 	st.Network.Relays[1].Fingerprint = ""
 	publish(st)
-	mid = false
+	mid, wordsMid = false, false
 	for range movingFrames {
 		frames(1)
-		if _, d, _ := measure(picard); d > 1 && d < homeDot-1 {
+		_, d, h := measure(picard)
+		if d > 1 && d < homeDot-1 {
 			mid = true
+		}
+		if h > 1 && h < homeTall-1 {
+			wordsMid = true
+			// The old fingerprint stays while its line folds away.
+			if picard.about.Text != print {
+				t.Fatalf("folding away, the fingerprint's line says %q", picard.about.Text)
+			}
 		}
 	}
 	settle()
 	if !mid {
 		t.Error("the dot never showed midway: the fingerprint's line went at once")
+	}
+	if !wordsMid {
+		t.Error("the words never showed midway: the fingerprint's line went at once")
 	}
 	if i, d, h := measure(picard); !near(i) || !near(d) || !near(h) {
 		t.Errorf("with the fingerprint gone, the icon is %v and the dot %v off the name's middle, the words %v taller", i, d, h)
