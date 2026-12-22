@@ -7,12 +7,14 @@ import (
 	"reflect"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/marrasen/kakel/internal/sessiontest"
 	"github.com/marrasen/kakel/internal/testhome"
+	"github.com/marrasen/kakel/internal/testport"
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/relay"
 	"github.com/marrasen/kakel/remote"
@@ -40,7 +42,9 @@ func windowLayoutApps(t *testing.T) (a, b *app, opened *atomic.Int32) {
 	if err := os.WriteFile(a.serving.allowed, append(pub[:len(pub)-1], []byte(" laptop\n")...), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	a.handle(StartServing{Port: "0"})
+	// Tests stop serving and serve again on the same port, so it is one the
+	// system hands out to nobody by itself meanwhile.
+	a.handle(StartServing{Port: strconv.Itoa(testport.TCP(t))})
 	if !a.st.Serving.On {
 		t.Fatalf("asked to serve, the window says %+v, notices %+v", a.st.Serving, a.st.Notices)
 	}
@@ -549,7 +553,7 @@ func TestAWindowByItsAddressOpensAgain(t *testing.T) {
 	if err := a.stopServing(); err != nil {
 		t.Fatal(err)
 	}
-	a.handle(StartServing{Port: "0"})
+	a.handle(StartServing{Port: strconv.Itoa(testport.TCP(t))})
 	kept := keep(t, b, alone("Quick", settings.SavedPane{Kind: settings.LayoutTerminal, Host: a.st.Serving.Addr, Window: true}))
 	had := len(a.st.Panes)
 

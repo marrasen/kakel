@@ -4,10 +4,12 @@ import (
 	"bufio"
 	"net"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/marrasen/kakel/internal/testport"
 	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/relay"
@@ -298,13 +300,11 @@ func TestThePortTypedIsOnThisComputer(t *testing.T) {
 func TestSSHTypedMustAnswer(t *testing.T) {
 	wasAt, wasOS, wasWithin := sshHere, sshHereOS, sshHereWithin
 	t.Cleanup(func() { sshHere, sshHereOS, sshHereWithin = wasAt, wasOS, wasWithin })
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	sshHere, sshHereOS, sshHereWithin = ln.Addr().String(), "linux", time.Second
-	_ = ln.Close()
-	_, number, _ := net.SplitHostPort(sshHere)
+	// Nothing answers there now, and the test listens there later: a port
+	// the system hands out to nobody by itself meanwhile.
+	port := testport.TCP(t)
+	sshHere, sshHereOS, sshHereWithin = testport.Local(port), "linux", time.Second
+	number := strconv.Itoa(port)
 	p := phoneTestOn(t, false, func() netLaptop { return startHubLaptopAt(t, []string{"127.0.0.1"}) })
 	a := p.a
 	a.handle(NetworkPhoneAdd{})
@@ -317,8 +317,9 @@ func TestSSHTypedMustAnswer(t *testing.T) {
 	if a.st.Network.PhoneAdd.For == nil || !p.said.has("where this computer's SSH server would") {
 		t.Fatal("the page went on, or the refusal is not in the Window Log")
 	}
-	if ln, err = net.Listen("tcp", sshHere); err != nil {
-		t.Skipf("the port was taken meanwhile: %v", err)
+	ln, err := net.Listen("tcp", sshHere)
+	if err != nil {
+		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = ln.Close() })
 	go func() {

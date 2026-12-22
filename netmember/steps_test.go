@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/marrasen/kakel/internal/keyseal"
+	"github.com/marrasen/kakel/internal/testport"
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/relay"
 )
@@ -64,7 +65,9 @@ func startRelay(t testing.TB) testRelay {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	// again starts it on this port anew, so it is one the system hands out
+	// to nobody by itself meanwhile.
+	ln, err := net.Listen("tcp", testport.Local(testport.TCP(t)))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/marrasen/kakel/internal/keyseal"
+	"github.com/marrasen/kakel/internal/testport"
 	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/relay"
@@ -36,7 +37,9 @@ func newUDPAloneNet(t *testing.T) *udpAloneNet {
 	keyseal.Off = true
 	t.Setenv("KAKEL_KEYSEAL", "off")
 	dir := t.TempDir()
-	rl := startRelay(t, dir, "127.0.0.1:0", "127.0.0.1:0", "-network-host", "127.0.0.1")
+	// It starts again below with UDP where it was, so that port is one the
+	// system hands out to nobody by itself meanwhile.
+	rl := startRelay(t, dir, "127.0.0.1:0", testport.Local(testport.UDP(t)), "-network-host", "127.0.0.1")
 	lineAt := regexp.MustCompile(`kakel-claim [^\n]+`)
 	for end := time.Now().Add(10 * time.Second); !lineAt.MatchString(rl.out.String()); time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(end) {

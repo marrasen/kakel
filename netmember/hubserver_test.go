@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/marrasen/kakel/internal/testport"
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/relay"
 )
@@ -45,7 +46,9 @@ func startServerHub(t *testing.T) *serverHub {
 	}
 	t.Cleanup(func() { _ = s.Close() })
 	s.SetHubKakel(keys.Line(network.RoleServer))
-	bound, err := s.StartHub("127.0.0.1:0", c.Door)
+	// Tests stop it and start it again on its port, so the port is one the
+	// system hands out to nobody by itself meanwhile.
+	bound, err := s.StartHub(testport.Local(testport.UDP(t)), c.Door)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -18,6 +18,7 @@ import (
 
 	"github.com/marrasen/kakel/internal/sshtest"
 	"github.com/marrasen/kakel/internal/testhome"
+	"github.com/marrasen/kakel/internal/testport"
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/remote"
 )
@@ -56,7 +57,7 @@ func plainServed(t *testing.T) (*app, ssh.Signer, machines.ID) {
 	a.book = book
 	a.st.Saved = book.Hosts()
 	t.Cleanup(a.hangUp)
-	a.handle(StartServing{Port: "0"})
+	a.handle(StartServing{Port: strconv.Itoa(testport.TCP(t))})
 	if !a.st.Serving.On {
 		t.Fatalf("not served: %+v", a.st.Notices)
 	}
