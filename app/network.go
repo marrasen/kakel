@@ -803,7 +803,7 @@ func (a *app) netTakes(m *netmember.Member) {
 		// Off the roster, this kakel was removed (netRemoved), or is moving
 		// to new keys, and its addresses with it.
 		if _, in := m.Device(); in && a.net.cur.Load() == m {
-			a.net.phones.follow(m.Info.Device, m.Roster)
+			a.net.phones.follow(m.Told().Device, m.Roster)
 		}
 	})
 	a.netPortsTake(m)

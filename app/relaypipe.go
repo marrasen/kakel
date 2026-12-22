@@ -68,7 +68,7 @@ func pipeByName(ctx context.Context, root, book, name string, d relay.Dialer) (n
 			}
 			var found []string
 			for id, n := range m.Names() {
-				if _, in := r.Device(id); !in || id == m.Info.Device {
+				if _, in := r.Device(id); !in || id == m.Told().Device {
 					continue
 				}
 				known = append(known, n)

@@ -776,7 +776,8 @@ func (s *NetworkServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		id, gone := s.removedLocked(key)
 		if gone && r.URL.Path == "/"+netRemoved && r.Method == http.MethodGet && s.pacedLocked(hex.EncodeToString(key), now) {
-			proof := s.removalLocked(id)
+			held, _ := strconv.ParseUint(r.URL.Query().Get("after"), 10, 64)
+			proof := s.removalLocked(id, held)
 			s.mu.Unlock()
 			w.Header().Set("Connection", "close")
 			answerJSON(w, http.StatusOK, RosterPull{Rosters: proof})
@@ -1412,7 +1413,7 @@ func (s *NetworkServer) pushRostersLocked(c caller, p RosterPush) (int, string) 
 			signed, opened = slices.Clone(old.signed), slices.Clone(old.opened)
 		}
 	}
-	next := &rosters{signed: signed, opened: opened, vouch: old.vouch, left: old.left, told: old.told}
+	next := &rosters{signed: signed, opened: opened, vouch: old.vouch, left: old.left, told: old.told, dropped: old.dropped}
 	next.leaveOut(before, gone, lost)
 	// A vouch for a version a fork dropped no longer holds.
 	if v := next.vouch; v != nil {
@@ -1537,7 +1538,7 @@ func (s *NetworkServer) dropUnallowedLocked() {
 			break
 		}
 		if _, ok := newest.Device(id); !ok {
-			if proof := s.removalLocked(id); len(proof) > 0 && !ctl.out {
+			if proof := s.removalLocked(id, 0); len(proof) > 0 && !ctl.out {
 				s.sendLocked(ctl, NetEvent{Event: EventRemoved, Rosters: proof})
 				ctl.proof = !ctl.out
 			}
@@ -1563,10 +1564,12 @@ func (s *NetworkServer) lanLocked() (tcp, udp []string) {
 }
 
 // Bounds on the proof a removed kakel is sent: the versions from a few
-// before the last that listed it, up to the newest.
+// before the last that listed it, up to the newest. One that says which
+// version it holds is sent those after it, up to mostProofFrom bytes.
 const (
-	proofBefore = 16
-	mostProof   = 256 << 10
+	proofBefore   = 16
+	mostProof     = 256 << 10
+	mostProofFrom = 2 << 20
 	// proofWithin is how long a removed kakel's control socket has to
 	// take its proof before it is cut.
 	proofWithin = 2 * time.Second
@@ -1575,10 +1578,14 @@ const (
 // removalLocked is the proof that the device id was taken off the
 // roster: the versions from proofBefore before the newest that lists it
 // up to the newest, fewer when they grow past mostProof, but never
-// fewer than those after the last that lists it. A kakel skips the ones
-// it holds. For one that only versions dropped since listed it is the one the
-// recovery code signed in their place. Nil when there is none.
-func (s *NetworkServer) removalLocked(id string) []network.SignedRoster {
+// fewer than those after the last that lists it. For one that holds
+// version held, as a kakel that waits to join holds its invite's, they
+// begin after held, while they come to no more than mostProofFrom: it
+// checks them from there. A kakel skips the ones it holds. For one that
+// only versions dropped since listed it is the one the recovery code
+// signed in their place, and for one that holds held, the versions that
+// let it in too (letInProof). Nil when there is none.
+func (s *NetworkServer) removalLocked(id string, held uint64) []network.SignedRoster {
 	rs := s.rosters
 	last := -1
 	for i, r := range rs.opened {
@@ -1587,6 +1594,11 @@ func (s *NetworkServer) removalLocked(id string) []network.SignedRoster {
 		}
 	}
 	if last < 0 {
+		if held > 0 {
+			if proof := rs.letInProof(id, held); proof != nil {
+				return proof
+			}
+		}
 		proof, _ := rs.leftOutProof(id)
 		return proof
 	}
@@ -1596,6 +1608,11 @@ func (s *NetworkServer) removalLocked(id string) []network.SignedRoster {
 	// The proof ends at the version that dropped it: a removed kakel
 	// learns nothing of the network after it left.
 	end := last + 2
+	if k := rs.at(held); held > 0 && k >= 0 && k <= last {
+		if proof := rs.signed[k+1 : end]; proofSize(proof) <= mostProofFrom {
+			return slices.Clone(proof)
+		}
+	}
 	from := max(0, last-proofBefore)
 	size := 0
 	for i := end - 1; i >= from; i-- {

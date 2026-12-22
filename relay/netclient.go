@@ -193,6 +193,11 @@ var Answered = func(key ed25519.PrivateKey, door string) error { return nil }
 // do makes one request to a door, with in as its JSON body when it is
 // not nil, and reads a JSON answer into out when out is not nil.
 func (c *NetworkClient) do(ctx context.Context, method, door string, in, out any) (int, error) {
+	return c.doMost(ctx, method, door, in, out, 0)
+}
+
+// doMost is do with an answer of at most most bytes read, 0 for any.
+func (c *NetworkClient) doMost(ctx context.Context, method, door string, in, out any, most int64) (int, error) {
 	if err := Sending(c.Key, door); err != nil {
 		return 0, err
 	}
@@ -269,7 +274,14 @@ func (c *NetworkClient) do(ctx context.Context, method, door string, in, out any
 	}
 	// All of it first: a decoder that reads a large answer a little at a time
 	// goes over what it has again and again.
-	raw, err := io.ReadAll(resp.Body)
+	var from io.Reader = resp.Body
+	if most > 0 {
+		from = io.LimitReader(resp.Body, most+1)
+	}
+	raw, err := io.ReadAll(from)
+	if err == nil && most > 0 && int64(len(raw)) > most {
+		err = fmt.Errorf("more than %d bytes", most)
+	}
 	if err == nil {
 		err = json.Unmarshal(raw, out)
 	}
@@ -303,9 +315,24 @@ func (c *NetworkClient) RostersHeld(ctx context.Context, after uint64) (RosterPu
 // refused.
 func (c *NetworkClient) Removal(ctx context.Context) ([]network.SignedRoster, error) {
 	var out RosterPull
-	_, err := c.do(ctx, http.MethodGet, netRemoved, nil, &out)
+	_, err := c.doMost(ctx, http.MethodGet, netRemoved, nil, &out, mostRemoval)
 	return out.Rosters, err
 }
+
+// RemovalAfter is Removal for a kakel that holds roster version held, as one
+// that waits to join holds its invite's: the proof begins after it, where the
+// relay holds it, and there is no limit of a few versions back. One that only a
+// version dropped since let in is sent that version too, and those it follows.
+// A relay of an older release answers as Removal does.
+func (c *NetworkClient) RemovalAfter(ctx context.Context, held uint64) ([]network.SignedRoster, error) {
+	var out RosterPull
+	_, err := c.doMost(ctx, http.MethodGet, netRemoved+"?after="+strconv.FormatUint(held, 10), nil, &out, mostRemoval)
+	return out.Rosters, err
+}
+
+// mostRemoval is how large an answer to Removal is read: what mostProofFrom
+// comes to, in JSON.
+const mostRemoval = 4 << 20
 
 // PushRosters pushes versions following p.Base, and a vouch, and returns
 // the newest version the relay holds after. A refusal is a

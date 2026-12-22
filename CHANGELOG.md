@@ -113,6 +113,11 @@ older kakel lacks the hub's door key.
 - A connection made just as **Replace keys** moved this computer to its new keys
   could, rarely, read its key half replaced. It now reads the old key or the
   new one. (#552)
+- A computer removed after it was let in, and before it had the network's key,
+  waited at "waiting to be let in" for ever. It now says that it was removed,
+  and by whom: another of your computers, or the recovery sheet. It is also told
+  after many changes to the network while it waited, and only when a hub proves
+  that it was let in. (#550)
 - **A computer let in and removed at once is told it was removed.** When a
   computer was let in, and taken out again before it heard, as with the
   recovery sheet used while it joined, it said that nobody let it in. It now

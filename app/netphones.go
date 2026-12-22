@@ -787,7 +787,7 @@ func (a *app) phoneAnswer(actx context.Context, m *netmember.Member, c *relay.Ne
 	if o := a.net.ports.own.Load(); o != nil {
 		own = *o
 	}
-	if err := c.AnswerPorts(actx, ticket, phonePortsAt(r, m.Info.Device, c.Pin, own, a.net.phones.isOn(), phone, addrs)); err != nil {
+	if err := c.AnswerPorts(actx, ticket, phonePortsAt(r, m.Told().Device, c.Pin, own, a.net.phones.isOn(), phone, addrs)); err != nil {
 		failed(err.Error())
 	}
 }
@@ -828,7 +828,7 @@ func (a *app) phoneKnock(ctx context.Context, m *netmember.Member, c *relay.Netw
 		if o := a.net.ports.own.Load(); o != nil {
 			own = *o
 		}
-		return phoneCheck(r, m.Info.Device, c.Pin, own, a.net.phones.isOn(), phone, addr)
+		return phoneCheck(r, m.Told().Device, c.Pin, own, a.net.phones.isOn(), phone, addr)
 	}
 	synced := waitClosed(kctx, behind, knockWaits)
 	port, why := check()
@@ -862,7 +862,7 @@ func (a *app) phoneKnock(ctx context.Context, m *netmember.Member, c *relay.Netw
 		return nil
 	}
 	ps := &phoneStream{who: who, addr: addr, port: port, conn: conn, stream: stream, phone: phone, pin: c.Pin}
-	if !a.net.phones.add(ps, &a.net.ports.own, m.Info.Device, m.Roster) {
+	if !a.net.phones.add(ps, &a.net.ports.own, m.Told().Device, m.Roster) {
 		// Everything went off, the port went, or a roster that doesn't
 		// allow it came, while it was brought.
 		ps.end("it was no longer allowed once it was open")
