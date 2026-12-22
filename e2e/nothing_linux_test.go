@@ -1184,6 +1184,11 @@ func (d *newcomer) givesSecrets(l *kakel, lw, name string) {
 	k := d.desktop
 	lsw := d.secretsIn(l, lw)
 	d.click(l, lsw, at, "the switch to sync", checked(syncSwitch, false))
+	// Where its page hadn't heard yet that the desktop has it on, it asks
+	// whether to turn it on, as on the first; its yes asks the desktop.
+	if q, ok := l.anyShows(saying("Your recovery sheet"), 3*time.Second); ok {
+		d.click(l, q, at, "Turn On", named("button", "Turn On"))
+	}
 	win, ok := k.anyShows(saying("Give "+name+" your "), longest)
 	if !ok {
 		d.t.Fatalf("step %d: not built yet: %s: the desktop doesn't ask whether to give %s the passwords", d.n, at, name)
