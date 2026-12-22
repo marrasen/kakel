@@ -476,8 +476,10 @@ func (t *networkTab) memberPage() gunim.Node {
 	asks := newHubAskNote()
 	split := newSplitNote()
 	paper := newSheetSection(t.w)
+	secretsSync := newSyncKakels()
 	t.sync = func(n app.NetworkState, u *gunim.UI) {
 		title.Text = netTitle(n)
+		secretsSync.show(n.Secrets, u)
 		hub.show(n, u)
 		hubElse.show(n, u)
 		asks.show(n, u)
@@ -521,7 +523,7 @@ func (t *networkTab) memberPage() gunim.Node {
 	// once follows: keys, lending, the relays, and this kakel's keys.
 	parts := []gunim.Node{pageHead(title, nil), folded(state.node, standing.node), foldsAt(fork.fold, split.fold), asks.node,
 		section("Your kakels", "Each kakel in the network, by the name it gave.", buttons(add), note.fold, list),
-		phones.node, foldsAt(hub.node, hubElse.fold, paper.fold)}
+		secretsSync.fold, phones.node, foldsAt(hub.node, hubElse.fold, paper.fold)}
 	parts = append(parts, ports.sections()...)
 	parts = append(parts, addrs.node,
 		section("Direct at home", "On a home network, your kakels reach each other without the hub.", lanSays, home))

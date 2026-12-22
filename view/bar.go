@@ -27,12 +27,9 @@ func newButtonBar() *buttonBar {
 
 // set says text, beside buttons: those new to the bar arrive, and
 // those it had and has no more go.
-func (b *buttonBar) set(text string, u *gunim.UI, buttons ...*widget.Button) {
+func (b *buttonBar) set(text string, u *gunim.UI, buttons ...gunim.Node) {
 	b.label.Text = text
-	want := make([]gunim.Node, len(buttons))
-	for i, x := range buttons {
-		want[i] = x
-	}
+	want := slices.Clone(buttons)
 	for _, n := range b.shown {
 		if !slices.Contains(want, n) {
 			u.Remove(n)

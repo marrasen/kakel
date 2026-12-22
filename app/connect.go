@@ -50,6 +50,11 @@ type Ask struct {
 	// Leave It beside Replace: Tab reaches it before the others, so Tab
 	// then Enter does what Enter alone does.
 	FirstIsSafe bool
+	// Pick are answers to pick one of, a round button each, over one another
+	// under Text, answered in AskAnswered.Picked; PickNote is a line under
+	// them. Nothing is picked as it opens.
+	Pick     []string
+	PickNote string
 	// Ticks are boxes to tick, one a line, each ticked as it opens
 	// where Ticked says so; answered after the choice, each by "yes"
 	// when ticked and "" when not, before Also.
@@ -843,11 +848,12 @@ func (q asker) password(ctx context.Context, user, host, said string) (string, e
 			// The one the secrets keep for this login, the first time
 			// round. Refused, the question that follows says so.
 			*q.asked = true
-			if pass := q.inHand(ctx, func() string { return q.a.passwordInHand(login) }); pass != "" {
+			pass, refused := q.savedPassword(ctx, login)
+			if pass != "" {
 				return pass, nil
 			}
-			if q.unlockFor(ctx, hintOf("login", login), AskFact{Label: "Saved for", Name: login, Note: "its password"}) {
-				if pass := q.inHand(ctx, func() string { return q.a.passwordInHand(login) }); pass != "" {
+			if !refused && q.unlockFor(ctx, hintOf("login", login), AskFact{Label: "Saved for", Name: login, Note: "its password"}) {
+				if pass, _ := q.savedPassword(ctx, login); pass != "" {
 					return pass, nil
 				}
 			}

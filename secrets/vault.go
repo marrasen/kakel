@@ -699,7 +699,26 @@ func (v *Vault) Items() ([]Item, error) {
 	if done, err := v.lockFiles(); err == nil {
 		defer done()
 		v.refresh()
+	} else if errors.Is(err, ErrLocked) {
+		return nil, err
 	}
+	return v.sortedItems(), nil
+}
+
+// ItemsRead are the items as Items read them last, sorted as it sorts them,
+// with no look at the files: it never waits for another kakel, which Items
+// may, so it is what a list on the program's own goroutine shows (#557).
+func (v *Vault) ItemsRead() ([]Item, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.data == nil {
+		return nil, ErrLocked
+	}
+	return v.sortedItems(), nil
+}
+
+// sortedItems are the items held, by name and then ID. The caller holds v.mu.
+func (v *Vault) sortedItems() []Item {
 	out := make([]Item, 0, len(v.items)+len(v.here))
 	for _, e := range v.all() {
 		out = append(out, e.Item)
@@ -710,7 +729,7 @@ func (v *Vault) Items() ([]Item, error) {
 		}
 		return strings.Compare(a.ID, b.ID)
 	})
-	return out, nil
+	return out
 }
 
 // Secret is one item's value, which is the only way to reach one.
@@ -729,6 +748,15 @@ func (v *Vault) Secret(id string) (string, error) {
 // SecretUnasked is Secret for what kakel does by itself: it doesn't
 // count as the user using the secrets, which would put off their lock.
 func (v *Vault) SecretUnasked(id string) (string, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.secret(id)
+}
+
+// Peek is the value of item id, as Secret gives it, without counting as a
+// use: what kakel reads by itself, as the keys a sync of the secrets takes,
+// doesn't keep them from locking when they go unused.
+func (v *Vault) Peek(id string) (string, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	return v.secret(id)

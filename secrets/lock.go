@@ -53,6 +53,13 @@ var noLocksSaid sync.Map
 // lockFiles takes the lock on the vault's two files; the func it returns
 // lets go of it. The caller holds v.mu, and calls it before anything is read
 // that a write may follow.
+//
+// While it waits for another kakel's lock it lets go of v.mu, so what reads
+// the vault as it is held, as Locked and ItemsRead, never waits behind a
+// disk or a process that is stuck: a goroutine that waits here holds nothing
+// up but itself (#557). The vault may change meanwhile, as another window
+// locks it: once open, and locked by the time the lock is had, it is
+// ErrLocked.
 func (v *Vault) lockFiles() (func(), error) {
 	path := lockName(v.path)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -63,9 +70,14 @@ func (v *Vault) lockFiles() (func(), error) {
 		return v.withoutLock(path, err)
 	}
 	by := time.Now().Add(lockWait)
+	open, waited := v.data != nil, false
 	for pause := time.Millisecond; ; pause = min(2*pause, 20*time.Millisecond) {
 		ok, err := filelock.Try(f)
 		switch {
+		case ok && waited && open && v.data == nil:
+			_ = filelock.Unlock(f)
+			_ = f.Close()
+			return nil, ErrLocked
 		case ok:
 			return func() {
 				_ = filelock.Unlock(f)
@@ -83,8 +95,17 @@ func (v *Vault) lockFiles() (func(), error) {
 			log.Printf("secrets: %s was held by another process for over %v: nothing is read or written", path, lockWait)
 			return nil, ErrBusy
 		}
-		// Not all at one moment, so none waits for ever.
+		// Not all at one moment, so none waits for ever. A vault that is
+		// open is let go of meanwhile; one being opened, as Unlock does, is
+		// kept, as it is in between.
+		if open {
+			waited = true
+			v.mu.Unlock()
+		}
 		time.Sleep(pause/2 + rand.N(pause))
+		if open {
+			v.mu.Lock()
+		}
 	}
 }
 

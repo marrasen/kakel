@@ -690,6 +690,12 @@ func (a *app) netRemove(rm *removal, req netmember.RemoveRequest, fresh ...phone
 		}
 	}
 	takeOut := a.netCarriedOut(going)
+	// Who could read the synced secrets before: each of them that goes
+	// could read them all.
+	var readers []string
+	if a.sync.stand.Here {
+		readers = readersBut(a.sync.stand.Readers, a.net.info.Device)
+	}
 	var out netmember.Removal
 	var look *netmember.SheetLook
 	var behind error
@@ -751,6 +757,16 @@ func (a *app) netRemove(rm *removal, req netmember.RemoveRequest, fresh ...phone
 			a.failed("Couldn't remove "+rm.name, capital(err.Error()))
 		default:
 			a.removalDone(rm, req, out)
+			var read []string
+			for _, d := range out.Gone {
+				if slices.Contains(readers, d.ID) {
+					read = append(read, a.kakelCalled(d.ID))
+				}
+			}
+			if len(read) > 0 {
+				a.secretsCouldRead(wordsAnd(read))
+			}
+			a.secretsLook()
 		}
 	})
 }

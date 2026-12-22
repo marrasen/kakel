@@ -694,6 +694,8 @@ type (
 		ID      uint64
 		Yes     bool
 		Answers []string
+		// Picked is the answer of Ask.Pick picked, "" for none.
+		Picked string
 		// Later is what the field of Ask.Later holds, and Rows are the IDs
 		// of the rows ticked in the part that is open (AskPart).
 		Later string
@@ -947,6 +949,11 @@ type app struct {
 	// watchingVault while an open secrets pane reads the vault again.
 	leaving       bool
 	watchingVault bool
+	// vaultRead is the read of the secrets' files that runs off the
+	// program's goroutine (readVault).
+	vaultRead vaultReading
+	// sync is how the synced secrets stand here (secretssync.go).
+	sync secretsSync
 	// hubAsked is set once hubAlone has asked, until kakel is no longer
 	// alone with the hub.
 	hubAsked bool
@@ -1961,7 +1968,7 @@ func (a *app) publish() {
 }
 
 func (a *app) handle(in gunim.Intent) {
-	if a.handleTab(in) || a.handleOverview(in) || a.handleServers(in) || a.handleSharing(in) || a.handleNetwork(in) || a.handleShared(in) {
+	if a.handleTab(in) || a.handleOverview(in) || a.handleServers(in) || a.handleSharing(in) || a.handleNetwork(in) || a.handleShared(in) || a.handleSecretsSync(in) {
 		return
 	}
 	var err error
@@ -2116,6 +2123,8 @@ func (a *app) handle(in gunim.Intent) {
 		a.showTunnel(in.ID)
 	case ShowSecrets:
 		a.showSecretsPane(func(string) {})
+	case ShowSecretsChange:
+		a.showSecretsChange()
 	case UnlockSecrets:
 		a.withSecrets("Couldn't open the secrets", func(*secrets.Vault) error { return nil })
 	case LockSecrets:

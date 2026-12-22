@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -138,6 +139,13 @@ func (q asker) askSecret(ctx context.Context, ask Ask, keep string, about signIn
 		if len(items) > 0 && len(rest) > 1 {
 			if i, err := strconv.Atoi(rest[len(rest)-1]); err == nil && i >= 0 && i < len(items) {
 				id := items[i].ID
+				var name, from string
+				var asks bool
+				q.inHand(ctx, func() string { name, from, asks = q.a.firstUse(id); return "" })
+				if asks && !q.firstUseYes(ctx, id, name, cmp.Or(about.login, about.file), from) {
+					ask.Text = "That saved password wasn't used. Type it, or pick another."
+					continue
+				}
 				value := q.inHand(ctx, func() string { return q.a.secretValue(id) })
 				if value == "" {
 					// Locked since, or gone: asked again, not answered

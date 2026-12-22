@@ -535,3 +535,61 @@ func TestAReplaceImportAfterTheSyncedOneWentKeepsTheKeptValue(t *testing.T) {
 		t.Error("the synced row wasn't read back in")
 	}
 }
+
+// While a goroutine waits for another kakel's lock, as the settling of the
+// synced secrets may, what the program's own goroutine asks of the vault is
+// answered at once: whether it is locked, and the items as read last. Locked
+// meanwhile, the one that waited gets ErrLocked, and writes nothing (#557).
+func TestAWaitForAnotherKakelHoldsNothingElseUp(t *testing.T) {
+	if os.Getenv("KAKEL_SECRETS_HOLD_LOCK") != "" {
+		holdLock(os.Getenv("KAKEL_SECRETS_HOLD_LOCK"))
+		return
+	}
+	v, _, path, _ := aVaultHere(t)
+	if _, err := v.Put(Item{Name: "Mail", Kind: Password}, "m"); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestAWaitForAnotherKakelHoldsNothingElseUp$")
+	cmd.Env = append(os.Environ(), "KAKEL_SECRETS_HOLD_LOCK="+lockName(path))
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	if line, err := bufio.NewReader(out).ReadString('\n'); err != nil || strings.TrimSpace(line) != "locked" {
+		t.Fatalf("the other kakel said %q, %v", line, err)
+	}
+	waits := make(chan error, 1)
+	go func() {
+		_, err := v.Items()
+		waits <- err
+	}()
+	// The goroutine is in its wait by now, or soon: each look is answered
+	// well before the wait ends.
+	time.Sleep(50 * time.Millisecond)
+	for range 5 {
+		start := time.Now()
+		if v.Locked() {
+			t.Fatal("locked")
+		}
+		items, err := v.ItemsRead()
+		if err != nil || len(items) != 1 || items[0].Name != "Mail" {
+			t.Fatalf("read %+v, %v", items, err)
+		}
+		if took := time.Since(start); took > time.Second {
+			t.Fatalf("a look took %v while another waited", took)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	v.Lock()
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = cmd.Wait()
+	if err := <-waits; !errors.Is(err, ErrLocked) {
+		t.Errorf("the one that waited, locked meanwhile: %v", err)
+	}
+}

@@ -57,7 +57,7 @@ func TestAJoinBringsTheVaultKey(t *testing.T) {
 	if b.net.info.VaultItem != item || b.join.kept.VaultItem != "" {
 		t.Errorf("in, the vault key is %q, and the join notes %q", b.net.info.VaultItem, b.join.kept.VaultItem)
 	}
-	bu := unlockedOf(t, b, false)
+	bu := testUnlocked(t, b, false)
 	if bu.Vault == nil {
 		t.Fatal("the laptop's secrets don't give its vault key")
 	}
@@ -66,7 +66,7 @@ func TestAJoinBringsTheVaultKey(t *testing.T) {
 		t.Fatalf("the desktop knows %x as the laptop's vault key", known)
 	}
 
-	au := unlockedOf(t, a, true)
+	au := testUnlocked(t, a, true)
 	inTurn(t, a, func(ctx context.Context) error { return a.net.m.TurnOnSecrets(ctx, au, a.net.m.SecretsNow()) })
 	waitAll(t, "the laptop to hear that syncing is on", func() bool { return b.net.m.SecretsNow().On }, a, b)
 	inTurn(t, b, func(ctx context.Context) error {

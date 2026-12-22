@@ -1324,6 +1324,19 @@ func askDialogMore(q app.Ask, from gunim.Node) (*widget.Dialog, *askMore) {
 			form.Add("", shown)
 		}
 	}
+	// Answers to pick one of, each a round button, the note under them.
+	var pick *widget.RadioGroup
+	if len(q.Pick) > 0 {
+		items := make([]widget.RadioItem, len(q.Pick))
+		for i, p := range q.Pick {
+			items[i] = widget.RadioItem{Label: p}
+		}
+		pick = widget.NewRadioGroup(items...)
+		form.Add("", pick)
+		if q.PickNote != "" {
+			form.Add("", widget.NewLabel(q.PickNote))
+		}
+	}
 	for _, line := range q.Small {
 		l := widget.NewLabel(line)
 		l.Size, l.Color = widget.CaptionSize, look.Faint
@@ -1454,6 +1467,9 @@ func askDialogMore(q app.Ask, from gunim.Node) (*widget.Dialog, *askMore) {
 			answers = append(answers, strconv.Itoa(saved.Selected()-1))
 		}
 		ans := app.AskAnswered{ID: id, Yes: true, Answers: answers}
+		if pick != nil {
+			ans.Picked = q.Pick[pick.Selected()]
+		}
 		if more != nil {
 			ans = more.answer(ans)
 		}

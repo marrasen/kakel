@@ -60,6 +60,8 @@ type Secrets struct {
 	// (DismissSecretsNotice).
 	HereTrouble string
 	HereDismiss bool
+	// Sync is how syncing them with the other laptops and desktops stands.
+	Sync SecretsSync
 }
 
 // SecretEdit is a secret to change, with what is saved in it, sent to
@@ -81,6 +83,10 @@ type SecretItem struct {
 	// Here says it is kept on this computer only, out of the vault file
 	// and never synced.
 	Here bool
+	// Synced says it syncs with the other laptops and desktops, and Stays
+	// that it is of a kind that would, and stays here as it can't, as a
+	// note too large.
+	Synced, Stays bool
 }
 
 // SecretKey is something that opens the vault: a key, or the vault's
@@ -215,7 +221,7 @@ func (a *app) withSecretsOr(what string, then func(*secrets.Vault) error, not fu
 		case errors.Is(err, secrets.ErrNoSuchItem):
 			a.failed(what, "That secret has been removed from somewhere else.")
 		case err != nil:
-			a.failed(what, err.Error())
+			a.failed(what, secretsWhy(err))
 		}
 		a.showVault()
 	}
@@ -536,12 +542,26 @@ func (a *app) unlockVault(v *secrets.Vault, what string, then, not func()) {
 			return
 		case errors.Is(err, errDeclined), errors.Is(err, context.Canceled):
 		default:
-			a.failed(what, err.Error())
+			a.failed(what, secretsWhy(err))
 		}
 		if not != nil {
 			not()
 		}
 	}
+}
+
+// SecretsBusy is what is said where another kakel holds the secrets' files
+// for longer than one waits (secrets.ErrBusy): their file may be in a folder
+// that other computers share too, so it names no computer.
+const SecretsBusy = "Your secrets are busy in another kakel. Try again in a moment."
+
+// secretsWhy is err as the user is told it: the secrets being busy in words,
+// and else as it is.
+func secretsWhy(err error) string {
+	if errors.Is(err, secrets.ErrBusy) {
+		return SecretsBusy
+	}
+	return err.Error()
 }
 
 // openVault unlocks v as unlockVault does, and says how it went. saved,
@@ -561,19 +581,27 @@ func (a *app) openVault(v *secrets.Vault, saved *AskFact) error {
 	} else if !v.TakesAPassphrase() {
 		return err
 	}
-	for wrong := 0; ; wrong++ {
-		q := Ask{Title: "Unlock your secrets", Icon: "lock", Prompts: []string{"Passphrase"}, Secret: []bool{true}, Yes: "Unlock"}
+	problem, typed := "", ""
+	for {
+		q := Ask{Title: "Unlock your secrets", Icon: "lock", Prompts: []string{"Passphrase"}, Secret: []bool{true}, Yes: "Unlock", Problem: problem}
 		if saved != nil {
 			q.Facts = []AskFact{*saved}
 		}
-		if wrong > 0 {
-			q.Problem = "That passphrase didn't open the secrets. Try again."
+		if typed != "" {
+			// Kept, where it was right and the secrets were busy.
+			q.Values = []string{typed}
 		}
 		ans, err := a.ask(a.ctx, q)
 		if err != nil || !ans.Yes {
 			return errDeclined
 		}
-		if err := v.UnlockWith(ans.Answers[0]); !errors.Is(err, secrets.ErrWrongPassphrase) {
+		switch err := v.UnlockWith(ans.Answers[0]); {
+		case errors.Is(err, secrets.ErrWrongPassphrase):
+			problem, typed = "That passphrase didn't open the secrets. Try again.", ""
+		case errors.Is(err, secrets.ErrBusy):
+			problem, typed = SecretsBusy, ans.Answers[0]
+			log.Printf("secrets: unlocking with the passphrase: %v", err)
+		default:
 			return err
 		}
 	}
@@ -640,6 +668,16 @@ func secretsSame(x, y Secrets) bool {
 }
 
 func (a *app) showVault() {
+	a.publishVault()
+	if v := a.secrets; v != nil && a.st.Secrets.Open {
+		a.readVault(v)
+	}
+}
+
+// publishVault publishes what the vault holds as it was read last: it never
+// waits for the files, which another kakel, or a disk that hangs, may hold
+// (#557). readVault reads them again.
+func (a *app) publishVault() {
 	v := a.secrets
 	if v == nil {
 		a.st.Secrets = Secrets{}
@@ -647,7 +685,7 @@ func (a *app) showVault() {
 	}
 	s := Secrets{Exists: v.Exists(), Open: !v.Locked(), Passphrase: v.TakesAPassphrase()}
 	if s.Open {
-		items, _ := v.Items()
+		items, _ := v.ItemsRead()
 		a.noteSecretHints(items)
 		for _, it := range items {
 			s.Items = append(s.Items, secretItem(it))
@@ -659,16 +697,55 @@ func (a *app) showVault() {
 			key.Removing = vaultkeys.RemovingCosts(v, k)
 			s.Keys = append(s.Keys, key)
 		}
-		// After Items, which has just read the file: a time another
-		// window set is in by now.
 		s.LockAfter = v.LockAfter()
 	}
 	opened := s.Open && !a.st.Secrets.Open
 	a.st.Secrets = s
+	a.secretsPrune(s.Items)
+	a.secretsSyncShown()
 	if opened {
 		// What waited for the secrets to open.
 		a.phoneSweep()
+		a.secretsOpened()
 	}
+}
+
+// vaultReading is a read of the secrets' files off the program's goroutine:
+// one at a time, and again once it is done where another was asked for
+// meanwhile.
+type vaultReading struct {
+	running, again bool
+}
+
+// readVault reads v's files again on a goroutine of its own, and then
+// publishes what they hold. While another kakel holds them the list stays as
+// it was read last.
+func (a *app) readVault(v *secrets.Vault) {
+	if a.vaultRead.running {
+		a.vaultRead.again = true
+		return
+	}
+	a.vaultRead.running = true
+	go func() {
+		_, _ = v.Items()
+		a.toLoop(func() {
+			a.vaultRead.running = false
+			if a.secrets != v {
+				return
+			}
+			was := a.st.Secrets
+			a.publishVault()
+			if secretsSame(was, a.st.Secrets) {
+				a.quiet = true
+			}
+			if a.vaultRead.again {
+				a.vaultRead.again = false
+				if a.st.Secrets.Open {
+					a.readVault(v)
+				}
+			}
+		})
+	}()
 }
 
 // secretItem is an item as the window is sent it, without its value.
@@ -739,17 +816,23 @@ func (a *app) putSecret(in PutSecret) {
 					return err
 				}
 				a.worked(it.Name+" changed", "", "")
+				a.secretsEdited()
 				return nil
 			}
 		}
-		if _, err := v.Put(it, in.Value); err != nil {
+		put, err := v.Put(it, in.Value)
+		if err != nil {
 			return err
 		}
 		if in.ID != "" {
 			a.worked(it.Name+" changed", "", "")
+			// Changed here, as the list after a removal asks.
+			a.secretsChanged(in.ID)
 		} else {
 			a.worked(it.Name+" saved", "", "")
 		}
+		a.secretUsedHere(put.ID, in.ID)
+		a.secretsEdited()
 		return nil
 	})
 }
@@ -759,6 +842,14 @@ func (a *app) putSecret(in PutSecret) {
 // rest go all the same.
 func (a *app) removeSecrets(what string, ids []string) {
 	a.withSecrets(what, func(v *secrets.Vault) error {
+		if a.removeSynced(v, ids, func(gone []string, err error) {
+			if err != nil {
+				a.failed(what, secretsWhy(err))
+			}
+			a.saidRemoved(gone)
+		}) {
+			return nil
+		}
 		items, err := v.Items()
 		if err != nil {
 			return err
@@ -774,16 +865,22 @@ func (a *app) removeSecrets(what string, ids []string) {
 			}
 			gone = append(gone, name)
 		}
-		switch {
-		case len(gone) == 1 && gone[0] == "":
-			a.notify("That secret was removed from somewhere else already", "", "")
-		case len(gone) == 1:
-			a.worked(gone[0]+" removed", "", "")
-		case len(gone) > 1:
-			a.worked(strconv.Itoa(len(gone))+" secrets removed", "", "")
-		}
+		a.saidRemoved(gone)
 		return nil
 	})
+}
+
+// saidRemoved says that the secrets gone were removed, by name: "" for one
+// that was removed from somewhere else already.
+func (a *app) saidRemoved(gone []string) {
+	switch {
+	case len(gone) == 1 && gone[0] == "":
+		a.notify("That secret was removed from somewhere else already", "", "")
+	case len(gone) == 1:
+		a.worked(gone[0]+" removed", "", "")
+	case len(gone) > 1:
+		a.worked(strconv.Itoa(len(gone))+" secrets removed", "", "")
+	}
 }
 
 // onSecret runs do on a secret's item and value, in an open vault.
@@ -846,6 +943,25 @@ var (
 func (a *app) typeSecret(id, into string) {
 	if into == "" {
 		into = a.lastTerminal
+	}
+	if name, from, asks := a.firstUse(id); asks {
+		// Typed into a terminal, it goes to where that terminal is: asked
+		// first, as any first use of a synced password here.
+		where := a.titleOf(into)
+		if _, title := a.typeTarget(); title != "" && into == a.lastTerminal {
+			where = title
+		}
+		go func() {
+			ans, err := a.ask(a.ctx, firstUseAsk(name, where, from))
+			if err != nil || !ans.Yes {
+				return
+			}
+			a.toLoop(func() {
+				a.secretUsedHere(id)
+				a.typeSecret(id, into)
+			})
+		}()
+		return
 	}
 	a.onSecret(id, "Couldn't type the secret", func(it secrets.Item, value string) {
 		if it.Kind == secrets.NetworkAdminKey {

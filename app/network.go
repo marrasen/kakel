@@ -202,6 +202,9 @@ type NetworkState struct {
 	// Offer this computer's SSH stands.
 	PhoneMap NetPhoneMap
 	OfferSSH NetOfferSSH
+	// Secrets is how syncing the passwords and notes stands, as Settings ›
+	// Network shows it under Passwords and notes.
+	Secrets SecretsSync
 }
 
 // NetRelay is one relay of the network, as this kakel stands with it.
@@ -774,6 +777,10 @@ func (a *app) netTakes(m *netmember.Member) {
 	a.net.fork, a.net.forkOK = netmember.ForkWait{}, false
 	a.net.hubAsk, a.net.hubNo, a.net.hubAsked = nil, nil, nil
 	a.net.split, a.net.splitSaid = nil, ""
+	// What a sync keeps of the synced secrets is settled where they are
+	// open; the call comes on the sync's goroutine, which mustn't wait.
+	a.sync = secretsSync{local: a.sync.local, read: a.sync.read, told: a.sync.told}
+	m.OnSecretsCame(func() { go a.toLoop(a.secretsLook) })
 	a.netLANStop()
 	a.net.lan.kept, a.net.lan.nets, a.net.lan.declined, a.net.lan.problem = lanLoad(m.Dir), nil, false, ""
 	if !(a.opts.serve.on && a.opts.serve.home) && a.net.lan.kept.dropFlagged() {
@@ -1054,6 +1061,8 @@ func (a *app) netRefresh(ctx context.Context, m *netmember.Member, c *relay.Netw
 		a.netSynced(c.Addr, rep, err)
 		a.netForkWaits(fork, forkOK)
 		a.netKnows(r, names)
+		// Who asks, who refused, and what came, which a sync may bring.
+		a.secretsLook()
 		a.netLeftovers(m, left)
 		if err == nil {
 			a.phoneSweep()
@@ -2045,6 +2054,7 @@ func (a *app) showNetwork() {
 		return
 	}
 	n.Hub = a.hubState()
+	n.Secrets = a.secretsSyncState()
 	i := a.net.info
 	n.ID, n.Name, n.Role, n.Admin = i.Network, i.Name, string(i.Role), i.AdminItem != ""
 	n.In, n.Joining = m.Joined(), !m.Joined()

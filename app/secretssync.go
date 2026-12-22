@@ -1,0 +1,1068 @@
+package app
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/marrasen/kakel/netmember"
+	"github.com/marrasen/kakel/network"
+	"github.com/marrasen/kakel/secrets"
+	"github.com/marrasen/kakel/words"
+)
+
+// Syncing the passwords and notes, in the app (#474;
+// review/network-from-nothing-plan.md, "Syncing secrets"). One switch, in
+// Secrets and in Settings › Network: Keep passwords and notes the same on my
+// laptops and desktops. It is off until the user turns it on. A computer that
+// turns it on where another has it on asks, and one that has them says yes,
+// always by its user's hand: Refuse is what Enter does there.
+//
+// The settling (netmember.SettleSecrets) runs off the program's goroutine:
+// at each unlock, after each edit, as records come (OnSecretsCame), after
+// each sync, and as the roster changes (secretsLook). What it finds is said
+// in a line under the switch, and in lines that ask for a look, each with its
+// button. No secret, nor its name, is ever logged.
+
+// SecretsSync is how syncing the passwords and notes stands on this computer.
+type SecretsSync struct {
+	// Shown says the switch is shown: this kakel is a laptop or desktop in a
+	// network. On says it is on: this computer syncs them, or asks to.
+	Shown, On bool
+	// Syncs says this computer is let in: it syncs them now.
+	Syncs bool
+	// Locked says the secrets are locked, so the switch waits for them.
+	Locked bool
+	// Busy says what is being done about the switch, "" for nothing.
+	Busy string
+	// Line says how it stands, and Tone its tone: "good", "busy", "unsure"
+	// or "" for neither. Words are the four words to pick on the other
+	// computer while this one asks, "" for none.
+	Line, Tone, Words string
+	// News are lines that ask for a look, each with its button.
+	News []SecretsNews
+	// Others are the other computers that may open them, by name.
+	Others []string
+	// Kakels are the other kakels of the network, as Settings › Network
+	// lists them under Passwords and notes, while this one syncs.
+	Kakels []SecretsKakel
+	// Count is how many passwords and notes sync.
+	Count int
+	// Twice are the items kept twice, both of each two, by ID: the list
+	// shows only these after Show.
+	Twice []string
+	// Deleted is Recently deleted, as last listed, and Listed counts the
+	// listings, so the page knows when one came.
+	Deleted []DeletedItem
+	Listed  uint64
+	// Change is what a computer removed could read, to change, nil when
+	// there is none; ShowChange counts the times it was asked to be shown.
+	Change     *SecretsChange
+	ShowChange uint64
+}
+
+// SecretsNews is a line that asks for a look: Kind says which, Text what it
+// says, and Button its button.
+type SecretsNews struct {
+	Kind, Text, Button string
+}
+
+// The kinds of SecretsNews.
+const (
+	// NewsTwice is the items kept twice: Show lists only those.
+	NewsTwice = "twice"
+	// NewsChange is the list of what a removed computer could read.
+	NewsChange = "change"
+	// NewsLook asks the user to look at who may open them (AgreeSecrets).
+	NewsLook = "look"
+)
+
+// SecretsKakel is a kakel in Settings › Network's list under Passwords and
+// notes: its name, what it says, in its tone, and whether it is a server.
+type SecretsKakel struct {
+	Name, Says, Tone string
+	Server           bool
+}
+
+// DeletedItem is an item under Recently deleted.
+type DeletedItem struct {
+	// Record is what PutSecretBack takes.
+	Record, Name, Kind string
+	// Gone is when it was removed, From the computer it was removed on,
+	// and Here says it was this one. Ends is when it is removed for good.
+	Gone, Ends time.Time
+	From       string
+	Here       bool
+}
+
+// Intents about syncing the secrets.
+type (
+	// SecretsSyncOn turns the switch on: syncing starts, or this computer
+	// asks the others.
+	SecretsSyncOn struct{}
+	// SecretsSyncOff turns it off on this computer.
+	SecretsSyncOff struct{}
+	// SecretsLookAgain is the user's look at who may open the synced
+	// secrets, where this computer can't tell that they agreed.
+	SecretsLookAgain struct{}
+	// SecretsNewsSeen takes a line of news of Kind away.
+	SecretsNewsSeen struct{ Kind string }
+)
+
+// secretsSync is the program's hold on syncing the secrets.
+type secretsSync struct {
+	// looking says a look runs (secretsLook), and again that another was
+	// asked for meanwhile.
+	looking, again bool
+	// looked says a look has found how it stands.
+	looked bool
+	// What the last look found.
+	stand   netmember.SecretsStand
+	asks    []netmember.SecretsAsk
+	refused string
+	err     error
+	// checked is when it last settled with nothing waiting.
+	checked time.Time
+	// busy is SecretsSync's.
+	busy string
+	// words are those of this computer's question, and fresh says its
+	// vault key was made as it asked: its user is told to pick them then.
+	words string
+	fresh bool
+	// asked are the questions put to the user now, by device.
+	asked map[string]bool
+	// twice and added are the news of the first settling, said until
+	// seen: twice by name, as an item's ID changes as it moves.
+	twice []string
+	added int
+	// split names the item changed on two computers, "" for none.
+	split string
+	// look says AgreeSecrets is wanted.
+	look bool
+	// had are the other computers that could open them before, so the line
+	// can say "now" once they are gone.
+	had []string
+	// same is when each other computer last had the same ones, as far as
+	// this one knows.
+	same map[string]time.Time
+	// told are the items too large to sync that were said.
+	told map[string]bool
+	// deleted and listed are SecretsSync's.
+	deleted []DeletedItem
+	listed  uint64
+	// local is what is kept on disk (secretslocal.go).
+	local secretsLocal
+	read  bool
+}
+
+// secretsLooked is what a look found, off the program's goroutine.
+type secretsLooked struct {
+	stand   netmember.SecretsStand
+	asks    []netmember.SecretsAsk
+	refused string
+	settled bool
+	rep     netmember.SecretsReport
+	err     error
+	// came are the items new in the vault file since the settling began,
+	// that this computer didn't make: by ID, each with the computer it came
+	// from where that is known.
+	came map[string]string
+	// large are the items too large to sync, by ID, each with its size.
+	large map[string]int
+	// names are the items' names after it, by ID.
+	names map[string]string
+}
+
+// secretsLook looks again at how syncing stands, and settles the synced
+// secrets where they are open here, off the program's goroutine.
+func (a *app) secretsLook() {
+	m := a.net.m
+	if m == nil || !m.Joined() || a.net.info.Role != network.RoleAdmin {
+		return
+	}
+	if a.sync.looking {
+		a.sync.again = true
+		return
+	}
+	a.sync.looking = true
+	info := a.net.info
+	var v *secrets.Vault
+	if a.secrets != nil && a.st.Secrets.Open {
+		v = a.secrets
+	}
+	mine := map[string]bool{}
+	for id := range a.sync.local.Mine {
+		mine[id] = true
+	}
+	go func() {
+		out := a.secretsLookOff(m, v, info, mine)
+		a.toLoop(func() { a.secretsLooked(m, out) })
+	}()
+}
+
+// secretsLookOff is the part of secretsLook off the program's goroutine.
+func (a *app) secretsLookOff(m *netmember.Member, v *secrets.Vault, info netmember.Info, mine map[string]bool) secretsLooked {
+	var out secretsLooked
+	out.stand = m.SecretsNow()
+	if v != nil && out.stand.Here {
+		u, err := unlockedOf(v, info)
+		if err != nil {
+			out.err = err
+			log.Printf("network: settling the synced passwords and notes: %v", err)
+		} else {
+			// A new key that is due first: it is a change of the network,
+			// made in its turn.
+			_ = a.net.mu.Do(a.ctx, func(ctx context.Context) error {
+				if _, err := m.MendSecrets(ctx, u); err != nil && !errors.Is(err, netmember.ErrSecretsNew) {
+					log.Printf("network: making the new key to the synced passwords and notes: %v", err)
+				}
+				return nil
+			})
+			before := map[string]bool{}
+			if items, err := v.ItemsRead(); err == nil {
+				for _, it := range items {
+					before[it.ID] = true
+				}
+			}
+			out.rep, out.err = m.SettleSecrets(u, v)
+			out.settled = out.err == nil
+			items, _ := v.ItemsRead()
+			out.came, out.large, out.names = map[string]string{}, map[string]int{}, map[string]string{}
+			for _, it := range items {
+				out.names[it.ID] = it.Name
+				if !before[it.ID] && !mine[it.ID] && !it.Here && it.Kind == secrets.Password && len(before) > 0 {
+					out.came[it.ID] = ""
+				}
+			}
+			for _, o := range out.rep.Out {
+				if o.Why == netmember.NotSyncedLarge {
+					value, _ := v.Peek(o.Item)
+					out.large[o.Item] = len(value)
+				}
+			}
+		}
+		out.stand = m.SecretsNow()
+	}
+	out.asks = m.SecretsAsks()
+	out.refused, _ = m.SecretsRefused()
+	return out
+}
+
+// secretsLooked takes what a look found, on the program's goroutine.
+func (a *app) secretsLooked(m *netmember.Member, out secretsLooked) {
+	a.sync.looking = false
+	if a.sync.again {
+		a.sync.again = false
+		defer a.secretsLook()
+	}
+	if a.net.m != m {
+		return
+	}
+	a.secretsLocalRead()
+	s := &a.sync
+	s.looked, s.stand, s.asks, s.refused = true, out.stand, out.asks, out.refused
+	if others := readersBut(out.stand.Readers, a.net.info.Device); len(others) > 0 {
+		s.had = others
+	}
+	switch {
+	case out.settled:
+		s.err = nil
+		if out.rep.Waiting == 0 && out.rep.WaitHere == 0 {
+			s.checked = time.Now()
+			for _, id := range s.had {
+				if a.net.online[id] {
+					if s.same == nil {
+						s.same = map[string]time.Time{}
+					}
+					s.same[id] = s.checked
+				}
+			}
+		}
+		a.secretsReported(out)
+		if out.rep.Sent > 0 {
+			a.netKickAll()
+		}
+	case out.err != nil && !errors.Is(out.err, netmember.ErrSecretsOff) && !errors.Is(out.err, netmember.ErrNotReader):
+		s.err = out.err
+		s.look = errors.Is(out.err, netmember.ErrSecretsNew)
+	}
+	if out.stand.Unagreed {
+		s.look = true
+	}
+	if !out.stand.Here {
+		s.look = false
+	}
+	if s.words != "" && out.stand.Here {
+		// Let in: the question is answered.
+		s.words, s.fresh = "", false
+		a.worked("Your passwords and notes are synced", "This computer has the same ones as your others now.", "")
+	}
+	if s.refused != "" && m.Told().SecretsAsk != nil {
+		a.secretsRefused(m)
+	}
+	a.secretsAskGive(m)
+	a.secretsSyncShown()
+	a.showNetwork()
+}
+
+// secretsReported says what a settling did.
+func (a *app) secretsReported(out secretsLooked) {
+	s := &a.sync
+	rep := out.rep
+	if len(out.came) > 0 {
+		for id := range out.came {
+			if s.local.Came == nil {
+				s.local.Came = map[string]string{}
+			}
+			s.local.Came[id] = out.came[id]
+		}
+		a.secretsLocalSave()
+	}
+	if rep.KeptTwice > 0 {
+		// Each item kept twice is named after its computer: both of each two
+		// are listed under Show.
+		s.twice = twiceNames(out.names, a.secretsDeviceNames())
+		if rep.Added > 0 || rep.Joined > 0 {
+			s.added += rep.Added
+		} else if len(s.twice) > 0 {
+			s.split = twiceOriginal(s.twice[len(s.twice)-1], a.secretsDeviceNames())
+		}
+	} else if rep.Added > 0 && s.added > 0 {
+		s.added += rep.Added
+	}
+	for id, size := range out.large {
+		if s.told[id] {
+			continue
+		}
+		if s.told == nil {
+			s.told = map[string]bool{}
+		}
+		s.told[id] = true
+		name := cmp.Or(out.names[id], "A note")
+		a.notice(NoticePlain, name+" stays on this computer only",
+			fmt.Sprintf("It is %s. Your other computers get notes of up to %d KiB.", sizeWords(size), network.MostSecretValue>>10), "")
+	}
+	if w := rep.Words(); w != "" {
+		// Numbers alone: no name.
+		log.Printf("network: the synced passwords and notes: %s", w)
+	}
+}
+
+// sizeWords is n bytes in KiB, as a note's size is said.
+func sizeWords(n int) string {
+	return fmt.Sprintf("%d KiB", (n+1023)/1024)
+}
+
+// twiceNames are the items of names kept twice, both of each two: one named
+// after a computer, as "GitHub (robin-laptop)", and the one of its name
+// without.
+func twiceNames(names map[string]string, computers []string) []string {
+	byName := map[string]bool{}
+	for _, n := range names {
+		byName[n] = true
+	}
+	var out []string
+	for _, n := range names {
+		if o := twiceOriginal(n, computers); o != "" && byName[o] {
+			out = append(out, o, n)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// twiceOriginal is the name of the item that name, one named after a
+// computer, was kept beside, "" where it is named after none.
+func twiceOriginal(name string, computers []string) string {
+	for _, c := range computers {
+		if end := " (" + c + ")"; strings.HasSuffix(name, end) && len(name) > len(end) {
+			return strings.TrimSuffix(name, end)
+		}
+	}
+	return ""
+}
+
+// secretsDeviceNames are the names of the kakels of the network, this one's
+// too.
+func (a *app) secretsDeviceNames() []string {
+	out := []string{a.net.info.DeviceName}
+	if r := a.net.roster; r != nil {
+		for _, d := range r.Devices {
+			out = append(out, a.kakelListed(d.ID))
+		}
+	}
+	return out
+}
+
+// readersBut are the readers but me.
+func readersBut(readers []string, me string) []string {
+	return slices.DeleteFunc(slices.Clone(readers), func(id string) bool { return id == me })
+}
+
+// netKickAll asks every hub for a sync, on the program's goroutine: what was
+// just put in the outbox goes out.
+func (a *app) netKickAll() {
+	for _, st := range a.net.stays {
+		select {
+		case st.kick <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// secretsOpened is called as the secrets open: what changed while they were
+// locked is settled.
+func (a *app) secretsOpened() {
+	a.secretsLook()
+}
+
+// secretsEdited is called after the user changed the vault file here: the
+// change goes to the others.
+func (a *app) secretsEdited() {
+	a.secretsLook()
+}
+
+// secretsSyncShown publishes how syncing stands, in Secrets.
+func (a *app) secretsSyncShown() {
+	a.st.Secrets.Sync = a.secretsSyncState()
+	a.secretsMarkItems()
+}
+
+// secretsMarkItems marks the items of a.st.Secrets that sync, and those that
+// stay here as they can't.
+func (a *app) secretsMarkItems() {
+	sy := a.st.Secrets.Sync
+	n := 0
+	for i := range a.st.Secrets.Items {
+		it := &a.st.Secrets.Items[i]
+		it.Synced = sy.On && a.sync.stand.Here && syncsHere(*it) && !a.sync.told[it.ID]
+		if it.Synced {
+			n++
+		}
+		it.Stays = a.sync.told[it.ID]
+	}
+	a.st.Secrets.Sync.Count = n
+}
+
+// syncsHere reports whether it is of a kind that syncs: a password or a note
+// that opens no key file here, and isn't kept on this computer only.
+func syncsHere(it SecretItem) bool {
+	return (it.Kind == secrets.Password || it.Kind == secrets.Note) && it.File == "" && !it.Here
+}
+
+// secretsSyncState is how syncing stands, for the window.
+func (a *app) secretsSyncState() SecretsSync {
+	var out SecretsSync
+	m := a.net.m
+	if m == nil || !m.Joined() || a.net.info.Role != network.RoleAdmin {
+		return out
+	}
+	s := &a.sync
+	out.Shown, out.Busy = true, s.busy
+	out.Locked = a.secrets == nil || !a.st.Secrets.Open
+	asking := m.Told().SecretsAsk != nil
+	out.On = s.stand.Here || asking
+	out.Syncs = s.stand.Here
+	me := a.net.info.Device
+	others := readersBut(s.stand.Readers, me)
+	for _, id := range others {
+		out.Others = append(out.Others, a.kakelListed(id))
+	}
+	laptops := a.secretsLaptops()
+	if s.refused != "" && !asking {
+		out.Line, out.Tone = a.kakelListed(s.refused)+" refused. Turn this on to ask again.", "unsure"
+	}
+	switch {
+	case !s.looked:
+	case asking:
+		who := wordsOr(namesOf(a, others))
+		if who == "" {
+			who = "your other computer"
+		}
+		out.Line, out.Tone, out.Words = "Waiting for your yes on "+who+". Its secrets must be unlocked.", "busy", s.words
+		if s.fresh {
+			out.Line = "Waiting for your yes on " + who + ". Pick these words there:"
+		} else if s.words != "" {
+			out.Line = "Waiting for your yes on " + who + ". Its secrets must be unlocked. If it asks for words, pick these:"
+		}
+	case !s.stand.On && out.Line == "":
+		out.Line = "A change on one comes to the others. Servers can't read them."
+	case !s.stand.Here && out.Line == "":
+		names := namesOf(a, others)
+		has := "has"
+		if len(names) > 1 {
+			has = "have"
+		}
+		out.Line = wordsAnd(names) + " " + has + " this on. Turn it on here to have the same ones on both."
+		if len(names) > 1 {
+			out.Line = wordsAnd(names) + " " + has + " this on. Turn it on here to have the same ones on all."
+		}
+	case s.stand.Here:
+		a.secretsLineOn(&out, others, laptops)
+	}
+	if s.err != nil && !errors.Is(s.err, netmember.ErrSecretsNew) && s.stand.Here {
+		out.Line, out.Tone = capital(strings.TrimSuffix(secretsWhy(s.err), "."))+".", "unsure"
+	}
+	if s.look && s.stand.Here {
+		out.News = append(out.News, SecretsNews{Kind: NewsLook, Text: "Syncing was stopped and started again. Look at which computers may open your passwords and notes.", Button: "Show"})
+	}
+	if len(s.twice) > 0 {
+		switch {
+		case s.added > 0:
+			out.News = append(out.News, SecretsNews{Kind: NewsTwice, Text: fmt.Sprintf("%d added here, %s", s.added, itoa(len(s.twice)/2)+" kept twice"), Button: "Show"})
+		case s.split != "":
+			out.News = append(out.News, SecretsNews{Kind: NewsTwice, Text: s.split + " was changed on two computers. Both are kept.", Button: "Show"})
+		default:
+			out.News = append(out.News, SecretsNews{Kind: NewsTwice, Text: itoa(len(s.twice)/2) + " kept twice", Button: "Show"})
+		}
+		out.Twice = a.twiceIDs()
+	}
+	if c := a.secretsChangeState(); c != nil {
+		out.Change = c
+		out.News = append(out.News, SecretsNews{Kind: NewsChange,
+			Text:   fmt.Sprintf("%s could read %d of these. %d are ticked off.", c.Device, c.Total, c.Ticked),
+			Button: "Show"})
+	}
+	out.ShowChange = s.local.Shows
+	out.Deleted, out.Listed = s.deleted, s.listed
+	if s.stand.Here {
+		out.Kakels = a.secretsKakels(others)
+	}
+	return out
+}
+
+// secretsLineOn says how it stands while this computer syncs.
+func (a *app) secretsLineOn(out *SecretsSync, others, laptops []string) {
+	s := &a.sync
+	switch {
+	case len(others) == 0 && len(s.had) > 0 && !slices.ContainsFunc(s.had, func(id string) bool { return slices.Contains(laptops, id) }):
+		out.Line = "Only this computer has them now."
+	case len(others) == 0 && len(laptops) > 0:
+		out.Line = "Only this computer has them so far. Turn this on in Secrets on " + wordsOr(namesOf(a, laptops)) + " too."
+	case len(others) == 0:
+		out.Line = "Only this computer has them so far."
+	case out.Locked:
+		out.Line = "Locked. Unlock to get what changed on " + wordsOr(namesOf(a, others)) + "."
+	default:
+		var away []string
+		for _, id := range others {
+			if !a.net.online[id] {
+				away = append(away, id)
+			}
+		}
+		if len(away) == 0 && !s.checked.IsZero() {
+			out.Line, out.Tone = "The same on "+wordsAnd(namesOf(a, others))+". Checked "+dayAt(s.checked)+".", "good"
+			return
+		}
+		if len(away) == 0 {
+			out.Line, out.Tone = "Syncing with "+wordsAnd(namesOf(a, others))+"…", "busy"
+			return
+		}
+		line := "Can't reach " + wordsAnd(namesOf(a, away)) + " now."
+		if len(away) == 1 {
+			if at, ok := s.same[away[0]]; ok {
+				line += " It had the same ones " + dayAt(at) + "."
+			}
+			line += " Changes made here go there once it is back."
+		} else {
+			line += " Changes made here go there once they are back."
+		}
+		out.Line = line
+	}
+}
+
+// secretsKakels are the other kakels, as Settings › Network lists them under
+// Passwords and notes.
+func (a *app) secretsKakels(others []string) []SecretsKakel {
+	var out []SecretsKakel
+	r := a.net.roster
+	if r == nil {
+		return nil
+	}
+	for _, d := range r.Devices {
+		if d.ID == a.net.info.Device {
+			continue
+		}
+		k := SecretsKakel{Name: a.kakelListed(d.ID)}
+		switch {
+		case d.Role != network.RoleAdmin:
+			k.Says, k.Server = "A server: it can't read them.", true
+		case !slices.Contains(others, d.ID):
+			k.Says = "It doesn't have them. Turn this on there to give it them."
+		case !a.net.online[d.ID]:
+			k.Says = "Can't be reached now."
+			if at, ok := a.sync.same[d.ID]; ok {
+				k.Says += " It had the same ones " + dayAt(at) + "."
+			}
+		case a.sync.checked.IsZero():
+			k.Says = "Has them."
+		default:
+			k.Says, k.Tone = "Has the same ones. Checked "+dayAt(a.sync.checked)+".", "good"
+		}
+		out = append(out, k)
+	}
+	slices.SortStableFunc(out, func(x, y SecretsKakel) int {
+		if x.Server != y.Server {
+			if y.Server {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(strings.ToLower(x.Name), strings.ToLower(y.Name))
+	})
+	return out
+}
+
+// twiceIDs are the items kept twice, by ID, as listed now.
+func (a *app) twiceIDs() []string {
+	var out []string
+	for _, it := range a.st.Secrets.Items {
+		if slices.Contains(a.sync.twice, it.Name) {
+			out = append(out, it.ID)
+		}
+	}
+	return out
+}
+
+// secretsLaptops are the other laptops and desktops of the network, by ID.
+func (a *app) secretsLaptops() []string {
+	var out []string
+	if r := a.net.roster; r != nil {
+		for _, d := range r.Devices {
+			if d.ID != a.net.info.Device && d.Role == network.RoleAdmin {
+				out = append(out, d.ID)
+			}
+		}
+	}
+	return out
+}
+
+// namesOf are the kakels of ids by name.
+func namesOf(a *app, ids []string) []string {
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, a.kakelListed(id))
+	}
+	slices.Sort(out)
+	return out
+}
+
+// wordsOr is names joined by commas and a last or: "robin-laptop or
+// robin-office".
+func wordsOr(names []string) string {
+	switch len(names) {
+	case 0:
+		return ""
+	case 1:
+		return names[0]
+	}
+	return strings.Join(names[:len(names)-1], ", ") + " or " + names[len(names)-1]
+}
+
+// dayAt says when t was: "today at 14:02", "yesterday at 18:40", or "17
+// December at 09:12".
+func dayAt(t time.Time) string {
+	t = t.Local()
+	now := time.Now()
+	day := t.Format("2 January")
+	switch now.Format(time.DateOnly) {
+	case t.Format(time.DateOnly):
+		day = "today"
+	case t.AddDate(0, 0, 1).Format(time.DateOnly):
+		day = "yesterday"
+	}
+	return day + " at " + t.Format("15:04")
+}
+
+// secretsSyncOn turns the switch on: starts syncing where nobody syncs, and
+// asks the others where one does.
+func (a *app) secretsSyncOn() {
+	m := a.net.m
+	if m == nil || a.sync.busy != "" {
+		return
+	}
+	a.sync.refused = ""
+	a.withSecrets("Couldn't sync your passwords and notes", func(v *secrets.Vault) error {
+		if a.net.m != m {
+			return nil
+		}
+		hadKey := a.net.info.VaultItem != ""
+		u, err := a.netUnlocked(v, true)
+		if err != nil {
+			return err
+		}
+		shown := a.sync.stand
+		if !a.sync.looked {
+			shown = m.SecretsNow()
+		}
+		if shown.On && !shown.Here {
+			a.secretsAsk(m, u, shown, !hadKey)
+			return nil
+		}
+		go a.secretsTurnOnAsk(m, u, shown, v)
+		return nil
+	})
+}
+
+// secretsTurnOnAsk asks whether to turn syncing on, and does, naming who
+// gets them, who can't read them, and the recovery sheet, which opens them
+// too. It runs on a goroutine of its own.
+func (a *app) secretsTurnOnAsk(m *netmember.Member, u netmember.Unlocked, shown netmember.SecretsStand, v *secrets.Vault) {
+	q := make(chan Ask, 1)
+	a.toLoop(func() { q <- a.turnOnAsk() })
+	ans, err := a.ask(a.ctx, <-q)
+	if err != nil || !ans.Yes {
+		a.toLoop(func() { a.secretsSyncShown() })
+		return
+	}
+	a.toLoop(func() {
+		if a.net.m != m {
+			return
+		}
+		a.sync.busy = "Turning it on…"
+		a.secretsSyncShown()
+		// What is here now was here before: none of it asks before it is
+		// used (secretsfirst.go).
+		a.secretsAllMine()
+		a.netStep(func(ctx context.Context) error {
+			return m.TurnOnSecrets(ctx, u, shown)
+		}, func(err error) {
+			a.sync.busy = ""
+			switch {
+			case errors.Is(err, netmember.ErrSecretsOn):
+				// Another turned it on just now: this one asks.
+				a.secretsAsk(m, u, m.SecretsNow(), false)
+			case err != nil:
+				a.failed("Couldn't sync your passwords and notes", secretsWhy(err))
+			}
+			a.secretsLook()
+			a.secretsSyncShown()
+		})
+	})
+}
+
+// turnOnAsk is the question before syncing is turned on.
+func (a *app) turnOnAsk() Ask {
+	var laptops, servers []string
+	if r := a.net.roster; r != nil {
+		for _, d := range r.Devices {
+			if d.ID == a.net.info.Device {
+				continue
+			}
+			if d.Role == network.RoleAdmin {
+				laptops = append(laptops, a.kakelListed(d.ID))
+			} else {
+				servers = append(servers, a.kakelListed(d.ID))
+			}
+		}
+	}
+	slices.Sort(laptops)
+	slices.Sort(servers)
+	q := Ask{Title: "Keep passwords and notes the same?", Yes: "Turn On", Wide: true,
+		Text: "What you save, change or remove on one then comes to the others."}
+	if len(laptops) > 0 {
+		q.Facts = append(q.Facts, AskFact{Label: "Gets them", Name: wordsAnd(laptops), Note: "Turn this on there too, then say yes here."})
+	}
+	if len(servers) == 1 {
+		q.Facts = append(q.Facts, AskFact{Label: "Can't read them", Name: servers[0], Note: "It is a server."})
+	} else if len(servers) > 1 {
+		q.Facts = append(q.Facts, AskFact{Label: "Can't read them", Name: wordsAnd(servers), Note: "They are servers."})
+	}
+	q.Facts = append(q.Facts, AskFact{Label: "Opens them too", Name: "Your recovery sheet", Note: "Keep the paper where only you find it."})
+	return q
+}
+
+// secretsAsk has this computer ask the others to let it in, as its user
+// turned the switch on where another has it on. fresh says its vault key
+// was made just now, so the other computer asks for the four words.
+func (a *app) secretsAsk(m *netmember.Member, u netmember.Unlocked, shown netmember.SecretsStand, fresh bool) {
+	a.sync.busy = "Asking…"
+	a.secretsSyncShown()
+	var said string
+	a.netStep(func(ctx context.Context) (err error) {
+		said, err = m.AskSecrets(ctx, u, shown)
+		return err
+	}, func(err error) {
+		a.sync.busy = ""
+		switch {
+		case errors.Is(err, netmember.ErrSecretsLook):
+			a.failed("Who may open your passwords and notes changed", "Look again, and turn this on once more.")
+		case err != nil:
+			a.failed("Couldn't ask your other computers", secretsWhy(err))
+		default:
+			a.sync.words, a.sync.fresh = said, fresh
+		}
+		a.secretsLook()
+		a.secretsSyncShown()
+	})
+}
+
+// secretsRefused takes back this computer's question, which another refused.
+func (a *app) secretsRefused(m *netmember.Member) {
+	by := a.kakelListed(a.sync.refused)
+	a.sync.words, a.sync.fresh = "", false
+	log.Printf("network: %s refused to give this computer the synced passwords and notes", by)
+	a.netStep(func(ctx context.Context) error { return m.StopAsking(ctx) }, func(err error) {
+		if err != nil {
+			log.Printf("network: take back the question to be let in to the synced passwords and notes: %v", err)
+		}
+		a.secretsSyncShown()
+	})
+}
+
+// secretsSyncOff turns the switch off on this computer: it asks no more, or,
+// syncing, its items stay as its own after a question.
+func (a *app) secretsSyncOff() {
+	m := a.net.m
+	if m == nil || a.sync.busy != "" {
+		return
+	}
+	if m.Told().SecretsAsk != nil {
+		a.sync.words, a.sync.fresh = "", false
+		a.sync.busy = "Turning it off…"
+		a.netStep(func(ctx context.Context) error { return m.StopAsking(ctx) }, func(err error) {
+			a.sync.busy = ""
+			if err != nil {
+				a.failed("Couldn't turn it off", secretsWhy(err))
+			}
+			a.secretsLook()
+			a.secretsSyncShown()
+		})
+		return
+	}
+	if !a.sync.stand.Here {
+		a.secretsSyncShown()
+		return
+	}
+	a.withSecrets("Couldn't turn it off", func(v *secrets.Vault) error {
+		u, err := a.netUnlocked(v, false)
+		if err != nil {
+			return err
+		}
+		others := namesOf(a, readersBut(a.sync.stand.Readers, a.net.info.Device))
+		n := a.st.Secrets.Sync.Count
+		q := Ask{Title: "Turn it off on this computer?", Yes: "Turn Off", Wide: true,
+			Text: fmt.Sprintf("Your %s stay here.", words.ManyOf(n, "password and note", "passwords and notes"))}
+		switch len(others) {
+		case 0:
+		case 1:
+			q.Text = fmt.Sprintf("Your %s stay here, and %s keeps its copies. What you change on one no longer reaches the other.",
+				words.ManyOf(n, "password and note", "passwords and notes"), others[0])
+		default:
+			q.Text = fmt.Sprintf("Your %s stay here, and %s keep their copies. What you change on one no longer reaches the others.",
+				words.ManyOf(n, "password and note", "passwords and notes"), wordsAnd(others))
+		}
+		go func() {
+			ans, err := a.ask(a.ctx, q)
+			a.toLoop(func() {
+				if err != nil || !ans.Yes || a.net.m != m {
+					a.secretsSyncShown()
+					return
+				}
+				a.secretsTurnOff(m, u, v)
+			})
+		}()
+		return nil
+	})
+}
+
+// secretsTurnOff takes this computer out of the synced secrets, and its
+// items become its own.
+func (a *app) secretsTurnOff(m *netmember.Member, u netmember.Unlocked, v *secrets.Vault) {
+	a.sync.busy = "Turning it off…"
+	a.secretsSyncShown()
+	info := a.net.info
+	a.netStep(func(ctx context.Context) error {
+		if err := m.TurnOffSecrets(ctx, u); err != nil {
+			return err
+		}
+		return v.StopSyncing(info.Network, info.Device)
+	}, func(err error) {
+		a.sync.busy = ""
+		if err != nil {
+			a.failed("Couldn't turn it off", secretsWhy(err))
+		} else {
+			a.sync.twice, a.sync.added, a.sync.split, a.sync.had = nil, 0, "", nil
+		}
+		a.secretsLook()
+		a.secretsSyncShown()
+	})
+}
+
+// secretsAskGive asks about each computer that asks to be let in, that wasn't
+// asked about yet: only where this computer has the secrets, and they are
+// open.
+func (a *app) secretsAskGive(m *netmember.Member) {
+	if !a.sync.stand.Here || a.sync.stand.Unagreed || a.secrets == nil || !a.st.Secrets.Open {
+		return
+	}
+	for _, ask := range a.sync.asks {
+		key := ask.Device + "\x00" + ask.At.String()
+		if a.sync.asked[key] {
+			continue
+		}
+		if a.sync.asked == nil {
+			a.sync.asked = map[string]bool{}
+		}
+		a.sync.asked[key] = true
+		a.secretsGiveAsk(m, ask, key)
+	}
+}
+
+// secretsGiveAsk asks whether to give the computer that asks the secrets:
+// Refuse is what Enter does. With words it asks which it shows too.
+func (a *app) secretsGiveAsk(m *netmember.Member, ask netmember.SecretsAsk, key string) {
+	name := a.kakelListed(ask.Device)
+	n := a.st.Secrets.Sync.Count
+	gets := fmt.Sprintf("It gets your %s, and this computer gets those saved there.", words.ManyOf(n, "password and note", "passwords and notes"))
+	go func() {
+		q := Ask{Title: "Give " + name + " your secrets?", Yes: "Allow", No: "Refuse", Careful: true, Wide: true}
+		var right string
+		if ask.Known {
+			q.Text = gets + "\n\nIf you didn't just do this on " + name + ", choose Refuse, and remove it from your network."
+		} else {
+			right = ask.Words()
+			sets, err := wordSets(right)
+			if err != nil {
+				a.toLoop(func() { a.failed("Couldn't ask about "+name, err.Error()) })
+				return
+			}
+			q.Text = gets + " Which words does " + name + " show?"
+			q.Pick, q.PickNote = sets, "If it shows others, choose Refuse: somebody else may be asking in its name."
+		}
+		if ask.Another {
+			q.Text += "\n\nIt showed another key before. If you did not just do this, remove it."
+		}
+		ans, err := a.ask(a.ctx, q)
+		a.toLoop(func() {
+			if a.net.m != m {
+				return
+			}
+			switch {
+			case err != nil && !errors.Is(err, errDeclined):
+				// Closed: asked again at the next unlock.
+				delete(a.sync.asked, key)
+			case err == nil && ans.Yes && (right == "" || ans.Picked == right):
+				a.secretsGive(m, ask, name)
+			case err == nil && ans.Yes:
+				a.failed(name+" doesn't get your secrets", "Those are not the words it showed. If you didn't pick them by mistake, remove it from your network.")
+				a.secretsRefuse(m, ask)
+			case err == nil:
+				a.secretsRefuse(m, ask)
+			default:
+				delete(a.sync.asked, key)
+			}
+		})
+	}()
+}
+
+// secretsGive gives the computer that asked the secrets.
+func (a *app) secretsGive(m *netmember.Member, ask netmember.SecretsAsk, name string) {
+	a.withSecrets("Couldn't give "+name+" your secrets", func(v *secrets.Vault) error {
+		u, err := a.netUnlocked(v, false)
+		if err != nil {
+			return err
+		}
+		a.netStep(func(ctx context.Context) error {
+			return m.GiveSecrets(ctx, u, ask.Device, ask.Vault)
+		}, func(err error) {
+			if err != nil {
+				a.failed("Couldn't give "+name+" your secrets", secretsWhy(err))
+			} else {
+				a.worked(name+" gets your passwords and notes", "", "")
+			}
+			a.secretsLook()
+		})
+		return nil
+	})
+}
+
+// secretsRefuse refuses the computer that asked.
+func (a *app) secretsRefuse(m *netmember.Member, ask netmember.SecretsAsk) {
+	a.netStep(func(ctx context.Context) error { return m.RefuseSecrets(ctx, ask) }, func(err error) {
+		if err != nil {
+			log.Printf("network: tell the computer that asked that it was refused: %v", err)
+		}
+		a.secretsLook()
+	})
+}
+
+// secretsLookAgain asks whether the user knows all the computers that may
+// open the synced secrets, where this one can't tell that they agreed, and
+// says yes for them (AgreeSecrets).
+func (a *app) secretsLookAgain() {
+	m := a.net.m
+	if m == nil {
+		return
+	}
+	a.withSecrets("Couldn't sync your passwords and notes", func(v *secrets.Vault) error {
+		u, err := a.netUnlocked(v, false)
+		if err != nil {
+			return err
+		}
+		shown := m.SecretsNow()
+		var names []string
+		for _, id := range shown.Readers {
+			names = append(names, a.kakelListed(id))
+		}
+		slices.Sort(names)
+		q := Ask{Title: "Do you know these computers?", Yes: "Allow", No: "Cancel", Careful: true, Wide: true,
+			Text:  "Syncing your passwords and notes was stopped and started again, so this computer syncs none until you say yes. These may open them. If you don't know one, remove it from your network first.",
+			Facts: []AskFact{{Label: "May open them", Name: wordsAnd(names)}}}
+		go func() {
+			ans, err := a.ask(a.ctx, q)
+			a.toLoop(func() {
+				if err != nil || !ans.Yes || a.net.m != m {
+					return
+				}
+				a.netStep(func(ctx context.Context) error { return m.AgreeSecrets(ctx, u, shown) }, func(err error) {
+					if err != nil {
+						a.failed("Couldn't sync your passwords and notes", secretsWhy(err))
+					} else {
+						a.sync.look = false
+					}
+					a.secretsLook()
+				})
+			})
+		}()
+		return nil
+	})
+}
+
+// handleSecretsSync handles the intents about syncing the secrets.
+func (a *app) handleSecretsSync(in any) bool {
+	switch in := in.(type) {
+	case SecretsSyncOn:
+		a.secretsSyncOn()
+	case SecretsSyncOff:
+		a.secretsSyncOff()
+	case SecretsLookAgain:
+		a.secretsLookAgain()
+	case SecretsNewsSeen:
+		switch in.Kind {
+		case NewsTwice:
+			a.sync.twice, a.sync.added, a.sync.split = nil, 0, ""
+		}
+	case KeepSecretHere:
+		a.keepSecretHere(in.ID, in.OthersKeep)
+	case LetSecretSync:
+		a.letSecretSync(in.ID)
+	case ShowRecentlyDeleted:
+		a.recentlyDeleted()
+	case PutSecretBack:
+		a.putSecretBack(in.Record)
+	case TickSecretChange:
+		a.tickSecretChange(in.ID, in.On)
+	case TickAllSecretChanges:
+		a.tickAllSecretChanges()
+	default:
+		return false
+	}
+	a.secretsSyncShown()
+	return true
+}

@@ -51,6 +51,12 @@ func decodeVaultKey(s string) (*ecdh.PrivateKey, error) {
 // had before, out of v, unlocked. One that can't be read is left out, and
 // logged: the secrets it opens are asked for again then (AskSecrets).
 func (a *app) netVaultKeys(v *secrets.Vault) (now *ecdh.PrivateKey, old []*ecdh.PrivateKey) {
+	return vaultKeysOf(v, a.net.info)
+}
+
+// vaultKeysOf is netVaultKeys for the kakel that info is about: it reads
+// nothing of the program's own, so it runs off its goroutine too.
+func vaultKeysOf(v *secrets.Vault, info netmember.Info) (now *ecdh.PrivateKey, old []*ecdh.PrivateKey) {
 	read := func(item string) *ecdh.PrivateKey {
 		if item == "" {
 			return nil
@@ -66,12 +72,29 @@ func (a *app) netVaultKeys(v *secrets.Vault) (now *ecdh.PrivateKey, old []*ecdh.
 		}
 		return k
 	}
-	for _, item := range a.net.info.OldVaultItems {
+	for _, item := range info.OldVaultItems {
 		if k := read(item); k != nil {
 			old = append(old, k)
 		}
 	}
-	return read(a.net.info.VaultItem), old
+	return read(info.VaultItem), old
+}
+
+// unlockedOf is what v, unlocked, gives the kakel that info is about, off the
+// program's goroutine: its admin key and vault keys. It makes nothing.
+func unlockedOf(v *secrets.Vault, info netmember.Info) (u netmember.Unlocked, err error) {
+	if info.AdminItem == "" {
+		return u, errors.New("this kakel holds no admin key for the network")
+	}
+	raw, err := v.Peek(info.AdminItem)
+	if err != nil {
+		return u, err
+	}
+	if u.Admin, err = decodeAdmin(raw); err != nil {
+		return u, err
+	}
+	u.Vault, u.Old = vaultKeysOf(v, info)
+	return u, nil
 }
 
 // netUnlocked is what v, unlocked, gives for a change of who opens the synced

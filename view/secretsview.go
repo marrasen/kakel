@@ -45,7 +45,7 @@ type secretsPane struct {
 	byID map[widget.Key]app.SecretItem
 	// The header's buttons and the bar's.
 	add, note, lock, unlock, autoLock *widget.Button
-	typ, cp, reveal, change, remove   *widget.Button
+	typ, cp, reveal, edit, remove     *widget.Button
 	addKey, addPass, removeKey        *widget.Button
 	keyNames                          map[widget.Key]app.SecretKey
 	// hereTrouble says why the secrets kept on this computer only can't
@@ -57,6 +57,21 @@ type secretsPane struct {
 	// still is, folding in beside it then.
 	hereOK     *widget.Button
 	hereOKFold *widget.Fold
+	// Syncing (#474): the switch and its lines over the list, the row's
+	// menu, Recently deleted in the header, and the pages that slide in over
+	// the list. page names the page shown, "" for the list; twice says the
+	// list shows only the items kept twice. shownChange is the last
+	// SecretsSync.ShowChange seen, and seen says a state was.
+	strip       *secretsStrip
+	more        *widget.MenuButton
+	recent      *widget.Button
+	pages       *widget.Pages
+	deleted     *deletedPage
+	change      *changePage
+	page        string
+	twice       bool
+	shownChange uint64
+	seen        bool
 }
 
 // Handle implements [gunim.Handler]: the keyboard coming into the pane
@@ -110,7 +125,7 @@ func newSecretsPane(w *Window) *secretsPane {
 	p.add, p.note = button(icon.Plus, "Add Secret"), button(icon.StickyNote, "Add Note")
 	p.lock, p.unlock = button(icon.Lock, "Lock"), button(icon.LockOpen, "Unlock")
 	p.typ, p.cp, p.reveal = button(icon.Keyboard, "Type"), button(icon.Copy, "Copy"), button(icon.Eye, "Show")
-	p.change, p.remove = button(icon.Pencil, "Edit"), button(icon.Trash2, "Remove")
+	p.edit, p.remove = button(icon.Pencil, "Edit"), button(icon.Trash2, "Remove")
 	p.lock.OnClick, p.unlock.OnClick = widget.Sends(app.LockSecrets{}), widget.Sends(app.UnlockSecrets{})
 	p.autoLock = button(icon.Timer, "")
 	p.autoLock.Tooltip = "How long the secrets stay open while nothing uses them"
@@ -134,7 +149,7 @@ func newSecretsPane(w *Window) *secretsPane {
 	})
 	onRow(p.cp, func(it app.SecretItem, u *gunim.UI) { u.Send(p.table, app.CopySecret{ID: it.ID}) })
 	onRow(p.reveal, func(it app.SecretItem, u *gunim.UI) { u.Send(p.table, app.RevealSecret{ID: it.ID}) })
-	onRow(p.change, func(it app.SecretItem, u *gunim.UI) { u.Send(p.table, app.EditSecret{ID: it.ID}) })
+	onRow(p.edit, func(it app.SecretItem, u *gunim.UI) { u.Send(p.table, app.EditSecret{ID: it.ID}) })
 	p.remove.OnClick = func(u *gunim.UI) gunim.Intent {
 		// The ones marked with Space, or the one under the cursor.
 		var picked []app.SecretItem
@@ -164,26 +179,52 @@ func newSecretsPane(w *Window) *secretsPane {
 		}
 		return nil
 	}
-	p.col = widget.Column(p.head, p.hereTroubleFold, p.find, p.table, p.act, p.opens, p.keys).Grow(p.table, 3).Grow(p.keys, 1)
+	p.strip = newSecretsStrip(p)
+	p.more = p.newMore()
+	p.recent = button(icon.History, "Recently deleted")
+	p.recent.OnClick = func(u *gunim.UI) gunim.Intent { p.openDeleted(u); return nil }
+	p.col = widget.Column(p.head, p.strip.fold, p.hereTroubleFold, p.find, p.table, p.act, p.opens, p.keys).Grow(p.table, 3).Grow(p.keys, 1)
 	p.col.Cross, p.col.Gap = widget.CrossStretch, noGap
+	p.deleted, p.change = newDeletedPage(p), newChangePage(p)
+	p.pages = widget.NewPages(p.col)
 	return p
 }
 
 // show brings the pane up to date with the vault.
 func (p *secretsPane) show(st app.Secrets, u *gunim.UI) {
 	p.st = st
+	// Those marked keep their marks where their rows change, as an item
+	// kept on this computer only moves to a row of its own.
+	var marked []string
+	for _, k := range p.table.Marked() {
+		marked = append(marked, p.byID[k].ID)
+	}
 	clear(p.byID)
 	keys := make([]widget.Key, 0, len(st.Items))
+	var marks []widget.Key
 	finding := strings.ToLower(strings.TrimSpace(p.find.Text()))
+	if len(st.Sync.Twice) == 0 {
+		p.twice = false
+	}
 	for _, it := range st.Items {
 		k := secretKey(it)
 		p.byID[k] = it
 		if finding != "" && !strings.Contains(strings.ToLower(it.Name+" "+secretFor(it)), finding) {
 			continue
 		}
+		if p.twice && !slices.Contains(st.Sync.Twice, it.ID) {
+			continue
+		}
 		keys = append(keys, k)
+		if slices.Contains(marked, it.ID) {
+			marks = append(marks, k)
+		}
 	}
 	p.table.SetKeys(keys, u)
+	if len(marked) > 0 {
+		p.table.SetMarked(marks)
+	}
+	p.showSync(st, u)
 	if st.HereTrouble != "" {
 		// Kept as it folds away, so the words go with it.
 		p.hereTrouble.Text = st.HereTrouble
@@ -218,23 +259,32 @@ func (p *secretsPane) show(st app.Secrets, u *gunim.UI) {
 		p.head.set("Secrets", u, p.unlock)
 		p.act.set("Locked", u)
 	case len(st.Items) == 0:
-		p.head.set(secretsHeading(st), u, p.add, p.note, p.lock, p.autoLock)
+		p.head.set(secretsHeading(st), u, p.headButtons(st)...)
 		p.act.set("No secrets yet", u)
 	default:
-		p.head.set(secretsHeading(st), u, p.add, p.note, p.lock, p.autoLock)
+		p.head.set(secretsHeading(st), u, p.headButtons(st)...)
 		switch shown := len(keys); {
 		case shown == len(st.Items):
-			p.act.set(words.Count(len(st.Items), "secret")+" · Enter copies the one selected", u, p.typ, p.cp, p.reveal, p.change, p.remove)
+			p.act.set(words.Count(len(st.Items), "secret")+" · Enter copies the one selected", u, p.typ, p.cp, p.reveal, p.edit, p.remove, p.more)
 		case shown == 0:
 			p.act.set("No matches in "+words.Count(len(st.Items), "secret"), u)
 		default:
-			p.act.set(strconv.Itoa(shown)+" of "+words.Count(len(st.Items), "secret")+" · Enter copies the one selected", u, p.typ, p.cp, p.reveal, p.change, p.remove)
+			p.act.set(strconv.Itoa(shown)+" of "+words.Count(len(st.Items), "secret")+" · Enter copies the one selected", u, p.typ, p.cp, p.reveal, p.edit, p.remove, p.more)
 		}
 	}
+	p.more.SetItems(p.moreItems(p.cursorItem()))
+}
+
+// headButtons are the header's buttons while the secrets are open.
+func (p *secretsPane) headButtons(st app.Secrets) []gunim.Node {
+	if st.Sync.Syncs {
+		return []gunim.Node{p.add, p.note, p.recent, p.lock, p.autoLock}
+	}
+	return []gunim.Node{p.add, p.note, p.lock, p.autoLock}
 }
 
 // Children implements [gunim.Composite].
-func (p *secretsPane) Children() []gunim.Node { return []gunim.Node{p.col} }
+func (p *secretsPane) Children() []gunim.Node { return []gunim.Node{p.pages} }
 
 // Layout implements [gunim.Node].
 func (p *secretsPane) Layout(c gunim.Constraints, _ gunim.Frame, kids gunim.Children) geom.Size {
@@ -366,6 +416,9 @@ func (w *Window) confirmRemoveSecret(it app.SecretItem, u *gunim.UI) {
 	if it.Kind == secrets.PhoneKey {
 		d.Body = widget.NewLabel("The phone goes on working, but this kakel can no longer show its codes. This can't be undone.")
 	}
+	if said := removeWords([]app.SecretItem{it}, w.vault.Sync); said != "" {
+		d.Body = widget.NewLabel(said)
+	}
 	d.SetButtons("Remove", "Cancel")
 	d.Danger = true
 	d.OnAccept, d.OnDismiss = widget.Sends(app.RemoveSecret{ID: it.ID}), widget.Sends(app.DialogClosed{})
@@ -383,6 +436,8 @@ func (w *Window) confirmRemoveSecrets(items []app.SecretItem, u *gunim.UI) {
 	body := strings.Join(names, ", ") + ". This can't be undone."
 	if slices.ContainsFunc(items, func(it app.SecretItem) bool { return it.Kind == secrets.NetworkAdminKey }) {
 		body = strings.Join(names, ", ") + ". Without its network admin key, this kakel can no longer add kakels to your network. This can't be undone."
+	} else if said := removeWords(items, w.vault.Sync); said != "" {
+		body = strings.Join(names, ", ") + ". " + said
 	}
 	d.Body = widget.NewLabel(body)
 	d.SetButtons("Remove "+strconv.Itoa(len(items)), "Cancel")
