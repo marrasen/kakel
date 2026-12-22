@@ -104,7 +104,9 @@ func (m *Member) ours(do func() error) error {
 
 // Leave takes this kakel's copy of the network away, its keys with it. It does not
 // take the kakel out of the roster: an admin kakel does. A newer join or membership
-// that has its place is left alone (ErrNotOurs).
+// that has its place is left alone (ErrNotOurs). What this computer noted of the
+// items of its vault file kept on this computer only stays beside the folder
+// (keptFile), so that joining again doesn't send one.
 func (m *Member) Leave() error {
 	gone := m.Dir
 	err := m.ours(func() error {

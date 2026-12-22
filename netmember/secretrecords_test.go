@@ -448,7 +448,7 @@ func TestAStopMidSaveLosesNothing(t *testing.T) {
 		p.change(p.laptop, "GitHub", value)
 		p.put(p.laptop, fmt.Sprint("New ", n), value)
 		stopped := false
-		for _, dir := range []string{p.laptop.Dir, dirs} {
+		for _, dir := range []string{filepath.Dir(p.laptop.Dir), dirs} {
 			s, _ := stopAfter(dir, n, nil, func() error {
 				_, err := p.laptop.SettleSecrets(p.u(p.laptop), p.vault(p.laptop))
 				return err
@@ -532,7 +532,7 @@ func TestAStopBetweenTheStoreAndTheFileThenAnEdit(t *testing.T) {
 	dirs := filepath.Dir(p.files[p.laptop].path)
 	for n := 0; ; n++ {
 		stopped := false
-		for _, dir := range []string{p.laptop.Dir, dirs} {
+		for _, dir := range []string{filepath.Dir(p.laptop.Dir), dirs} {
 			p.change(p.laptop, "GitHub", fmt.Sprintf("first %d %s", n, filepath.Base(dir)))
 			s, _ := stopAfter(dir, n, nil, func() error {
 				_, err := p.laptop.SettleSecrets(p.u(p.laptop), p.vault(p.laptop))
@@ -728,7 +728,8 @@ func TestSecretsJunkIsWrittenOver(t *testing.T) {
 // the same computer, or one that never left a computer removed or a backup put
 // back. No value typed in an item kept on one computer may ever be on another.
 // Set KAKEL_SECRETS_SEEDS for more seeds, and KAKEL_SECRETS_TRACE to a file
-// to follow each item.
+// to follow each item (with KAKEL_SECRETS_TRACE_MORE, the marks and the notes
+// of the items kept here too).
 func TestSecretsPlay(t *testing.T) {
 	seeds := []int64{1, 2, 3}
 	if s := os.Getenv("KAKEL_SECRETS_SEEDS"); s != "" {

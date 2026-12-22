@@ -263,7 +263,9 @@ func playSecrets(t *testing.T, seed int64, steps int) {
 			settle(k)
 		case r < 17 && !k.locked && !k.off:
 			what = "a stop in the middle of a save"
-			dir := k.m.Dir
+			// The network's folder, and the notes of the items kept here
+			// beside it.
+			dir := filepath.Dir(k.m.Dir)
 			if rnd.Intn(2) == 0 {
 				dir = filepath.Dir(p.files[k.m].path)
 			}
@@ -367,6 +369,15 @@ func playSecrets(t *testing.T, seed int64, steps int) {
 				all, _ := p.vault(o.m).Everything()
 				for _, e := range all {
 					fmt.Fprintf(&b, "   %s %s %s=%s keep=%v keptID=%v here=%v\n", o.m.Info.DeviceName, e.ID, e.Name, e.Value, e.KeepHere, o.keptIDs[e.ID], o.here[e.Value])
+				}
+				if os.Getenv("KAKEL_SECRETS_TRACE_MORE") != "" {
+					if view, err := p.vault(o.m).SyncedView(roster(t, o.m).Network, o.m.Info.Device); err == nil {
+						for _, mk := range view.State.Marks {
+							fmt.Fprintf(&b, "   %s mark %s -> %s v=%s removed=%d\n", o.m.Info.DeviceName, mk.Item, mk.Record, mk.Version, mk.Removed)
+						}
+					}
+					kept, _ := os.ReadFile(o.m.keptPath())
+					fmt.Fprintf(&b, "   %s kept %s\n", o.m.Info.DeviceName, kept)
 				}
 			}
 			if fh, err := os.OpenFile(f, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {

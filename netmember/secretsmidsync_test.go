@@ -416,20 +416,29 @@ func TestNotesThatPartlyDontReadKeepTheRest(t *testing.T) {
 	p.must(err)
 	p.change(p.laptop, "GitHub", "kept-here-secret")
 	p.round()
+	// The store's notes, and those of the items kept here, which are beside
+	// the network's folder.
 	raw, err := p.laptop.Store.SecretsNotes()
 	p.must(err)
 	var parts map[string]json.RawMessage
 	p.must(json.Unmarshal(raw, &parts))
 	parts["gone"] = json.RawMessage(`"not a map"`)
 	parts["tick"] = json.RawMessage(`{}`)
+	raw, err = json.Marshal(parts)
+	p.must(err)
+	p.must(p.laptop.Store.PutSecretsNotes(raw))
+	kept, err := os.ReadFile(p.laptop.keptPath())
+	p.must(err)
+	parts = nil
+	p.must(json.Unmarshal(kept, &parts))
 	var here map[string]json.RawMessage
 	p.must(json.Unmarshal(parts["here"], &here))
 	here["0123456789abcdef"] = json.RawMessage(`["not a note"]`)
 	parts["here"], err = json.Marshal(here)
 	p.must(err)
-	raw, err = json.Marshal(parts)
+	kept, err = json.Marshal(parts)
 	p.must(err)
-	p.must(p.laptop.Store.PutSecretsNotes(raw))
+	p.must(os.WriteFile(p.laptop.keptPath(), kept, 0o600))
 	said := &logged{}
 	log.SetOutput(said)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
@@ -458,9 +467,21 @@ func TestNotesThatPartlyDontReadKeepTheRest(t *testing.T) {
 	p.must(p.laptop.Store.PutSecretsNotes([]byte("{not json")))
 	p.round()
 	log.SetOutput(os.Stderr)
-	if !strings.Contains(said.String(), "don't read, and are started anew") {
+	if !strings.Contains(said.String(), "the notes of the synced passwords and notes don't read, and are started anew") {
 		t.Errorf("notes that don't read aren't logged: %s", said.String())
 	}
+	said = &logged{}
+	log.SetOutput(said)
+	p.must(os.WriteFile(p.laptop.keptPath(), []byte("{not json"), 0o600))
+	p.round()
+	log.SetOutput(os.Stderr)
+	if !strings.Contains(said.String(), "the notes of the items kept on this computer only don't read, and are started anew") {
+		t.Errorf("notes of the items kept here that don't read aren't logged: %s", said.String())
+	}
+	if !p.keptHere(p.laptop, "GitHub") {
+		t.Errorf("the kept item, which the file says is kept here, isn't")
+	}
+	p.nowhereBut("kept-here-secret", p.desktop, p.third)
 }
 
 // An item that stays here as it was made too long here, and that the others
