@@ -1,6 +1,8 @@
 package netmember
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -105,7 +107,7 @@ func TestAChangeOwedOnOneFolderGoesOnceBesideAnother(t *testing.T) {
 	must(other.SetLAN(ctxOf(t), []string{"127.0.0.10:4712"}))
 	syncOK(t, other)
 
-	// The laptop's change is the later one and goes out once.
+	// The laptop's write is the later one and goes out once.
 	h.syncAll()
 	if got := h.desktop.LANs()[h.laptop.Info.Device]; !slices.Equal(got, lan) {
 		t.Errorf("the desktop knows the laptop's addresses as %v", got)
@@ -149,4 +151,136 @@ func ownDeviceRecords(t *testing.T, m *Member, device string) int {
 		}
 	}
 	return n
+}
+
+// otherOnFolder opens the network of h's laptop a second time, as kakel -serve
+// does beside the desktop's.
+func otherOnFolder(t *testing.T, h *hubHome) *Member {
+	t.Helper()
+	other, err := Find(filepath.Dir(filepath.Dir(h.laptop.Dir)))
+	if err != nil || other == nil {
+		t.Fatalf("the second kakel on the folder: %v %v", other, err)
+	}
+	return other
+}
+
+// A kakel on the folder that owes its device record and knows no record ID, as
+// it opened before the first was written, takes over the record the other
+// wrote: written anew, the network would hold two, and the others would keep
+// whichever they read last, maybe the one with no addresses.
+func TestAnOwedKakelWithNoRecordIDTakesOverTheRecordOnTheFolder(t *testing.T) {
+	h := newHubHome(t)
+	other := otherOnFolder(t, h)
+	lan := []string{"127.0.0.10:4712"}
+	other.Change(func(i *Info) { i.DeviceRecord, i.DeviceRev, i.DeviceOwed, i.LAN = "", 0, true, lan })
+	syncOK(t, other)
+	h.syncAll()
+	if n := ownDeviceRecords(t, h.desktop, h.laptop.Info.Device); n != 1 {
+		t.Errorf("the desktop holds %d device records of the laptop", n)
+	}
+	if got := h.desktop.LANs()[h.laptop.Info.Device]; !slices.Equal(got, lan) {
+		t.Errorf("the desktop knows the laptop's addresses as %v, not %v", got, lan)
+	}
+	if got, want := other.Told().DeviceRecord, h.laptop.Told().DeviceRecord; got != want {
+		t.Errorf("the other took %q as its device record, not %q", got, want)
+	}
+}
+
+// Two device records of one kakel, as a kakel before this fix could write, are
+// settled to one on the next sync: the later write is kept, the other deleted.
+func TestTwoDeviceRecordsOfOneKakelAreSettledToOne(t *testing.T) {
+	h := newHubHome(t)
+	first := h.laptop.Told().DeviceRecord
+	body, err := json.Marshal(DeviceBody{Name: "laptop", LAN: []string{"127.0.0.10:4712"}, Network: "Home"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := network.NewOwnID(h.laptop.Info.Device)
+	if _, err := h.laptop.Write(second, network.KindDevice, h.laptop.Info.Device, body, false); err != nil {
+		t.Fatal(err)
+	}
+	h.syncAll()
+	h.syncAll()
+	for _, m := range []*Member{h.laptop, h.desktop} {
+		if n := ownDeviceRecords(t, m, h.laptop.Info.Device); n != 1 {
+			t.Errorf("%s holds %d device records of the laptop", m.Info.DeviceName, n)
+		}
+	}
+	if got := h.laptop.Told().DeviceRecord; got != second {
+		t.Errorf("the laptop kept %q as its device record, not the later %q (the first was %q)", got, second, first)
+	}
+	if got := h.desktop.LANs()[h.laptop.Info.Device]; !slices.Equal(got, []string{"127.0.0.10:4712"}) {
+		t.Errorf("the desktop knows the laptop's addresses as %v", got)
+	}
+}
+
+// askOn has m ask to be let in to the synced secrets, as AskSecrets does, with
+// a question that only has to be told apart.
+func askOn(t *testing.T, m *Member) *VaultAsk {
+	t.Helper()
+	a := &VaultAsk{Nonce: []byte("one question here"), At: 1700000000}
+	if err := m.sayAsk(a); err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+// stillAsked fails t unless the laptop's question is in member.json, as
+// another kakel on the folder reads it, and in the record the desktop holds.
+func stillAsked(t *testing.T, h *hubHome, a *VaultAsk) {
+	t.Helper()
+	again := otherOnFolder(t, h)
+	if got := again.Told().SecretsAsk; got == nil || !bytes.Equal(got.Nonce, a.Nonce) {
+		t.Errorf("member.json holds the question as %+v", got)
+	}
+	if got := h.desktop.devices()[h.laptop.Info.Device].SecretsAsk; got == nil || !bytes.Equal(got.Nonce, a.Nonce) {
+		t.Errorf("the desktop sees the laptop's question as %+v", got)
+	}
+}
+
+// A device record the other kakel on the folder owed, and wrote on a sync, keeps
+// the question this one asked meanwhile: the asker would wait for a yes to a
+// question nobody sees.
+func TestAnOwedCatchUpKeepsTheQuestionTheOtherKakelAsked(t *testing.T) {
+	h := newHubHome(t)
+	other := otherOnFolder(t, h)
+	a := askOn(t, h.laptop)
+	syncOK(t, h.laptop)
+	lan := []string{"127.0.0.10:4712"}
+	other.Change(func(i *Info) { i.DeviceOwed, i.LAN = true, lan })
+	syncOK(t, other)
+	h.syncAll()
+	stillAsked(t, h, a)
+	if got := h.desktop.LANs()[h.laptop.Info.Device]; !slices.Equal(got, lan) {
+		t.Errorf("the desktop knows the laptop's addresses as %v, not %v", got, lan)
+	}
+}
+
+// New addresses said by the other kakel on the folder keep the question this
+// one asked.
+func TestNewAddressesOnTheOtherKakelKeepTheQuestion(t *testing.T) {
+	h := newHubHome(t)
+	other := otherOnFolder(t, h)
+	a := askOn(t, h.laptop)
+	syncOK(t, h.laptop)
+	lan := []string{"127.0.0.10:4712"}
+	if err := other.SetLAN(ctxOf(t), lan); err != nil {
+		t.Fatal(err)
+	}
+	h.syncAll()
+	stillAsked(t, h, a)
+	if got := h.desktop.LANs()[h.laptop.Info.Device]; !slices.Equal(got, lan) {
+		t.Errorf("the desktop knows the laptop's addresses as %v, not %v", got, lan)
+	}
+	// Taken back on the laptop, it stays taken back when the other writes.
+	if err := h.laptop.sayAsk(nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := other.SetLAN(ctxOf(t), []string{"127.0.0.11:4713"}); err != nil {
+		t.Fatal(err)
+	}
+	h.syncAll()
+	if got := h.desktop.devices()[h.laptop.Info.Device].SecretsAsk; got != nil {
+		t.Errorf("the question taken back came back as %+v", got)
+	}
 }

@@ -150,6 +150,12 @@ older kakel lacks the hub's door key.
   wait 30 seconds before it tried again.
 - Somebody you refused the moment they connected sometimes saw only a lost
   connection. Now they are told that they were refused.
+- With the kakel window and `kakel -serve` open on one computer, your other
+  computers could see that computer's old addresses for good, as each wrote a
+  record of its own for it. kakel now keeps one, the later, and puts two that
+  are out there now back to one. And one of them no longer takes back the
+  question to be let in to the synced secrets that you asked in the other, so
+  you no longer wait for a yes nobody can give. (#536)
 
 ## v0.12.2-beta.32
 
