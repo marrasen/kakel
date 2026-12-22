@@ -35,6 +35,15 @@ type fmFS struct {
 	id   string
 	cur  atomic.Pointer[vfs.FS]
 	name atomic.Pointer[string]
+	// coming says the connection that ended is being made again by itself.
+	coming atomic.Bool
+	// dialing says its machine is being connected to, and opening that its
+	// files are being opened, for a file manager pane that lost them. Only the
+	// program's goroutine reads and sets them.
+	dialing, opening bool
+	// way is how the kakel its files go over was connected to, zero for a
+	// server's.
+	way ConnectWindow
 	// home is guarded by mu, as it goes with the files cur holds.
 	mu   sync.Mutex
 	home string
@@ -242,10 +251,17 @@ func (m *fmFS) homeDir() string {
 }
 
 // errNotConnected is what a call fails with once the connection ended.
-type errNotConnected struct{ name string }
+// coming says it is being made again by itself.
+type errNotConnected struct {
+	name   string
+	coming bool
+}
 
 func (e errNotConnected) Error() string {
-	return "the connection to " + e.name + " ended. Open its files again to connect again"
+	if e.coming {
+		return "the connection to " + e.name + " was lost. Reconnecting…"
+	}
+	return "the connection to " + e.name + " ended. Press F5 to connect again"
 }
 
 // files is the machine's files, or an error once they are gone.
@@ -257,7 +273,7 @@ func (m *fmFS) files() (vfs.FS, error) {
 	if n := m.name.Load(); n != nil {
 		name = *n
 	}
-	return nil, errNotConnected{name}
+	return nil, errNotConnected{name, m.coming.Load()}
 }
 
 // The extra calls kakel's SFTP file system has, which the file manager
