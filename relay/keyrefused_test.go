@@ -15,6 +15,8 @@ import (
 	"net/http"
 	"syscall"
 	"testing"
+
+	"github.com/marrasen/kakel/internal/testport"
 )
 
 // KeyRefused tells a relay turning the key away from one that is down
@@ -29,12 +31,7 @@ func TestKeyRefused(t *testing.T) {
 	if pinErr == nil {
 		t.Fatal("a relay answered under another pin")
 	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	closed := ln.Addr().String()
-	_ = ln.Close()
+	closed := testport.Local(testport.TCP(t))
 	down := &NetworkClient{Addr: closed, Pin: n.relay.Pin(), Key: n.laptop.key}
 	defer down.Close()
 	_, dead := down.Rosters(ctx(t), 0)

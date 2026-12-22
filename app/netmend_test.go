@@ -8,6 +8,7 @@ import (
 	"net"
 	"testing"
 
+	"github.com/marrasen/kakel/internal/testport"
 	"github.com/marrasen/kakel/relay"
 )
 
@@ -15,12 +16,7 @@ import (
 // this kakel away: never when it couldn't be reached, so a dead relay
 // holds no lock for a dial that can't succeed.
 func TestOnlyARelayThatRefusedIsMended(t *testing.T) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := l.Addr().String()
-	_ = l.Close()
+	addr := testport.Local(testport.TCP(t))
 	_, key, err := ed25519.GenerateKey(nil)
 	if err != nil {
 		t.Fatal(err)

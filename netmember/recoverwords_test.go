@@ -3,11 +3,11 @@ package netmember
 import (
 	"context"
 	"crypto/ed25519"
-	"net"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/marrasen/kakel/internal/testport"
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/relay"
 )
@@ -19,14 +19,10 @@ func TestRecoverWithADoorKeySaysNothingAnswered(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A port nothing answers on: taken, then let go.
-	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	at := pc.LocalAddr().String()
-	_ = pc.Close()
-	rl := network.Relay{Address: network.HubAddress(), Hub: &network.Hub{Port: pc.LocalAddr().(*net.UDPAddr).Port, Hosts: []string{"127.0.0.1"}}}
+	// A port nothing answers on, and that no other test is given.
+	port := testport.UDP(t)
+	at := testport.Local(port)
+	rl := network.Relay{Address: network.HubAddress(), Hub: &network.Hub{Port: port, Hosts: []string{"127.0.0.1"}}}
 	rc := &relay.NetworkClient{Addr: rl.Address, Pin: make([]byte, 32), Key: key, Hub: &relay.HubWay{Addr: at, Door: relay.NewDoorKey()}}
 	defer rc.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)

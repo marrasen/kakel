@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/marrasen/kakel/internal/testhome"
+	"github.com/marrasen/kakel/internal/testport"
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/remote"
 	"github.com/marrasen/kakel/serve"
@@ -132,12 +133,7 @@ func TestOwnKakelsAreConnectedToAgainAtStart(t *testing.T) {
 // user disconnects it.
 func TestAnOwnKakelNotReachedAtStartIsKept(t *testing.T) {
 	a, b, keyFile := ownApps(t)
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := l.Addr().(*net.TCPAddr).Port
-	_ = l.Close()
+	port := testport.TCP(t)
 	if err := b.book.Put(remote.Host{Name: "gone", Address: "127.0.0.1", Port: port, Window: true, Identities: []string{keyFile}}, ""); err != nil {
 		t.Fatal(err)
 	}

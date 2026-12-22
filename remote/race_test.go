@@ -105,12 +105,7 @@ func TestALANPeerWithAnotherKeyIsDropped(t *testing.T) {
 func TestADeadLANAddressLeavesTheRelay(t *testing.T) {
 	host, key := aTestSigner(t), aTestSigner(t)
 	relayAt := aKakelServing(t, host, key)
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	dead := l.Addr().String()
-	_ = l.Close()
+	dead := testport.Local(testport.TCP(t))
 	r, went, _ := raceReach(t, host, key, relayAt, dead)
 	r.Device.HeadStart = time.Hour
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)

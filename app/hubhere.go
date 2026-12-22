@@ -301,8 +301,13 @@ func (a *app) hubKept() hubKept {
 }
 
 // pickHubPort is a UDP port from hubPortLow to hubPortHigh that nothing
-// on this computer has now.
-func pickHubPort() (int, error) {
+// on this computer has now. The tests set their own, which no test in
+// another process on this computer is given too.
+var pickHubPort = pickFreeHubPort
+
+// pickFreeHubPort is a UDP port from hubPortLow to hubPortHigh that
+// nothing on this computer has now.
+func pickFreeHubPort() (int, error) {
 	for range 40 {
 		p := hubPortLow + rand.IntN(hubPortHigh-hubPortLow+1)
 		if udpPortFree(p) {
