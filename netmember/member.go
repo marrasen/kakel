@@ -103,6 +103,10 @@ type Info struct {
 	// SecretsAsk is this kakel's question to be let in to the synced secrets,
 	// which its device record carries, nil for none.
 	SecretsAsk *VaultAsk `json:"secretsAsk,omitempty"`
+	// SecretsNo are the questions to be let in to the synced secrets that this
+	// kakel's user refused, as RefuseSecrets keeps them: its device record
+	// carries them, so the computer that asked can say so.
+	SecretsNo []string `json:"secretsNo,omitempty"`
 	// OldKeysFor are the relays not yet known to let in the keys a
 	// key replacement put in place: the old device key is kept for them
 	// (catchUpWithOld) until none is left.
@@ -879,6 +883,9 @@ type DeviceBody struct {
 	CodeHash string   `json:"codeHash,omitempty"`
 	// SecretsAsk asks the others to let it in to the synced secrets.
 	SecretsAsk *VaultAsk `json:"secretsAsk,omitempty"`
+	// SecretsNo are the questions of others that its user refused, each
+	// named by VaultAsk.refusal.
+	SecretsNo []string `json:"secretsNo,omitempty"`
 }
 
 // Write makes an edit of this kakel's: the next revision of the record
@@ -986,7 +993,7 @@ func (m *Member) deviceBody() ([]byte, error) {
 	i := m.Told()
 	return json.Marshal(DeviceBody{Name: i.DeviceName, LAN: i.LAN, Network: i.Name,
 		ServeKey: i.ServeKey, ServeSig: i.ServeSig, CodeHash: i.CodeHash,
-		SecretsAsk: i.SecretsAsk})
+		SecretsAsk: i.SecretsAsk, SecretsNo: i.SecretsNo})
 }
 
 // catchUpDevice writes this kakel's device record when a change to it didn't

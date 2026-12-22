@@ -419,7 +419,7 @@ func TestAMissingKeptFileIsNeverSaidFalsely(t *testing.T) {
 		}
 	})
 	t.Run("another computer", func(t *testing.T) {
-		a, key, path, _ := aVaultHere(t)
+		a, key, path, here := aVaultHere(t)
 		it, _ := a.Put(Item{Name: "GitHub", Kind: Password}, "g")
 		keep(t, a, it.ID, Kept{})
 		// The other computer has its own private folder, and has never kept
@@ -428,13 +428,40 @@ func TestAMissingKeptFileIsNeverSaidFalsely(t *testing.T) {
 		if line, _ := other.HereNotice(); line != "" {
 			t.Errorf("said %q", line)
 		}
-		// Nor with the same path, on a computer of another name.
-		was := hostName
-		hostName = func() (string, error) { return "the-other-one", nil }
-		t.Cleanup(func() { hostName = was })
-		same := openAgain(t, path, t.TempDir()+"/"+HereName, key)
+		// Nor with the same path, on a computer of the same name with
+		// another machine ID, as two that share one home folder and vault
+		// file, where the other has no file of its own (#557).
+		was := machineName
+		machineName = func() string { return "machine the-other-one" }
+		t.Cleanup(func() { machineName = was })
+		gone := here + ".elsewhere"
+		if err := os.Rename(here, gone); err != nil {
+			t.Fatal(err)
+		}
+		same := openAgain(t, path, here, key)
 		if line, _ := same.HereNotice(); line != "" {
 			t.Errorf("said %q", line)
+		}
+	})
+	t.Run("a note from before the machine ID", func(t *testing.T) {
+		// A note named by the computer's name, from an older kakel, says
+		// nothing, and goes as this computer saves the vault file.
+		a, key, path, here := aVaultHere(t)
+		it, _ := a.Put(Item{Name: "GitHub", Kind: Password}, "g")
+		keep(t, a, it.ID, Kept{})
+		a.mu.Lock()
+		before := a.hereWhereBefore()
+		a.notes = append(a.notes, hereNote{Where: before, Count: 3})
+		a.mu.Unlock()
+		if _, err := a.Put(Item{Name: "Bank", Kind: Password}, "b"); err != nil {
+			t.Fatal(err)
+		}
+		again := openAgain(t, path, here, key)
+		again.mu.Lock()
+		notes := slices.Clone(again.notes)
+		again.mu.Unlock()
+		if slices.ContainsFunc(notes, func(n hereNote) bool { return n.Where == before }) {
+			t.Errorf("the note from before stays: %+v", notes)
 		}
 	})
 }
@@ -472,5 +499,39 @@ func TestAMoveWhoseLastWriteFailsSaysItStands(t *testing.T) {
 	}
 	if !valueAnywhere(t, path, here, key, "g") {
 		t.Error("the value is lost")
+	}
+}
+
+// A synced item and a kept one of one name, exported, and the synced one
+// removed since. Reading the export back with Replace leaves the kept value as
+// it was: the synced row is a new item of the vault file, and never goes over
+// the kept one (#557).
+func TestAReplaceImportAfterTheSyncedOneWentKeepsTheKeptValue(t *testing.T) {
+	a, key, path, _ := aVaultHere(t)
+	gh, err := a.Put(Item{Name: "GitHub", Kind: Password, User: "robin"}, "kept-value")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keep(t, a, gh.ID, Kept{})
+	synced, err := a.Put(Item{Name: "GitHub", Kind: Password, User: "robin"}, "synced-value")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := exportRead(t, a)
+	if err := a.Remove(synced.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := a.Import(rows, ReplaceThem); err != nil {
+		t.Fatal(err)
+	}
+	all, _ := a.Everything()
+	if !slices.ContainsFunc(all, func(e Export) bool { return e.Here && e.Value == "kept-value" }) {
+		t.Errorf("the kept value is lost: %+v", all)
+	}
+	if inVaultFile(t, path, key, "kept-value") {
+		t.Error("the kept value is in the vault file")
+	}
+	if !inVaultFile(t, path, key, "synced-value") {
+		t.Error("the synced row wasn't read back in")
 	}
 }

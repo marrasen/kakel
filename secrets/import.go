@@ -229,7 +229,10 @@ type Imported struct {
 // read, it is left out, counted in NotKept, and logged without a name or a
 // value. It replaces only an item kept here, and else is a new one kept
 // here. Any other replaces the item of the vault file that matches it, and
-// one kept here only where the vault file has none.
+// never one kept here: where the vault file has none, it is a new item. So
+// a kept value is only ever replaced by a row that says it is kept here, and
+// an export read back in after the synced item of the same name was removed
+// leaves the kept one as it is (#557).
 func (v *Vault) ImportSecrets(in []Export, dup Duplicates) (Imported, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -319,9 +322,9 @@ func (v *Vault) ImportSecrets(in []Export, dup Duplicates) (Imported, error) {
 			// Matched with what is kept here alone: a kept value never
 			// goes over an item of the vault file.
 			at = -1
-		} else if at >= 0 {
-			// The item of the vault file first: one kept here by the same
-			// name keeps its value.
+		} else {
+			// Matched with the vault file alone: one kept here by the
+			// same name keeps its value.
 			h = -1
 		}
 		switch {

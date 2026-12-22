@@ -785,6 +785,8 @@ type SecretsAsk struct {
 	Another bool
 
 	words func() string
+	// refusal names the question in a refusal (RefuseSecrets).
+	refusal string
 }
 
 // Words are the four words to show beside those on the other screen. It takes a
@@ -798,7 +800,7 @@ func (m *Member) SecretsAsks() []SecretsAsk {
 	if err != nil || !m.readsIn(r) {
 		return nil
 	}
-	known := m.Told().VaultKeys
+	known, refused := m.Told().VaultKeys, m.Told().SecretsNo
 	var out []SecretsAsk
 	for id, b := range m.devices() {
 		d, in := r.Device(id)
@@ -807,8 +809,12 @@ func (m *Member) SecretsAsks() []SecretsAsk {
 			if reads && bytes.Equal(rd.Vault.Key, a.Vault.Key) && !a.Closed {
 				continue
 			}
+			no := a.refusal(r.Network, id)
+			if slices.Contains(refused, no) {
+				continue
+			}
 			had, before := known[id]
-			out = append(out, SecretsAsk{Device: id, Vault: a.Vault, At: time.Unix(a.At, 0), Known: before && bytes.Equal(had, a.Vault.Key),
+			out = append(out, SecretsAsk{refusal: no, Device: id, Vault: a.Vault, At: time.Unix(a.At, 0), Known: before && bytes.Equal(had, a.Vault.Key),
 				Another: reads && !bytes.Equal(rd.Vault.Key, a.Vault.Key) || before && !bytes.Equal(had, a.Vault.Key),
 				words:   func() string { return a.words(r.Network, id) }})
 		}

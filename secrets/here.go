@@ -455,8 +455,8 @@ func (v *Vault) hereItems() []entry {
 // new profile, or a home folder put back without its local part takes it away
 // while kakel is closed. So the vault file, which roams and is backed up with
 // the rest, notes for each computer how many items it keeps on itself only,
-// with no name and no value, and the computer by a hash of its name and the
-// file's path. At unlock, a note of this computer's with no file says that
+// with no name and no value, and the computer by a hash of its machine ID and
+// the file's path. At unlock, a note of this computer's with no file says that
 // they are missing (HereNotice), until the user dismisses it.
 //
 // It is never said falsely. The note follows the file at each save of the
@@ -468,22 +468,35 @@ func (v *Vault) hereItems() []entry {
 
 // hereNote is one computer's note.
 type hereNote struct {
-	// Where is a hash of the computer's name and of the file's path.
+	// Where is a hash of the computer's machine ID and of the file's path.
 	Where string `json:"where"`
 	// Count is how many items it keeps on itself only.
 	Count int `json:"count"`
 }
 
-// hostName is this computer's name, as the note's Where takes it.
+// hostName is this computer's name, which notes made before the machine ID
+// (machineName) named it by: such a note of this computer's goes as it saves
+// the vault file.
 var hostName = os.Hostname
 
 // hereWhere is this computer's Where. The caller holds v.mu.
 func (v *Vault) hereWhere() string {
+	return whereOf(machineName(), v.herePath)
+}
+
+// hereWhereBefore is the Where this computer had before it was named by its
+// machine ID. The caller holds v.mu.
+func (v *Vault) hereWhereBefore() string {
 	host, err := hostName()
 	if err != nil {
 		host = ""
 	}
-	sum := sha256.Sum256([]byte("kakel: secrets kept here\x00" + host + "\x00" + v.herePath))
+	return whereOf(host, v.herePath)
+}
+
+// whereOf is the Where of a computer called name, with its file at path.
+func whereOf(name, path string) string {
+	sum := sha256.Sum256([]byte("kakel: secrets kept here\x00" + name + "\x00" + path))
 	return hex.EncodeToString(sum[:16])
 }
 
@@ -519,8 +532,8 @@ func (v *Vault) notesNow() []hereNote {
 	if n == 0 && v.hereMissing > 0 {
 		return v.notes
 	}
-	where := v.hereWhere()
-	out := slices.DeleteFunc(slices.Clone(v.notes), func(h hereNote) bool { return h.Where == where })
+	where, before := v.hereWhere(), v.hereWhereBefore()
+	out := slices.DeleteFunc(slices.Clone(v.notes), func(h hereNote) bool { return h.Where == where || h.Where == before })
 	if n > 0 {
 		out = append(out, hereNote{Where: where, Count: n})
 	}
