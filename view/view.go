@@ -1332,9 +1332,22 @@ func askDialogMore(q app.Ask, from gunim.Node) (*widget.Dialog, *askMore) {
 			items[i] = widget.RadioItem{Label: p}
 		}
 		pick = widget.NewRadioGroup(items...)
-		form.Add("", pick)
+		parts := []gunim.Node{pick}
 		if q.PickNote != "" {
-			form.Add("", widget.NewLabel(q.PickNote))
+			parts = append(parts, widget.NewLabel(q.PickNote))
+		}
+		if q.Wide {
+			// In line with the words over them, as they are.
+			col := widget.Column(append([]gunim.Node{above}, parts...)...)
+			if above == nil {
+				col = widget.Column(parts...)
+			}
+			col.Cross, col.Gap = widget.CrossStretch, widget.FormGap
+			above = col
+		} else {
+			for _, n := range parts {
+				form.Add("", n)
+			}
 		}
 	}
 	for _, line := range q.Small {

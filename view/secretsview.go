@@ -72,6 +72,11 @@ type secretsPane struct {
 	twice       bool
 	shownChange uint64
 	seen        bool
+	// narrow says the pane is narrow (secretsNarrow), and anyHere that an
+	// item is kept on this computer only; labels and tips are the bars'
+	// buttons' names, kept while they show their icons alone.
+	narrow, anyHere bool
+	labels, tips    map[*widget.Button]string
 }
 
 // Handle implements [gunim.Handler]: the keyboard coming into the pane
@@ -84,21 +89,25 @@ func (p *secretsPane) Handle(e gi.Event, u *gunim.UI) bool {
 }
 
 func newSecretsPane(w *Window) *secretsPane {
-	p := &secretsPane{w: w, head: newButtonBar(), act: newButtonBar(), opens: newButtonBar(), byID: map[widget.Key]app.SecretItem{}, keyNames: map[widget.Key]app.SecretKey{}}
+	p := &secretsPane{w: w, labels: map[*widget.Button]string{}, tips: map[*widget.Button]string{}, head: newButtonBar(), act: newButtonBar(), opens: newButtonBar(), byID: map[widget.Key]app.SecretItem{}, keyNames: map[widget.Key]app.SecretKey{}}
 	p.head.label.Size, p.head.label.Color = widget.DialogTitleSize, widget.Ink
-	p.table = widget.NewTable(
-		widget.TableColumn{Title: "Name"},
-		widget.TableColumn{Title: "User or key", Width: 200},
-		widget.TableColumn{Title: "Kind", Width: 110},
-		widget.TableColumn{Title: "Where", Width: 170},
-	)
+	p.table = widget.NewTable(slices.Clone(secretsColumns)...)
 	p.table.Row = func(k widget.Key) widget.TableRow {
 		it := p.byID[k]
 		kind := string(it.Kind)
 		if it.File != "" {
 			kind = "key passphrase"
 		}
-		return widget.TableRow{Cells: []string{it.Name, secretFor(it), kind, secretWhere(it)}}
+		cells := []string{it.Name, secretFor(it), kind, secretWhere(it)}
+		if p.narrow {
+			// The name, and where it is kept where one is kept here, else
+			// who it is for, as the columns are.
+			cells = []string{it.Name, secretFor(it)}
+			if p.anyHere {
+				cells[1] = secretWhere(it)
+			}
+		}
+		return widget.TableRow{Cells: cells}
 	}
 	p.hereTrouble = widget.NewLabel("")
 	p.hereTrouble.Fades, p.hereTrouble.Color, p.hereTrouble.Size = true, widget.FieldErrorInk, widget.CaptionSize
@@ -113,13 +122,11 @@ func newSecretsPane(w *Window) *secretsPane {
 	p.find.Placeholder, p.find.Icon, p.find.Clearable = "Search", icon.Search, true
 	p.find.OnChange = func(_ string, u *gunim.UI) gunim.Intent { p.show(p.st, u); return nil }
 	p.table.OnActivate = func(k widget.Key, u *gunim.UI) gunim.Intent { return app.CopySecret{ID: p.byID[k].ID} }
-	// The fingerprint in a column of its own, wide enough for all of
-	// it: half of one can seem to match the wrong key.
-	p.keys = widget.NewTable(widget.TableColumn{Title: "Key"}, widget.TableColumn{Title: "", Width: 150},
-		widget.TableColumn{Title: "Fingerprint", Width: 470})
+	p.keys = widget.NewTable(slices.Clone(secretsKeyColumns)...)
 	p.keys.Row = func(k widget.Key) widget.TableRow {
 		s := p.keyNames[k]
-		return widget.TableRow{Cells: []string{s.Name, s.Note, keyFingerprint(s)}, Faint: s.Passphrase}
+		cells := []string{s.Name, s.Note, keyFingerprint(s)}
+		return widget.TableRow{Cells: cells[:len(p.keys.Columns)], Faint: s.Passphrase}
 	}
 	button := iconButton
 	p.add, p.note = button(icon.Plus, "Add Secret"), button(icon.StickyNote, "Add Note")
@@ -187,6 +194,9 @@ func newSecretsPane(w *Window) *secretsPane {
 	p.col.Cross, p.col.Gap = widget.CrossStretch, noGap
 	p.deleted, p.change = newDeletedPage(p), newChangePage(p)
 	p.pages = widget.NewPages(p.col)
+	// The page going out goes before the next comes: the list's words and a
+	// page's would otherwise show over each other.
+	p.pages.InTurn = true
 	return p
 }
 
@@ -245,9 +255,11 @@ func (p *secretsPane) show(st app.Secrets, u *gunim.UI) {
 	if st.TypeInto != "" {
 		p.typ.Label, p.typ.Disabled, p.typ.Tooltip = "Type into "+shortened(st.TypeIntoTitle, typeIntoLongest), false, ""
 	}
-	p.autoLock.Label = "Auto-lock: off"
+	// The icon alone, as drawn for #474, with the header's room for
+	// Recently deleted: the tooltip says it.
+	p.autoLock.Tooltip = "Auto-lock: off. How long the secrets stay open while nothing uses them"
 	if st.LockAfter > 0 {
-		p.autoLock.Label = "Auto-lock: " + words.Duration(st.LockAfter)
+		p.autoLock.Tooltip = "Auto-lock: " + words.Duration(st.LockAfter) + ". How long the secrets stay open while nothing uses them"
 	}
 	if st.Open {
 		p.opens.set("What opens them", u, p.addKey, p.addPass, p.removeKey)
@@ -273,6 +285,8 @@ func (p *secretsPane) show(st app.Secrets, u *gunim.UI) {
 		}
 	}
 	p.more.SetItems(p.moreItems(p.cursorItem()))
+	p.anyHere = slices.ContainsFunc(st.Items, func(it app.SecretItem) bool { return it.Here })
+	p.fit()
 }
 
 // headButtons are the header's buttons while the secrets are open.
@@ -286,8 +300,67 @@ func (p *secretsPane) headButtons(st app.Secrets) []gunim.Node {
 // Children implements [gunim.Composite].
 func (p *secretsPane) Children() []gunim.Node { return []gunim.Node{p.pages} }
 
+// secretsNarrow is the width under which the pane is narrow: its bars'
+// buttons show their icons alone, their names in their tooltips, and the
+// list shows two columns.
+var secretsNarrow = theme.Length("kakel.secrets.narrow", 640)
+
+// secretsColumns are the list's columns, wide and narrow; secretsHereColumn
+// is the second where it is narrow and one is kept on this computer only.
+var (
+	secretsColumns = []widget.TableColumn{{Title: "Name"}, {Title: "User or key", Width: 200}, {Title: "Kind", Width: 110},
+		{Title: "Where", Width: 170}}
+	secretsNarrowColumns = []widget.TableColumn{{Title: "Name"}, {Title: "User or key", Width: 150}}
+	secretsHereColumn    = widget.TableColumn{Title: "Where", Width: 170}
+	// The fingerprint in a column of its own, wide enough for all of it:
+	// half of one can seem to match the wrong key. Narrow, it is left out.
+	secretsKeyColumns = []widget.TableColumn{{Title: "Key"}, {Title: "", Width: 150}, {Title: "Fingerprint", Width: 470}}
+)
+
+// fit fits the pane to its width, as narrow says.
+func (p *secretsPane) fit() {
+	cols := secretsColumns
+	if p.narrow {
+		cols = slices.Clone(secretsNarrowColumns)
+		if p.anyHere {
+			cols[1] = secretsHereColumn
+		}
+	}
+	keyCols := secretsKeyColumns
+	if p.narrow {
+		keyCols = keyCols[:2]
+	}
+	if len(p.keys.Columns) != len(keyCols) {
+		p.keys.Columns = slices.Clone(keyCols)
+	}
+	if !slices.EqualFunc(p.table.Columns, cols, func(a, b widget.TableColumn) bool { return a.Title == b.Title && a.Width == b.Width }) {
+		p.table.Columns = slices.Clone(cols)
+	}
+	for _, b := range []*widget.Button{p.add, p.note, p.recent, p.lock, p.typ, p.cp, p.reveal, p.edit, p.remove, p.addKey, p.addPass, p.removeKey} {
+		if p.labels[b] == "" {
+			p.labels[b] = b.Label
+		}
+		if p.narrow && b.Label != "" {
+			p.labels[b], b.Label = b.Label, ""
+		}
+		if !p.narrow && b.Label == "" {
+			b.Label = p.labels[b]
+		}
+		if p.narrow && (b.Tooltip == "" || b.Tooltip == p.tips[b]) {
+			b.Tooltip, p.tips[b] = p.labels[b], p.labels[b]
+		}
+		if !p.narrow && b.Tooltip == p.tips[b] {
+			b.Tooltip = ""
+		}
+	}
+}
+
 // Layout implements [gunim.Node].
-func (p *secretsPane) Layout(c gunim.Constraints, _ gunim.Frame, kids gunim.Children) geom.Size {
+func (p *secretsPane) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Children) geom.Size {
+	if narrow := c.Max.W < secretsNarrow.Get(f.Theme); narrow != p.narrow {
+		p.narrow = narrow
+		p.fit()
+	}
 	k := kids.At(0)
 	k.Layout(gunim.Tight(c.Max))
 	k.Place(geom.Point{})

@@ -14,7 +14,7 @@ import (
 
 	"github.com/marrasen/kakel/app"
 	"github.com/marrasen/kakel/look"
-		"github.com/marrasen/kakel/words"
+	"github.com/marrasen/kakel/words"
 )
 
 // Syncing the passwords and notes (#474), as the Secrets pane and Settings ›
@@ -280,8 +280,8 @@ func newDeletedPage(p *secretsPane) *deletedPage {
 	}
 	d.table.OnActivate = func(k widget.Key, _ *gunim.UI) gunim.Intent { return app.PutSecretBack{Record: d.byKey[k].Record} }
 	about := faintLabel("They stay 30 days, on all your laptops and desktops.")
-	d.node = p.subPage(widget.NewLabel("Recently deleted"),
-		folded(under(about, syncStripPad), d.table), d.bar)
+	body := folded(under(about, syncStripPad), d.table).Grow(d.table, 1)
+	d.node = p.subPage(widget.NewLabel("Recently deleted"), body, d.bar)
 	return d
 }
 
@@ -425,15 +425,24 @@ func (p *secretsPane) openChange(u *gunim.UI) {
 	if p.st.Sync.Change == nil {
 		return
 	}
-	p.change.show(p.st.Sync.Change, u)
+	p.change.show(p.st.Sync.Change, inTree(u, p.change.node))
 	p.open("change", p.change.node, u)
 }
 
 // openDeleted opens Recently deleted, and asks for the list.
 func (p *secretsPane) openDeleted(u *gunim.UI) {
-	p.deleted.show(p.st.Sync, u)
+	p.deleted.show(p.st.Sync, inTree(u, p.deleted.node))
 	p.open("deleted", p.deleted.node, u)
 	u.Send(p.deleted.table, app.ShowRecentlyDeleted{})
+}
+
+// inTree is u where n is in the window, and nil where it isn't, as a page
+// not shown: what it shows is there as it comes.
+func inTree(u *gunim.UI, n gunim.Node) *gunim.UI {
+	if u.Holds(n) {
+		return u
+	}
+	return nil
 }
 
 // showSync shows syncing as st has it: the strip, the pages, and the
@@ -444,8 +453,8 @@ func (p *secretsPane) showSync(st app.Secrets, u *gunim.UI) {
 		p.twice = false
 	}
 	p.strip.show(sy, p.twice, u)
-	p.deleted.show(sy, u)
-	p.change.show(sy.Change, u)
+	p.deleted.show(sy, inTree(u, p.deleted.node))
+	p.change.show(sy.Change, inTree(u, p.change.node))
 	switch {
 	case p.page == "change" && sy.Change == nil, p.page == "deleted" && !sy.Syncs, p.page != "" && !st.Open:
 		p.back(u)

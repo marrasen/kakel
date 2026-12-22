@@ -30,6 +30,12 @@ func newButtonBar() *buttonBar {
 func (b *buttonBar) set(text string, u *gunim.UI, buttons ...gunim.Node) {
 	b.label.Text = text
 	want := slices.Clone(buttons)
+	if u == nil || !u.Holds(b) {
+		// Out of the window, as on a page not shown: they are there as it
+		// comes.
+		b.shown = want
+		return
+	}
 	for _, n := range b.shown {
 		if !slices.Contains(want, n) {
 			u.Remove(n)
