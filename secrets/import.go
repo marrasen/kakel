@@ -196,37 +196,76 @@ func firstOf(of ...string) string {
 	return "imported"
 }
 
-// Import puts many secrets in at once, and writes the file once.
+// Import is ImportSecrets in two counts: those put in, and those left as
+// they were.
+func (v *Vault) Import(in []Export, dup Duplicates) (added, skipped int, err error) {
+	r, err := v.ImportSecrets(in, dup)
+	return r.Added, r.Skipped, err
+}
+
+// Imported says what ImportSecrets did, in numbers.
+type Imported struct {
+	// Added counts the secrets put in, and Skipped those left as they were.
+	Added, Skipped int
+	// NotKept counts the secrets the file says are kept on this computer
+	// only that were left out, as there was nowhere here to keep them:
+	// NotKeptWhy says why (ErrHereUnread, or ErrNoHere).
+	NotKept    int
+	NotKeptWhy error
+}
+
+// ImportSecrets puts many secrets in at once, and writes each file once.
 //
 // One save rather than one per secret: a file of two hundred logins is
 // two hundred writes otherwise, and a failure half way through leaves
 // half of them in.
 //
 // The keys of the user's network are left out (Kind.OfNetwork), and are
-// in neither count.
-func (v *Vault) Import(in []Export, dup Duplicates) (added, skipped int, err error) {
+// in no count.
+//
+// A password or note the file says is kept on this computer only (kakel's
+// own export says so) goes in this computer's own file, and never in the
+// vault file, which syncs: where that file can't be written, as it doesn't
+// read, it is left out, counted in NotKept, and logged without a name or a
+// value. It replaces only an item kept here, and else is a new one kept
+// here. Any other replaces the item of the vault file that matches it, and
+// one kept here only where the vault file has none.
+func (v *Vault) ImportSecrets(in []Export, dup Duplicates) (Imported, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	var r Imported
 	if v.data == nil {
-		return 0, 0, ErrLocked
+		return r, ErrLocked
 	}
+	done, err := v.lockFiles()
+	if err != nil {
+		return r, err
+	}
+	defer done()
 	v.refresh()
 	v.touch()
 	was, wasHere := slices.Clone(v.items), cloneHere(v.here)
-	// keptHere says whether one the file says is kept on this computer only
-	// goes in this computer's own file: never into the vault file, which
-	// syncs. A vault that keeps none here, or whose file of them doesn't
-	// read, takes it as any other, and so says the import.
-	keptHere := func() bool { return v.hereUsable() == nil }
+	undo := func() { v.items, v.here = was, wasHere }
+	// hereOK says whether this computer's own file takes what is kept
+	// here: asked once, at the first such secret, as one sealed with
+	// another data key is set aside then (hereUsable).
+	var hereErr error
+	asked := false
+	hereOK := func() bool {
+		if !asked {
+			asked, hereErr = true, v.hereUsable()
+		}
+		return hereErr == nil
+	}
 	inVault, inHere := false, false
 	now := v.now()
-	add := func(e Export) error {
+	add := func(e Export, here bool) error {
 		id, err := newID()
 		if err != nil {
 			return err
 		}
 		it := e.Item
-		it.ID, it.Made, it.Changed = id, now, now
+		it.ID, it.Made, it.Changed, it.Here = id, now, now, false
 		if it.Kind == "" {
 			it.Kind = Password
 		}
@@ -237,11 +276,9 @@ func (v *Vault) Import(in []Export, dup Duplicates) (added, skipped int, err err
 		// one per key file, and two would leave the user unable to say
 		// which locks the key.
 		if err := v.onlyPassphraseFor(it); err != nil {
-			skipped++
+			r.Skipped++
 			return nil
 		}
-		here := it.Here && (it.Kind == Password || it.Kind == Note) && keptHere()
-		it.Here = false
 		if here {
 			v.here = append(v.here, hereEntry{entry: entry{Item: it, Value: e.Value}})
 			inHere = true
@@ -249,7 +286,7 @@ func (v *Vault) Import(in []Export, dup Duplicates) (added, skipped int, err err
 			v.items = append(v.items, entry{Item: it, Value: e.Value})
 			inVault = true
 		}
-		added++
+		r.Added++
 		return nil
 	}
 	replace := func(it Item, e Export) entry {
@@ -271,56 +308,75 @@ func (v *Vault) Import(in []Export, dup Duplicates) (added, skipped int, err err
 		if strings.TrimSpace(e.Name) == "" || e.Kind.OfNetwork() {
 			continue
 		}
+		here := e.Here && (e.Kind == "" || e.Kind == Password || e.Kind == Note)
+		if here && !hereOK() {
+			r.NotKept++
+			continue
+		}
 		at := slices.IndexFunc(v.items, func(held entry) bool { return held.Kind != VaultKey && sameSecret(held.Item, e.Item) })
 		h := slices.IndexFunc(v.here, func(held hereEntry) bool { return sameSecret(held.Item, e.Item) })
+		if here {
+			// Matched with what is kept here alone: a kept value never
+			// goes over an item of the vault file.
+			at = -1
+		} else if at >= 0 {
+			// The item of the vault file first: one kept here by the same
+			// name keeps its value.
+			h = -1
+		}
 		switch {
 		case at < 0 && h < 0:
-			if err := add(e); err != nil {
-				v.items, v.here = was, wasHere
-				return 0, 0, err
+			if err := add(e, here); err != nil {
+				undo()
+				return Imported{}, err
 			}
 		case dup == SkipThem:
-			skipped++
+			r.Skipped++
 		case dup == ReplaceThem && h >= 0:
 			// Kept on this computer only: replaced there, and kept here.
 			v.here[h].entry = replace(v.here[h].Item, e)
 			inHere = true
-			added++
+			r.Added++
 		case dup == ReplaceThem:
 			v.items[at] = replace(v.items[at].Item, e)
 			inVault = true
-			added++
+			r.Added++
 		default:
 			// Reading this window's own export back in with the answer it
 			// offers first comes through here.
-			if err := add(e); err != nil {
-				v.items, v.here = was, wasHere
-				return 0, 0, err
+			if err := add(e, here); err != nil {
+				undo()
+				return Imported{}, err
 			}
 		}
 	}
-	if added == 0 {
-		v.items, v.here = was, wasHere
-		return 0, skipped, nil
+	if r.NotKept > 0 {
+		r.NotKeptWhy = hereErr
+		log.Printf("secrets: an import left out %d secrets kept on this computer only, as they can't be kept here: %v", r.NotKept, hereErr)
+	}
+	if r.Added == 0 {
+		undo()
+		return Imported{Skipped: r.Skipped, NotKept: r.NotKept, NotKeptWhy: r.NotKeptWhy}, nil
 	}
 	if inHere {
 		if err := v.saveHere(); err != nil {
-			v.items, v.here = was, wasHere
-			return 0, 0, err
+			undo()
+			return Imported{}, err
 		}
 	}
 	if inVault {
 		if err := v.save(); err != nil {
-			v.items, v.here = was, wasHere
+			undo()
 			if inHere {
 				if err := v.saveHere(); err != nil {
 					log.Printf("secrets: write the secrets kept on this computer only: %v", err)
 				}
 			}
-			return 0, 0, err
+			return Imported{}, err
 		}
 	}
-	return added, skipped, nil
+	v.noteHere()
+	return r, nil
 }
 
 // sameSecret reports whether an imported secret is one the vault

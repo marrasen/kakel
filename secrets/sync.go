@@ -2,6 +2,7 @@ package secrets
 
 import (
 	"errors"
+	"fmt"
 	"log"
 	"slices"
 	"strings"
@@ -63,7 +64,17 @@ type SyncView struct {
 	Here bool
 	Kept []Kept
 	Gone []HereGone
+	// HereUnread says that the file of the items kept here doesn't read, so
+	// Kept and Gone are unknown: a record that isn't in the vault file may
+	// be one kept here, and isn't to be put in it meanwhile.
+	HereUnread bool
 }
+
+// ErrMoveStands says that ApplySync moved what it was to between the vault
+// file and this computer's own, and wrote the vault file, but the file of the
+// items kept here wasn't written after it. The move stands: that file is
+// settled by the vault file at its next read (settleMoves).
+var ErrMoveStands = errors.New("secrets: the move is made, and the file of the secrets kept on this computer only is settled at the next read")
 
 // ErrVaultChanged says that the vault was saved again since it was read:
 // read it again, and decide anew.
@@ -79,6 +90,11 @@ func (v *Vault) SyncedView(network, device string) (SyncView, error) {
 	if v.data == nil {
 		return SyncView{}, ErrLocked
 	}
+	done, err := v.lockFiles()
+	if err != nil {
+		return SyncView{}, err
+	}
+	defer done()
 	v.refresh()
 	out := SyncView{Saves: v.saves, State: SyncState{Network: network, Device: device}}
 	for _, e := range v.items {
@@ -88,6 +104,7 @@ func (v *Vault) SyncedView(network, device string) (SyncView, error) {
 		}
 	}
 	out.Here = v.herePath != ""
+	out.HereUnread = v.hereErr != nil
 	for _, e := range v.here {
 		k := e.Was
 		k.Item, k.From = e.ID, slices.Clone(k.From)
@@ -140,6 +157,11 @@ func (v *Vault) ApplySync(saves uint64, c SyncChange) error {
 	if v.data == nil {
 		return ErrLocked
 	}
+	done, err := v.lockFiles()
+	if err != nil {
+		return err
+	}
+	defer done()
 	v.refresh()
 	if v.saves != saves {
 		return ErrVaultChanged
@@ -281,6 +303,9 @@ func (v *Vault) ApplySync(saves uint64, c SyncChange) error {
 		// move is settled by the vault file (settleMoves).
 		log.Printf("secrets: write the secrets kept on this computer only: %v", err)
 		v.loadHere()
+		if moves && len(c.RemoveHere) == 0 && len(c.Unhide) == 0 {
+			return fmt.Errorf("%w: %w", ErrMoveStands, err)
+		}
 		return err
 	}
 	return nil
@@ -295,6 +320,7 @@ func (v *Vault) removeHere(ids []string) error {
 		v.here, v.hereGone = was, wasGone
 		return err
 	}
+	v.noteHere()
 	return nil
 }
 
@@ -323,6 +349,11 @@ func (v *Vault) StopSyncing(network, device string) error {
 	if v.data == nil {
 		return ErrLocked
 	}
+	done, err := v.lockFiles()
+	if err != nil {
+		return err
+	}
+	defer done()
 	v.refresh()
 	was := slices.Clone(v.synced)
 	v.synced = slices.DeleteFunc(v.synced, func(s SyncState) bool { return s.Network == network && s.Device == device })

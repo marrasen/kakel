@@ -181,6 +181,28 @@ host has them, and *Close Pane* closes one here alone: *\<host\> keeps
 it*. *Leave \<host\>'s Share* ends it. The launcher and the palette
 join one with *Join Share*.
 
+### Secrets kept on this computer only
+
+A secret the user keeps out of the synced secrets is **kept on this computer
+only**, and its row's *Where* says *On this computer only*. A line under the
+secrets' header says what is wrong with their file, in these words alone, and
+the Window Log has the rest, with the path:
+
+- *Can't read the secrets kept on this computer only: see the Window Log*
+- *Can't open the secrets kept on this computer only: they were saved with
+  other secrets*, for a file of secrets created anew.
+- *2 secrets kept on this computer only are missing: their file,
+  secrets-here.json, was not found*, with **OK**, which stops it being said.
+- *The secrets kept on this computer only that can't be opened were moved to
+  secrets-here.json.unreadable-…*, with **OK**.
+- *The file of the secrets kept on this computer only was deleted at 15:04, and
+  saved again*, with **OK**. It goes when the secrets lock.
+
+An import that leaves some out says *2 secrets kept on this computer only left
+out: the secrets kept on this computer only can't be read. Import the file
+again once they can*. A settling that holds records back says *1 waits until
+the secrets kept on this computer only can be read*.
+
 ### Your network
 
 Your kakels together are **your network**, named by the user, as

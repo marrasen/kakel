@@ -55,8 +55,11 @@ type Secrets struct {
 	// themselves, 0 for never. Known only while they are open.
 	LockAfter time.Duration
 	// HereTrouble says why the secrets kept on this computer only can't
-	// be read, or where they were set aside: "" for nothing to say.
+	// be read, or what became of their file: "" for nothing to say.
+	// HereDismiss says that the user may dismiss it
+	// (DismissSecretsNotice).
 	HereTrouble string
+	HereDismiss bool
 }
 
 // SecretEdit is a secret to change, with what is saved in it, sent to
@@ -98,6 +101,10 @@ type (
 	UnlockSecrets struct{}
 	// LockSecrets locks the vault.
 	LockSecrets struct{}
+	// DismissSecretsNotice takes away the line about the secrets kept on
+	// this computer only, where it may be dismissed: of those missing, it
+	// is never said again.
+	DismissSecretsNotice struct{}
 	// PutSecret keeps a secret: a new one when ID is empty. An empty
 	// Value on a change keeps the value saved.
 	PutSecret struct {
@@ -625,7 +632,7 @@ const vaultSettles = time.Second
 // secretsSame reports whether two readings of the vault show the same.
 func secretsSame(x, y Secrets) bool {
 	return x.Exists == y.Exists && x.Open == y.Open && x.Passphrase == y.Passphrase && x.LockAfter == y.LockAfter &&
-		x.HereTrouble == y.HereTrouble &&
+		x.HereTrouble == y.HereTrouble && x.HereDismiss == y.HereDismiss &&
 		slices.EqualFunc(x.Items, y.Items, func(a, b SecretItem) bool {
 			return a.ID == b.ID && a.Name == b.Name && a.User == b.User && a.File == b.File && a.Kind == b.Kind &&
 				a.Here == b.Here && slices.Equal(a.Logins, b.Logins)
@@ -646,7 +653,7 @@ func (a *app) showVault() {
 			s.Items = append(s.Items, secretItem(it))
 		}
 		// Logged where it is found (secrets.loadHere), and shown here.
-		s.HereTrouble = v.HereTrouble()
+		s.HereTrouble, s.HereDismiss = v.HereNotice()
 		for _, k := range v.Keys() {
 			key := secretKey(k)
 			key.Removing = vaultkeys.RemovingCosts(v, k)
@@ -996,6 +1003,15 @@ var lockLooks = 5 * time.Second
 func (a *app) setSecretsLockAfter(after time.Duration) {
 	a.withSecrets("Couldn't change when the secrets lock", func(v *secrets.Vault) error {
 		return v.SetLockAfter(after)
+	})
+}
+
+// dismissSecretsNotice takes away the line about the secrets kept on this
+// computer only.
+func (a *app) dismissSecretsNotice() {
+	a.withSecrets("Couldn't dismiss the notice", func(v *secrets.Vault) error {
+		defer a.showVault()
+		return v.DismissHereNotice()
 	})
 }
 

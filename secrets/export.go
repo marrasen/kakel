@@ -34,6 +34,11 @@ func (v *Vault) Everything() ([]Export, error) {
 	if v.data == nil {
 		return nil, ErrLocked
 	}
+	done, err := v.lockFiles()
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	v.refresh()
 	v.touch()
 	// The vault key is this computer's alone. Those kept on this computer

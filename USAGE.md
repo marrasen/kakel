@@ -2757,6 +2757,21 @@ key reads what phones send through it.
 - **Recover a network**, when every laptop and desktop is lost: see
   [Everything is lost](#everything-is-lost).
 
+#### Secrets kept on this computer only
+
+A secret kept on this computer only is in `secrets-here.json`, in kakel's
+private folder, and nowhere else: not in your synced secrets, not on your other
+computers, and not in a copy of the secrets file. **It has no other copy unless
+you export it.** Export Secrets writes it, with *yes* in the `here` column, and
+importing that file keeps it on this computer only again.
+
+If the file is lost while kakel is closed (a cleaner, a new user profile, a
+home folder put back without its local part), the secrets say so at the next
+unlock: *2 secrets kept on this computer only are missing*. Put the file back,
+or import your export; OK stops it being said. While the file can't be read,
+an import leaves those secrets out and says how many, and the synced secrets
+that may be one of them wait until it can.
+
 ### Everything is lost
 
 A fire or a thief took every laptop and desktop. Two things bring your

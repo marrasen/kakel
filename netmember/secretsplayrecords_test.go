@@ -253,9 +253,11 @@ func playSecrets(t *testing.T, seed int64, steps int) {
 					delete(typed, v)
 				}
 			}
+			// A kept value is in no copy of the vault file, and a backup of
+			// it put back takes none away.
 			for v := range k.here {
-				if !inFile(v) {
-					delete(typed, v)
+				if typed[v] && !inFile(v) {
+					t.Fatalf("seed %d, step %d: a value kept on %s only is gone after a backup of its vault file was put back", seed, step, k.m.Info.DeviceName)
 				}
 			}
 			// Those still in it are still not sent.

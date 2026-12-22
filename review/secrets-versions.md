@@ -251,13 +251,76 @@ stays sealed right. Only a vault made anew has another data key: its file then
 doesn't open, which is said, and keeping another item here first sets the old
 file aside, as `secrets-here.json.unreadable-<time>`, logged and said. A file
 deleted while the vault is open is written again from what is open, logged and
-said (`TestAKeptFileDeletedWhileOpenIsWrittenAgain`).
+said until the user dismisses the line or the vault locks
+(`TestAKeptFileDeletedWhileOpenIsWrittenAgain`). The pane's words are in
+WORDING.md; what went wrong, with the path, is in the Window Log.
+
+**A kept secret has no other copy unless it is exported.** It is on this
+computer alone: not in the vault file, not on another computer, not in a backup
+of the vault file. The export is its only backup.
 
 **A backup of the secrets is the export.** A copy of the vault file alone never
 holds a kept item. The export writes the kept ones too, with *yes* in a `here`
 column, and says how many; kakel's import keeps those on this computer only
-again, and Replace matches a kept one in place
-(`TestAnExportReadBackKeepsTheKeptOnesHere`).
+again (`TestAnExportReadBackKeepsTheKeptOnesHere`). A row marked *here* never
+goes in the vault file: where this computer's file can't be written, as it
+doesn't read, the import leaves it out, says how many and why, and logs it
+without a name or a value
+(`TestAnImportWhileTheKeptFileDoesntReadLeavesTheKeptOnesOut`,
+`TestAnImportWhileTheKeptFileDoesntReadSendsNoKeptValue`). With Replace, a
+*here* row replaces only a kept item, and else is a new kept item
+(`TestAReplaceImportNeverPutsAKeptValueOverASyncedOne`); a synced row replaces
+the synced item of its name, and a kept one only where there is no synced one
+(`TestAReplaceImportOfAKeptAndASyncedItemKeepsBothValues`).
+
+**A file lost while kakel is closed is said.** The vault file notes, for each
+computer that keeps items on itself only, how many: no name and no value, and
+the computer by a hash of its name and the file's path. At unlock, a note of
+this computer's with no file says *2 secrets kept on this computer only are
+missing*, until the user dismisses it with OK, which writes the file anew,
+empty, and takes the note away: an older backup of the vault file put back,
+with its note, then finds the file there and says nothing. The
+note follows the file at each save of the vault file, so it is never said
+falsely: not once the last kept item is removed or let sync, and not on
+another computer that shares the vault file, which has its own note or none
+(`TestAKeptFileDeletedWhileClosedIsSaid`, `TestAMissingKeptFileIsNeverSaidFalsely`,
+`TestAKeptFileDeletedWhileClosedIsSaidOnThatComputerOnly`). An older kakel that
+saves the vault file drops the notes, as it drops what it doesn't know: then
+nothing is said until this kakel saves the vault file again, which puts its note
+back. Silence then, never a false alarm.
+
+One case is said that is no loss: a backup of the vault file from while this
+computer kept items, put back after they were removed or let sync, and the
+kept file then deleted too. The backup's note comes back with it, and with no
+kept file nothing on this computer can tell that note from a real loss. It
+says that secrets are missing which were removed on purpose; OK stops it.
+
+**While the file doesn't read, nothing new comes in.** A record that isn't in
+the vault file may be one kept here, so none is put in it until the file reads;
+the settling says how many wait (`SecretsReport.WaitHere`,
+`TestWhileTheKeptFileDoesntReadNoKeptRecordComesBack`).
+
+**Two kakels on one computer take turns.** The desktop app and `kakel -serve`
+may have the same secrets open. Each read of the two files that may lead to a
+write, each write, and the settling of a move a stop cut (`settleMoves`), is
+done with a lock across processes on a file beside the vault file,
+`.secrets.json.lock` (`internal/filelock`). So no kakel reads between the
+three writes of another's move and takes it for a move a stop cut. The system
+lets go of the lock when the process ends, however it ends. A lock not had in
+10 seconds is an error, said and logged, and nothing is written without it;
+where the disk has no such locks, kakel goes on without, and logs that once.
+Each save's count is one above the highest seen in the file, and a file with
+the same count and another seal is read as another kakel's write
+(`TestALookDuringAMoveByAnotherKakelLosesNothing`,
+`TestTwoKakelsThatSaveTheSecretsAtOnceLoseNothing`,
+`TestALockHeldTooLongIsAnErrorAndADeadKakelHoldsNone`).
+
+**Keep here and Let sync say what happened.** A move whose last write of this
+computer's file failed stands, and says so (`secrets.ErrMoveStands`); one whose
+settling after it failed says it moved (`netmember.ErrSyncAfter`), so the page
+never says a secret didn't move when it did (`TestAMoveWhoseLastWriteFailsSaysItStands`,
+`TestAMoveWhoseSyncAfterFailsSaysItMoved`). A new password typed for a login
+of a kept item, which answers other logins too, is kept here as well.
 
 ## What is never synced
 

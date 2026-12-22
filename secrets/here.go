@@ -1,13 +1,19 @@
 package secrets
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
+	"time"
 )
 
 // Items kept on this computer only (review/secrets-versions.md, "Kept on
@@ -110,8 +116,13 @@ type Keep struct {
 	Was Kept
 }
 
-// errNoHere says that this vault keeps nothing on this computer only.
-var errNoHere = errors.New("secrets: these secrets keep nothing on this computer only")
+// ErrHereUnread says that the file of the items kept on this computer only
+// doesn't read, so nothing is changed in it. Why is in the log.
+var ErrHereUnread = errors.New("secrets: can't read the secrets kept on this computer only")
+
+// ErrNoHere says that this vault keeps nothing on this computer only: it
+// was never told where (KeepHereAt).
+var ErrNoHere = errors.New("secrets: these secrets keep nothing on this computer only")
 
 // KeepHereAt says where this computer keeps the items kept on it only:
 // path, a file named HereName in its private folder. A vault that is never
@@ -121,9 +132,17 @@ func (v *Vault) KeepHereAt(path string) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	v.herePath = path
-	if v.data != nil {
-		v.loadHere()
+	if v.data == nil {
+		return
 	}
+	done, err := v.lockFiles()
+	if err != nil {
+		// Logged; read at the next refresh.
+		v.here, v.hereGone, v.hereSaves, v.hereErr = nil, nil, 0, err
+		return
+	}
+	defer done()
+	v.loadHere()
 }
 
 // HerePath is where the items kept on this computer only are, "" for
@@ -135,37 +154,98 @@ func (v *Vault) HerePath() string {
 }
 
 // HereTrouble says, in a line for the user, why the items kept on this
-// computer only can't be read, or where they were set aside: "" for
-// nothing to say.
+// computer only can't be read, or what became of their file: "" for nothing
+// to say. The words are in WORDING.md; what went wrong, in full, is in the
+// log.
 func (v *Vault) HereTrouble() string {
+	line, _ := v.HereNotice()
+	return line
+}
+
+// HereNotice is HereTrouble, and whether the user may dismiss the line
+// (DismissHereNotice): one that says what happened, and not what still is.
+func (v *Vault) HereNotice() (line string, dismiss bool) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	switch {
+	case v.data == nil:
+		return "", false
 	case v.hereErr != nil && errors.Is(v.hereErr, ErrWrongKey):
-		return "The secrets kept on this computer only are in " + v.herePath + ", which these secrets don't open. It is left as it is; keeping another secret here sets it aside."
+		return "Can't open the secrets kept on this computer only: they were saved with other secrets", false
 	case v.hereErr != nil:
-		return "The secrets kept on this computer only can't be read: " + v.hereErr.Error() + ". Nothing is changed in " + v.herePath + "."
+		return "Can't read the secrets kept on this computer only: see the Window Log", false
+	case v.hereMissing > 0:
+		what := "1 secret kept on this computer only is"
+		if v.hereMissing > 1 {
+			what = strconv.Itoa(v.hereMissing) + " secrets kept on this computer only are"
+		}
+		return what + " missing: their file, " + filepath.Base(v.herePath) + ", was not found", true
 	case v.hereAside != "":
-		return "The secrets kept on this computer only that these secrets didn't open were set aside in " + v.hereAside + "."
+		return "The secrets kept on this computer only that can't be opened were moved to " + filepath.Base(v.hereAside), true
 	case !v.hereLost.IsZero():
-		return "The file of the secrets kept on this computer only, " + v.herePath + ", was deleted at " + v.hereLost.Format("15:04") + ", and was written again from the secrets open."
+		return "The file of the secrets kept on this computer only was deleted at " + v.hereLost.Format("15:04") + ", and saved again", true
 	}
-	return ""
+	return "", false
+}
+
+// DismissHereNotice takes away the line HereNotice says may be dismissed. Of
+// items kept here that are missing, it is never said again: their file is
+// written anew, empty, so that it is there, and the vault file's note of them
+// goes (hereNote). A backup of the vault file put back later, with its note,
+// then finds the file there too.
+func (v *Vault) DismissHereNotice() error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.data == nil {
+		return ErrLocked
+	}
+	v.hereAside, v.hereLost = "", time.Time{}
+	if v.hereMissing == 0 {
+		return nil
+	}
+	done, err := v.lockFiles()
+	if err != nil {
+		return err
+	}
+	defer done()
+	v.refresh()
+	was := v.hereMissing
+	if was == 0 {
+		// Found again meanwhile.
+		return nil
+	}
+	v.hereMissing = 0
+	if err := v.saveHere(); err != nil {
+		v.hereMissing = was
+		return err
+	}
+	if err := v.save(); err != nil {
+		// The file is there: nothing is said at the next unlock, and the
+		// next save takes the note away.
+		log.Printf("secrets: note in the secrets how many are kept on this computer only: %v", err)
+	}
+	log.Printf("secrets: the user was told that the secrets kept on this computer only are missing, and is told no more")
+	return nil
 }
 
 // loadHere reads the file of the items kept here, with the data key. A file
-// that isn't there is none kept. One that doesn't read is logged, and kept
+// that isn't there is none kept: said where the vault file notes that this
+// computer kept some (hereNote). One that doesn't read is logged, and kept
 // as it is: hereErr says why, and nothing writes over it. The caller holds
-// the lock, with the vault open.
+// the lock on the files, with the vault open.
 func (v *Vault) loadHere() {
 	was := v.hereErr
-	v.here, v.hereGone, v.hereSaves, v.hereErr = nil, nil, 0, nil
+	v.here, v.hereGone, v.hereSaves, v.hereErr, v.hereNonce = nil, nil, 0, nil, nil
 	if v.herePath == "" {
 		return
 	}
-	c, err := v.readHere()
+	c, nonce, err := v.readHere()
 	switch {
 	case errors.Is(err, os.ErrNotExist):
+		if n := v.noted(); n > 0 && v.hereMissing == 0 {
+			v.hereMissing = n
+			log.Printf("secrets: %s, of the secrets kept on this computer only, is not found, and the secrets note that this computer kept %d: they are missing", v.herePath, n)
+		}
 		return
 	case err != nil:
 		v.hereErr = err
@@ -175,41 +255,46 @@ func (v *Vault) loadHere() {
 		}
 		return
 	}
-	v.here, v.hereGone, v.hereSaves = c.Entries, c.Gone, c.Saves
+	v.hereMissing = 0
+	v.here, v.hereGone, v.hereSaves, v.hereNonce = c.Entries, c.Gone, c.Saves, nonce
+	v.hereDisk = max(v.hereDisk, c.Saves)
 	v.settleMoves()
 }
 
-// readHere reads and opens the file of the items kept here.
-func (v *Vault) readHere() (hereContents, error) {
+// readHere reads and opens the file of the items kept here, and returns the
+// nonce it was sealed with too: no two writes have the same one.
+func (v *Vault) readHere() (hereContents, []byte, error) {
 	raw, err := os.ReadFile(v.herePath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return hereContents{}, err
+			return hereContents{}, nil, err
 		}
-		return hereContents{}, fmt.Errorf("read %s: %w", v.herePath, err)
+		return hereContents{}, nil, fmt.Errorf("read %s: %w", v.herePath, err)
 	}
 	var f hereFile
 	if err := json.Unmarshal(raw, &f); err != nil {
-		return hereContents{}, fmt.Errorf("read %s: %w", v.herePath, err)
+		return hereContents{}, nil, fmt.Errorf("read %s: %w", v.herePath, err)
 	}
 	if f.Version > hereVersion {
-		return hereContents{}, fmt.Errorf("%s was written by a newer kakel (version %d, this one reads %d)", v.herePath, f.Version, hereVersion)
+		return hereContents{}, nil, fmt.Errorf("%s was written by a newer kakel (version %d, this one reads %d)", v.herePath, f.Version, hereVersion)
 	}
 	plain, err := unseal(v.data, f.Nonce, f.Sealed, hereExtra)
 	if err != nil {
-		return hereContents{}, fmt.Errorf("open %s: %w", v.herePath, err)
+		return hereContents{}, nil, fmt.Errorf("open %s: %w", v.herePath, err)
 	}
 	defer wipe(plain)
 	var c hereContents
 	if err := json.Unmarshal(plain, &c); err != nil {
-		return hereContents{}, fmt.Errorf("read what is in %s: %w", v.herePath, err)
+		return hereContents{}, nil, fmt.Errorf("read what is in %s: %w", v.herePath, err)
 	}
-	return c, nil
+	return c, f.Nonce, nil
 }
 
-// refreshHere reads the file again where another window of this computer
-// wrote it since, or where it didn't read last time. The caller holds the
-// lock.
+// refreshHere reads the file again where another kakel of this computer
+// wrote it since, or where it didn't read last time. Another write is one
+// with a higher count of saves, or the same count and another seal: two
+// kakels that each wrote the next count, where there were no locks on the
+// files (lock.go). The caller holds the lock on the files.
 func (v *Vault) refreshHere() {
 	if v.herePath == "" || v.data == nil {
 		return
@@ -218,7 +303,7 @@ func (v *Vault) refreshHere() {
 		v.loadHere()
 		return
 	}
-	c, err := v.readHere()
+	c, nonce, err := v.readHere()
 	if errors.Is(err, os.ErrNotExist) && v.hereSaves > 0 {
 		// Deleted while open: written again from what is open, never let
 		// go empty.
@@ -229,10 +314,15 @@ func (v *Vault) refreshHere() {
 		}
 		return
 	}
-	if err != nil || c.Saves <= v.hereSaves {
+	if err != nil {
 		return
 	}
-	v.here, v.hereGone, v.hereSaves = c.Entries, c.Gone, c.Saves
+	v.hereDisk = max(v.hereDisk, c.Saves)
+	if c.Saves < v.hereSaves || c.Saves == v.hereSaves && bytes.Equal(nonce, v.hereNonce) {
+		return
+	}
+	v.hereMissing = 0
+	v.here, v.hereGone, v.hereSaves, v.hereNonce = c.Entries, c.Gone, c.Saves, nonce
 	v.settleMoves()
 }
 
@@ -240,7 +330,11 @@ func (v *Vault) refreshHere() {
 // this computer's file that a stop cut between its two writes (ApplySync).
 // An item on its way here whose ID the vault file still has stays there, as
 // it was: what it holds is in the vault file. One on its way into the vault
-// file that is there now is there alone. The caller holds the lock.
+// file that is there now is there alone.
+//
+// It runs only with the lock on the files held (lock.go), so no other kakel
+// is in the middle of a move: one that is cut stopped, and isn't coming back.
+// The caller holds that lock.
 func (v *Vault) settleMoves() {
 	inVault := func(id string) bool {
 		return slices.ContainsFunc(v.items, func(e entry) bool { return e.ID == id && e.Kind != VaultKey })
@@ -269,6 +363,7 @@ func (v *Vault) settleMoves() {
 		if err := v.saveHere(); err != nil {
 			log.Printf("secrets: write the secrets kept on this computer only: %v", err)
 		}
+		v.noteHere()
 	}
 }
 
@@ -279,11 +374,12 @@ func (v *Vault) settleMoves() {
 func (v *Vault) hereUsable() error {
 	switch {
 	case v.herePath == "":
-		return errNoHere
+		return ErrNoHere
 	case v.hereErr == nil:
 		return nil
 	case !errors.Is(v.hereErr, ErrWrongKey):
-		return fmt.Errorf("secrets: the secrets kept on this computer only can't be read, so nothing is changed there: %w", v.hereErr)
+		// What went wrong is logged (loadHere).
+		return ErrHereUnread
 	}
 	aside := v.herePath + ".unreadable-" + strconv.FormatInt(v.now().UnixMilli(), 10)
 	if err := os.Rename(v.herePath, aside); err != nil {
@@ -291,36 +387,37 @@ func (v *Vault) hereUsable() error {
 	}
 	log.Printf("secrets: %s, which these secrets don't open, is set aside as %s", v.herePath, aside)
 	v.hereAside, v.hereErr = aside, nil
-	v.here, v.hereGone, v.hereSaves = nil, nil, 0
+	v.here, v.hereGone, v.hereSaves, v.hereNonce = nil, nil, 0, nil
 	return nil
 }
 
-// saveHere seals the items kept here and writes their file. The caller holds
-// the lock.
+// saveHere seals the items kept here and writes their file. Its count of
+// saves is one above the highest seen, on disk or here. The caller holds the
+// lock on the files.
 func (v *Vault) saveHere() error {
 	if err := v.hereUsable(); err != nil {
 		return err
 	}
-	v.hereSaves++
-	raw, err := json.Marshal(hereContents{Saves: v.hereSaves, Entries: v.here, Gone: v.hereGone})
+	saves := max(v.hereSaves, v.hereDisk) + 1
+	raw, err := json.Marshal(hereContents{Saves: saves, Entries: v.here, Gone: v.hereGone})
 	if err != nil {
-		v.hereSaves--
 		return fmt.Errorf("secrets: write %s: %w", v.herePath, err)
 	}
 	nonce, box, err := seal(v.data, raw, hereExtra)
 	wipe(raw)
 	if err != nil {
-		v.hereSaves--
 		return err
 	}
 	out, err := json.MarshalIndent(hereFile{Version: hereVersion, Nonce: nonce, Sealed: box}, "", "  ")
 	if err != nil {
-		v.hereSaves--
 		return fmt.Errorf("secrets: write %s: %w", v.herePath, err)
 	}
 	if err := writeRaw(v.herePath, out); err != nil {
-		v.hereSaves--
 		return err
+	}
+	v.hereSaves, v.hereDisk, v.hereNonce = saves, saves, nonce
+	if len(v.here) > 0 {
+		v.hereMissing = 0
 	}
 	return nil
 }
@@ -350,4 +447,95 @@ func (v *Vault) hereItems() []entry {
 		out = append(out, it)
 	}
 	return out
+}
+
+// What the vault file notes of the items kept on this computer only.
+//
+// Their file is on this computer alone, and has no other copy: a cleaner, a
+// new profile, or a home folder put back without its local part takes it away
+// while kakel is closed. So the vault file, which roams and is backed up with
+// the rest, notes for each computer how many items it keeps on itself only,
+// with no name and no value, and the computer by a hash of its name and the
+// file's path. At unlock, a note of this computer's with no file says that
+// they are missing (HereNotice), until the user dismisses it.
+//
+// It is never said falsely. The note follows the file at each save of the
+// vault file: none once the last kept item is removed or let sync. Another
+// computer that shares the vault file has a note of its own, or none. An older
+// kakel that saves the vault file drops the notes, as it drops what it doesn't
+// know: then nothing is said until this kakel saves the vault file again,
+// which puts its note back.
+
+// hereNote is one computer's note.
+type hereNote struct {
+	// Where is a hash of the computer's name and of the file's path.
+	Where string `json:"where"`
+	// Count is how many items it keeps on itself only.
+	Count int `json:"count"`
+}
+
+// hostName is this computer's name, as the note's Where takes it.
+var hostName = os.Hostname
+
+// hereWhere is this computer's Where. The caller holds v.mu.
+func (v *Vault) hereWhere() string {
+	host, err := hostName()
+	if err != nil {
+		host = ""
+	}
+	sum := sha256.Sum256([]byte("kakel: secrets kept here\x00" + host + "\x00" + v.herePath))
+	return hex.EncodeToString(sum[:16])
+}
+
+// noted is how many items the vault file notes that this computer keeps on
+// itself only. The caller holds v.mu.
+func (v *Vault) noted() int {
+	if v.herePath == "" {
+		return 0
+	}
+	where := v.hereWhere()
+	for _, n := range v.notes {
+		if n.Where == where {
+			return n.Count
+		}
+	}
+	return 0
+}
+
+// notesNow are the notes as the vault file is to have them: this computer's
+// as its file is now. Where that file doesn't read, or the items in it that
+// are missing are still to be said, this computer's note stays as it was.
+// The caller holds v.mu.
+func (v *Vault) notesNow() []hereNote {
+	if v.herePath == "" || v.hereErr != nil {
+		return v.notes
+	}
+	n := 0
+	for _, e := range v.here {
+		if !e.Leaving {
+			n++
+		}
+	}
+	if n == 0 && v.hereMissing > 0 {
+		return v.notes
+	}
+	where := v.hereWhere()
+	out := slices.DeleteFunc(slices.Clone(v.notes), func(h hereNote) bool { return h.Where == where })
+	if n > 0 {
+		out = append(out, hereNote{Where: where, Count: n})
+	}
+	slices.SortFunc(out, func(a, b hereNote) int { return strings.Compare(a.Where, b.Where) })
+	return out
+}
+
+// noteHere writes the vault file where its note of the items kept here is
+// behind their file. A failure is logged: the next save puts it right. The
+// caller holds the lock on the files.
+func (v *Vault) noteHere() {
+	if slices.Equal(v.notesNow(), v.notes) {
+		return
+	}
+	if err := v.save(); err != nil {
+		log.Printf("secrets: note in the secrets how many are kept on this computer only: %v", err)
+	}
 }

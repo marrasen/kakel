@@ -1,6 +1,7 @@
 package netmember
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"errors"
 	"fmt"
@@ -9,9 +10,13 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"golang.org/x/crypto/ssh"
+
+	"github.com/marrasen/kakel/internal/newfile"
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/secrets"
 )
@@ -269,6 +274,36 @@ func TestNoValueKeptHereGoesToAnotherComputer(t *testing.T) {
 	}
 }
 
+// exportRows is the export of v, written and read back as a file is.
+func exportRows(t *testing.T, v *secrets.Vault) []secrets.Export {
+	t.Helper()
+	all, err := v.Everything()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if err := secrets.WriteCSV(&buf, all); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := secrets.ReadCSV(&buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rows
+}
+
+// openVaultAgain opens m's two files a second time, as another kakel on the
+// same computer does.
+func openVaultAgain(t *testing.T, p *secretsPlay, m *Member) *secrets.Vault {
+	t.Helper()
+	f := p.files[m]
+	v, err := secrets.Open(f.path)
+	p.must(err)
+	v.KeepHereAt(f.here)
+	p.must(v.Unlock([]ssh.Signer{f.signer}))
+	return v
+}
+
 // playKept is one seed of TestNoValueKeptHereGoesToAnotherComputer.
 func playKept(t *testing.T, seed int64, steps int) {
 	rnd := mrand.New(mrand.NewSource(seed))
@@ -288,6 +323,11 @@ func playKept(t *testing.T, seed int64, steps int) {
 	// sync let go), which may go anywhere.
 	forbid, open := map[string]*Member{}, map[string]bool{}
 	var backups [][]byte
+	// owed says, by computer, that the loss of its kept file was said and
+	// not dismissed: it may be said again.
+	owed := map[*Member]bool{}
+	// backupKept says, for each backup, which computers kept items then.
+	var backupKept []map[*Member]bool
 	n := 0
 	fresh := func() string { n++; return fmt.Sprintf("v%d-%d-%x", seed, n, rnd.Uint32()) }
 	names := []string{"GitHub", "Mail", "Bank"}
@@ -342,7 +382,7 @@ func playKept(t *testing.T, seed int64, steps int) {
 			}
 			return all[rnd.Intn(len(all))], true
 		}
-		switch r := rnd.Intn(22); {
+		switch r := rnd.Intn(25); {
 		case r < 2:
 			// A new item, now and then with a kept value or name.
 			v, name := fresh(), names[rnd.Intn(3)]+fmt.Sprint(rnd.Intn(3))
@@ -377,11 +417,25 @@ func playKept(t *testing.T, seed int64, steps int) {
 			b, err := os.ReadFile(p.files[lap].path)
 			p.must(err)
 			backups = append(backups, b)
+			// Who kept items then: the backup's note says so, and comes
+			// back with it.
+			keptThen := map[*Member]bool{}
+			for _, m := range actors {
+				now, _ := p.vault(m).Everything()
+				keptThen[m] = slices.ContainsFunc(now, func(e secrets.Export) bool { return e.Here })
+			}
+			backupKept = append(backupKept, keptThen)
 			say("step %d: backup %d", step, len(backups)-1)
 		case r < 13:
 			if len(backups) > 0 {
 				i := rnd.Intn(len(backups))
 				p.must(os.WriteFile(p.files[lap].path, backups[i], 0o600))
+				// A computer that kept items when it was taken may be told
+				// they are missing once its kept file is gone: the vault file
+				// alone can't tell an old note from a loss.
+				for m, k := range backupKept[i] {
+					owed[m] = owed[m] || k
+				}
 				for _, m := range actors {
 					p.reopen(m)
 				}
@@ -463,6 +517,110 @@ func playKept(t *testing.T, seed int64, steps int) {
 				open[v] = true
 				say("step %d: desktop edits %s -> %s", step, it.Name, v)
 			}
+		case r < 20:
+			// The export read back in, now and then while the file of the
+			// items kept here doesn't read: Keep both while there are few,
+			// else Replace.
+			if len(all) == 0 {
+				// An export of nothing reads as nothing to keep.
+				break
+			}
+			rows := exportRows(t, p.vault(me))
+			dup := secrets.ReplaceThem
+			if len(all) <= 6 && rnd.Intn(2) == 0 {
+				dup = secrets.KeepBoth
+			}
+			unread := rnd.Intn(2) == 0
+			here := p.files[me].here
+			good, err := os.ReadFile(here)
+			if unread && err == nil {
+				p.must(os.WriteFile(here, []byte("{"), 0o600))
+				p.reopen(me)
+			}
+			got, err := p.vault(me).ImportSecrets(rows, dup)
+			p.must(err)
+			if unread && good != nil {
+				kept := 0
+				for _, e := range rows {
+					if e.Here {
+						kept++
+					}
+				}
+				if got.NotKept != kept {
+					t.Fatalf("seed %d step %d: an import while the kept file doesn't read left out %d of %d kept", seed, step, got.NotKept, kept)
+				}
+				p.must(os.WriteFile(here, good, 0o600))
+				p.reopen(me)
+			}
+			say("step %d: %s imports its export (%v, the kept file unread: %v): %+v", step, me.Info.DeviceName, dup, unread && good != nil, got)
+		case r < 21:
+			// Another kakel on the same two files, as kakel -serve beside the
+			// app: it looks and types while this one moves an item.
+			other := openVaultAgain(t, p, me)
+			it, ok := pick()
+			if !ok {
+				break
+			}
+			var wg sync.WaitGroup
+			once := false
+			// The package's own Step (stopper) is called as ever, and put
+			// back after.
+			was := newfile.Step
+			newfile.Step = func(path string) error {
+				if path == p.files[me].path && !once {
+					once = true
+					wg.Go(func() {
+						oall, err := other.Everything()
+						if err != nil || len(oall) == 0 {
+							return
+						}
+						e := oall[rnd.Intn(len(oall))]
+						v := fresh()
+						if _, err := other.Put(e.Item, v); err == nil {
+							if e.Here {
+								forbid[v] = me
+							} else {
+								open[v] = true
+							}
+							say("step %d: another kakel on %s edits %s kept=%v -> %s", step, me.Info.DeviceName, e.ID[:6], e.Here, v)
+						}
+					})
+				}
+				return was(path)
+			}
+			var err error
+			others := rnd.Intn(2) == 0
+			if it.Here {
+				_, err = me.LetSecretSync(p.u(me), p.vault(me), it.ID)
+			} else {
+				_, _, err = me.KeepSecretHere(p.u(me), p.vault(me), it.ID, others)
+			}
+			wg.Wait()
+			newfile.Step = was
+			if it.Here && (err == nil || errors.Is(err, ErrSyncAfter)) {
+				open[it.Value] = true
+			}
+			say("step %d: %s moves %s kept=%v while another kakel looks: %v", step, me.Info.DeviceName, it.ID[:6], it.Here, err)
+		case r < 22:
+			// The file of the items kept here deleted while kakel is closed:
+			// what was kept is lost, and that is said.
+			kept := slices.ContainsFunc(all, func(e secrets.Export) bool { return e.Here })
+			p.vault(me).Lock()
+			if err := os.Remove(p.files[me].here); err != nil && !errors.Is(err, os.ErrNotExist) {
+				p.must(err)
+			}
+			p.reopen(me)
+			line, _ := p.vault(me).HereNotice()
+			// An earlier loss not dismissed is said again, and is true.
+			if said := strings.Contains(line, "missing"); kept && !said || !kept && said && !owed[me] {
+				t.Fatalf("seed %d step %d: %s kept items: %v, and says %q\n%s", seed, step, me.Info.DeviceName, kept, line, strings.Join(log, "\n"))
+			}
+			owed[me] = owed[me] || kept
+			if strings.Contains(line, "missing") && rnd.Intn(2) == 0 {
+				p.must(p.vault(me).DismissHereNotice())
+				owed[me] = false
+			}
+			say("step %d: the kept file of %s deleted while closed: %q", step, me.Info.DeviceName, line)
 		default:
 			say("step %d: round", step)
 		}

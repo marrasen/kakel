@@ -63,6 +63,10 @@ type SecretsReport struct {
 	// Waiting counts the records with a copy sealed with a key this computer
 	// hasn't got yet, and Junk the copies that didn't open.
 	Waiting, Junk int
+	// WaitHere counts the records that aren't put in the vault file while
+	// the file of the items kept on this computer only doesn't read: any may
+	// be one kept here (secrets.SyncView.HereUnread).
+	WaitHere int
 	// Here counts the items that stay on this computer as they can't be
 	// synced: too large, a name or place to sign in too long, or too many. Out
 	// says which, by their IDs in the vault file, and why (WhyNotSynced).
@@ -129,8 +133,14 @@ func (r SecretsReport) Words() string {
 	add(r.KeptTwice, "1 kept twice", "%d kept twice")
 	add(r.Joined, "1 found on both and kept once", "%d found on both and kept once")
 	add(r.Here, "1 can't be synced and is kept on this computer", "%d can't be synced and are kept on this computer")
+	add(r.WaitHere, "1 waits until the secrets kept on this computer only can be read", "%d wait until the secrets kept on this computer only can be read")
 	return strings.Join(out, ", ")
 }
+
+// ErrSyncAfter says that Keep on this computer only, or Let sync, is done,
+// but the settling of the synced secrets after it failed: the item moved,
+// and what failed is joined to this.
+var ErrSyncAfter = errors.New("the secret moved, but the sync after it failed")
 
 // errNotSynced says that an item isn't synced.
 var errNotSynced = errors.New("that item isn't synced with your other computers")
@@ -613,6 +623,11 @@ func (m *Member) settleSecrets(u Unlocked, f SecretsFile) (SecretsReport, error)
 			// Kept here, or removed here while it was: the others' copy is
 			// theirs, and isn't put in the file.
 			continue
+		case view.HereUnread:
+			// The file of the items kept here doesn't read, so this may be
+			// one kept here: it waits until that file reads.
+			rep.WaitHere++
+			continue
 		default:
 			put.ID = newItemID()
 			change.Put = append(change.Put, put)
@@ -634,6 +649,9 @@ func (m *Member) settleSecrets(u Unlocked, f SecretsFile) (SecretsReport, error)
 	st.notes.Wrote = nil
 	if err := m.putSecretsNotes(st.notes); err != nil {
 		return rep, err
+	}
+	if rep.WaitHere > 0 {
+		log.Printf("network: %d synced secrets wait until the secrets kept on this computer only can be read", rep.WaitHere)
 	}
 	m.sayOut(out, behind, &rep)
 	return rep, nil
@@ -1492,7 +1510,8 @@ func (m *Member) changeKept(f SecretsFile, item string, change func(view secrets
 // again: it goes from this computer's own file back into the vault file, as it
 // is. Where it was a synced record of this network that the vault file doesn't
 // have as an item, it is that record again, and its value goes to the others
-// as an edit of the version it was kept at; else it is a new item.
+// as an edit of the version it was kept at; else it is a new item. An error
+// that is ErrSyncAfter says that it moved all the same.
 func (m *Member) LetSecretSync(u Unlocked, f SecretsFile, item string) (SecretsReport, error) {
 	m.secretsMu.Lock()
 	defer m.secretsMu.Unlock()
@@ -1522,11 +1541,23 @@ func (m *Member) LetSecretSync(u Unlocked, f SecretsFile, item string) (SecretsR
 		}
 		return secrets.SyncChange{State: state, LetGo: []string{item}}, nil
 	})
-	if err != nil {
+	if err != nil && !errors.Is(err, secrets.ErrMoveStands) {
 		log.Printf("network: letting an item kept here sync again: %v", err)
 		return SecretsReport{}, err
 	}
-	return m.settleSecretsLocked(u, f)
+	return m.settleAfterMove(u, f, "letting an item kept here sync again")
+}
+
+// settleAfterMove settles the synced secrets after an item moved between the
+// vault file and this computer's own: a failure says that the move stands
+// (ErrSyncAfter), and is logged.
+func (m *Member) settleAfterMove(u Unlocked, f SecretsFile, what string) (SecretsReport, error) {
+	rep, err := m.settleSecretsLocked(u, f)
+	if err != nil {
+		log.Printf("network: %s: it is done, and the sync after it failed: %v", what, err)
+		return rep, fmt.Errorf("%w: %w", ErrSyncAfter, err)
+	}
+	return rep, nil
 }
 
 // KeepSecretHere keeps the item with the vault ID item on this computer only:
@@ -1534,7 +1565,8 @@ func (m *Member) LetSecretSync(u Unlocked, f SecretsFile, item string) (SecretsR
 // which it returns. With othersKeep the others keep their copies, as their
 // own, and this computer's mark on it goes; else its removal is sent, as by
 // Remove. Either way the record it was isn't put in the vault file here again
-// while it is kept.
+// while it is kept. An error that is ErrSyncAfter says that it moved all the
+// same, and the ID is its own then; any other, that it didn't.
 func (m *Member) KeepSecretHere(u Unlocked, f SecretsFile, item string, othersKeep bool) (string, SecretsReport, error) {
 	m.secretsMu.Lock()
 	defer m.secretsMu.Unlock()
@@ -1579,13 +1611,13 @@ func (m *Member) KeepSecretHere(u Unlocked, f SecretsFile, item string, othersKe
 		if errors.Is(err, secrets.ErrVaultChanged) && try < 4 {
 			continue
 		}
-		if err != nil {
+		if err != nil && !errors.Is(err, secrets.ErrMoveStands) {
 			log.Printf("network: keeping the item %s on this computer only: %v", item, err)
 			return "", SecretsReport{}, err
 		}
 		break
 	}
-	rep, err := m.settleSecretsLocked(u, f)
+	rep, err := m.settleAfterMove(u, f, "keeping an item on this computer only")
 	return to, rep, err
 }
 

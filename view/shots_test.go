@@ -1766,7 +1766,7 @@ func TestShotsSecretsKeptHere(t *testing.T) {
 	publish(st)
 	settle()
 	shot("secrets-here")
-	st.Secrets.HereTrouble = "The secrets kept on this computer only can't be read: open /home/me/.local/share/kakel/secrets-here.json: secrets: that key does not open the secrets. Nothing is changed in /home/me/.local/share/kakel/secrets-here.json."
+	st.Secrets.HereTrouble = "Can't read the secrets kept on this computer only: see the Window Log"
 	publish(st)
 	for i := 1; i <= 4; i++ {
 		frames(3)
@@ -1774,10 +1774,30 @@ func TestShotsSecretsKeptHere(t *testing.T) {
 	}
 	settle()
 	shot("secrets-trouble")
-	st.Secrets.HereTrouble = ""
+	// The words change, and the OK folds in beside them.
+	st.Secrets.HereTrouble, st.Secrets.HereDismiss = "2 secrets kept on this computer only are missing: their file, secrets-here.json, was not found", true
+	publish(st)
+	for i := 1; i <= 4; i++ {
+		frames(3)
+		shot("secrets-missing-" + strconv.Itoa(i))
+	}
+	settle()
+	shot("secrets-missing")
+	st.Secrets.HereTrouble, st.Secrets.HereDismiss = "", false
 	publish(st)
 	for i := 1; i <= 3; i++ {
 		frames(3)
 		shot("secrets-trouble-goes-" + strconv.Itoa(i))
 	}
+	settle()
+	// GitHub is let sync, in place: its row shrinks out as the new one
+	// grows in.
+	st.Secrets.Items[0].Here = false
+	publish(st)
+	for i := 1; i <= 5; i++ {
+		frames(2)
+		shot("secrets-where-" + strconv.Itoa(i))
+	}
+	settle()
+	shot("secrets-where")
 }

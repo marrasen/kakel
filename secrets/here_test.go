@@ -262,14 +262,14 @@ func TestAKeptFileThatDoesntReadIsNeverEmptied(t *testing.T) {
 	if err := v.Unlock([]ssh.Signer{key}); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(v.HereTrouble(), "don't open") {
+	if !strings.Contains(v.HereTrouble(), "saved with other secrets") {
 		t.Errorf("trouble: %q", v.HereTrouble())
 	}
 	view, _ = v.SyncedView("net", "dev")
 	if err := v.ApplySync(view.Saves, SyncChange{State: view.State, KeepHere: []Keep{{Item: mail.ID, To: "k", Was: Kept{}}}}); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(v.HereTrouble(), "set aside") {
+	if !strings.Contains(v.HereTrouble(), "were moved to "+filepath.Base(matchesOf(t, here))) {
 		t.Errorf("trouble after: %q", v.HereTrouble())
 	}
 	matches, _ := filepath.Glob(here + ".unreadable-*")
@@ -360,4 +360,14 @@ func TestAKeptFileDeletedWhileOpenIsWrittenAgain(t *testing.T) {
 	if got, err := v.Secret(id); err != nil || got != "one" {
 		t.Errorf("the kept item after unlocking again: %q, %v", got, err)
 	}
+}
+
+// matchesOf is the one file a kept file that didn't open was set aside as.
+func matchesOf(t *testing.T, here string) string {
+	t.Helper()
+	m, _ := filepath.Glob(here + ".unreadable-*")
+	if len(m) != 1 {
+		t.Fatalf("set aside: %q", m)
+	}
+	return m[0]
 }

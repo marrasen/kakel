@@ -1,6 +1,7 @@
 package secrets
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -169,6 +170,10 @@ type contents struct {
 	// Synced is what this vault keeps of syncing its passwords and notes
 	// with the user's other computers (sync.go).
 	Synced []SyncState `json:"synced,omitempty"`
+
+	// Here notes, for each computer that keeps items on itself only, how
+	// many: no name, and no value (here.go, hereNote).
+	Here []hereNote `json:"here,omitempty"`
 }
 
 // ErrLocked says the vault has not been opened yet.
@@ -210,10 +215,20 @@ type Vault struct {
 	// hereLost is when the file was found deleted while open, and written
 	// again.
 	hereLost time.Time
+	// hereNonce is the seal's nonce of the file as it was last read or
+	// written, and hereDisk the highest count of saves seen in it.
+	hereNonce []byte
+	hereDisk  uint64
+	// hereMissing is how many items the vault file notes that this
+	// computer keeps on itself only, where their file was not found at
+	// unlock: 0 for none, or once dismissed. notes are the vault file's
+	// notes (hereNote).
+	hereMissing int
+	notes       []hereNote
 
 	// saves is the count in the file as it was opened, and what the next
-	// write puts one above.
-	saves uint64
+	// write puts one above. seen is the highest count seen in the file.
+	saves, seen uint64
 
 	// lockAfter is the file's LockAfter, and used when something last
 	// reached into the vault: see Unused.
@@ -316,6 +331,12 @@ func Create(path string, signer ssh.Signer, keyFile string) (*Vault, error) {
 		Version: fileVersion,
 		Slots:   []slot{s},
 	}}
+	done, err := v.lockFiles()
+	if err != nil {
+		wipe(data)
+		return give(err)
+	}
+	defer done()
 	if err := v.save(); err != nil {
 		wipe(data)
 		return give(err)
@@ -429,16 +450,9 @@ func (v *Vault) Unlock(signers []ssh.Signer) error {
 					want, err))
 				continue
 			}
-			if err := v.readContents(data); err != nil {
-				wipe(data)
-				// The contents are one sealed blob shared by every
-				// slot, so another key will not read them either. This
-				// one is the answer.
-				return err
-			}
-			v.data = data
-			v.loadHere()
-			return nil
+			// The contents are one sealed blob every slot shares, so
+			// another will not read them either: this is the answer.
+			return v.openWith(data)
 		}
 	}
 	if trouble != nil {
@@ -483,7 +497,9 @@ func (v *Vault) readContents(data []byte) error {
 	}
 	v.items = c.Entries
 	v.synced = c.Synced
+	v.notes = c.Here
 	v.saves = c.Saves
+	v.seen = max(v.seen, c.Saves)
 	v.lockAfter = time.Duration(c.LockAfter) * time.Second
 	v.touch()
 	return nil
@@ -555,12 +571,20 @@ func (v *Vault) refresh() {
 		return
 	}
 	c, err := v.contentsOf(f, v.data)
-	if err != nil || c.Saves <= v.saves {
+	if err != nil {
+		return
+	}
+	v.seen = max(v.seen, c.Saves)
+	// Another write is one with a higher count, or the same count and
+	// another seal: two kakels that each wrote the next count, where there
+	// were no locks on the files (lock.go).
+	if c.Saves < v.saves || c.Saves == v.saves && bytes.Equal(f.Nonce, v.file.Nonce) {
 		return
 	}
 	v.file = f
 	v.items = c.Entries
 	v.synced = c.Synced
+	v.notes = c.Here
 	v.saves = c.Saves
 	v.lockAfter = time.Duration(c.LockAfter) * time.Second
 }
@@ -623,6 +647,11 @@ func (v *Vault) SetLockAfter(d time.Duration) error {
 		return errors.New("secrets: a time to lock after cannot be negative")
 	}
 	// On top of what is on the disk now, not over it.
+	done, err := v.lockFiles()
+	if err != nil {
+		return err
+	}
+	defer done()
 	v.refresh()
 	v.touch()
 	was := v.lockAfter
@@ -648,7 +677,10 @@ func (v *Vault) Lock() {
 	for i := range v.here {
 		v.here[i].Value = ""
 	}
-	v.here, v.hereGone, v.hereSaves, v.hereErr = nil, nil, 0, nil
+	v.here, v.hereGone, v.hereSaves, v.hereErr, v.hereNonce = nil, nil, 0, nil, nil
+	// What was said of the file is said again at the next unlock, where
+	// it still is so.
+	v.hereAside, v.hereLost, v.hereMissing, v.notes = "", time.Time{}, 0, nil
 }
 
 // Items is what is in the vault, by name, without any of the secrets.
@@ -660,8 +692,14 @@ func (v *Vault) Items() ([]Item, error) {
 	}
 	// The list is what the user picks from, so it is worth a look at
 	// the file first: a secret another window added is one this one
-	// would otherwise not offer until it wrote something itself.
-	v.refresh()
+	// would otherwise not offer until it wrote something itself. Where
+	// another kakel holds the files too long, the list is what was read
+	// last, and nothing is read or written (lockFiles logs it): the pane
+	// asks every second, and an empty list would say there are none.
+	if done, err := v.lockFiles(); err == nil {
+		defer done()
+		v.refresh()
+	}
 	out := make([]Item, 0, len(v.items)+len(v.here))
 	for _, e := range v.all() {
 		out = append(out, e.Item)
@@ -734,6 +772,11 @@ func (v *Vault) PutVaultKey(value string) (string, error) {
 	if v.data == nil {
 		return "", ErrLocked
 	}
+	done, err := v.lockFiles()
+	if err != nil {
+		return "", err
+	}
+	defer done()
 	v.refresh()
 	id, err := newID()
 	if err != nil {
@@ -759,6 +802,11 @@ func (v *Vault) VaultKeySecret(id string) (string, error) {
 	if v.data == nil {
 		return "", ErrLocked
 	}
+	done, err := v.lockFiles()
+	if err != nil {
+		return "", err
+	}
+	defer done()
 	v.refresh()
 	for _, e := range v.items {
 		if e.ID == id && e.Kind == VaultKey {
@@ -787,6 +835,11 @@ func (v *Vault) PassphraseFor(keyFile string) (string, error) {
 	// been made in another window a moment ago: without it that window's
 	// passphrase is not here, and this one asks the user for one they
 	// were never shown.
+	done, err := v.lockFiles()
+	if err != nil {
+		return "", err
+	}
+	defer done()
 	v.refresh()
 	v.touch()
 	for _, e := range v.all() {
@@ -809,6 +862,11 @@ func (v *Vault) PasswordFor(login string) (string, error) {
 		return "", ErrNoSuchItem
 	}
 	// Another window may have saved it a moment ago.
+	done, err := v.lockFiles()
+	if err != nil {
+		return "", err
+	}
+	defer done()
 	v.refresh()
 	v.touch()
 	for _, e := range v.all() {
@@ -833,7 +891,8 @@ func SameLogin(a, b string) bool {
 
 // Put adds an item or replaces the one with the same id, and saves.
 //
-// An item with no id is new and is given one.
+// An item with no id is new and is given one. A new one with Here set is
+// kept on this computer only (here.go), or not put in at all.
 func (v *Vault) Put(it Item, value string) (Item, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -841,6 +900,11 @@ func (v *Vault) Put(it Item, value string) (Item, error) {
 		return Item{}, ErrLocked
 	}
 	// On top of what is on the disk now, not over it.
+	done, err := v.lockFiles()
+	if err != nil {
+		return Item{}, err
+	}
+	defer done()
 	v.refresh()
 	v.touch()
 	if strings.TrimSpace(it.Name) == "" {
@@ -868,6 +932,9 @@ func (v *Vault) Put(it Item, value string) (Item, error) {
 		}
 		it.Here = true
 		return it, nil
+	}
+	if it.ID == "" && it.Here {
+		return v.putHere(it, value, now)
 	}
 	at := -1
 	if it.ID == "" {
@@ -900,6 +967,32 @@ func (v *Vault) Put(it Item, value string) (Item, error) {
 	return it, nil
 }
 
+// putHere adds it, new, with value, to the items kept on this computer
+// only: never to the vault file. Only a password or a note is kept here.
+// The caller holds v.mu and the lock on the files.
+func (v *Vault) putHere(it Item, value string, now time.Time) (Item, error) {
+	if it.Kind != Password && it.Kind != Note {
+		return Item{}, errors.New("secrets: only a password or a note is kept on this computer only")
+	}
+	if err := v.hereUsable(); err != nil {
+		return Item{}, err
+	}
+	id, err := newID()
+	if err != nil {
+		return Item{}, err
+	}
+	it.ID, it.Made, it.Here = id, now, false
+	was := cloneHere(v.here)
+	v.here = append(v.here, hereEntry{entry: entry{Item: it, Value: value}})
+	if err := v.saveHere(); err != nil {
+		v.here = was
+		return Item{}, err
+	}
+	v.noteHere()
+	it.Here = true
+	return it, nil
+}
+
 // PutDetails changes what an item is called and who it is for, and
 // leaves the secret alone.
 //
@@ -912,6 +1005,11 @@ func (v *Vault) PutDetails(it Item) (Item, error) {
 		return Item{}, ErrLocked
 	}
 	// On top of what is on the disk now, not over it.
+	done, err := v.lockFiles()
+	if err != nil {
+		return Item{}, err
+	}
+	defer done()
 	v.refresh()
 	v.touch()
 	if strings.TrimSpace(it.Name) == "" {
@@ -990,6 +1088,11 @@ func (v *Vault) Remove(id string) error {
 		return ErrLocked
 	}
 	// On top of what is on the disk now, not over it.
+	done, err := v.lockFiles()
+	if err != nil {
+		return err
+	}
+	defer done()
 	v.refresh()
 	v.touch()
 	if v.hereAt(id) >= 0 {
@@ -1019,6 +1122,11 @@ func (v *Vault) AddKey(signer ssh.Signer, keyFile string) error {
 		return ErrLocked
 	}
 	// On top of what is on the disk now, not over it.
+	done, err := v.lockFiles()
+	if err != nil {
+		return err
+	}
+	defer done()
 	v.refresh()
 	v.touch()
 	if err := usable(signer.PublicKey()); err != nil {
@@ -1050,6 +1158,11 @@ func (v *Vault) RemoveKey(fingerprint string) error {
 		return ErrLocked
 	}
 	// On top of what is on the disk now, not over it.
+	done, err := v.lockFiles()
+	if err != nil {
+		return err
+	}
+	defer done()
 	v.refresh()
 	v.touch()
 	at := slices.IndexFunc(v.file.Slots, func(s slot) bool { return s.Fingerprint == fingerprint })
@@ -1098,22 +1211,26 @@ func (s KeySlot) ByPassphrase() bool { return s.Kind == slotKindPassphrase }
 // save seals the items and writes the file. The caller holds the lock.
 func (v *Vault) save() error {
 	// Up by one before it is sealed, so the file on disk always says a
-	// higher number than the one it replaced.
-	v.saves++
+	// higher number than the one it replaced: one above the highest seen,
+	// so no two writes say the same.
+	was := v.saves
+	v.saves = max(v.saves, v.seen) + 1
+	notes := v.notesNow()
 	items := slices.Clone(v.items)
 	for i, e := range items {
 		if e.Kind == VaultKey {
 			items[i].Kind = PhoneKey // isVaultKey
 		}
 	}
-	raw, err := json.Marshal(contents{Saves: v.saves, LockAfter: int64(v.lockAfter / time.Second), Entries: items, Synced: v.synced})
+	raw, err := json.Marshal(contents{Saves: v.saves, LockAfter: int64(v.lockAfter / time.Second), Entries: items, Synced: v.synced, Here: notes})
 	if err != nil {
+		v.saves = was
 		return fmt.Errorf("secrets: write %s: %w", v.path, err)
 	}
 	nonce, box, err := seal(v.data, raw, nil)
 	wipe(raw)
 	if err != nil {
-		v.saves--
+		v.saves = was
 		return err
 	}
 	// Into a copy, so a write that fails leaves the vault holding the
@@ -1135,10 +1252,11 @@ func (v *Vault) save() error {
 	if err := writeFile(v.path, &wrote); err != nil {
 		// Nothing reached the disk, so the count this vault would write
 		// next has not been spent.
-		v.saves--
+		v.saves = was
 		return err
 	}
 	*v.file = wrote
+	v.seen, v.notes = v.saves, notes
 	return nil
 }
 
@@ -1150,4 +1268,28 @@ func newID() (string, error) {
 		return "", fmt.Errorf("secrets: name a new item: %w", err)
 	}
 	return hex.EncodeToString(b), nil
+}
+
+// openWith opens the vault with data, the data key a slot gave: the file is
+// read again with the lock on the two files held (lock.go), as the key may
+// have taken a while, a touch of a hardware key or a passphrase, and the
+// items kept on this computer only are read with it. The caller holds v.mu.
+func (v *Vault) openWith(data []byte) error {
+	done, err := v.lockFiles()
+	if err != nil {
+		wipe(data)
+		return err
+	}
+	defer done()
+	if err := v.reopen(); err != nil {
+		wipe(data)
+		return err
+	}
+	if err := v.readContents(data); err != nil {
+		wipe(data)
+		return err
+	}
+	v.data = data
+	v.loadHere()
+	return nil
 }

@@ -298,6 +298,11 @@ func keepSignIn(v *secrets.Vault, in signIn) (string, error) {
 		}
 	}
 	it := secrets.Item{Name: in.login, Kind: secrets.Password, User: in.user, Logins: []string{in.login}}
+	if was >= 0 {
+		// A password typed for a login of one kept on this computer only
+		// is kept here too: it never goes to the secrets that sync.
+		it.Here = items[was].Here
+	}
 	if in.file != "" {
 		it = secrets.Item{Name: filepath.Base(in.file), Kind: secrets.Passphrase, File: in.file}
 	}

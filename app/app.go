@@ -2117,6 +2117,8 @@ func (a *app) handle(in gunim.Intent) {
 		a.withSecrets("Couldn't open the secrets", func(*secrets.Vault) error { return nil })
 	case LockSecrets:
 		a.lockSecrets()
+	case DismissSecretsNotice:
+		a.dismissSecretsNotice()
 	case SetSecretsLockAfter:
 		a.setSecretsLockAfter(in.After)
 	case PutSecret:
