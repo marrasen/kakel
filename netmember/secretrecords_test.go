@@ -475,6 +475,53 @@ func TestAStopMidSaveLosesNothing(t *testing.T) {
 	}
 }
 
+// Row 6, and a stop anywhere in the settling: the desktop changes X and syncs,
+// the third changes it apart and syncs without settling, so the desktop's copy
+// waits beside, and a settling at the third stops after n writes. Both values
+// stay on every computer: the item of its own goes in before the record whose
+// line names the version it keeps. Which of the two records is written first
+// went by their random IDs, so each n is played a few times.
+func TestAStopWhileTwoMadeApartAreSettledLosesNothing(t *testing.T) {
+	for n := 0; ; n++ {
+		stopped := false
+		for try := range 3 {
+			p := newSecretsPlay(t)
+			p.letInAll()
+			p.put(p.desktop, "X", "four")
+			p.round()
+			p.change(p.desktop, "X", "fourteen")
+			p.round(p.laptop, p.desktop)
+			p.change(p.third, "X", "sixteen")
+			syncOK(t, p.third)
+			s, _ := stopAfter(p.third.Dir, n, nil, func() error {
+				_, err := p.third.SettleSecrets(p.u(p.third), p.vault(p.third))
+				return err
+			})
+			stopped = stopped || s
+			if s {
+				p.reopen(p.third)
+			}
+			p.round()
+			p.round()
+			for _, m := range p.all() {
+				got := p.has(m)
+				for _, v := range []string{"fourteen", "sixteen"} {
+					if !slices.ContainsFunc(got, func(s string) bool { return strings.HasSuffix(s, "="+v) }) {
+						t.Fatalf("stopped after %d writes (try %d), %s lost %s: %q", n, try, m.Info.DeviceName, v, got)
+					}
+				}
+			}
+			p.same(p.has(p.third), p.all()...)
+		}
+		if !stopped {
+			if n < 3 {
+				t.Fatalf("a settling is only %d writes", n)
+			}
+			return
+		}
+	}
+}
+
 // Row 21: a stop anywhere in a settling, then another edit on the same
 // computer: one item, of the last value, and nothing kept twice.
 func TestAStopBetweenTheStoreAndTheFileThenAnEdit(t *testing.T) {
@@ -677,7 +724,7 @@ func TestSecretsJunkIsWrittenOver(t *testing.T) {
 // older kakel save the file without the marks and without Keep on this computer
 // only, have their clocks moved by up to 40 days either way, and one is removed
 // from the network, at random. No value ever typed may be missing from the
-// items, the kept copies and Recently deleted together, but one typed over on
+// items of the vault files and Recently deleted together, but one typed over on
 // the same computer, or one that never left a computer removed or a backup put
 // back. No value typed in an item kept on one computer may ever be on another.
 // Set KAKEL_SECRETS_SEEDS for more seeds, and KAKEL_SECRETS_TRACE to a file

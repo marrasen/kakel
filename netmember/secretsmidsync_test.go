@@ -3,7 +3,10 @@ package netmember
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"log"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -209,6 +212,255 @@ func TestAKeptItemIsLetGoOnlyByLetSecretSync(t *testing.T) {
 		t.Errorf("an item let go is kept here again")
 	}
 	p.same([]string{"GitHub=for-all-now"}, p.all()...)
+}
+
+// Row 29: a backup from before an item kept here was made is put back, so the
+// others' copy of its record comes back as an item, kept here, as the record
+// the kept one was. Then a backup that has the kept item, saved by an older
+// kakel without its marks and its flag, is put back: the kept item is still
+// known by its ID and stays here. Its note stayed with its own ID, and the
+// item that came as the record it was got a note of its own.
+func TestAKeptItemsNoteStaysWhenTheOthersCopyComesBack(t *testing.T) {
+	p := newSecretsPlay(t)
+	p.letInAll()
+	p.put(p.laptop, "Mail", "m")
+	p.round()
+	before, err := os.ReadFile(p.files[p.laptop].path)
+	p.must(err)
+	gh := p.put(p.laptop, "GitHub", "one")
+	p.round()
+	_, err = p.laptop.KeepSecretHere(p.u(p.laptop), p.vault(p.laptop), gh.ID, true)
+	p.must(err)
+	p.change(p.laptop, "GitHub", "kept-here-secret")
+	p.round()
+	p.olderSave(p.laptop)
+	older, err := os.ReadFile(p.files[p.laptop].path)
+	p.must(err)
+	p.round()
+	p.must(os.WriteFile(p.files[p.laptop].path, before, 0o600))
+	p.reopen(p.laptop)
+	p.settle(p.laptop)
+	if !p.keptHere(p.laptop, "GitHub") {
+		// Kept here as it comes, so the user never types in it as a synced one.
+		t.Errorf("the others' copy that came back isn't kept here from the start, as the record the kept one was")
+	}
+	p.round()
+	p.must(os.WriteFile(p.files[p.laptop].path, older, 0o600))
+	p.reopen(p.laptop)
+	p.round()
+	p.round()
+	p.nowhereBut("kept-here-secret", p.desktop, p.third)
+	if !slices.Contains(p.has(p.laptop), "GitHub=kept-here-secret") || !p.keptHere(p.laptop, "GitHub") {
+		t.Errorf("the kept item isn't here, kept here: %q", p.has(p.laptop))
+	}
+	p.same([]string{"GitHub=one", "Mail=m"}, p.desktop, p.third)
+}
+
+// The same, and the user lets the item that came back as the record sync
+// again: it syncs, isn't kept here again for the note of the kept one, and the
+// kept one, when a backup brings it back, stays here.
+func TestLettingGoTheOthersCopyKeepsTheKeptOneHere(t *testing.T) {
+	p := newSecretsPlay(t)
+	p.letInAll()
+	p.put(p.laptop, "Mail", "m")
+	p.round()
+	before, err := os.ReadFile(p.files[p.laptop].path)
+	p.must(err)
+	gh := p.put(p.laptop, "GitHub", "one")
+	p.round()
+	_, err = p.laptop.KeepSecretHere(p.u(p.laptop), p.vault(p.laptop), gh.ID, true)
+	p.must(err)
+	p.change(p.laptop, "GitHub", "kept-here-secret")
+	p.round()
+	p.olderSave(p.laptop)
+	older, err := os.ReadFile(p.files[p.laptop].path)
+	p.must(err)
+	p.round()
+	p.must(os.WriteFile(p.files[p.laptop].path, before, 0o600))
+	p.reopen(p.laptop)
+	p.round()
+	came, _ := p.item(p.laptop, "GitHub")
+	_, err = p.laptop.LetSecretSync(p.u(p.laptop), p.vault(p.laptop), came.ID)
+	p.must(err)
+	p.change(p.laptop, "GitHub", "for-all-now")
+	p.round()
+	p.round()
+	if p.keptHere(p.laptop, "GitHub") {
+		t.Errorf("the item let go is kept here again")
+	}
+	p.same([]string{"GitHub=for-all-now", "Mail=m"}, p.all()...)
+	p.must(os.WriteFile(p.files[p.laptop].path, older, 0o600))
+	p.reopen(p.laptop)
+	p.round()
+	p.round()
+	p.nowhereBut("kept-here-secret", p.desktop, p.third)
+	if !slices.Contains(p.has(p.laptop), "GitHub=kept-here-secret") || !p.keptHere(p.laptop, "GitHub") {
+		t.Errorf("the kept item isn't here, kept here: %q", p.has(p.laptop))
+	}
+}
+
+// An item kept here while the others removed theirs has no mark: RemoveSecret
+// takes it out of the file all the same, and forgets it. A new item with its
+// value and notes then syncs, and isn't kept here for it.
+func TestRemovingAKeptItemTheOthersRemovedForgetsIt(t *testing.T) {
+	p := newSecretsPlay(t)
+	p.letInAll()
+	gh := p.put(p.laptop, "GitHub", "one")
+	p.round()
+	_, err := p.laptop.KeepSecretHere(p.u(p.laptop), p.vault(p.laptop), gh.ID, false)
+	p.must(err)
+	p.change(p.laptop, "GitHub", "same-value")
+	p.round()
+	_, err = p.laptop.RemoveSecret(p.u(p.laptop), p.vault(p.laptop), gh.ID)
+	p.must(err)
+	if _, ok := p.item(p.laptop, "GitHub"); ok {
+		t.Fatalf("the kept item is still in the file")
+	}
+	n, err := p.laptop.secretsNotes()
+	p.must(err)
+	if note := n.Here[gh.ID]; len(n.Here) != 1 || !reflect.DeepEqual(note, keptNote{}) {
+		t.Errorf("the removed item isn't noted by its ID alone: %+v", n.Here)
+	}
+	p.put(p.laptop, "Bank", "same-value")
+	p.round()
+	p.olderSave(p.laptop)
+	p.round()
+	p.round()
+	if p.keptHere(p.laptop, "Bank") {
+		t.Errorf("a new item is kept here, as a removed one had its value")
+	}
+	p.same([]string{"Bank=same-value"}, p.all()...)
+	// One never synced, and not kept here, isn't for RemoveSecret.
+	if _, err := p.laptop.RemoveSecret(p.u(p.laptop), p.vault(p.laptop), "no-such-item"); !errors.Is(err, errNotSynced) {
+		t.Errorf("RemoveSecret of no item: %v", err)
+	}
+}
+
+// A backup taken after an older kakel saved the file, without the marks and
+// Keep on this computer only, and the user removes the kept item and then puts
+// the backup back: the item, known by its ID, stays here.
+func TestABackupOfAKeptItemRemovedSinceKeepsItHere(t *testing.T) {
+	p := newSecretsPlay(t)
+	p.letInAll()
+	gh := p.put(p.laptop, "GitHub", "one")
+	p.round()
+	_, err := p.laptop.KeepSecretHere(p.u(p.laptop), p.vault(p.laptop), gh.ID, true)
+	p.must(err)
+	p.change(p.laptop, "GitHub", "kept-here-secret")
+	p.round()
+	p.olderSave(p.laptop)
+	backup, err := os.ReadFile(p.files[p.laptop].path)
+	p.must(err)
+	p.round()
+	if !p.keptHere(p.laptop, "GitHub") {
+		t.Fatalf("not kept here after the older save")
+	}
+	_, err = p.laptop.RemoveSecret(p.u(p.laptop), p.vault(p.laptop), gh.ID)
+	p.must(err)
+	p.round()
+	p.must(os.WriteFile(p.files[p.laptop].path, backup, 0o600))
+	p.reopen(p.laptop)
+	p.round()
+	p.round()
+	p.nowhereBut("kept-here-secret", p.desktop, p.third)
+	if !p.keptHere(p.laptop, "GitHub") {
+		t.Errorf("the item put back isn't kept here")
+	}
+}
+
+// Row 29: two items with one value, one kept here and one synced, and another
+// program writes the file anew with new IDs and no marks. The one with the
+// kept one's name is taken for it: it stays here, and the other syncs.
+func TestOfTwoItemsWithOneValueTheOneWithTheKeptOnesNameStaysHere(t *testing.T) {
+	p := newSecretsPlay(t)
+	p.letInAll()
+	gh := p.put(p.laptop, "GitHub", "one")
+	p.round()
+	_, err := p.laptop.KeepSecretHere(p.u(p.laptop), p.vault(p.laptop), gh.ID, true)
+	p.must(err)
+	p.change(p.laptop, "GitHub", "shared-value")
+	p.put(p.laptop, "Aaa mail", "shared-value")
+	p.round()
+	p.must(p.vault(p.laptop).StopSyncing(roster(t, p.laptop).Network, p.laptop.Info.Device))
+	all, err := p.vault(p.laptop).Everything()
+	p.must(err)
+	for _, it := range all {
+		p.must(p.vault(p.laptop).Remove(it.ID))
+	}
+	slices.SortFunc(all, func(a, b secrets.Export) int { return strings.Compare(a.Name, b.Name) })
+	for _, it := range all {
+		_, err := p.vault(p.laptop).Put(secrets.Item{Name: it.Name, Kind: it.Kind, User: it.User}, it.Value)
+		p.must(err)
+	}
+	p.round()
+	p.round()
+	if !p.keptHere(p.laptop, "GitHub") {
+		t.Errorf("GitHub isn't kept here")
+	}
+	if p.keptHere(p.laptop, "Aaa mail") {
+		t.Errorf("Aaa mail, synced, is kept here")
+	}
+	p.same([]string{"Aaa mail=shared-value", "GitHub=one"}, p.desktop, p.third)
+}
+
+// Notes that don't read in part are read as far as they do: an item kept here
+// whose note reads stays here when an older kakel saves the file, and what
+// doesn't read is logged, with no secret.
+func TestNotesThatPartlyDontReadKeepTheRest(t *testing.T) {
+	p := newSecretsPlay(t)
+	p.letInAll()
+	gh := p.put(p.laptop, "GitHub", "one")
+	p.put(p.laptop, "Mail", "m")
+	p.round()
+	_, err := p.laptop.KeepSecretHere(p.u(p.laptop), p.vault(p.laptop), gh.ID, true)
+	p.must(err)
+	p.change(p.laptop, "GitHub", "kept-here-secret")
+	p.round()
+	raw, err := p.laptop.Store.SecretsNotes()
+	p.must(err)
+	var parts map[string]json.RawMessage
+	p.must(json.Unmarshal(raw, &parts))
+	parts["gone"] = json.RawMessage(`"not a map"`)
+	parts["tick"] = json.RawMessage(`{}`)
+	var here map[string]json.RawMessage
+	p.must(json.Unmarshal(parts["here"], &here))
+	here["0123456789abcdef"] = json.RawMessage(`["not a note"]`)
+	parts["here"], err = json.Marshal(here)
+	p.must(err)
+	raw, err = json.Marshal(parts)
+	p.must(err)
+	p.must(p.laptop.Store.PutSecretsNotes(raw))
+	said := &logged{}
+	log.SetOutput(said)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	p.olderSave(p.laptop)
+	p.round()
+	p.round()
+	log.SetOutput(os.Stderr)
+	p.nowhereBut("kept-here-secret", p.desktop, p.third)
+	if !p.keptHere(p.laptop, "GitHub") {
+		t.Errorf("the kept item isn't kept here")
+	}
+	out := said.String()
+	for _, want := range []string{"(gone)", "(tick)", "the item 0123456789abcdef"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the log doesn't say %q: %s", want, out)
+		}
+	}
+	for _, secret := range []string{"kept-here-secret", "GitHub"} {
+		if strings.Contains(out, secret) {
+			t.Errorf("the log says %q", secret)
+		}
+	}
+	// Notes that don't read at all are logged too.
+	said = &logged{}
+	log.SetOutput(said)
+	p.must(p.laptop.Store.PutSecretsNotes([]byte("{not json")))
+	p.round()
+	log.SetOutput(os.Stderr)
+	if !strings.Contains(said.String(), "don't read, and are started anew") {
+		t.Errorf("notes that don't read aren't logged: %s", said.String())
+	}
 }
 
 // An item that stays here as it was made too long here, and that the others

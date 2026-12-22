@@ -199,7 +199,8 @@ func playSecrets(t *testing.T, seed int64, steps int) {
 			if it.KeepHere || k.keptIDs[it.ID] {
 				// Its value is on this computer only, and goes with it. An item
 				// that comes back after (the others' copy, made apart) is
-				// theirs, and synced.
+				// theirs, and synced; this one, from a backup, is kept here
+				// again, and its value with it (k.inKept).
 				delete(typed, it.Value)
 				delete(k.keptIDs, it.ID)
 			}
@@ -415,14 +416,6 @@ func playSecrets(t *testing.T, seed int64, steps int) {
 		for _, v := range removedValues(t, p, k.m) {
 			have[v] = true
 		}
-		if len(keptNames) > 0 {
-			// Where every computer keeps its own copy of an item, a value
-			// another sent before is in the records alone: kept, as the user
-			// chose, though in no vault file.
-			for _, v := range heldValues(t, p, k.m) {
-				have[v] = true
-			}
-		}
 	}
 	for v := range typed {
 		if !have[v] {
@@ -463,20 +456,6 @@ func (p *secretsPlay) hasValue(m *Member, v string) bool {
 	all, err := p.vault(m).Everything()
 	p.must(err)
 	return slices.ContainsFunc(all, func(e secrets.Export) bool { return e.Value == v })
-}
-
-// heldValues are the values of the copies m holds of the synced records.
-func heldValues(t *testing.T, p *secretsPlay, m *Member) []string {
-	t.Helper()
-	held, err := m.Store.RecordsOf(network.KindSecret)
-	p.must(err)
-	var out []string
-	for _, sl := range held {
-		if c := heldOf(t, p, m, sl.ID); c.is == copyOpen && c.ver.Item != nil {
-			out = append(out, c.ver.Item.Value)
-		}
-	}
-	return out
 }
 
 // removedValues are the values in m's Recently deleted.

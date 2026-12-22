@@ -236,6 +236,9 @@ type settling struct {
 	// wrote are the versions made here from the vault file in this settling,
 	// by record (secretsNotes.Wrote).
 	wrote map[string]wroteNote
+	// inFile are the IDs of the items in the vault file, and took the notes
+	// of items no longer in it that an item took, in settling.keepHere.
+	inFile, took map[string]bool
 	// left is read once, for copies a kakel removed since wrote: the roster
 	// versions held, the heads held, and what each kakel is called.
 	left   bool
@@ -271,9 +274,18 @@ type keptNote struct {
 	Version string   `json:"version,omitempty"`
 	From    []string `json:"from,omitempty"`
 	// Sum is a hash of its value and notes, keyed with this computer's vault
-	// key (keptSum), "" for none: no value or notes, or no vault key.
-	Sum string `json:"sum,omitempty"`
+	// key (keptSum), "" for none: no value or notes, or no vault key. Was are
+	// the sums it had before, the newest first, at most mostWas: an older copy
+	// of the file may have an earlier value of it.
+	Sum string   `json:"sum,omitempty"`
+	Was []string `json:"was,omitempty"`
+	// Name is a hash of its name, keyed as Sum (keptName): of two items with
+	// its value, the one with its name is taken for it.
+	Name string `json:"name,omitempty"`
 }
+
+// mostWas is how many earlier sums a keptNote keeps.
+const mostWas = 16
 
 // wroteNote is a version made here from the vault file, as the store got it
 // and before the file said so: a stop came between, or the user saved again
@@ -294,16 +306,57 @@ type wroteNote struct {
 // keeps it longer, and never drops it early.
 const mostJump = 7 * 24 * time.Hour
 
-// secretsNotes reads this kakel's notes: empty when there are none, or they
-// don't read.
+// secretsNotes reads this kakel's notes: empty when there are none. Notes that
+// don't read, as the file was cut short or edited by hand, are read as far as
+// they do, each part and each item kept here on its own, and what doesn't is
+// logged, by its ID alone: an item kept here whose note is lost stays here
+// while the vault file says so.
 func (m *Member) secretsNotes() (secretsNotes, error) {
 	var n secretsNotes
 	raw, err := m.Store.SecretsNotes()
-	if err != nil {
+	if err != nil || len(raw) == 0 || json.Unmarshal(raw, &n) == nil {
 		return n, err
 	}
-	if len(raw) > 0 && json.Unmarshal(raw, &n) != nil {
-		n = secretsNotes{}
+	n = secretsNotes{}
+	var parts map[string]json.RawMessage
+	if json.Unmarshal(raw, &parts) != nil {
+		log.Printf("network: the notes of the synced passwords and notes don't read, and are started anew: an item kept on this computer only that the vault file no longer says so of may sync")
+		return n, nil
+	}
+	bad := func(what string) {
+		log.Printf("network: the notes of the synced passwords and notes don't read (%s): what does is kept", what)
+	}
+	if v, ok := parts["tick"]; ok && json.Unmarshal(v, &n.Tick) != nil {
+		bad("tick")
+	}
+	if v, ok := parts["gone"]; ok && json.Unmarshal(v, &n.Gone) != nil {
+		bad("gone")
+	}
+	if v, ok := parts["wrote"]; ok && json.Unmarshal(v, &n.Wrote) != nil {
+		bad("wrote")
+	}
+	if v, ok := parts["here"]; ok {
+		var here map[string]json.RawMessage
+		if json.Unmarshal(v, &here) != nil {
+			bad("here")
+		}
+		for _, id := range slices.Sorted(maps.Keys(here)) {
+			var note keptNote
+			if json.Unmarshal(here[id], &note) != nil {
+				// A file edited by hand may have anything as the ID: one that
+				// isn't one is not logged.
+				what := "an item"
+				if _, err := hex.DecodeString(id); err == nil && len(id) <= 64 {
+					what = "the item " + id
+				}
+				log.Printf("network: the note that %s of the vault file is kept on this computer only doesn't read: it stays here while the vault file says so", what)
+				continue
+			}
+			if n.Here == nil {
+				n.Here = map[string]keptNote{}
+			}
+			n.Here[id] = note
+		}
 	}
 	return n, nil
 }
@@ -371,6 +424,9 @@ func (m *Member) settleSecrets(u Unlocked, f SecretsFile) (SecretsReport, error)
 	waiting := map[string]bool{}
 	settled := map[string][]*secretCopy{}
 	extra := map[string][]network.SecretVersion{}
+	// splitFrom is, by an item of its own made in this settling, the record
+	// it was split from (settling.order).
+	splitFrom := map[string]string{}
 	queue := slices.Clone(ids)
 	for len(queue) > 0 {
 		id := queue[0]
@@ -445,19 +501,16 @@ func (m *Member) settleSecrets(u Unlocked, f SecretsFile) (SecretsReport, error)
 		if len(cs) > 0 {
 			settled[id] = append(settled[id], cs...)
 		}
-		if end == nil {
-			for _, sp := range splits {
-				rep.KeptTwice++
-				extra[sp.ID] = append(extra[sp.ID], sp.Version)
-				queue = append(queue, sp.ID)
-			}
-			continue
+		if end != nil {
+			st.final[id] = *end
 		}
-		st.final[id] = *end
 		for _, sp := range splits {
 			rep.KeptTwice++
 			extra[sp.ID] = append(extra[sp.ID], sp.Version)
 			queue = append(queue, sp.ID)
+			if _, ok := splitFrom[sp.ID]; !ok && sp.ID != id {
+				splitFrom[sp.ID] = id
+			}
 		}
 	}
 	// Row 11: a removal 30 days old leaves only a marker.
@@ -533,8 +586,10 @@ func (m *Member) settleSecrets(u Unlocked, f SecretsFile) (SecretsReport, error)
 		}
 	}
 	// The store first, then the file: a stop between leaves the file a step
-	// behind, which the next settling puts right.
-	for _, id := range slices.Sorted(maps.Keys(st.final)) {
+	// behind, which the next settling puts right. An item of its own goes in
+	// before the record it was split from, as that one's line names the
+	// version the item of its own keeps: a stop between them loses nothing.
+	for _, id := range order(slices.Sorted(maps.Keys(st.final)), splitFrom) {
 		if err := st.write(id, settled[id]); err != nil {
 			return rep, err
 		}
@@ -604,6 +659,15 @@ func (m *Member) settleSecrets(u Unlocked, f SecretsFile) (SecretsReport, error)
 			mk = secrets.SyncMark{Item: put.ID, Record: id}
 			change.Put = append(change.Put, put)
 			rep.Added++
+			if by, note, ok := st.keptAs(id, st.inFile, st.took); ok {
+				// The others' copy of an item kept here, that is out of the
+				// file: kept here from the start, as the next settling would
+				// take it for the kept one, so that the user never sees it
+				// as synced and types in it.
+				st.took[by] = true
+				st.notes.Here[put.ID] = keptNote{Record: note.Record, Version: note.Version, From: slices.Clone(note.From)}
+				change.KeepHere = append(change.KeepHere, put.ID)
+			}
 		}
 		change.State.Marks = append(change.State.Marks, secrets.SyncMark{Item: put.ID, Record: id, Version: end.V,
 			From: slices.Clone(end.Line[:min(len(end.Line), markFrom)]), Sum: sumOf(put)})
@@ -625,6 +689,26 @@ func (m *Member) settleSecrets(u Unlocked, f SecretsFile) (SecretsReport, error)
 	}
 	m.sayOut(out, behind, &rep)
 	return rep, nil
+}
+
+// order is ids as they are written: each item of its own, by splitFrom, before
+// the record it was split from, and else by ID.
+func order(ids []string, splitFrom map[string]string) []string {
+	depth := func(id string) int {
+		n := 0
+		for seen := map[string]bool{id: true}; ; n++ {
+			from, ok := splitFrom[id]
+			if !ok || seen[from] {
+				return n
+			}
+			seen[from], id = true, from
+		}
+	}
+	d := map[string]int{}
+	for _, id := range ids {
+		d[id] = depth(id)
+	}
+	return slices.SortedStableFunc(slices.Values(ids), func(a, b string) int { return cmp.Compare(d[b], d[a]) })
 }
 
 // sayOut puts the items of the file that can't be synced in rep, those the
@@ -673,29 +757,54 @@ func (st *settling) keepHere(view *secrets.SyncView, keys [][]byte, change *secr
 	for _, mk := range view.State.Marks {
 		markOf[mk.Item], recMarked[mk.Record] = mk, true
 	}
+	// took are the notes of items no longer in the file that an item took in
+	// this settling: each is taken by one item at most.
+	took := map[string]bool{}
+	st.inFile, st.took = inFile, took
+	type found struct {
+		note keptNote
+		by   string
+		ok   bool
+	}
+	finds := make([]found, len(view.Items))
+	// By its ID, or its mark, first. Then by its value and name, and last by
+	// its value alone: of two items with one value, the one with the name the
+	// kept one had takes its note.
+	for pass := range 3 {
+		for i, it := range view.Items {
+			if !syncsKind(it) || finds[i].ok {
+				continue
+			}
+			mk, marked := markOf[it.ID]
+			var f found
+			switch {
+			case pass == 0:
+				if f.note, f.ok = st.notes.Here[it.ID]; !f.ok && marked {
+					f.by, f.note, f.ok = st.keptAs(mk.Record, inFile, took)
+				}
+			case !marked:
+				f.by, f.note, f.ok = st.keptLike(it, keys, inFile, took, pass == 1)
+			}
+			if f.ok && f.by != "" {
+				took[f.by] = true
+			}
+			finds[i] = f
+		}
+	}
 	for i := range view.Items {
 		it := &view.Items[i]
-		if !syncsKind(*it) {
-			continue
-		}
-		mk, marked := markOf[it.ID]
-		note, ok := st.notes.Here[it.ID]
-		if !ok && marked {
-			note, ok = st.keptAs(mk.Record, inFile)
-		}
-		if !ok && !marked {
-			note, ok = st.keptLike(*it, keys, inFile)
-		}
+		_, marked := markOf[it.ID]
+		note, by, ok := finds[i].note, finds[i].by, finds[i].ok
 		if !ok {
 			continue
 		}
-		// Known by this ID from now on.
-		for id, n := range st.notes.Here {
-			if !inFile[id] && (n.Record != "" && n.Record == note.Record || n.Sum != "" && n.Sum == note.Sum) {
-				delete(st.notes.Here, id)
-			}
+		if by != "" {
+			// Noted by this ID too, as the record it was. The note it was
+			// known by stays as it is: the kept item may come back as that
+			// ID, or with that value, and is never let go but by the user.
+			note = keptNote{Record: note.Record, Version: note.Version, From: slices.Clone(note.From)}
+			st.notes.Here[it.ID] = note
 		}
-		st.notes.Here[it.ID] = note
 		if note.Record != "" && !marked && !recMarked[note.Record] {
 			view.State.Marks = append(view.State.Marks, secrets.SyncMark{Item: it.ID, Record: note.Record, Version: note.Version,
 				From: slices.Clone(note.From)})
@@ -711,31 +820,47 @@ func (st *settling) keepHere(view *secrets.SyncView, keys [][]byte, change *secr
 }
 
 // keptAs is the note of an item kept here that is no longer in the file, and was
-// the record id, when there is one.
-func (st *settling) keptAs(id string, inFile map[string]bool) (keptNote, bool) {
+// the record id, and the item's ID, when there is one that took doesn't have.
+func (st *settling) keptAs(id string, inFile, took map[string]bool) (string, keptNote, bool) {
 	for _, item := range slices.Sorted(maps.Keys(st.notes.Here)) {
-		if note := st.notes.Here[item]; !inFile[item] && note.Record == id {
-			return note, true
+		if note := st.notes.Here[item]; !inFile[item] && !took[item] && id != "" && note.Record == id {
+			return item, note, true
 		}
 	}
-	return keptNote{}, false
+	return "", keptNote{}, false
 }
 
 // keptLike is the note of an item kept here that is no longer in the file, with
-// the same value and notes as it, when there is one.
-func (st *settling) keptLike(it secrets.Export, keys [][]byte, inFile map[string]bool) (keptNote, bool) {
+// the same value and notes as it has or had, and with named its name too, and
+// the item's ID, when there is one that took doesn't have.
+func (st *settling) keptLike(it secrets.Export, keys [][]byte, inFile, took map[string]bool, named bool) (string, keptNote, bool) {
+	var sums, names []string
+	for _, key := range keys {
+		if sum := keptSum(key, it); sum != "" {
+			sums = append(sums, sum)
+		}
+		names = append(names, keptName(key, it.Name))
+	}
 	for _, id := range slices.Sorted(maps.Keys(st.notes.Here)) {
 		note := st.notes.Here[id]
-		if inFile[id] || note.Sum == "" {
+		if inFile[id] || took[id] {
 			continue
 		}
-		for _, key := range keys {
-			if sum := keptSum(key, it); sum != "" && hmac.Equal([]byte(sum), []byte(note.Sum)) {
-				return note, true
-			}
+		if named && (note.Name == "" || !slices.ContainsFunc(names, func(n string) bool { return hmac.Equal([]byte(n), []byte(note.Name)) })) {
+			continue
+		}
+		if slices.ContainsFunc(sums, note.has) {
+			return id, note, true
 		}
 	}
-	return keptNote{}, false
+	return "", keptNote{}, false
+}
+
+// has reports whether n has, or had, the sum.
+func (n keptNote) has(sum string) bool {
+	return slices.ContainsFunc(append([]string{n.Sum}, n.Was...), func(s string) bool {
+		return s != "" && hmac.Equal([]byte(s), []byte(sum))
+	})
 }
 
 // noteKept notes each item of the file kept here, as it is now, in st.notes.Here:
@@ -758,10 +883,15 @@ func (st *settling) noteKept(view secrets.SyncView, keys [][]byte, marks []secre
 		if mk, ok := markOf[it.ID]; ok {
 			note.Record, note.Version, note.From = mk.Record, mk.Version, slices.Clone(mk.From)
 		}
-		note.Sum = ""
+		sum := ""
 		if len(keys) > 0 {
-			note.Sum = keptSum(keys[0], it)
+			sum, note.Name = keptSum(keys[0], it), keptName(keys[0], it.Name)
 		}
+		if note.Sum != "" && note.Sum != sum {
+			note.Was = slices.Insert(slices.DeleteFunc(note.Was, func(s string) bool { return s == note.Sum || s == sum }), 0, note.Sum)
+			note.Was = note.Was[:min(len(note.Was), mostWas)]
+		}
+		note.Sum = sum
 		st.notes.Here[it.ID] = note
 	}
 }
@@ -788,6 +918,14 @@ func keptSum(key []byte, it secrets.Export) string {
 	mac := hmac.New(sha256.New, key)
 	mac.Write(raw)
 	clear(raw)
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// keptName is a hash of the name of an item, keyed with key as keptSum.
+func keptName(key []byte, name string) string {
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte("name\x00"))
+	mac.Write([]byte(name))
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
@@ -1278,18 +1416,62 @@ func (m *Member) RemoveSecret(u Unlocked, f SecretsFile, item string) (SecretsRe
 	if _, err := m.settleSecretsLocked(u, f); err != nil {
 		return SecretsReport{}, err
 	}
-	if err := m.markSecret(f, item, func(mk *secrets.SyncMark, c *secrets.SyncChange) {
+	err := m.markSecret(f, item, func(mk *secrets.SyncMark, c *secrets.SyncChange) {
 		mk.Removed = max(Now().UnixMilli(), 1)
 		c.Remove = append(c.Remove, item)
-	}); err != nil {
+	})
+	if errors.Is(err, errNotSynced) {
+		// Kept here with no mark (the others removed theirs, or it never
+		// synced): it goes from this computer alone.
+		err = m.removeKept(f, item)
+	}
+	if err != nil {
+		if errors.Is(err, errNotSynced) {
+			log.Printf("network: removing the item %s of the vault file: %v", item, err)
+		}
 		return SecretsReport{}, err
 	}
-	// Kept here, it is gone with the click: an older copy of the file that has
-	// it is a synced one again.
-	if err := m.forgetKept(item); err != nil {
+	// Kept here, it is known by its ID alone from now on: a new item with its
+	// value isn't kept here for it, and an older copy of the file that has
+	// this very item keeps it here still.
+	if err := m.forgetKept(item, nil); err != nil {
+		log.Printf("network: removing the item %s of the vault file: %v", item, err)
 		return SecretsReport{}, err
 	}
 	return m.settleSecretsLocked(u, f)
+}
+
+// removeKept takes the item with the vault ID item out of the file, where it
+// has no mark and is kept here: by the file's flag, or by what this kakel noted
+// (settling.keepHere). It fails with errNotSynced for any other.
+func (m *Member) removeKept(f SecretsFile, item string) error {
+	r, err := m.Roster()
+	if err != nil {
+		return err
+	}
+	notes, err := m.secretsNotes()
+	if err != nil {
+		return err
+	}
+	_, noted := notes.Here[item]
+	for try := 0; ; try++ {
+		view, err := f.SyncedView(r.Network, m.Info.Device)
+		if err != nil {
+			return err
+		}
+		at := slices.IndexFunc(view.Items, func(it secrets.Export) bool { return it.ID == item })
+		if at < 0 || !syncsKind(view.Items[at]) || !noted && !view.Items[at].KeepHere {
+			return errNotSynced
+		}
+		err = f.ApplySync(view.Saves, secrets.SyncChange{State: view.State, Remove: []string{item}})
+		if errors.Is(err, secrets.ErrVaultChanged) && try < 4 {
+			continue
+		}
+		if err != nil {
+			log.Printf("network: removing an item kept here: %v", err)
+		}
+		return err
+	}
 }
 
 // LetSecretSync syncs the item with the vault ID item again, that was kept on
@@ -1303,12 +1485,29 @@ func (m *Member) LetSecretSync(u Unlocked, f SecretsFile, item string) (SecretsR
 	if err != nil {
 		return SecretsReport{}, err
 	}
-	if err := m.forgetKept(item); err != nil {
-		return SecretsReport{}, err
-	}
+	keys := keptKeys(u)
 	for try := 0; ; try++ {
 		view, err := f.SyncedView(r.Network, m.Info.Device)
 		if err != nil {
+			log.Printf("network: letting an item kept here sync again: %v", err)
+			return SecretsReport{}, err
+		}
+		// Forgotten, and so are its record and value in the notes of items
+		// kept here that are no longer in the file: else the item would be
+		// taken for one of those, and kept here again.
+		let := &letGo{}
+		if at := slices.IndexFunc(view.Items, func(it secrets.Export) bool { return it.ID == item }); at >= 0 {
+			for _, key := range keys {
+				if sum := keptSum(key, view.Items[at]); sum != "" {
+					let.sums = append(let.sums, sum)
+				}
+			}
+		}
+		if at := slices.IndexFunc(view.State.Marks, func(mk secrets.SyncMark) bool { return mk.Item == item }); at >= 0 {
+			let.record = view.State.Marks[at].Record
+		}
+		if err := m.forgetKept(item, let); err != nil {
+			log.Printf("network: letting an item kept here sync again: %v", err)
 			return SecretsReport{}, err
 		}
 		err = f.ApplySync(view.Saves, secrets.SyncChange{State: view.State, LetGo: []string{item}})
@@ -1324,16 +1523,44 @@ func (m *Member) LetSecretSync(u Unlocked, f SecretsFile, item string) (SecretsR
 	return m.settleSecretsLocked(u, f)
 }
 
-// forgetKept forgets that the item with the vault ID item is kept here.
-func (m *Member) forgetKept(item string) error {
+// letGo is an item kept here that syncs again: the record it is, by its mark
+// or by its note, and the sums of its value now (keptSum).
+type letGo struct {
+	record string
+	sums   []string
+}
+
+// forgetKept forgets what this kakel noted of the item with the vault ID item,
+// kept here. With let nil it was removed (RemoveSecret): it is noted by its ID
+// alone, so that no other item is taken for it, and a copy of the file that
+// has it keeps it here. With let it syncs again (LetSecretSync): it is
+// forgotten, and the other notes forget the record it is and its value now
+// too, so that it isn't taken for an item they note and kept here again.
+func (m *Member) forgetKept(item string, let *letGo) error {
 	notes, err := m.secretsNotes()
 	if err != nil {
 		return err
 	}
-	if _, ok := notes.Here[item]; !ok {
-		return nil
+	note, ok := notes.Here[item]
+	if let == nil {
+		if !ok {
+			return nil
+		}
+		notes.Here[item] = keptNote{}
+		return m.putSecretsNotes(notes)
 	}
 	delete(notes.Here, item)
+	records := []string{let.record, note.Record}
+	for id, n := range notes.Here {
+		if n.Record != "" && slices.Contains(records, n.Record) {
+			n.Record, n.Version, n.From = "", "", nil
+		}
+		if slices.Contains(let.sums, n.Sum) {
+			n.Sum = ""
+		}
+		n.Was = slices.DeleteFunc(n.Was, func(s string) bool { return slices.Contains(let.sums, s) })
+		notes.Here[id] = n
+	}
 	return m.putSecretsNotes(notes)
 }
 

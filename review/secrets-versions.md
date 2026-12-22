@@ -81,7 +81,7 @@ copy a hub offers, or the one this kakel makes from an edit in its vault file.
 | 3 | B | A, which B is on | keeps B, and writes B over A on the hub, so an old one put back by a thief doesn't wait there for the next one to join | `TestSecretRuleOld` |
 | 4 | A | A again, the same ID and content | nothing, or takes the copy sealed with the newer secrets key | `TestSecretRuleSame` |
 | 5 | A | B, apart, with the same content | one version: its ID is made from the two, the lines joined | `TestSecretRuleSameContent` |
-| 6 | A | B, apart, both items, different content | both kept. The later (by `at`, then by ID) stays. The other becomes an item of its own, named after the computer that made it: *GitHub (robin-laptop)*, the name cut where it would be over 1024 bytes. The ID of the one that stays is made from the two. The new record's ID is made from the record's and what the item says, so two kakels that keep the same make one record, whichever way they settled; its version's ID is made from that and the other's, so an old copy of it is known as old | `TestSecretRuleApart`, `TestThreeEditsApartKeepEachOnce`, `TestSettledOneAtATimeTheyMeet` |
+| 6 | A | B, apart, both items, different content | both kept. The later (by `at`, then by ID) stays. The other becomes an item of its own, named after the computer that made it: *GitHub (robin-laptop)*, the name cut where it would be over 1024 bytes. The ID of the one that stays is made from the two. The new record's ID is made from the record's and what the item says, so two kakels that keep the same make one record, whichever way they settled; its version's ID is made from that and the other's, so an old copy of it is known as old. The item of its own goes in the store before the one that stays, whose line names the version it keeps: a stop between the two leaves that version beside, and the next settling makes the same two again | `TestSecretRuleApart`, `TestThreeEditsApartKeepEachOnce`, `TestSettledOneAtATimeTheyMeet`, `TestAStopWhileTwoMadeApartAreSettledLosesNothing` |
 | 7 | A | a deletion on A | deleted: the item leaves the vault file and is in Recently deleted | `TestSecretRuleDeleted` |
 | 8 | A | a deletion apart from A | the item stays, its line joined with the deletion's. Where the deletion held other content than A, that content is in Recently deleted as an item of its own | `TestSecretRuleDeletedApart` |
 | 9 | a deletion | an item apart from it | the item comes back, as in 8 | `TestSecretRuleComesBack` |
@@ -127,7 +127,7 @@ file and the store are compared:
 | 24 | an item never synced, of a kind that syncs | none | a new record. The first time this computer syncs, one equal in every field but places to sign in becomes one with it (the places put together), and one with a name already there but other content is named after this computer | `TestTheFirstTimeBothHaveSome` |
 | 25 | a version the store lacks (it stopped between) | not there | the version is made again from what the file says, so a crash between the file and the store loses nothing | `TestAStopMidSaveLosesNothing` |
 | 26 | Keep on this computer only | synced | stays here alone. Asked whether the others keep it: either nothing more goes up (they keep theirs), or a deletion goes up first | `TestKeptHere` |
-| 29 | an item this kakel keeps here, without Keep on this computer only: an older kakel saved the file without its marks, another program wrote it, syncing was turned off and on, or an older copy was put back | any | still kept here: the file says so again, its mark is made again, and nothing of it is sent. Never row 24, also where the item was renamed or changed meanwhile. What this kakel noted in its store decides, not the file: only `LetSecretSync` lets an item go, and `RemoveSecret` forgets it. The item is known by its ID in the file; else by its mark, as the record the kept item was (an older copy may have it under another ID); else, for an item with no mark, by a hash of its value and notes keyed with this computer's vault key | `TestAKeptItemStaysHereWhenAnOlderKakelSaves`, `TestAKeptItemTheOthersRemovedStaysHereWhenAnOlderKakelSaves`, `TestABackupFromBeforeKeepHereKeepsItHere`, `TestAKeptItemWrittenAnewByAnotherProgramStaysHere`, `TestAKeptItemStaysHereWhenSyncingStopsAndStartsAgain`, `TestAKeptItemIsLetGoOnlyByLetSecretSync` |
+| 29 | an item this kakel keeps here, without Keep on this computer only: an older kakel saved the file without its marks, another program wrote it, syncing was turned off and on, or an older copy was put back | any | still kept here: the file says so again, its mark is made again, and nothing of it is sent. Never row 24, also where the item was renamed or changed meanwhile. What this kakel noted in its store decides, not the file: only `LetSecretSync` lets an item go, and after `RemoveSecret` it is known by its ID alone. The item is known by its ID in the file; else by its mark, as the record the kept item was (an older copy may have it under another ID); else, for an item with no mark, by a hash of its value and notes, now or before, keyed with this computer's vault key, one with the kept item's name (hashed so too) first. A note is never moved or dropped as another item is taken for it: that item gets a note of its own, as the kept one may come back as its own ID, or with its value, from another copy of the file | `TestAKeptItemStaysHereWhenAnOlderKakelSaves`, `TestAKeptItemTheOthersRemovedStaysHereWhenAnOlderKakelSaves`, `TestABackupFromBeforeKeepHereKeepsItHere`, `TestAKeptItemWrittenAnewByAnotherProgramStaysHere`, `TestAKeptItemStaysHereWhenSyncingStopsAndStartsAgain`, `TestAKeptItemIsLetGoOnlyByLetSecretSync`, `TestAKeptItemsNoteStaysWhenTheOthersCopyComesBack`, `TestLettingGoTheOthersCopyKeepsTheKeptOneHere`, `TestABackupOfAKeptItemRemovedSinceKeepsItHere`, `TestOfTwoItemsWithOneValueTheOneWithTheKeptOnesNameStaysHere` |
 | 27 | an older copy of the file (a backup) | newer versions | the file's items are on older versions, so the newer are taken. What was changed in the backup and not sent is an edit made apart: both kept | `TestABackupIsPutBack` |
 
 The store's copy goes first, and then the file. A stop between the two leaves
@@ -154,13 +154,41 @@ and a synced one missing from the file is put back. No value is lost
 
 An item kept here is never sent that way (row 29). So that a file can't lose it,
 this kakel notes each item kept here in its own store too (`secrets-notes.json`):
-its ID in the file, the record it was and its mark, and the keyed hash of row
-29. Nothing in it names a secret, and the hash says nothing without the vault
-key. The file's flag only shows it: a file can't let an item go, as the count of
-saves can't tell an older copy (one put back starts its count where it was). So
-the page lets one go with `LetSecretSync`. An item removed while kept here is
-forgotten; one removed while syncing is off is not, and where the others' copy
-of it comes back, that copy is kept here too: the safe way.
+its ID in the file, the record it was and its mark, and the keyed hashes of row
+29: of its value and notes, the last 16 it had, and of its name. Nothing in it
+names a secret, and the hashes say nothing without the vault key. The file's
+flag only shows it: a file can't let an item go, as the count of saves can't
+tell an older copy (one put back starts its count where it was). So the page
+lets one go with `LetSecretSync`, which forgets its note, and makes the other
+notes forget the record it is and its value now, so that it isn't taken for one
+of them.
+
+A note stays while its item is out of the file: a backup, or a file an older
+kakel saved, may bring the item back, by its ID, its mark or its value. Where
+another item is taken for it meanwhile (the others' copy of its record comes
+back as an item, from a backup from before it was made), that item is kept here
+from the settling that puts it in the file, so the user never types in it as a
+synced one; it is noted as well, and the first note stays as it was
+(`TestAKeptItemsNoteStaysWhenTheOthersCopyComesBack`). Each note is taken by
+one item in a settling.
+
+An item removed while kept here (`RemoveSecret`, also one with no mark, as the
+others removed theirs) is noted by its ID alone from then on: a new item with
+its value syncs (`TestRemovingAKeptItemTheOthersRemovedForgetsIt`), and a
+backup that has that very item keeps it here
+(`TestABackupOfAKeptItemRemovedSinceKeepsItHere`). One removed while syncing is
+off, or taken out of the file by another program, is not forgotten: a new item
+with its value and notes is kept here, and where the others' copy of it comes
+back, that copy is kept here too: the safe way. The page shows the flag, and
+`LetSecretSync` lets such an item go.
+
+Notes that don't read are read as far as they do: each part, and each item's
+note, on its own. What doesn't read is logged by its ID alone, and an item
+whose note is lost stays here while the vault file says so
+(`TestNotesThatPartlyDontReadKeepTheRest`). Notes that don't read at all are
+logged, and start anew: an item kept here that the file no longer says so of,
+as an older kakel saved it, then syncs. Nothing else in the store says it was
+kept here.
 
 ## What is never synced
 
