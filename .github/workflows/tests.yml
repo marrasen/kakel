@@ -104,7 +104,7 @@ jobs:
             # and one on Linux timed out at 600 s while TestStoppedAtEveryStep
             # alone had run 8 minutes. Each part gets 15 minutes, and the
             # slowest tests are dealt out first, so no two share a part.
-            slow='^(TestStoppedAtEveryStep|TestTheSheetFitsWhateverFillsTheHub|TestWhateverAThiefWhoHadTheSecretsDoes)$'
+            slow='^(TestStoppedAtEveryStep|TestTheSheetFitsWhateverFillsTheHub|TestWhateverAThiefWhoHadTheSecretsDoes|TestSecretsPlay)$'
             go run ./internal/splittest -n 8 -timeout 15m -slow "$slow" -skip "$BROWSER" ./relay ./netmember ./remote ./serve
             ;;
           browser-*) go run ./internal/splittest -n 1 -run "$BROWSER" "./${part#browser-}" ;;
