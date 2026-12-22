@@ -105,6 +105,11 @@ older kakel lacks the hub's door key.
 
 ### Fixed
 
+- A window of another kakel that drops every connection before it says what
+  windows it has no longer says "Connecting to…" for ever. kakel tries a few
+  times, waiting longer each time, then says the connection was lost and offers
+  **Retry**. A kakel that drops once, or restarts, still comes back by itself.
+  (#551)
 - **Open Window on one of your kakels always answers.** Clicked while kakel
   was quietly connecting to it again, as after a laptop moved to another
   network, the click could be lost: nothing opened, and nothing said why. That
