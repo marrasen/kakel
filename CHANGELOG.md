@@ -159,6 +159,12 @@ older kakel lacks the hub's door key.
 - In Settings › Network, a hub with no fingerprint no longer keeps an empty
   line under its name: its icon and dot sit beside the name. When its
   fingerprint becomes known, the line opens under the name. (#535)
+- **A window of one of your kakels opens, and is not called someone else's.**
+  Opened from the launcher just as the connection to that kakel was made, it
+  could say "is not a kakel of your own" instead. That happened when the kakel
+  said who it is a moment later, or when the connection dropped before it said
+  anything. Now it waits to hear, and one that dropped is connected to again,
+  and the window opens then. (#547)
 
 ## v0.12.2-beta.32
 

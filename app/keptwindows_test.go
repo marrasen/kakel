@@ -1,13 +1,17 @@
 package app
 
 import (
+	"bufio"
 	"io"
+	"net"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/marrasen/gunim/geom"
+	"golang.org/x/crypto/ssh"
 
 	"github.com/marrasen/kakel/serve"
 	"github.com/marrasen/kakel/ui"
@@ -447,5 +451,141 @@ func TestAKakelWithNoWindowListsNone(t *testing.T) {
 	pumpKept(t, a, b, "desk gone", func() bool { return b.machines.Get("desk").Window == nil })
 	if got := b.keptWindowList(); len(got) != 1 || got[0].Name != "build" {
 		t.Fatalf("not connected, listed are %+v", got)
+	}
+}
+
+// dropsFirst stands for the kakel served at to: each connection it takes before release is a kakel that ends the
+// control channel before it says anything of itself, with the connection held until release, which ends it. From
+// release on it carries each connection to to.
+type dropsFirst struct {
+	addr    string
+	mu      sync.Mutex
+	freed   bool
+	held    []net.Conn
+	release func()
+}
+
+func newDropsFirst(t *testing.T, to, hostKey string) *dropsFirst {
+	t.Helper()
+	key, err := serve.HostKey(hostKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The version line of the kakel stood for, read off it
+	nc, err := net.Dial("tcp", to)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line, err := bufio.NewReader(nc).ReadString('\n')
+	_ = nc.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &ssh.ServerConfig{NoClientAuth: true, ServerVersion: strings.TrimRight(line, "\r\n")}
+	cfg.AddHostKey(key)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &dropsFirst{addr: ln.Addr().String()}
+	d.release = func() {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		d.freed = true
+		for _, c := range d.held {
+			_ = c.Close()
+		}
+		d.held = nil
+	}
+	t.Cleanup(func() { _ = ln.Close(); d.release() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			d.mu.Lock()
+			freed := d.freed
+			if !freed {
+				d.held = append(d.held, c)
+			}
+			d.mu.Unlock()
+			if freed {
+				go carry(c, to)
+				continue
+			}
+			go func() {
+				_, chans, reqs, err := ssh.NewServerConn(c, cfg)
+				if err != nil {
+					return
+				}
+				go ssh.DiscardRequests(reqs)
+				for nch := range chans {
+					if nch.ChannelType() != "control@gridterm" {
+						_ = nch.Reject(ssh.Prohibited, "no")
+						continue
+					}
+					if ch, creqs, err := nch.Accept(); err == nil {
+						go ssh.DiscardRequests(creqs)
+						_ = ch.Close()
+					}
+				}
+			}()
+		}
+	}()
+	return d
+}
+
+// carry joins c to a connection to to, both ways, until either ends.
+func carry(c net.Conn, to string) {
+	defer func() { _ = c.Close() }()
+	far, err := net.Dial("tcp", to)
+	if err != nil {
+		return
+	}
+	defer func() { _ = far.Close() }()
+	done := make(chan struct{}, 2)
+	go func() { _, _ = io.Copy(far, c); done <- struct{}{} }()
+	go func() { _, _ = io.Copy(c, far); done <- struct{}{} }()
+	<-done
+}
+
+// A kakel of the user's own whose connection ends before it said anything of itself, not even that it is the user's
+// own, is not said to be someone else's however late it is looked at: the window waits for the connection to be made
+// again, and opens on it.
+func TestAKakelThatDropsBeforeItSaysIsNotCalledAnothers(t *testing.T) {
+	a, b := keepingApps(t)
+	d := newDropsFirst(t, a.st.Serving.Addr, a.serving.hostKey)
+	h, _ := b.machines.Saved("desk")
+	host, port, err := net.SplitHostPort(d.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.Address, h.Port = host, atoi(t, port)
+	if err := b.book.Put(h, h.Name); err != nil {
+		t.Fatal(err)
+	}
+	b.st.Saved = b.book.Hosts()
+	b.handle(OpenKeptWindow{Machine: "desk", Name: "build"})
+	pumpKept(t, a, b, "it connected", func() bool { k := waitHere(b); return k != nil && (k.finding || k.failed) })
+	k := waitHere(b)
+	w := b.machines.Get("desk").Window
+	if w == nil {
+		t.Fatalf("not connected, it says %+v", b.st.Waits[k.pane])
+	}
+	select {
+	case <-w.Serve.Listed():
+	case <-time.After(10 * time.Second):
+		t.Fatal("the control channel's end was not heard")
+	}
+	// Looked at again now, as anything heard meanwhile has it, before the drop is heard
+	b.keptHeard("desk")
+	if k.failed {
+		t.Fatalf("its control channel ended, it says %+v", b.st.Waits[k.pane])
+	}
+	d.release()
+	pumpKept(t, a, b, "build shown", func() bool { return k.failed || shownHere(b, "build") != nil })
+	if k.failed {
+		t.Fatalf("dropped, it says %+v", b.st.Waits[k.pane])
 	}
 }

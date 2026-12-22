@@ -117,7 +117,7 @@ func (a *app) windowsHeard(name machines.ID, w *machines.Window, wins []ServerWi
 		// held, not listed while it is
 		since, ok := a.kept.missing[name]
 		switch {
-		case a.kept.none[name] || len(have) == 0 || !listed(w):
+		case a.kept.none[name] || len(have) == 0 || !w.Serve.Heard():
 			delete(a.kept.missing, name)
 		case !ok:
 			a.kept.missing[name] = time.Now()
@@ -467,11 +467,13 @@ func (a *app) tryKept(k *windowWait) bool {
 	if w == nil {
 		return false
 	}
+	if !w.Serve.Heard() {
+		// It has not said yet, or it dropped before it did, which says nothing of whose it is: one that dropped is made
+		// again, and heard then. Asked first, as what it says arrives meanwhile: whose it is, read before, could be
+		// from before it said
+		return false
+	}
 	if !a.ownWindow(k.machine, w) {
-		if !listed(w) {
-			// It has not said yet
-			return false
-		}
 		k.finding = false
 		a.keptFailed(k, "Couldn't open "+k.name, a.machines.Name(k.machine)+" is not a kakel of your own: only its own key opens its windows.", nil)
 		return true
@@ -526,7 +528,7 @@ func (a *app) keptMissing(k *windowWait) {
 		a.keptFailed(k, "Couldn't open "+k.name, "The connection to "+on+" was lost.", nil)
 		return
 	}
-	if !listed(w) {
+	if !w.Serve.Heard() {
 		a.keptFailed(k, "Couldn't open "+k.name, on+" has not said what windows it has.", nil)
 		return
 	}
@@ -615,7 +617,7 @@ func (a *app) coverGone(win *ownWin) {
 func (a *app) nothingShown(win *ownWin, l serve.WindowLayout, sw *machines.Window) {
 	m := win.mirror
 	k := a.kept.waits[m.cover]
-	if k == nil || m.attaching > 0 || m.opening > 0 || !listed(sw) {
+	if k == nil || m.attaching > 0 || m.opening > 0 || !sw.Serve.Heard() {
 		return
 	}
 	for _, far := range itemsOf(l.Root, nil) {
