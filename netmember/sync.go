@@ -662,7 +662,7 @@ func (s *syncer) lookAgain(ctx context.Context) {
 		return
 	}
 	if err := s.m.fetchKeys(ctx, s.c); err != nil {
-		s.rep.Problems = append(s.rep.Problems, fmt.Sprintf("Couldn't take the new data key from the relay at %s: %v.", s.where, err))
+		s.rep.Problems = append(s.rep.Problems, fmt.Sprintf("Couldn't take the new data key from the hub at %s: %v.", s.where, err))
 	}
 	for _, sl := range above {
 		_, rec, err := network.Unseal(r.Network, sl, s.ring)
