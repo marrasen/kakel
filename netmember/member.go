@@ -36,6 +36,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/marrasen/kakel/internal/keyseal"
@@ -223,9 +224,12 @@ type Member struct {
 	// Dir is the network's folder.
 	Dir  string
 	Info Info
-	Keys Keys
-	// KeysHow says how the keys are kept on disk.
+	// Keys are this kakel's keys, and KeysHow says how they are kept on
+	// disk. A step replaces them (swapKeys) under keysMu, while the app's
+	// goroutines read them beside it (keys): a step reads them as they are.
+	Keys    Keys
 	KeysHow keyseal.How
+	keysMu  sync.RWMutex
 	Store   *network.Store
 
 	// deviceMu guards deviceTried, the device record that catchUpDevice
@@ -250,8 +254,8 @@ type Member struct {
 	waits     []*forkWait
 	waitsRead bool
 	// swapped says finishKeys moved this kakel to its new keys, for
-	// TakeLeftovers to tell.
-	swapped bool
+	// TakeLeftovers to tell, once, also to two that take them at once.
+	swapped atomic.Bool
 	// refilled is, by relay address, the revision of each record a
 	// refill gave that relay over an older copy of a relay that was
 	// away: offering the older copy again after, it is named as holding
@@ -544,7 +548,25 @@ func (m *Member) Device() (network.Device, bool) {
 
 // Fingerprint is this kakel's device key as the approve dialog shows
 // it, SHA256:….
-func (m *Member) Fingerprint() string { return m.Keys.Line(m.Info.Role).Fingerprint() }
+func (m *Member) Fingerprint() string { return m.keys().Line(m.Told().Role).Fingerprint() }
+
+// keys is Keys as they are now, while a step beside may replace them.
+func (m *Member) keys() Keys {
+	m.keysMu.RLock()
+	defer m.keysMu.RUnlock()
+	return m.Keys
+}
+
+// KeysNow is Keys as they are now, while a step beside may replace them.
+func (m *Member) KeysNow() Keys { return m.keys() }
+
+// KeysKept is KeysHow as it is now, while a step beside may replace the
+// keys.
+func (m *Member) KeysKept() keyseal.How {
+	m.keysMu.RLock()
+	defer m.keysMu.RUnlock()
+	return m.KeysHow
+}
 
 // Client is a client of the network's first relay, as this kakel.
 func (m *Member) Client() (*relay.NetworkClient, error) {
@@ -552,7 +574,7 @@ func (m *Member) Client() (*relay.NetworkClient, error) {
 	if err != nil {
 		return nil, err
 	}
-	return m.clientAs(rls[0], m.Keys.Device), nil
+	return m.clientAs(rls[0], m.keys().Device), nil
 }
 
 // Relays are the relays the roster lists, in its order: home first.
@@ -570,7 +592,7 @@ func (m *Member) Relays() ([]network.Relay, error) {
 
 // ClientOf is a client of the relay rl, as this kakel.
 func (m *Member) ClientOf(rl network.Relay) *relay.NetworkClient {
-	return m.clientAs(rl, m.Keys.Device)
+	return m.clientAs(rl, m.keys().Device)
 }
 
 func clientFor(rl network.Relay, key ed25519.PrivateKey) *relay.NetworkClient {

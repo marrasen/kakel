@@ -110,6 +110,9 @@ older kakel lacks the hub's door key.
   times, waiting longer each time, then says the connection was lost and offers
   **Retry**. A kakel that drops once, or restarts, still comes back by itself.
   (#551)
+- A connection made just as **Replace keys** moved this computer to its new keys
+  could, rarely, read its key half replaced. It now reads the old key or the
+  new one. (#552)
 - **Open Window on one of your kakels always answers.** Clicked while kakel
   was quietly connecting to it again, as after a laptop moved to another
   network, the click could be lost: nothing opened, and nothing said why. That
