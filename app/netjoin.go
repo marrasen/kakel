@@ -511,7 +511,7 @@ func (a *app) joinLoad(m *netmember.Member) {
 		return
 	}
 	switch {
-	case m == nil || m.Info.Network != k.Network:
+	case m == nil || m.Told().Network != k.Network:
 		// kakel ended before the network was asked, or the join came to
 		// nothing.
 		if m != nil && m.Info.AdminItem == k.AdminItem {
@@ -530,7 +530,7 @@ func (a *app) joinLoad(m *netmember.Member) {
 // is in: as the steps of Create do it.
 func (a *app) joinThrough() {
 	k := a.join.kept
-	if a.net.m == nil || !a.net.m.Joined() || k.Network != a.net.m.Info.Network {
+	if a.net.m == nil || !a.net.m.Joined() || k.Network != a.net.m.Told().Network {
 		return
 	}
 	a.join = joinHere{fills: a.join.fills, typed: a.join.typed}
@@ -707,7 +707,7 @@ func (a *app) netLetIn(m *netmember.Member) {
 		return
 	}
 	to := netName(m.Told())
-	if a.join.kept.Network != m.Info.Network && !a.opts.serve.on {
+	if a.join.kept.Network != m.Told().Network && !a.opts.serve.on {
 		// Nobody was asked what to share, as this join is of an older kakel.
 		a.netsh.offer = "join"
 	}

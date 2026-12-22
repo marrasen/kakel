@@ -334,7 +334,7 @@ func hubInstallDiffers(out io.Writer, m *netmember.Member, o serveOptions) {
 		return
 	}
 	for _, rl := range r.Relays {
-		if rl.Hub != nil && rl.Hub.Device == m.Info.Device {
+		if rl.Hub != nil && rl.Hub.Device == m.Told().Device {
 			for _, say := range hubDiffers(rl, o) {
 				_, _ = fmt.Fprintf(out, "%s.\n", capital(say))
 			}

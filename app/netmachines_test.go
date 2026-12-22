@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -26,9 +27,14 @@ import (
 )
 
 // sharingApp is a kakel in the network m, with its settings and server
-// list in dir.
+// list in dir. Each app has a Member of its own, as a real kakel does: two on
+// one sync at once, each in its own turns, and race (otherOnFolder).
 func sharingApp(t *testing.T, m *netmember.Member, dir string) *app {
 	t.Helper()
+	if _, twice := sharedMembers.LoadOrStore(m, true); twice {
+		t.Fatal("two apps are given one Member: give the second its own, with otherOnFolder")
+	}
+	t.Cleanup(func() { sharedMembers.Delete(m) })
 	a := netApp(t)
 	s, err := settings.Load(filepath.Join(dir, "settings.json"))
 	must(t, err)
@@ -40,6 +46,18 @@ func sharingApp(t *testing.T, m *netmember.Member, dir string) *app {
 	a.net.m, a.net.info = m, m.Info
 	a.net.cur.Store(m)
 	return a
+}
+
+// sharedMembers are the Members that sharingApp gave an app.
+var sharedMembers sync.Map
+
+// otherOnFolder is another kakel on the folder of m: the same network, with a
+// Member of its own.
+func otherOnFolder(t *testing.T, m *netmember.Member) *netmember.Member {
+	t.Helper()
+	other, err := netmember.Open(m.Dir)
+	must(t, err)
+	return other
 }
 
 // sharedNamed is the shared machine called name in a's server list.
@@ -369,7 +387,7 @@ func TestASharedHostKeyIsKnownOnEveryKakel(t *testing.T) {
 	cfg.SharedKeys.Learned("picard.example:22", host)
 	waitFor(t, a, "the key kept", func() bool { return len(sharedKeysOf{a}.Known("picard.example:22")) == 1 && a.netsh.writing == 0 })
 
-	b := sharingApp(t, l.m, testhome.Dir(t))
+	b := sharingApp(t, otherOnFolder(t, l.m), testhome.Dir(t))
 	b.netReadShared()
 	waitFor(t, b, "the key on the other kakel", func() bool { return len(sharedKeysOf{b}.Known("picard.example:22")) == 1 })
 	got := sharedKeysOf{b}.Known("picard.example:22")[0]
@@ -438,9 +456,7 @@ func TestJoiningOffersToShareAndMerge(t *testing.T) {
 
 	// The desktop has picard saved as its own, under another name, and
 	// web. It reads the network itself: a may still be syncing its own.
-	m, err := netmember.Open(l.m.Dir)
-	must(t, err)
-	b := sharingApp(t, m, testhome.Dir(t))
+	b := sharingApp(t, otherOnFolder(t, l.m), testhome.Dir(t))
 	must(t, b.book.Put(remote.Host{Name: "pic", Address: "picard.example", User: "marcus", Port: 22}, ""))
 	must(t, b.book.Put(remote.Host{Name: "web", Address: "web.example"}, ""))
 	pic, _ := b.book.Lookup("pic")
@@ -586,7 +602,7 @@ func TestTwoKakelsLearningAKeyKeepOneRecord(t *testing.T) {
 	sh, _ := sharedNamed(a, "picard")
 
 	// The other kakel has read the machine, and no key.
-	b := sharingApp(t, l.m, testhome.Dir(t))
+	b := sharingApp(t, otherOnFolder(t, l.m), testhome.Dir(t))
 	b.netReadShared()
 	waitFor(t, b, "picard on the other kakel", func() bool { _, ok := sharedNamed(b, "picard"); return ok })
 

@@ -1163,7 +1163,7 @@ func (a *app) recoverWithKey(r *netmember.Rescue, look netmember.SheetLook, as r
 		req := netmember.RescueSign{Look: look, Door: re.sheet.Door, Old: old, LeavesOut: leavesOut}
 		a.netStep(func(context.Context) (err error) {
 			if here {
-				if req.Hub = as.hub(srv, r.Member().Info.Device, port); len(req.Door) == 0 {
+				if req.Hub = as.hub(srv, r.Member().Told().Device, port); len(req.Door) == 0 {
 					dir, err := a.hubDir()
 					if err != nil {
 						return err

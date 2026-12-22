@@ -262,7 +262,7 @@ func (a *app) netPortsUse() {
 	for _, u := range uses {
 		var found []string
 		for id, n := range a.net.names {
-			if id == m.Info.Device || !strings.EqualFold(n, u.kakel) {
+			if id == m.Told().Device || !strings.EqualFold(n, u.kakel) {
 				continue
 			}
 			if a.net.roster != nil {

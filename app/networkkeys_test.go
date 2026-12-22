@@ -47,7 +47,7 @@ func TestAListedKeyGoesToTheSharedMachines(t *testing.T) {
 		t.Error("a line that isn't a key was not refused")
 	}
 
-	b := sharingApp(t, l.m, testhome.Dir(t))
+	b := sharingApp(t, otherOnFolder(t, l.m), testhome.Dir(t))
 	b.net.roster = r
 	b.netReadShared()
 	waitFor(t, b, "the list on the other kakel", func() bool { return len(b.netKeysState().Listed) == 1 })
