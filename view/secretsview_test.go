@@ -47,6 +47,37 @@ func TestTheSecretsPaneFindsAndShowsWholly(t *testing.T) {
 	}
 }
 
+// A secret kept on this computer only says so in its row, and trouble with
+// their file folds in under the header and away again.
+func TestTheSecretsPaneSaysWhatIsKeptHere(t *testing.T) {
+	win, _, publish := windowStage(t)
+	st := app.State{
+		Panes: []app.Pane{{ID: "p1", Title: "Secrets", Kind: app.KindSecrets}}, Layout: boxLayout(&app.Box{Pane: "p1"}), Focus: "p1",
+		Secrets: app.Secrets{Exists: true, Open: true, HereTrouble: "The secrets kept on this computer only can't be read.",
+			Items: []app.SecretItem{{ID: "1", Name: "db", Kind: secrets.Password, Here: true},
+				{ID: "2", Name: "mail", Kind: secrets.Password}}},
+	}
+	publish(st)
+	p := win.secrets
+	if p == nil {
+		t.Fatal("no secrets pane")
+	}
+	if row := p.table.Row(secretKey(st.Secrets.Items[0])); row.Cells[3] != "On this computer only" {
+		t.Errorf("the kept one's row is %q", row.Cells)
+	}
+	if row := p.table.Row("2"); row.Cells[3] != "" {
+		t.Errorf("the synced one's row is %q", row.Cells)
+	}
+	if !p.hereTroubleFold.Open() || p.hereTrouble.Text != st.Secrets.HereTrouble {
+		t.Errorf("the trouble isn't shown: %q", p.hereTrouble.Text)
+	}
+	st.Secrets.HereTrouble = ""
+	publish(st)
+	if p.hereTroubleFold.Open() {
+		t.Error("the trouble stays open once it is gone")
+	}
+}
+
 // Typed into who a secret is for, a server's name completes.
 func TestAServersNameCompletes(t *testing.T) {
 	names := []string{"prod-db", "prod-web", "desk"}
@@ -166,5 +197,103 @@ func TestANoteTakesSeveralLines(t *testing.T) {
 	lastWindow.Frame(time.Second / 60)
 	if note.Text() != "one\ntwo" || len(lastWindow.Client().Intents()) != 0 {
 		t.Fatalf("the note reads %q, with %d intents sent", note.Text(), len(lastWindow.Client().Intents()))
+	}
+}
+
+// A secret that changes where it is kept in place, as Let sync keeps its
+// ID, doesn't pop: its row shrinks out as the new one grows in, on every
+// frame, and the cursor stays on it.
+func TestASecretKeptElsewhereInPlaceMovesToIt(t *testing.T) {
+	win, _, publish := windowStage(t)
+	st := app.State{
+		Panes: []app.Pane{{ID: "p1", Title: "Secrets", Kind: app.KindSecrets}}, Layout: boxLayout(&app.Box{Pane: "p1"}), Focus: "p1",
+		Secrets: app.Secrets{Exists: true, Open: true,
+			Items: []app.SecretItem{{ID: "1", Name: "db", Kind: secrets.Password, Here: true},
+				{ID: "2", Name: "mail", Kind: secrets.Password}}},
+	}
+	publish(st)
+	settle()
+	p := win.secrets
+	kept := secretKey(st.Secrets.Items[0])
+	p.table.SetCursor(kept, lastUI)
+	full, ok := p.table.RowRect(kept)
+	if !ok {
+		t.Fatal("the kept row isn't drawn")
+	}
+	st.Secrets.Items[0].Here = false
+	publish(st)
+	synced := secretKey(st.Secrets.Items[0])
+	if synced == kept {
+		t.Fatal("the row keeps its key")
+	}
+	var heights []float32
+	for range 40 {
+		frames(1)
+		r, ok := p.table.RowRect(synced)
+		if !ok {
+			heights = append(heights, 0)
+			continue
+		}
+		heights = append(heights, r.Size().H)
+	}
+	if heights[0] >= full.Size().H {
+		t.Errorf("the new row is whole in the first frame: %v", heights)
+	}
+	for i := 1; i < len(heights); i++ {
+		if heights[i] < heights[i-1]-0.5 {
+			t.Errorf("the new row shrinks on its way in: %v", heights)
+			break
+		}
+	}
+	if last := heights[len(heights)-1]; last < full.Size().H-0.5 {
+		t.Errorf("the new row ends at %v of %v", last, full.Size().H)
+	}
+	if k, ok := p.table.Cursor(); !ok || k != synced {
+		t.Errorf("the cursor is on %q", k)
+	}
+	if row := p.table.Row(synced); row.Cells[3] != "" {
+		t.Errorf("the row says %q", row.Cells)
+	}
+}
+
+// The line saying that the secrets kept on this computer only are missing
+// has an OK that folds in beside it, frame by frame, and dismisses it. One
+// saying what still is has none.
+func TestTheSecretsNoticeHasAnOKWhereItCanBeDismissed(t *testing.T) {
+	win, _, publish := windowStage(t)
+	st := app.State{
+		Panes: []app.Pane{{ID: "p1", Title: "Secrets", Kind: app.KindSecrets}}, Layout: boxLayout(&app.Box{Pane: "p1"}), Focus: "p1",
+		Secrets: app.Secrets{Exists: true, Open: true, HereTrouble: "Can't read the secrets kept on this computer only: see the Window Log",
+			Items: []app.SecretItem{{ID: "2", Name: "mail", Kind: secrets.Password}}},
+	}
+	publish(st)
+	settle()
+	p := win.secrets
+	if p.hereOKFold.Open() {
+		t.Error("an OK beside a line that can't be dismissed")
+	}
+	st.Secrets.HereTrouble, st.Secrets.HereDismiss = "1 secret kept on this computer only is missing: their file, secrets-here.json, was not found", true
+	publish(st)
+	var widths []float32
+	for range 30 {
+		frames(1)
+		b, ok := lastUI.Bounds(p.hereOKFold)
+		if !ok {
+			t.Fatal("the OK isn't drawn")
+		}
+		widths = append(widths, b.Size().W)
+	}
+	if widths[0] <= 0 || widths[0] >= widths[len(widths)-1] {
+		t.Errorf("the OK doesn't fold in: %v", widths)
+	}
+	ok, _ := lastUI.Bounds(p.hereOK)
+	drainIntents()
+	click(ok.Center(), gi.ButtonPrimary)
+	got := sentIntents()
+	if len(got) != 1 {
+		t.Fatalf("the OK sent %v", got)
+	}
+	if _, ok := got[0].(app.DismissSecretsNotice); !ok {
+		t.Errorf("the OK sent %T", got[0])
 	}
 }

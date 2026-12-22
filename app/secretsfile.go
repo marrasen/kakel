@@ -74,9 +74,26 @@ func (a *app) exportSecretsTo(at string) {
 		if err != nil {
 			return err
 		}
-		a.worked("Secrets exported", fmt.Sprintf("%s in plain text, to %s. Import it as Chrome or Other CSV, then remove the file.", words.Count(len(out), "secret"), at), "")
+		said := fmt.Sprintf("%s in plain text, to %s", words.Count(len(out), "secret"), at)
+		if n := keptHere(out); n > 0 {
+			// The vault file alone never holds these: the export is their
+			// one copy anywhere else.
+			said += fmt.Sprintf(", with the %d kept on this computer only, marked so in the here column: kakel's import keeps them on this computer only again", n)
+		}
+		a.worked("Secrets exported", said+". Import it as Chrome or Other CSV, then remove the file.", "")
 		return nil
 	})
+}
+
+// keptHere counts the secrets kept on this computer only of out.
+func keptHere(out []secrets.Export) int {
+	n := 0
+	for _, e := range out {
+		if e.Here {
+			n++
+		}
+	}
+	return n
 }
 
 // importSecrets reads the secrets in a file another manager wrote.
@@ -104,13 +121,17 @@ func (a *app) importSecrets(in ImportSecrets) {
 		case Replace:
 			dup = secrets.ReplaceThem
 		}
-		added, skipped, err := v.Import(read, dup)
+		r, err := v.ImportSecrets(read, dup)
 		if err != nil {
 			return err
 		}
-		said := words.Count(added, "secret") + " read in"
-		if skipped > 0 {
-			said += fmt.Sprintf(", %d left as they were", skipped)
+		said := words.Count(r.Added, "secret") + " read in"
+		if r.Skipped > 0 {
+			said += fmt.Sprintf(", %d left as they were", r.Skipped)
+		}
+		if r.NotKept > 0 {
+			// Logged where it is decided (secrets.ImportSecrets).
+			said += ". " + notKeptWords(r)
 		}
 		keys := 0
 		for _, e := range read {
@@ -124,4 +145,15 @@ func (a *app) importSecrets(in ImportSecrets) {
 		a.worked("Secrets imported", said+". Every secret in "+at+" is in plain text, so remove it.", "")
 		return nil
 	})
+}
+
+// notKeptWords says, for the import's notice, how many secrets kept on this
+// computer only an import left out, and why: they never go in the secrets
+// that sync.
+func notKeptWords(r secrets.Imported) string {
+	what := words.Count(r.NotKept, "secret") + " kept on this computer only left out"
+	if errors.Is(r.NotKeptWhy, secrets.ErrNoHere) {
+		return what + ": this kakel keeps no secrets on this computer only"
+	}
+	return what + ": the secrets kept on this computer only can't be read. Import the file again once they can"
 }

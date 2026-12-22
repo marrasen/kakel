@@ -19,6 +19,7 @@ import (
 	"github.com/marrasen/gunim/icon"
 	gi "github.com/marrasen/gunim/input"
 	"github.com/marrasen/gunim/paint"
+	"github.com/marrasen/gunim/theme"
 	"github.com/marrasen/gunim/widget"
 
 	"github.com/marrasen/kakel/remote"
@@ -47,6 +48,15 @@ type secretsPane struct {
 	typ, cp, reveal, change, remove   *widget.Button
 	addKey, addPass, removeKey        *widget.Button
 	keyNames                          map[widget.Key]app.SecretKey
+	// hereTrouble says why the secrets kept on this computer only can't
+	// be read, folding in under the header while there is something to
+	// say.
+	hereTrouble     *widget.Label
+	hereTroubleFold *widget.Fold
+	// hereOK dismisses the line, where it says what happened and not what
+	// still is, folding in beside it then.
+	hereOK     *widget.Button
+	hereOKFold *widget.Fold
 }
 
 // Handle implements [gunim.Handler]: the keyboard coming into the pane
@@ -65,6 +75,7 @@ func newSecretsPane(w *Window) *secretsPane {
 		widget.TableColumn{Title: "Name"},
 		widget.TableColumn{Title: "User or key", Width: 200},
 		widget.TableColumn{Title: "Kind", Width: 110},
+		widget.TableColumn{Title: "Where", Width: 170},
 	)
 	p.table.Row = func(k widget.Key) widget.TableRow {
 		it := p.byID[k]
@@ -72,12 +83,21 @@ func newSecretsPane(w *Window) *secretsPane {
 		if it.File != "" {
 			kind = "key passphrase"
 		}
-		return widget.TableRow{Cells: []string{it.Name, secretFor(it), kind}}
+		return widget.TableRow{Cells: []string{it.Name, secretFor(it), kind, secretWhere(it)}}
 	}
+	p.hereTrouble = widget.NewLabel("")
+	p.hereTrouble.Fades, p.hereTrouble.Color, p.hereTrouble.Size = true, widget.FieldErrorInk, widget.CaptionSize
+	p.hereOK = widget.NewButton("OK")
+	p.hereOK.OnClick = widget.Sends(app.DismissSecretsNotice{})
+	p.hereOKFold = widget.NewFold(p.hereOK, false)
+	p.hereOKFold.Axis = widget.Horizontal
+	trouble := widget.Row(p.hereTrouble, p.hereOKFold).Grow(p.hereTrouble, 1)
+	trouble.Cross, trouble.Gap = widget.CrossCenter, secretsTroubleGap
+	p.hereTroubleFold = widget.NewFold(under(trouble, secretsTroublePad), false)
 	p.find = widget.NewTextField()
 	p.find.Placeholder, p.find.Icon, p.find.Clearable = "Search", icon.Search, true
 	p.find.OnChange = func(_ string, u *gunim.UI) gunim.Intent { p.show(p.st, u); return nil }
-	p.table.OnActivate = func(k widget.Key, u *gunim.UI) gunim.Intent { return app.CopySecret{ID: string(k)} }
+	p.table.OnActivate = func(k widget.Key, u *gunim.UI) gunim.Intent { return app.CopySecret{ID: p.byID[k].ID} }
 	// The fingerprint in a column of its own, wide enough for all of
 	// it: half of one can seem to match the wrong key.
 	p.keys = widget.NewTable(widget.TableColumn{Title: "Key"}, widget.TableColumn{Title: "", Width: 150},
@@ -144,7 +164,7 @@ func newSecretsPane(w *Window) *secretsPane {
 		}
 		return nil
 	}
-	p.col = widget.Column(p.head, p.find, p.table, p.act, p.opens, p.keys).Grow(p.table, 3).Grow(p.keys, 1)
+	p.col = widget.Column(p.head, p.hereTroubleFold, p.find, p.table, p.act, p.opens, p.keys).Grow(p.table, 3).Grow(p.keys, 1)
 	p.col.Cross, p.col.Gap = widget.CrossStretch, noGap
 	return p
 }
@@ -156,13 +176,23 @@ func (p *secretsPane) show(st app.Secrets, u *gunim.UI) {
 	keys := make([]widget.Key, 0, len(st.Items))
 	finding := strings.ToLower(strings.TrimSpace(p.find.Text()))
 	for _, it := range st.Items {
-		p.byID[widget.Key(it.ID)] = it
+		k := secretKey(it)
+		p.byID[k] = it
 		if finding != "" && !strings.Contains(strings.ToLower(it.Name+" "+secretFor(it)), finding) {
 			continue
 		}
-		keys = append(keys, widget.Key(it.ID))
+		keys = append(keys, k)
 	}
 	p.table.SetKeys(keys, u)
+	if st.HereTrouble != "" {
+		// Kept as it folds away, so the words go with it.
+		p.hereTrouble.Text = st.HereTrouble
+	}
+	p.hereTroubleFold.SetOpen(st.Open && st.HereTrouble != "", u)
+	if st.HereTrouble != "" {
+		// Kept as the line folds away, as its words are.
+		p.hereOKFold.SetOpen(st.HereDismiss, u)
+	}
 	clear(p.keyNames)
 	var slots []widget.Key
 	for _, k := range st.Keys {
@@ -568,6 +598,34 @@ func secretFor(it app.SecretItem) string {
 		return it.File
 	}
 	return it.User
+}
+
+// secretsTroublePad is the room round the line saying the secrets kept on
+// this computer only don't read: in from the edge as the header's words are.
+var secretsTroublePad = theme.Insets("kakel.secrets.trouble.pad", geom.Insets{Left: 12, Right: 12, Top: 6, Bottom: 8})
+
+// secretsTroubleGap is the room between that line and its OK button.
+var secretsTroubleGap = theme.Length("kakel.secrets.trouble.gap", 12)
+
+// secretKey is the row of a secret in the list: its ID, and where it is
+// kept. A table cell has no fade of its own, so where a secret changes in
+// place, as Let sync keeps its ID, its row is another: the one that was
+// shrinks out as the new one grows in, and the cursor stays on its place.
+func secretKey(it app.SecretItem) widget.Key {
+	if it.Here {
+		return widget.Key(it.ID + "\x00here")
+	}
+	return widget.Key(it.ID)
+}
+
+// secretWhere is where a secret is kept, as the list shows it: said only
+// of one kept on this computer only, out of the vault file and never
+// synced.
+func secretWhere(it app.SecretItem) string {
+	if it.Here {
+		return "On this computer only"
+	}
+	return ""
 }
 
 // keyFingerprint is a key's fingerprint as the list shows it: none for

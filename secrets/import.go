@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"slices"
 	"strings"
 )
@@ -41,6 +42,7 @@ var columns = map[string][]string{
 	"kind":     {"kind"},
 	"file":     {"file"},
 	"logins":   {"logins"},
+	"here":     {"here"},
 }
 
 // ErrNothingToRead says a file has no column an import could use.
@@ -126,6 +128,8 @@ func rowOf(at map[string]int, row []string) (Export, bool) {
 	}
 	// Where it signs in: it is only ever sent to the machines named.
 	e.Logins = strings.Fields(get("logins"))
+	// Kept on this computer only, as kakel's own export says.
+	e.Here = strings.EqualFold(get("here"), "yes")
 	switch {
 	case e.Kind == Note:
 		e.Value = notes
@@ -192,101 +196,187 @@ func firstOf(of ...string) string {
 	return "imported"
 }
 
-// Import puts many secrets in at once, and writes the file once.
+// Import is ImportSecrets in two counts: those put in, and those left as
+// they were.
+func (v *Vault) Import(in []Export, dup Duplicates) (added, skipped int, err error) {
+	r, err := v.ImportSecrets(in, dup)
+	return r.Added, r.Skipped, err
+}
+
+// Imported says what ImportSecrets did, in numbers.
+type Imported struct {
+	// Added counts the secrets put in, and Skipped those left as they were.
+	Added, Skipped int
+	// NotKept counts the secrets the file says are kept on this computer
+	// only that were left out, as there was nowhere here to keep them:
+	// NotKeptWhy says why (ErrHereUnread, or ErrNoHere).
+	NotKept    int
+	NotKeptWhy error
+}
+
+// ImportSecrets puts many secrets in at once, and writes each file once.
 //
 // One save rather than one per secret: a file of two hundred logins is
 // two hundred writes otherwise, and a failure half way through leaves
 // half of them in.
 //
 // The keys of the user's network are left out (Kind.OfNetwork), and are
-// in neither count.
-func (v *Vault) Import(in []Export, dup Duplicates) (added, skipped int, err error) {
+// in no count.
+//
+// A password or note the file says is kept on this computer only (kakel's
+// own export says so) goes in this computer's own file, and never in the
+// vault file, which syncs: where that file can't be written, as it doesn't
+// read, it is left out, counted in NotKept, and logged without a name or a
+// value. It replaces only an item kept here, and else is a new one kept
+// here. Any other replaces the item of the vault file that matches it, and
+// one kept here only where the vault file has none.
+func (v *Vault) ImportSecrets(in []Export, dup Duplicates) (Imported, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	var r Imported
 	if v.data == nil {
-		return 0, 0, ErrLocked
+		return r, ErrLocked
 	}
+	done, err := v.lockFiles()
+	if err != nil {
+		return r, err
+	}
+	defer done()
 	v.refresh()
 	v.touch()
-	was := slices.Clone(v.items)
+	was, wasHere := slices.Clone(v.items), cloneHere(v.here)
+	undo := func() { v.items, v.here = was, wasHere }
+	// hereOK says whether this computer's own file takes what is kept
+	// here: asked once, at the first such secret, as one sealed with
+	// another data key is set aside then (hereUsable).
+	var hereErr error
+	asked := false
+	hereOK := func() bool {
+		if !asked {
+			asked, hereErr = true, v.hereUsable()
+		}
+		return hereErr == nil
+	}
+	inVault, inHere := false, false
 	now := v.now()
+	add := func(e Export, here bool) error {
+		id, err := newID()
+		if err != nil {
+			return err
+		}
+		it := e.Item
+		it.ID, it.Made, it.Changed, it.Here = id, now, now, false
+		if it.Kind == "" {
+			it.Kind = Password
+		}
+		// The same guard as Put: a passphrase for a key the vault
+		// already has one for is passed over rather than refused, as the
+		// rest of the file is worth having. Keeping both is right for a
+		// password and impossible for a key's passphrase: the vault takes
+		// one per key file, and two would leave the user unable to say
+		// which locks the key.
+		if err := v.onlyPassphraseFor(it); err != nil {
+			r.Skipped++
+			return nil
+		}
+		if here {
+			v.here = append(v.here, hereEntry{entry: entry{Item: it, Value: e.Value}})
+			inHere = true
+		} else {
+			v.items = append(v.items, entry{Item: it, Value: e.Value})
+			inVault = true
+		}
+		r.Added++
+		return nil
+	}
+	replace := func(it Item, e Export) entry {
+		it.User, it.Changed = e.User, now
+		// Only where the file says something. A file with no notes
+		// column is not a file saying the notes are empty, and nothing
+		// on screen shows these, so emptying them is a loss nobody would
+		// see: a Chrome export over a KeePassXC import would take the
+		// recovery codes with it.
+		if e.URL != "" {
+			it.URL = e.URL
+		}
+		if e.Notes != "" {
+			it.Notes = e.Notes
+		}
+		return entry{Item: it, Value: e.Value}
+	}
 	for _, e := range in {
 		if strings.TrimSpace(e.Name) == "" || e.Kind.OfNetwork() {
 			continue
 		}
-		at := slices.IndexFunc(v.items, func(held entry) bool { return sameSecret(held.Item, e.Item) })
+		here := e.Here && (e.Kind == "" || e.Kind == Password || e.Kind == Note)
+		if here && !hereOK() {
+			r.NotKept++
+			continue
+		}
+		at := slices.IndexFunc(v.items, func(held entry) bool { return held.Kind != VaultKey && sameSecret(held.Item, e.Item) })
+		h := slices.IndexFunc(v.here, func(held hereEntry) bool { return sameSecret(held.Item, e.Item) })
+		if here {
+			// Matched with what is kept here alone: a kept value never
+			// goes over an item of the vault file.
+			at = -1
+		} else if at >= 0 {
+			// The item of the vault file first: one kept here by the same
+			// name keeps its value.
+			h = -1
+		}
 		switch {
-		case at < 0:
-			id, err := newID()
-			if err != nil {
-				v.items = was
-				return 0, 0, err
+		case at < 0 && h < 0:
+			if err := add(e, here); err != nil {
+				undo()
+				return Imported{}, err
 			}
-			it := e.Item
-			it.ID, it.Made, it.Changed = id, now, now
-			if it.Kind == "" {
-				it.Kind = Password
-			}
-			if err := v.onlyPassphraseFor(it); err != nil {
-				// A passphrase for a key the vault already has one for.
-				// Passed over rather than refused: the rest of the file
-				// is worth having.
-				skipped++
-				continue
-			}
-			v.items = append(v.items, entry{Item: it, Value: e.Value})
-			added++
 		case dup == SkipThem:
-			skipped++
+			r.Skipped++
+		case dup == ReplaceThem && h >= 0:
+			// Kept on this computer only: replaced there, and kept here.
+			v.here[h].entry = replace(v.here[h].Item, e)
+			inHere = true
+			r.Added++
 		case dup == ReplaceThem:
-			it := v.items[at].Item
-			it.User, it.Changed = e.User, now
-			// Only where the file says something. A file with no notes
-			// column is not a file saying the notes are empty, and
-			// nothing on screen shows these, so emptying them is a loss
-			// nobody would see: a Chrome export over a KeePassXC import
-			// would take the recovery codes with it.
-			if e.URL != "" {
-				it.URL = e.URL
-			}
-			if e.Notes != "" {
-				it.Notes = e.Notes
-			}
-			v.items[at] = entry{Item: it, Value: e.Value}
-			added++
+			v.items[at] = replace(v.items[at].Item, e)
+			inVault = true
+			r.Added++
 		default:
-			id, err := newID()
-			if err != nil {
-				v.items = was
-				return 0, 0, err
+			// Reading this window's own export back in with the answer it
+			// offers first comes through here.
+			if err := add(e, here); err != nil {
+				undo()
+				return Imported{}, err
 			}
-			it := e.Item
-			it.ID, it.Made, it.Changed = id, now, now
-			if it.Kind == "" {
-				it.Kind = Password
-			}
-			// The same guard the branch above has. Keeping both is
-			// right for a password and impossible for a key's
-			// passphrase: the vault takes one per key file, and two
-			// would leave the user unable to say which locks the key.
-			// Reading this window's own export back in with the answer
-			// it offers first went straight through this branch.
-			if err := v.onlyPassphraseFor(it); err != nil {
-				skipped++
-				continue
-			}
-			v.items = append(v.items, entry{Item: it, Value: e.Value})
-			added++
 		}
 	}
-	if added == 0 {
-		return 0, skipped, nil
+	if r.NotKept > 0 {
+		r.NotKeptWhy = hereErr
+		log.Printf("secrets: an import left out %d secrets kept on this computer only, as they can't be kept here: %v", r.NotKept, hereErr)
 	}
-	if err := v.save(); err != nil {
-		v.items = was
-		return 0, 0, err
+	if r.Added == 0 {
+		undo()
+		return Imported{Skipped: r.Skipped, NotKept: r.NotKept, NotKeptWhy: r.NotKeptWhy}, nil
 	}
-	return added, skipped, nil
+	if inHere {
+		if err := v.saveHere(); err != nil {
+			undo()
+			return Imported{}, err
+		}
+	}
+	if inVault {
+		if err := v.save(); err != nil {
+			undo()
+			if inHere {
+				if err := v.saveHere(); err != nil {
+					log.Printf("secrets: write the secrets kept on this computer only: %v", err)
+				}
+			}
+			return Imported{}, err
+		}
+	}
+	v.noteHere()
+	return r, nil
 }
 
 // sameSecret reports whether an imported secret is one the vault

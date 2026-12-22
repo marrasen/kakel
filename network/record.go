@@ -37,6 +37,7 @@ const (
 	// KindSheet is the network's one record of what its newest recovery
 	// sheet says (SheetRecord).
 	KindSheet = "sheet" // shared
+	// KindSecret, a synced password or note, is shared too (secretrecord.go).
 
 	KindDevice        = "device"         // own: the device's name and details
 	KindDeviceMachine = "device-machine" // own: a machine only that device reaches
@@ -46,7 +47,7 @@ const (
 
 func sharedKind(k string) bool {
 	return k == KindMachine || k == KindFolder || k == KindHostKey || k == KindAuthKeys ||
-		k == KindPhone || k == KindPhoneSettings || k == KindSheet
+		k == KindPhone || k == KindPhoneSettings || k == KindSheet || k == KindSecret
 }
 
 func ownKind(k string) bool {

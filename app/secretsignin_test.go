@@ -406,3 +406,34 @@ func TestWhatIsAPasswordQuestion(t *testing.T) {
 		t.Errorf("[::1]:22 is %q", got)
 	}
 }
+
+// A new password typed for one login of a secret kept on this computer only,
+// which other logins share, is kept on this computer only too: it never goes
+// in the secrets that sync.
+func TestANewPasswordForALoginOfAKeptSecretStaysKept(t *testing.T) {
+	a, _ := secretsApp(t)
+	startVault(t, a)
+	if a.secrets.HerePath() == "" {
+		t.Fatal("these secrets keep nothing on this computer only")
+	}
+	shared, err := a.secrets.Put(secrets.Item{Name: "work", Kind: secrets.Password, Logins: []string{"me@a.example", "me@b.example"}, Here: true}, "old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !shared.Here {
+		t.Fatal("not kept here")
+	}
+	a.keepSignIns(&signIns{list: []signIn{{login: "me@b.example", user: "me", value: "new"}}})
+	if got, _ := a.secrets.PasswordFor("me@b.example"); got != "new" {
+		t.Fatalf("this login signs in with %q", got)
+	}
+	items, err := a.secrets.Items()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range items {
+		if !it.Here {
+			t.Errorf("%s is in the secrets that sync", it.Name)
+		}
+	}
+}

@@ -297,6 +297,13 @@ type Member struct {
 	// the recovery code since it started.
 	usedMu sync.Mutex
 	used   [][]byte
+	// secretsMu has one settling of the synced secrets at a time, and
+	// secretsNews is what OnSecretsCame set (secretrecords.go).
+	secretsMu   sync.Mutex
+	secretsNews atomic.Pointer[func()]
+	// secretsOut are the items of the vault file that can't be synced, as the
+	// last settling found, so that each is logged once.
+	secretsOut map[string]SecretOut
 }
 
 // Base is where networks are kept under root, which is conf.Private().

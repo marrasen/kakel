@@ -525,3 +525,48 @@ func TestSecretsWithNoTimeStayOpen(t *testing.T) {
 		t.Error("with no time to lock after, the secrets locked")
 	}
 }
+
+// A secret kept on this computer only is in a file beside the vault (in
+// kakel's private folder outside tests), not in the vault file; the pane
+// lists it as kept here, and copying, editing and Remove reach it.
+func TestASecretKeptHereIsListedAndUsedAsAnyOther(t *testing.T) {
+	a, _ := secretsApp(t)
+	startVault(t, a)
+	a.handle(PutSecret{Name: "db", User: "admin", Kind: secrets.Password, Value: "hunter2"})
+	v := a.secrets
+	if got, want := v.HerePath(), filepath.Join(filepath.Dir(a.secretsAt), secrets.HereName); got != want {
+		t.Fatalf("the kept ones are at %q, want %q", got, want)
+	}
+	view, err := v.SyncedView("net", "dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := a.st.Secrets.Items[0].ID
+	if err := v.ApplySync(view.Saves, secrets.SyncChange{State: view.State, KeepHere: []secrets.Keep{{Item: id, To: "kept-db"}}}); err != nil {
+		t.Fatal(err)
+	}
+	a.showVault()
+	if got := a.st.Secrets.Items; len(got) != 1 || got[0].ID != "kept-db" || !got[0].Here {
+		t.Fatalf("kept here, the items are %+v", got)
+	}
+	if raw, _ := os.ReadFile(a.secretsAt); strings.Contains(string(raw), "hunter2") {
+		t.Fatal("the vault file holds the value in the clear")
+	}
+	a.handle(CopySecret{ID: "kept-db"})
+	if n := a.st.Notices[len(a.st.Notices)-1]; n.Clipboard != "hunter2" {
+		t.Fatalf("copying the kept one said %+v", n)
+	}
+	a.handle(PutSecret{ID: "kept-db", Name: "database", User: "admin", Kind: secrets.Password})
+	if got := a.st.Secrets.Items; len(got) != 1 || got[0].Name != "database" || !got[0].Here {
+		t.Fatalf("renamed, the items are %+v", got)
+	}
+	a.handle(LockSecrets{})
+	if len(a.st.Secrets.Items) != 0 {
+		t.Fatal("locked, the kept one is still listed")
+	}
+	a.handle(RemoveSecret{ID: "kept-db"})
+	waitFor(t, a, "the secrets open again", func() bool { return a.st.Secrets.Open })
+	if got := a.st.Secrets.Items; len(got) != 0 {
+		t.Fatalf("removed, the items are %+v", got)
+	}
+}

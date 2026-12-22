@@ -47,6 +47,9 @@ type SyncReport struct {
 	// Relay is the address of the relay synced with, and Where where it
 	// is for a person (network.Relay.Where): a hub's Address is made up.
 	Relay, Where string
+	// rosterCurrent says that this kakel took all the roster versions the
+	// relay gave: the roster held is no older than the relay's.
+	rosterCurrent bool
 	// Took counts the records taken from the relay.
 	Took int
 	// Sent counts the records of this kakel's edits the relay took.
@@ -170,10 +173,12 @@ func (m *Member) Sync(ctx context.Context, c *relay.NetworkClient, since uint64)
 	if err := s.load(); err != nil {
 		return since, rep, err
 	}
+	s.dropAboveRoster()
 	next, err = s.pull(ctx, since, &full)
 	if err != nil {
 		return since, rep, err
 	}
+	s.noteUnread(full)
 	if s.full = full; full {
 		if _, has := s.relayHeads[m.Info.Device]; !has {
 			s.sawHead(network.Head{Writer: m.Info.Device})
@@ -304,9 +309,18 @@ type syncer struct {
 	unkept error
 	// junk are the relay's copies that won't open, by ID.
 	junk map[string]network.Sealed
+	// above are the relay's copies of synced secrets sealed with a secrets key
+	// above the roster's, pulled after the roster was taken: the roster may
+	// have changed meanwhile, so it is taken again before they are called junk
+	// (lookAgain).
+	above []network.Sealed
 	// stale are the records the relay offered older than a head says,
 	// said already.
 	stale map[string]bool
+	// unread are the synced secrets of the relay's sealed with a data key this
+	// kakel hasn't got, and read those it took a copy of, in this sync
+	// (noteUnread).
+	unread, read map[string]bool
 	// names are the kakels' names, for the sentences.
 	names map[string]string
 	// hist is every roster version held, and leftHeads every head held,
@@ -513,6 +527,7 @@ func (s *syncer) take(sl network.Sealed) {
 	}
 	if _, have := s.ring[sl.Epoch]; !have {
 		// Sealed under a key this kakel has not got yet.
+		s.unreadSecret(sl)
 		return
 	}
 	heldSl, heldRec, ok := s.held(sl.ID)
@@ -527,6 +542,12 @@ func (s *syncer) take(sl network.Sealed) {
 		return
 	case err != nil:
 		s.junk[sl.ID] = sl
+		return
+	}
+	if sl.Kind == network.KindSecret {
+		// Settled only with the secrets open (secretrecords.go).
+		s.readSecret(sl)
+		s.keepBeside(heldSl, ok, sl)
 		return
 	}
 	// Checked even when it is the copy held: a relay serving the same
@@ -592,6 +613,128 @@ func (s *syncer) take(sl network.Sealed) {
 		t.lost = s.lostWords(heldRec, rec)
 	}
 	s.taking = append(s.taking, t)
+}
+
+// keepBeside keeps the relay's copy sl of a synced secret beside the copy held,
+// heldSl when ok, to be settled with the secrets open (secretrecords.go). One
+// settled before, or the copy held, isn't kept again.
+func (s *syncer) keepBeside(heldSl network.Sealed, ok bool, sl network.Sealed) {
+	if ok && sameSealed(heldSl, sl) {
+		return
+	}
+	var prev *network.Record
+	if ok {
+		if _, rec, err := network.Unseal(s.r.Network, heldSl, s.ring); err == nil {
+			prev = &rec
+		}
+	}
+	rec, err := network.OpenRecord(s.r, s.ring, prev, sl)
+	if err != nil {
+		if !errors.Is(err, network.ErrNoKey) {
+			s.junk[sl.ID] = sl
+		}
+		return
+	}
+	if s.aboveRoster(rec) {
+		// The roster was taken before this copy was pulled: another kakel may
+		// have made a new secrets key since. Looked at again (lookAgain).
+		s.above = append(s.above, sl)
+		return
+	}
+	s.putBeside(sl)
+}
+
+// lookAgain takes the roster again, and looks again at each copy pulled that is
+// sealed with a secrets key above the roster that was taken before it (above).
+// One the roster taken now has a key for is kept beside, as any other. One
+// above this roster too is junk (review/secrets-versions.md, row 16): the
+// roster was taken after the copy was pulled, so no such key is. Where the
+// roster can't be taken now, each is kept beside, to wait: the next sync,
+// whose roster comes after it, tells.
+func (s *syncer) lookAgain(ctx context.Context) {
+	if len(s.above) == 0 {
+		return
+	}
+	above := s.above
+	s.above = nil
+	var again SyncReport
+	err := s.m.syncRoster(ctx, s.c, false, &again)
+	s.rep.Problems = append(s.rep.Problems, again.Problems...)
+	s.rep.Mended = append(s.rep.Mended, again.Mended...)
+	r, rerr := s.m.Roster()
+	if err != nil || rerr != nil || !again.rosterCurrent {
+		for _, sl := range above {
+			s.putBeside(sl)
+		}
+		return
+	}
+	if err := s.m.fetchKeys(ctx, s.c); err != nil {
+		s.rep.Problems = append(s.rep.Problems, fmt.Sprintf("Couldn't take the new data key from the hub at %s: %v.", s.where, err))
+	}
+	for _, sl := range above {
+		_, rec, err := network.Unseal(r.Network, sl, s.ring)
+		if err != nil {
+			s.putBeside(sl)
+			continue
+		}
+		if epoch, err := network.SecretEpoch(rec.Body); err == nil && aboveRoster(r, epoch) {
+			s.junk[sl.ID] = sl
+			continue
+		}
+		s.putBeside(sl)
+	}
+}
+
+// aboveRoster reports whether rec, a synced secret, is sealed with a secrets
+// key above the roster's, now that the roster is the relay's: no such key is,
+// so it is junk, and never waits (review/secrets-versions.md, row 16).
+func (s *syncer) aboveRoster(rec network.Record) bool {
+	if !s.rep.rosterCurrent {
+		return false
+	}
+	epoch, err := network.SecretEpoch(rec.Body)
+	return err == nil && aboveRoster(s.r, epoch)
+}
+
+// dropAboveRoster stops the copies kept beside that are sealed with a secrets
+// key above the roster's from waiting, now that the roster is the relay's
+// (aboveRoster): each is logged by its record's ID alone. So they can't hold an
+// item back, or count towards the most records, for ever.
+func (s *syncer) dropAboveRoster() {
+	if !s.rep.rosterCurrent || s.r.Secrets == nil {
+		return
+	}
+	beside, err := s.m.Store.Beside()
+	if err != nil {
+		return
+	}
+	for _, id := range slices.Sorted(maps.Keys(beside)) {
+		var drop []network.Sealed
+		for _, sl := range beside[id] {
+			if _, rec, err := network.Unseal(s.r.Network, sl, s.ring); err == nil && s.aboveRoster(rec) {
+				drop = append(drop, sl)
+			}
+		}
+		if len(drop) == 0 {
+			continue
+		}
+		if err := s.m.Store.SettledBeside(id, drop); err != nil {
+			s.cantKeep(recordWords(network.KindSecret, id), err)
+			continue
+		}
+		log.Printf("network: a copy of the synced secret %s is sealed with a key the roster never had: it is not taken", id)
+	}
+}
+
+// putBeside keeps sl beside the copy held (keepBeside).
+func (s *syncer) putBeside(sl network.Sealed) {
+	switch kept, err := s.m.Store.PutBeside(sl); {
+	case err != nil:
+		s.cantKeep(recordWords(sl.Kind, sl.ID), err)
+	case kept:
+		s.rep.Took++
+		s.m.secretsCame()
+	}
 }
 
 // beaten is a copy held, by its signature, that won a clash with another kakel's
@@ -725,9 +868,10 @@ func (s *syncer) away(rec network.Record) bool {
 // so: a removed kakel's key could otherwise undo an admin's take-over.
 func (s *syncer) takeLeft(sl network.Sealed) {
 	if _, have := s.ring[sl.Epoch]; !have {
+		s.unreadSecret(sl)
 		return
 	}
-	if _, ok, err := s.m.Store.Record(sl.ID); err != nil || ok {
+	if _, ok, err := s.m.Store.Record(sl.ID); err != nil || ok && sl.Kind != network.KindSecret {
 		return
 	}
 	if s.hist == nil {
@@ -748,6 +892,16 @@ func (s *syncer) takeLeft(sl network.Sealed) {
 	if _, in := s.r.Device(rec.Writer); in {
 		return
 	}
+	if sl.Kind == network.KindSecret {
+		// Kept beside, also over a copy held, and settled with the secrets
+		// open: by the removed kakel's last head, as here (row 28 of
+		// review/secrets-versions.md).
+		s.readSecret(sl)
+		if held, ok, err := s.m.Store.Record(sl.ID); err == nil && !(ok && sameSealed(held, sl)) {
+			s.putBeside(sl)
+		}
+		return
+	}
 	old, ok := listing(s.r, s.hist, sl)
 	if !ok || !headNames(old, s.leftHeads, rec) {
 		return
@@ -757,6 +911,63 @@ func (s *syncer) takeLeft(sl network.Sealed) {
 		s.rep.Took++
 	case !errors.Is(err, network.ErrChanged):
 		s.cantKeep(whatRecord(rec), err)
+	}
+}
+
+// unreadSecret notes sl, a copy of the relay's that this kakel can't open as
+// it lacks its data key, where it is a synced secret (noteUnread).
+func (s *syncer) unreadSecret(sl network.Sealed) {
+	if sl.Kind != network.KindSecret {
+		return
+	}
+	if s.unread == nil {
+		s.unread = map[string]bool{}
+	}
+	s.unread[sl.ID] = true
+}
+
+// readSecret notes that a copy of the synced secret sl was taken (noteUnread).
+func (s *syncer) readSecret(sl network.Sealed) {
+	if s.read == nil {
+		s.read = map[string]bool{}
+	}
+	s.read[sl.ID] = true
+}
+
+// noteUnread keeps, in the store, the synced secrets the relay holds that this
+// kakel couldn't take as it lacks their data key: a kakel let in after a
+// removal has only the newest, and the relay's copies are sealed with the one
+// before until a kakel that has it seals them again. The settling waits for
+// them before it makes a new record of an item that may be one of them
+// (settling.behind). A full pull says all that is unread; one that reads what
+// changed adds to it, and takes out what it took.
+func (s *syncer) noteUnread(full bool) {
+	was, err := s.m.Store.SecretsUnread()
+	if err != nil {
+		log.Printf("network: read which synced passwords and notes the hub holds can't be read yet: %v", err)
+		return
+	}
+	now := make(map[string]int64, len(s.unread))
+	for id, at := range was {
+		if !full && !s.read[id] {
+			now[id] = at
+		}
+	}
+	for id := range s.unread {
+		if s.read[id] {
+			continue
+		}
+		if at, ok := was[id]; ok {
+			now[id] = at
+		} else {
+			now[id] = Now().UnixMilli()
+		}
+	}
+	if maps.Equal(now, was) || len(now) == 0 && len(was) == 0 {
+		return
+	}
+	if err := s.m.Store.PutSecretsUnread(now); err != nil {
+		log.Printf("network: note the synced passwords and notes the hub holds that can't be read yet: %v", err)
 	}
 }
 
@@ -945,6 +1156,33 @@ func (s *syncer) pushEdits(ctx context.Context) error {
 					s.owed = true
 					again = true
 					continue
+				}
+				if rel.Revision > p.base && p.top.Kind == network.KindSecret {
+					heldSl, ok, _ := s.m.Store.Record(id)
+					switch {
+					case ok && sameSealed(heldSl, rel) && heldSl.Sealer == s.m.Info.Device:
+						// The relay holds this kakel's copy held: the edits
+						// below it are sent, as it was made on them.
+						for _, e := range p.edits {
+							if err := s.m.Store.SentTo(s.c.Addr, e); err != nil {
+								s.rep.Problems = append(s.rep.Problems, fmt.Sprintf("Couldn't take a sent edit out of the outbox: %v.", err))
+							}
+						}
+						continue
+					case ok && heldSl.Sealer == s.m.Info.Device && heldSl.Revision > rel.Revision && s.m.Store.BesideSettled(rel):
+						// The relay's copy was settled here, and the copy held is
+						// what came of it, which a stop kept out of the outbox:
+						// it goes in this edit's place.
+						p.top = heldSl
+					default:
+						// Another kakel's copy, past the one this edit was made
+						// on: it waits beside, and the edit with it, until the
+						// secrets are open (secretrecords.go). Never decided by
+						// the clock, also where a head says the relay holds the
+						// record back.
+						s.keepBeside(heldSl, ok, rel)
+						continue
+					}
 				}
 				if rel.Revision > p.base && !s.stale[id] {
 					if !settled[id] {
@@ -1168,6 +1406,7 @@ func (s *syncer) unsettled(rec network.Record, err error) {
 // with edits waiting were settled with the outbox. An error says the relay
 // stopped answering, or ctx ended, before all were.
 func (s *syncer) mend(ctx context.Context) error {
+	s.lookAgain(ctx)
 	for id, bad := range s.junk {
 		if s.queued(id) {
 			continue
@@ -1235,6 +1474,11 @@ func (s *syncer) refill(ctx context.Context) error {
 			continue
 		}
 		if sl.Epoch > s.r.Epoch || network.CheckSealed(s.r, sl) != nil {
+			continue
+		}
+		if has && sl.Kind == network.KindSecret && !(sl.Revision > rel.Revision && s.m.Store.BesideSettled(rel)) {
+			// The relay's copy is settled with the secrets open: until it
+			// is, nothing goes over it (secretrecords.go).
 			continue
 		}
 		base := uint64(0)
@@ -1503,6 +1747,7 @@ var kindWords = map[string]string{
 	network.KindPort:          "the port",
 	network.KindPhone:         "the phone",
 	network.KindPhoneSettings: "the phone settings",
+	network.KindSecret:        "the synced secret",
 }
 
 // whatRecord names a record in a sentence: its kind and its ID. Never what
@@ -1579,6 +1824,7 @@ func (m *Member) syncRoster(ctx context.Context, c *relay.NetworkClient, full bo
 	var wait *forkWaitsError
 	switch {
 	case err == nil:
+		rep.rosterCurrent = true
 	case ctx.Err() != nil:
 		return ctx.Err()
 	case errors.As(err, &wait) || hubWaits(err):

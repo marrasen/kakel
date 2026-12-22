@@ -42,8 +42,8 @@ import (
 //     each sync while the store is open, and before anything is sealed. It
 //     costs nothing when none is.
 //   - SecretsKeys gives the keys: seal with the first one only while it returns
-//     no error, and open with any of them. A record sealed with an older key is
-//     to be sealed again with the newest (#473).
+//     no error, and open with any of them. SettleSecrets (secretrecords.go)
+//     seals a record sealed with an older key again with the newest.
 //   - ErrSecretsNew, from that or from MendSecrets, says that this computer can't
 //     tell whether its user agreed to the key there is. That may be a thief's
 //     work, and may be the user's own: the page must not say that it is the one

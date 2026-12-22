@@ -54,6 +54,12 @@ type Secrets struct {
 	// LockAfter is how long the secrets may go unused before they lock
 	// themselves, 0 for never. Known only while they are open.
 	LockAfter time.Duration
+	// HereTrouble says why the secrets kept on this computer only can't
+	// be read, or what became of their file: "" for nothing to say.
+	// HereDismiss says that the user may dismiss it
+	// (DismissSecretsNotice).
+	HereTrouble string
+	HereDismiss bool
 }
 
 // SecretEdit is a secret to change, with what is saved in it, sent to
@@ -72,6 +78,9 @@ type SecretItem struct {
 	// Logins are where it signs in, user@host, for a picker to put it
 	// first for a pane on one of those machines.
 	Logins []string
+	// Here says it is kept on this computer only, out of the vault file
+	// and never synced.
+	Here bool
 }
 
 // SecretKey is something that opens the vault: a key, or the vault's
@@ -92,6 +101,10 @@ type (
 	UnlockSecrets struct{}
 	// LockSecrets locks the vault.
 	LockSecrets struct{}
+	// DismissSecretsNotice takes away the line about the secrets kept on
+	// this computer only, where it may be dismissed: of those missing, it
+	// is never said again.
+	DismissSecretsNotice struct{}
 	// PutSecret keeps a secret: a new one when ID is empty. An empty
 	// Value on a change keeps the value saved.
 	PutSecret struct {
@@ -144,9 +157,29 @@ func (a *app) vault() (*secrets.Vault, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := a.keepHere(v); err != nil {
+		return nil, err
+	}
 	a.secrets = v
 	go a.lockWhenUnused(a.ctx)
 	return v, nil
+}
+
+// keepHere tells the vault v where the secrets kept on this computer only
+// are: in kakel's private folder (conf.Private), the local profile and not
+// the roaming one a domain account copies to other computers; beside the
+// vault when a test says where the vault is.
+func (a *app) keepHere(v *secrets.Vault) error {
+	dir := filepath.Dir(a.secretsAt)
+	if a.secretsAt == "" {
+		d, err := conf.Private()
+		if err != nil {
+			return fmt.Errorf("find somewhere for the secrets kept on this computer only: %w", err)
+		}
+		dir = d
+	}
+	v.KeepHereAt(filepath.Join(dir, secrets.HereName))
+	return nil
 }
 
 // withSecrets runs then on the open vault: at once when a key in hand
@@ -482,6 +515,9 @@ func (a *app) makeVault(signer ssh.Signer, keyFile string) error {
 	if err != nil {
 		return err
 	}
+	if err := a.keepHere(v); err != nil {
+		return err
+	}
 	a.secrets = v
 	return nil
 }
@@ -596,9 +632,10 @@ const vaultSettles = time.Second
 // secretsSame reports whether two readings of the vault show the same.
 func secretsSame(x, y Secrets) bool {
 	return x.Exists == y.Exists && x.Open == y.Open && x.Passphrase == y.Passphrase && x.LockAfter == y.LockAfter &&
+		x.HereTrouble == y.HereTrouble && x.HereDismiss == y.HereDismiss &&
 		slices.EqualFunc(x.Items, y.Items, func(a, b SecretItem) bool {
 			return a.ID == b.ID && a.Name == b.Name && a.User == b.User && a.File == b.File && a.Kind == b.Kind &&
-				slices.Equal(a.Logins, b.Logins)
+				a.Here == b.Here && slices.Equal(a.Logins, b.Logins)
 		}) && slices.Equal(x.Keys, y.Keys)
 }
 
@@ -613,8 +650,10 @@ func (a *app) showVault() {
 		items, _ := v.Items()
 		a.noteSecretHints(items)
 		for _, it := range items {
-			s.Items = append(s.Items, SecretItem{ID: it.ID, Name: it.Name, User: it.User, File: it.File, Kind: it.Kind, Logins: it.Logins})
+			s.Items = append(s.Items, secretItem(it))
 		}
+		// Logged where it is found (secrets.loadHere), and shown here.
+		s.HereTrouble, s.HereDismiss = v.HereNotice()
 		for _, k := range v.Keys() {
 			key := secretKey(k)
 			key.Removing = vaultkeys.RemovingCosts(v, k)
@@ -630,6 +669,11 @@ func (a *app) showVault() {
 		// What waited for the secrets to open.
 		a.phoneSweep()
 	}
+}
+
+// secretItem is an item as the window is sent it, without its value.
+func secretItem(it secrets.Item) SecretItem {
+	return SecretItem{ID: it.ID, Name: it.Name, User: it.User, File: it.File, Kind: it.Kind, Logins: it.Logins, Here: it.Here}
 }
 
 // secretKey is a slot as the pane lists it.
@@ -851,7 +895,7 @@ func (a *app) editSecret(id string) {
 		a.secretEdits++
 		// One at a time: an older one not shown yet is not wanted.
 		a.secretEditing = []SecretEdit{{Seq: a.secretEdits, Value: value, win: win,
-			Item: SecretItem{ID: it.ID, Name: it.Name, User: it.User, File: it.File, Kind: it.Kind, Logins: it.Logins}}}
+			Item: secretItem(it)}}
 	})
 }
 
@@ -959,6 +1003,15 @@ var lockLooks = 5 * time.Second
 func (a *app) setSecretsLockAfter(after time.Duration) {
 	a.withSecrets("Couldn't change when the secrets lock", func(v *secrets.Vault) error {
 		return v.SetLockAfter(after)
+	})
+}
+
+// dismissSecretsNotice takes away the line about the secrets kept on this
+// computer only.
+func (a *app) dismissSecretsNotice() {
+	a.withSecrets("Couldn't dismiss the notice", func(v *secrets.Vault) error {
+		defer a.showVault()
+		return v.DismissHereNotice()
 	})
 }
 
