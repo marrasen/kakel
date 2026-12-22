@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -282,5 +283,54 @@ func TestNewAddressesOnTheOtherKakelKeepTheQuestion(t *testing.T) {
 	h.syncAll()
 	if got := h.desktop.devices()[h.laptop.Info.Device].SecretsAsk; got != nil {
 		t.Errorf("the question taken back came back as %+v", got)
+	}
+}
+
+// Two kakels on the folder pointing at different records of this device end on
+// one, and stop writing: the one left on the deleted record moves to the live
+// one instead of writing the deleted one again, or the two would take turns
+// deleting each other's record for good, each sync a write against the hub.
+func TestTwoKakelsOnTwoRecordsSettleOnOneAndStop(t *testing.T) {
+	h := newHubHome(t)
+	other := otherOnFolder(t, h)
+	body, err := json.Marshal(DeviceBody{Name: "laptop", LAN: []string{"127.0.0.10:4712"}, Network: "Home"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := network.NewOwnID(h.laptop.Info.Device)
+	rev, err := h.laptop.Write(second, network.KindDevice, h.laptop.Info.Device, body, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.laptop.Change(func(i *Info) { i.DeviceRecord, i.DeviceRev = second, rev.Revision })
+	revs := func() map[string]uint64 {
+		recs, err := h.laptop.Store.RecordsOf(network.KindDevice)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]uint64{}
+		for _, sl := range recs {
+			got[sl.ID] = sl.Revision
+		}
+		return got
+	}
+	round := func() {
+		syncOK(t, h.laptop)
+		syncOK(t, h.laptop)
+		syncOK(t, other)
+		syncOK(t, other)
+	}
+	round()
+	round()
+	before := revs()
+	round()
+	if after := revs(); !maps.Equal(before, after) {
+		t.Errorf("the two kakels still write device records: %v, then %v", before, after)
+	}
+	if a, b := h.laptop.Told().DeviceRecord, other.Told().DeviceRecord; a != b {
+		t.Errorf("the two kakels on the folder point at %q and %q", a, b)
+	}
+	if n := ownDeviceRecords(t, h.laptop, h.laptop.Info.Device); n != 1 {
+		t.Errorf("the folder holds %d live device records of the laptop", n)
 	}
 }

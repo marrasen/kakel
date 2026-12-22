@@ -93,7 +93,8 @@ func (m *Member) readOthers() {
 // settleDeviceRecords leaves one device record of this kakel where the copy
 // holds more, as two kakels on one folder could write before (#536): the
 // latest edit is kept and the others deleted, so the other kakels can't keep
-// one that is behind. It reports whether it wrote.
+// one that is behind. A kakel pointing at a deleted one moves to the one left.
+// It reports whether it wrote.
 func (m *Member) settleDeviceRecords(r *network.Roster, ring network.Keyring) bool {
 	recs, err := m.Store.RecordsOf(network.KindDevice)
 	if err != nil {
@@ -112,25 +113,31 @@ func (m *Member) settleDeviceRecords(r *network.Roster, ring network.Keyring) bo
 		}
 		all = append(all, own{rec.ID, sl.Revision, rec.Time})
 	}
-	if len(all) < 2 {
+	// One live record is enough to settle on: a kakel still pointing at one
+	// the other kakel on the folder deleted moves to it, rather than write the
+	// deleted one again and start the two deleting each other's for good.
+	if len(all) == 0 {
 		return false
 	}
 	keep := slices.MaxFunc(all, func(a, b own) int {
 		return cmp.Or(cmp.Compare(a.at, b.at), strings.Compare(a.id, b.id))
 	})
+	wrote := false
 	for _, o := range all {
 		if o.id == keep.id {
 			continue
 		}
+		wrote = true
 		if _, err := m.Write(o.id, network.KindDevice, m.Info.Device, nil, true); err != nil {
 			log.Printf("network: delete a second device record of this kakel: %v", err)
 		}
 	}
 	if m.Told().DeviceRecord != keep.id {
+		wrote = true
 		m.Change(func(i *Info) { i.DeviceRecord, i.DeviceRev = keep.id, keep.rev })
 		if err := m.Save(); err != nil {
 			log.Printf("network: keep the ID of this kakel's device record: %v", err)
 		}
 	}
-	return true
+	return wrote
 }
