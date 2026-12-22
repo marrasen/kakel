@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/marrasen/kakel/internal/testport"
 )
 
 func TestTheSystemsProxyIsReadAsWindowsWritesIt(t *testing.T) {
@@ -170,12 +172,7 @@ func TestARelayIsReachedThroughAProxy(t *testing.T) {
 }
 
 func TestWhyARelayCannotBeReachedKeepsItsSecret(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := ln.Addr().String()
-	_ = ln.Close()
+	addr := testport.Local(testport.TCP(t))
 	u, err := ParseURL("https://" + addr + "/k/thesecretitself")
 	if err != nil {
 		t.Fatal(err)

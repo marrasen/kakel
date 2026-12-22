@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	mrand "math/rand/v2"
 	"net"
 	"os"
 	"os/exec"
@@ -1434,25 +1433,14 @@ func (d *day) agentFollows() {
 // All the kakels run on this one computer, and the desktop listens on
 // 127.0.0.1 at the port the server offers: so the stand-in listens on
 // 127.0.0.2, another address of the loopback, at that port. The port
-// is one free on 127.0.0.1 too, below the ports the system hands out
-// for outgoing connections (from 32768 on Linux, 49152 on Windows), so
-// nothing takes it there before the desktop listens.
+// is one testport gives, below the ports the system hands out by itself
+// and given to no other test, so nothing takes it on 127.0.0.1 before
+// the desktop listens.
 func (d *day) portOnDesktop() {
 	d.t.Helper()
-	var l net.Listener
-	for try := 0; l == nil; try++ {
-		if try == 200 {
-			d.t.Fatal("no port free on both 127.0.0.1 and 127.0.0.2")
-		}
-		port := strconv.Itoa(20000 + mrand.IntN(12000))
-		free, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", port))
-		if err != nil {
-			continue
-		}
-		_ = free.Close()
-		if l, err = net.Listen("tcp", net.JoinHostPort("127.0.0.2", port)); err != nil {
-			l = nil
-		}
+	l, err := net.Listen("tcp", net.JoinHostPort("127.0.0.2", strconv.Itoa(testport.TCP(d.t))))
+	if err != nil {
+		d.t.Fatalf("step %d: the stand-in for T3 Code on 127.0.0.2: %v", d.n, err)
 	}
 	d.t.Cleanup(func() { _ = l.Close() })
 	go func() {

@@ -5,7 +5,6 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"io"
-	mrand "math/rand/v2"
 	"net"
 	"os"
 	"path/filepath"
@@ -19,6 +18,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/marrasen/kakel/internal/testhome"
+	"github.com/marrasen/kakel/internal/testport"
 	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/relay"
@@ -29,10 +29,9 @@ import (
 // lineServer answers each connection with line, on an address of the
 // loopback other than 127.0.0.1, so the kakel using the port can listen
 // at the same port number on 127.0.0.1 in the same test. The number is
-// below the ports the system hands out for outgoing connections (from
-// 32768 on Linux, 49152 on Windows), so no connection made meanwhile
-// takes it on 127.0.0.1 while a test closes the port there and opens it
-// again.
+// one testport gives, below the ports the system hands out by itself and
+// given to no other test, so nothing takes it on 127.0.0.1 while a test
+// closes the port there and opens it again.
 func lineServer(t *testing.T, line string) string {
 	t.Helper()
 	if ln, err := net.Listen("tcp", "127.0.0.2:0"); err != nil {
@@ -40,20 +39,9 @@ func lineServer(t *testing.T, line string) string {
 	} else {
 		_ = ln.Close()
 	}
-	var ln net.Listener
-	for try := 0; ln == nil; try++ {
-		if try == 200 {
-			t.Fatal("no port free on both 127.0.0.1 and 127.0.0.2")
-		}
-		port := strconv.Itoa(20000 + mrand.IntN(12000))
-		free, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", port))
-		if err != nil {
-			continue
-		}
-		_ = free.Close()
-		if l, err := net.Listen("tcp", net.JoinHostPort("127.0.0.2", port)); err == nil {
-			ln = l
-		}
+	ln, err := net.Listen("tcp", net.JoinHostPort("127.0.0.2", strconv.Itoa(testport.TCP(t))))
+	if err != nil {
+		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = ln.Close() })
 	go func() {
