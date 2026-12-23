@@ -105,6 +105,10 @@ older kakel lacks the hub's door key.
 
 ### Fixed
 
+- **Your other computers come back at once after a recovery.** With
+  **Recover a network** and **Make this computer the hub**, they could take
+  another half a minute to find the new hub once you had signed. They now
+  follow it from when they find it.
 - **Open Window, clicked just as a kakel connects, no longer disconnects it.**
   On a narrow Machines pane, the buttons that come with the connection moved the
   status switch to where **Open Window** stood, and a click meant for **Open
