@@ -120,7 +120,18 @@ func TestWhatIsTakenMakesRoom(t *testing.T) {
 	for range 20 {
 		was := out.n()
 		s.taken(tookEvery)
-		within(t, "more being sent", 20*time.Second, func() bool { return out.n() > was })
+		within(t, "more being sent", 20*time.Second, func() bool {
+			// A trip shorter than any before lowers how much may be on its
+			// way, maybe below what is: room comes as the client goes on
+			// taking, as it does.
+			s.mu.Lock()
+			full := s.roomLocked() == 0
+			s.mu.Unlock()
+			if full {
+				s.taken(tookEvery)
+			}
+			return out.n() > was
+		})
 		s.mu.Lock()
 		onWay, most := s.onWay, s.mostLocked()
 		s.mu.Unlock()
