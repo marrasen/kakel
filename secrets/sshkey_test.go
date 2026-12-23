@@ -13,6 +13,9 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/pem"
 	"github.com/marrasen/kakel/internal/sshtest"
 )
 
@@ -540,5 +543,71 @@ func TestPassphraseForFindsTheSSHKeyOfTheFile(t *testing.T) {
 	}
 	if _, err := v.PassphraseFor(elsewhere); !errors.Is(err, ErrNoSuchItem) {
 		t.Fatalf("another key's file was answered: %v", err)
+	}
+}
+
+// lockedFile is priv's key file locked with pass: each made anew, as on
+// another computer, so two of one key differ byte for byte.
+func lockedFile(t *testing.T, priv ed25519.PrivateKey, pass string) []byte {
+	t.Helper()
+	block, err := ssh.MarshalPrivateKeyWithPassphrase(priv, "robin@laptop", []byte(pass))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pem.EncodeToMemory(block)
+}
+
+// arrived puts an SSH key in v as a sync from another computer would, past
+// the check that keeps a key from being added twice here.
+func arrived(t *testing.T, v *Vault, name string, raw []byte, pass string, made time.Time) {
+	t.Helper()
+	pk, err := KeyPublic(raw, pass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := newID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.items = append(v.items, entry{Item: Item{ID: id, Name: name, Kind: SSHKey, Public: publicLine(pk), Made: made, Changed: made}, Value: pass, Key: raw})
+	if err := v.save(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// One key file's passphrase made an SSH key on two computers at once is one
+// SSH key once both are here: the one made first. With passphrases that
+// differ, both stay, as each opens a file somewhere.
+func TestTheSameKeyFromTwoComputersIsOneSSHKey(t *testing.T) {
+	v, _, _ := aVault(t)
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := time.Now().Add(-time.Hour)
+	arrived(t, v, "id_work", lockedFile(t, priv, "s3cret"), "s3cret", first)
+	arrived(t, v, "id_work (desk)", lockedFile(t, priv, "s3cret"), "s3cret", time.Now())
+	arrived(t, v, "id_work (old)", lockedFile(t, priv, "other"), "other", time.Now())
+
+	n, err := v.JoinSameKeys()
+	if err != nil || n != 1 {
+		t.Fatalf("joined %d: %v", n, err)
+	}
+	keys, err := v.SSHKeys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, k := range keys {
+		names = append(names, k.Name)
+	}
+	slices.Sort(names)
+	if !slices.Equal(names, []string{"id_work", "id_work (old)"}) {
+		t.Fatalf("left %v, want the first made, and the one with another passphrase", names)
+	}
+	if n, err := v.JoinSameKeys(); err != nil || n != 0 {
+		t.Fatalf("joined again %d: %v", n, err)
 	}
 }

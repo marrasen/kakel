@@ -24,7 +24,10 @@ older kakel lacks the hub's door key.
 - **Passwords, notes and SSH keys on all your laptops and desktops.** A switch in
   Secrets, and in Settings › Network, keeps them the same on each. An SSH key
   goes with its passphrase as one item, and kakel signs in with it from memory
-  while your secrets are open, with no file written. It is off
+  while your secrets are open, with no file written: after the key named for
+  the server, the one that let you in last time and your own keys, so a server
+  that takes few tries still lets you in, and one that hangs up is connected
+  to again with the rest. It is off
   until you turn it on; another computer gets them only after a yes on one that
   has them, and Refuse is the default. Your servers carry them sealed, and your
   recovery sheet opens them. Remove keeps an item 30 days under **Recently

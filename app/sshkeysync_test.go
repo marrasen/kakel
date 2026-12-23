@@ -681,3 +681,89 @@ func TestAKeyFileOpensFromLockedSecretsOnceItsPassphraseIsAnSSHKey(t *testing.T)
 		t.Fatalf("the key was unlocked with %q", p)
 	}
 }
+
+// A form sent with a number is answered by it: the reason it couldn't be
+// done, in plain words, or that it was. The Window Log says why, naming no
+// file.
+func TestTheKeyFormThatAskedIsAnswered(t *testing.T) {
+	a, _ := secretsApp(t)
+	startVault(t, a)
+	said := logged(t)
+	at, _, _ := keyAt(t, "ed25519", false, "p")
+	gone := filepath.Join(t.TempDir(), "id_gone")
+	a.handle(AddSSHKey{Path: gone, Passphrase: "p", Seq: 5})
+	waitFor(t, a, "the answer", func() bool { return a.heldKeys.answer.Seq == 5 })
+	if f := a.heldKeys.answer; f.Done || f.Why != "There is no file there." {
+		t.Errorf("a file not there is answered %+v", f)
+	}
+	a.handle(AddSSHKey{Path: "id_rel", Passphrase: "p", Seq: 6})
+	waitFor(t, a, "the answer", func() bool { return a.heldKeys.answer.Seq == 6 })
+	if f := a.heldKeys.answer; f.Done || !strings.Contains(f.Why, "whole path") {
+		t.Errorf("a path not whole is answered %+v", f)
+	}
+	a.handle(AddSSHKey{Path: at, Passphrase: "p", Seq: 7})
+	waitFor(t, a, "the answer", func() bool { return a.heldKeys.answer.Seq == 7 })
+	if f := a.heldKeys.answer; !f.Done {
+		t.Errorf("a key added is answered %+v", f)
+	}
+	it := keyItem(t, a, "id_ed25519")
+	a.handle(SaveSSHKeyAs{ID: it.ID, Path: at, Seq: 8})
+	waitFor(t, a, "the answer", func() bool { return a.heldKeys.answer.Seq == 8 })
+	if f := a.heldKeys.answer; f.Done || !strings.Contains(f.Why, "never writes over one") {
+		t.Errorf("a file there is answered %+v", f)
+	}
+	out := said.String()
+	if !strings.Contains(out, "A file is there already") {
+		t.Errorf("the Window Log doesn't say why Save as File failed:\n%s", out)
+	}
+	for _, s := range []string{at, gone, "id_gone", "id_rel"} {
+		if strings.Contains(out, s) {
+			t.Errorf("the Window Log says %q:\n%s", s, out)
+		}
+	}
+}
+
+// A key file over 32 KiB is said too large, in the form and in the Window
+// Log, not as one that didn't read.
+func TestAKeyFileTooLargeIsSaidSo(t *testing.T) {
+	a, _ := secretsApp(t)
+	startVault(t, a)
+	said := logged(t)
+	big := filepath.Join(t.TempDir(), "id_big")
+	if err := os.WriteFile(big, bytes.Repeat([]byte("k"), 40<<10), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.handle(AddSSHKey{Path: big, Seq: 9})
+	waitFor(t, a, "the answer", func() bool { return a.heldKeys.answer.Seq == 9 })
+	want := sshKeyWords(secrets.ErrKeyTooLarge)
+	if f := a.heldKeys.answer; f.Done || f.Why != want {
+		t.Errorf("answered %+v, want %q", f, want)
+	}
+	if out := said.String(); !strings.Contains(out, want) || strings.Contains(out, "didn't read") {
+		t.Errorf("the Window Log says:\n%s", out)
+	}
+}
+
+// Keep on this computer only, from a key's menu while syncing is off, keeps
+// an SSH key, and a key file's passphrase as an SSH key, out of the sync.
+func TestKeepOnThisComputerOnlyKeepsAKeyOutOfTheSync(t *testing.T) {
+	a, _ := secretsApp(t)
+	startVault(t, a)
+	at, _, _ := keyAt(t, "ed25519", false, "p")
+	a.handle(AddSSHKey{Path: at, Passphrase: "p"})
+	it := keyItem(t, a, "id_ed25519")
+	a.handle(KeepSSHKeyHere{ID: it.ID})
+	waitFor(t, a, "kept here", func() bool { return hasItem(a, "id_ed25519") && itemOf(t, a, "id_ed25519").Here })
+
+	other, _, _ := keyAt(t, "ecdsa256", false, "q")
+	v, _ := a.vault()
+	put, err := v.Put(secrets.Item{Name: "id_ecdsa", Kind: secrets.Passphrase, File: other}, "q")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.showVault()
+	a.handle(KeepSSHKeyHere{ID: put.ID})
+	waitFor(t, a, "kept here", func() bool {
+		return hasItem(a, "id_ecdsa") && itemOf(t, a, "id_ecdsa").Here && itemOf(t, a, "id_ecdsa").Kind == secrets.SSHKey
+	})
+}

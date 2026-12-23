@@ -48,7 +48,7 @@ type keyForm struct {
 	closed bool
 }
 
-// keyFormBody is form with the line saying why it couldn't be done folding in
+// newKeyForm is form with the line saying why it couldn't be done folding in
 // over it, and the line saying it works under it.
 func newKeyForm(title string, d *widget.Dialog, form *widget.Form, working string, still func(bool)) *keyForm {
 	k := &keyForm{title: title, d: d, still: still, why: widget.NewLabel("")}

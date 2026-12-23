@@ -25,7 +25,11 @@ the earlier pair, never one half of it.
 
 A vault file with an SSH key in it has version 2, as one that syncs does. A
 released kakel reads version 1 only, so it refuses the file and drops nothing,
-as it refuses a file that syncs today. The export has a `key` column at the end,
+as it refuses a file that syncs today. That holds with syncing off too: the
+file isn't kept at version 1 where it could be, as a key kept there that an
+older kakel saved over would be lost. **Add SSH key…** says so before the
+first one, where syncing is off: *Once your secrets hold an SSH key, an older
+kakel on this computer can't open them.* The export has a `key` column at the end,
 and kakel's import reads it back. An `ssh-key` row with no key is left out and
 counted.
 
@@ -104,6 +108,25 @@ more of `~/.ssh` than it does today:
   why it doesn't sync.
 - A key in `~/.ssh` with no saved passphrase comes in only by **Add SSH key…**.
   kakel never looks for keys to bring in.
+- **With syncing off**, nothing changes: a `passphrase` item stays one, and
+  an SSH key added stays here until syncing is turned on. **Keep on this
+  computer only** (in the row's ⋯ menu, while syncing is shown and off) keeps
+  a key, or a key file's passphrase, out of the sync before it starts. Add SSH
+  Key's own "Keep on this computer only" holds the same way, also where a
+  passphrase was saved for that file before.
+- **A key is kept once.** Adding a key the secrets keep already, by hand or
+  by the settling, says *already in your secrets, as id_work*, and adds
+  nothing. A passphrase whose key is kept already stays a passphrase.
+- **The same key on two computers**, each making its file's passphrase an SSH
+  key before it had the other's, becomes one SSH key at the next settling
+  where both are here, and the passphrase is the same: the one made first
+  stays (the lower ID where two were made at once, so each computer keeps the
+  same one), with the other's logins. Where the passphrases differ, both stay:
+  each opens a file somewhere, and a lost one would leave that file shut.
+  kakel signs with the key once either way.
+- **Slow disks**: the settling reads each file only where it is a regular
+  file, 2 seconds each and 5 in all, off the window's goroutine. A file that
+  doesn't answer stays a passphrase for now, and the settling goes on.
 - A password with `file` (a password that also opens a key) stays as today:
   on this computer. It is a password with logins, and making it an SSH key would
   change what it is.
@@ -123,12 +146,54 @@ the timer, or with Lock SSH Keys) they are forgotten. Opening a key is done off
 the window's goroutine, once per version. Two items with one key (kept twice)
 give one key in the ring.
 
+A connection started just after an unlock, while those keys are still being
+opened, waits for them up to 2 seconds, then goes on without them.
+
+### The order keys are offered in
+
+A server hangs up after a few keys it refuses (MaxAuthTries: 6 in OpenSSH,
+less on some), so the order matters. Each key is offered once:
+
+1. the key named for this server: its file, or the store's copy of it;
+2. the key that let this login in last time, by fingerprint, noted in memory
+   on this computer only;
+3. what kakel offered before the secrets held SSH keys: the key files
+   unlocked or with no passphrase, the usual ones in `~/.ssh` (a store's copy
+   of one of them in its place), then the agent's;
+4. the other SSH keys in the secrets;
+5. the key files that need a passphrase, one question at a time, then
+   keyboard-interactive and a password.
+
+A server that hangs up for too many tries while keys are left is connected to
+again, offering only those, at most twice more: OpenSSH since 9.8
+(PerSourcePenalties) shuts an address out for a while once four of its
+connections have failed to sign in, and three leave the user's own next one in.
+No password is asked for while keys are left. Every key refused, the error is
+the one for keys refused. The same goes through a jump host. Paths in a
+connection's log stay as before.
+
 A key file, in `~/.ssh` or named for a server, whose public key the ring holds
 from the secrets is not asked for: its public key is read from the file's clear
 header or its `.pub`. A key file named for a server that isn't on this computer
 is passed over, said in the connection's log, while the secrets hold SSH keys:
 a server set up on the laptop with `~/.ssh/id_work` signs in from the desktop
 with the store's copy.
+
+With the secrets locked, a key file whose passphrase became an SSH key is
+still found: by the file's public key (clear header or `.pub`), so connecting
+with it asks to unlock the secrets, not for the key's own passphrase. The
+hint that says so while locked is kept by the key's fingerprint, on every
+computer the key has come to. Carrying the key to another kakel, lending it,
+and the "its passphrase is in the secrets" label find it the same way.
+
+A key this computer carried to another kakel of the network, and that the
+secrets have synced since, is wanted: all keys sync. A carried key's own copy
+there stays in that kakel's vault, and is never made a way into the secrets.
+
+A synced SSH key is never made a key that unlocks the secrets: it would let
+each computer it goes to open them. The dialog that adds a way in says so, and
+leaves such keys out; a key kept on this computer only may be one. When the
+ways in change, each key is looked at again.
 
 kakel never gives them to the system's SSH agent, which it doesn't touch, and
 so doesn't forward them: as for a key file unlocked in kakel today.
@@ -155,6 +220,13 @@ The list of what it could read names the synced SSH keys first, in a group of
 their own, each with: *Make a new key, put it on the servers that take this
 one, and take this one off them.* Ticked by hand, as a key isn't changed by an
 edit here.
+
+## Removing an SSH key
+
+Removing a synced SSH key removes it on every computer, those that made it
+from their own saved passphrase too, and the question says so. Key files stay
+where they are, on each computer: kakel no longer signs in with the store's
+copy.
 
 ## Logs
 

@@ -118,8 +118,124 @@ func TestAddSSHKeySendsTheFileAndItsPassphrase(t *testing.T) {
 	sentIntents()
 	lastUI.Send(d, d.OnAccept(lastUI))
 	frames(2)
-	if sent := sentOf[app.AddSSHKey](); len(sent) != 1 || sent[0] != (app.AddSSHKey{Path: "~/.ssh/id_work", Passphrase: "words"}) {
+	sent := sentOf[app.AddSSHKey]()
+	if len(sent) != 1 || sent[0].Seq == 0 {
+		t.Fatalf("it sends %+v", sent)
+	}
+	seq := sent[0].Seq
+	sent[0].Seq = 0
+	if sent[0] != (app.AddSSHKey{Path: "~/.ssh/id_work", Passphrase: "words"}) {
 		t.Errorf("it sends %+v", sent)
+	}
+	waits(t, win, d)
+	answered(t, win, publish, ssSecrets(ssOn(), ssItems(true, nil))(), app.KeyForm{Seq: seq, Done: true}, d)
+}
+
+// waits fails unless d is open still, waiting for the answer: its fields
+// still, OK pressed once, and the line saying it works folded in.
+func waits(t *testing.T, win *Window, d *widget.Dialog) {
+	t.Helper()
+	if win.dialog != d {
+		t.Fatal("the form closed before the answer came")
+	}
+	if !d.OK().Disabled {
+		t.Error("OK may be pressed again while it works")
+	}
+	for _, f := range fieldsOf(d) {
+		if !f.Disabled {
+			t.Error("a field may be typed in while it works")
+		}
+	}
+	if k := win.keyForm; k == nil || !k.busyAt.Open() || !k.bar.Indeterminate {
+		t.Error("nothing says it works")
+	}
+}
+
+// answered publishes the answer a to the form d, done: d closes.
+func answered(t *testing.T, win *Window, publish func(app.State), st app.State, a app.KeyForm, d *widget.Dialog) {
+	t.Helper()
+	st.Secrets.KeyForm = a
+	publish(st)
+	settle()
+	if win.dialog == d {
+		t.Error("the form stays open once it was done")
+	}
+}
+
+// A key that couldn't be added keeps the form open, with what was typed in
+// it, and the reason folding in over it, frame by frame.
+func TestAddSSHKeyThatFailsSaysWhyInTheForm(t *testing.T) {
+	win, _, publish := windowStageOf(t, geom.Sz(1000, 760))
+	st := ssSecrets(ssOn(), ssItems(true, nil))()
+	publish(st)
+	settle()
+	ssClick(win.secrets.addSSH)
+	settle()
+	d := win.dialog
+	field(t, d, 0).SetText("~/.ssh/id_gone", lastUI)
+	field(t, d, 1).SetText("words", lastUI)
+	sentIntents()
+	lastUI.Send(d, d.OnAccept(lastUI))
+	frames(2)
+	sent := sentOf[app.AddSSHKey]()
+	if len(sent) != 1 {
+		t.Fatalf("it sends %+v", sent)
+	}
+	k := win.keyForm
+	st.Secrets.KeyForm = app.KeyForm{Seq: sent[0].Seq, Why: "There is no file there."}
+	publish(st)
+	var shown []float32
+	for range 30 {
+		frames(1)
+		shown = append(shown, k.whyAt.Shown())
+	}
+	if win.dialog != d {
+		t.Fatal("the form closed on a key that couldn't be added")
+	}
+	if k.why.Text != "There is no file there." || !k.whyAt.Open() {
+		t.Errorf("the form says %q, open %v", k.why.Text, k.whyAt.Open())
+	}
+	if !slices.ContainsFunc(shown, func(f float32) bool { return f > 0.05 && f < 0.95 }) || shown[len(shown)-1] != 1 {
+		t.Errorf("the reason doesn't fold in: %v", shown)
+	}
+	if field(t, d, 0).Text() != "~/.ssh/id_gone" || field(t, d, 1).Text() != "words" || field(t, d, 0).Disabled || d.OK().Disabled {
+		t.Error("what was typed isn't kept, or can't be changed")
+	}
+	if k.busyAt.Open() {
+		t.Error("it says it works still")
+	}
+	// Sent again, the reason folds away while it works.
+	sentIntents()
+	lastUI.Send(d, d.OnAccept(lastUI))
+	frames(2)
+	if k.whyAt.Open() {
+		t.Error("the reason stays while it is tried again")
+	}
+}
+
+// An answer for a form closed meanwhile is said in a notice.
+func TestAnAnswerForAKeyFormClosedIsANotice(t *testing.T) {
+	win, _, publish := windowStageOf(t, geom.Sz(1000, 760))
+	st := ssSecrets(ssOn(), ssItems(true, nil))()
+	publish(st)
+	settle()
+	ssClick(win.secrets.addSSH)
+	settle()
+	d := win.dialog
+	field(t, d, 0).SetText("~/.ssh/id_work", lastUI)
+	sentIntents()
+	lastUI.Send(d, d.OnAccept(lastUI))
+	frames(2)
+	sent := sentOf[app.AddSSHKey]()
+	lastUI.Send(d, d.OnDismiss(lastUI))
+	d.Close(lastUI)
+	settle()
+	had := win.toasts.Len()
+	st.Secrets.KeyForm = app.KeyForm{Seq: sent[0].Seq, Why: "There is no file there."}
+	publish(st)
+	frames(2)
+	if win.toasts.Len() != had+1 {
+		t.Error("the answer isn't said")
 	}
 }
 
@@ -151,8 +267,65 @@ func TestEditOfAnSSHKeyChangesItsPassphrase(t *testing.T) {
 	lastUI.Send(d, d.OnAccept(lastUI))
 	frames(2)
 	want := app.ChangeSSHKey{ID: "id_work", Name: "id_work", Was: "sum of id_work", NewPassphrase: "new words"}
-	if sent := sentOf[app.ChangeSSHKey](); len(sent) != 1 || sent[0] != want {
+	sent := sentOf[app.ChangeSSHKey]()
+	if len(sent) != 1 || sent[0].Seq == 0 {
+		t.Fatalf("it sends %+v", sent)
+	}
+	seq := sent[0].Seq
+	sent[0].Seq = 0
+	if sent[0] != want {
 		t.Errorf("it sends %+v", sent)
+	}
+	waits(t, win, d)
+	st.Secrets.Editing = nil
+	answered(t, win, publish, st, app.KeyForm{Seq: seq, Done: true}, d)
+}
+
+// Ticking No passphrase in Edit says, folding in, what Save as File then
+// writes, and away again as it is unticked.
+func TestNoPassphraseInEditSaysWhatSaveAsFileWrites(t *testing.T) {
+	win, _, publish := windowStageOf(t, geom.Sz(1000, 760))
+	it := skItem("id_work")
+	st := ssSecrets(ssOn(), append(ssItems(true, nil), it))()
+	publish(st)
+	settle()
+	st.Secrets.Editing = []app.SecretEdit{{Seq: 1, Item: it}}
+	publish(st)
+	settle()
+	d := win.dialog
+	var none *widget.Checkbox
+	var fold *widget.Fold
+	walkNodes(d.Body, func(n gunim.Node) {
+		switch n := n.(type) {
+		case *widget.Checkbox:
+			none = n
+		case *widget.Fold:
+			walkNodes(n, func(m gunim.Node) {
+				if l, ok := m.(*widget.Label); ok && strings.Contains(l.Text, "anybody who gets it can use") {
+					fold = n
+				}
+			})
+		}
+	})
+	if none == nil || fold == nil || fold.Open() {
+		t.Fatalf("no box, or no warning folded away: %v %v", none, fold)
+	}
+	lastUI.Send(none, none.OnChange(true, lastUI))
+	var shown []float32
+	for range 30 {
+		frames(1)
+		shown = append(shown, fold.Shown())
+	}
+	if !fold.Open() || !slices.ContainsFunc(shown, func(f float32) bool { return f > 0.05 && f < 0.95 }) {
+		t.Errorf("the warning doesn't fold in: %v", shown)
+	}
+	if !field(t, d, 1).Disabled || !field(t, d, 2).Disabled {
+		t.Error("the passphrase fields take a passphrase with No passphrase ticked")
+	}
+	lastUI.Send(none, none.OnChange(false, lastUI))
+	settle()
+	if fold.Open() {
+		t.Error("the warning stays with No passphrase unticked")
 	}
 }
 
@@ -180,9 +353,17 @@ func TestTheMenuOfAnSSHKeySavesItAsAFile(t *testing.T) {
 	sentIntents()
 	lastUI.Send(d, d.OnAccept(lastUI))
 	frames(2)
-	if sent := sentOf[app.SaveSSHKeyAs](); len(sent) != 1 || sent[0] != (app.SaveSSHKeyAs{ID: "id_work", Path: "~/keys/id_work"}) {
+	sent := sentOf[app.SaveSSHKeyAs]()
+	if len(sent) != 1 || sent[0].Seq == 0 {
+		t.Fatalf("it sends %+v", sent)
+	}
+	seq := sent[0].Seq
+	sent[0].Seq = 0
+	if sent[0] != (app.SaveSSHKeyAs{ID: "id_work", Path: "~/keys/id_work"}) {
 		t.Errorf("it sends %+v", sent)
 	}
+	waits(t, win, d)
+	answered(t, win, publish, ssSecrets(ssOn(), items)(), app.KeyForm{Seq: seq, Done: true}, d)
 }
 
 // The list of what a removed computer could read has the SSH keys first, in
@@ -222,5 +403,42 @@ func TestTheChangeListHasTheSSHKeysFirst(t *testing.T) {
 	}
 	if !slices.ContainsFunc(shown, func(s float32) bool { return s > 0.05 && s < 0.95 }) || shown[len(shown)-1] != 0 {
 		t.Errorf("the group doesn't fold away: %v", shown)
+	}
+}
+
+// A search finds an SSH key by "ssh", by its type and by its fingerprint.
+func TestASearchFindsAnSSHKeyByWhatItIs(t *testing.T) {
+	win, _, publish := windowStageOf(t, geom.Sz(1000, 760))
+	st := ssSecrets(ssOn(), append(ssItems(true, nil), skItem("Bakery")))()
+	publish(st)
+	settle()
+	p := win.secrets
+	for _, find := range []string{"ssh", "ed25519", "Qm4vT8sY"} {
+		p.find.SetText(find, nil)
+		p.show(st.Secrets, lastUI)
+		if k, ok := p.table.Cursor(); !ok || k != secretKey(skItem("Bakery")) {
+			t.Errorf("finding %q, the cursor is on %q, %v", find, k, ok)
+		}
+	}
+}
+
+// The line over the list saying what to do of an SSH key has a slot of its
+// own: the line about what is kept here doesn't hide it, nor it that one.
+func TestTheKeyLineHasASlotOfItsOwn(t *testing.T) {
+	win, _, publish := windowStageOf(t, geom.Sz(1000, 760))
+	st := ssSecrets(ssOn(), append(ssItems(true, nil), skItem("Bakery")))()
+	st.Secrets.HereTrouble = "The secrets kept on this computer only can't be read."
+	st.Secrets.KeyTrouble = "Bakery also unlocks your secrets here."
+	publish(st)
+	settle()
+	p := win.secrets
+	if !p.hereTroubleFold.Open() || !p.keyTroubleFold.Open() || p.keyTrouble.Text != st.Secrets.KeyTrouble {
+		t.Fatalf("here %v, key %v %q", p.hereTroubleFold.Open(), p.keyTroubleFold.Open(), p.keyTrouble.Text)
+	}
+	st.Secrets.KeyTrouble = ""
+	publish(st)
+	settle()
+	if p.keyTroubleFold.Open() || !p.hereTroubleFold.Open() {
+		t.Error("the key line went with the other, or stayed")
 	}
 }

@@ -2436,7 +2436,9 @@ and forgotten as the secrets lock.
   the field empty then. kakel checks that the passphrase opens the key and
   says so plainly if it doesn't. The file stays where it is: kakel never
   changes or removes a file in `~/.ssh`. While syncing is on, **Keep on this
-  computer only** keeps it out of the sync from the start.
+  computer only** keeps it out of the sync from the start. While syncing is
+  off, **Keep on this computer only** in a key's ⋯ menu does the same before
+  it is turned on.
 - **A passphrase you saved for a key file** becomes an SSH key, with the file
   it opens, when syncing is on, and goes to your other computers. One whose file
   isn't there, or that doesn't open it, stays a passphrase on this computer,
@@ -2448,6 +2450,18 @@ and forgotten as the secrets lock.
   you alone to read. It never writes over a file that is there.
 - **Never kept as an SSH key:** the network's admin and device keys, keys
   carried to a kakel, and a key that unlocks your secrets. Adding one says why.
+- **The order keys are tried in.** The key named for the server goes first,
+  then the one that let you in there last time, then your key files and your
+  SSH agent's keys, as before, and the SSH keys in Secrets after them. A server
+  that hangs up after too many keys it doesn't take is connected to again with
+  the keys not tried yet, twice at most. A password is asked for only once the
+  keys are used up.
+- **A key in Secrets twice.** Adding a key Secrets has already says so, and
+  adds nothing. The same key made an SSH key on two computers at once becomes
+  one at the next sync, where its passphrase is the same on both; with two
+  passphrases both stay, as each opens a file somewhere.
+- **A synced SSH key never unlocks your secrets**: it would let each of your
+  computers open them. Add a key kept on this computer only for that.
   If a key that unlocks this computer's secrets comes from another computer,
   kakel keeps it but doesn't sign in with it here, and says to add another way
   to unlock them and remove that key from them.

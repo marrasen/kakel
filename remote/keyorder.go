@@ -62,8 +62,8 @@ func (a *auth) unoffered(signers []ssh.Signer) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for _, s := range signers {
-		id := string(s.PublicKey().Marshal())
-		if !a.keys.tried[id] && !a.keys.handed[id] {
+		b := s.PublicKey().Marshal()
+		if !a.keys.tried[string(b)] && !a.keys.handed[string(b)] {
 			return true
 		}
 	}

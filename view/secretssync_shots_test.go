@@ -264,12 +264,36 @@ func ssShots() []ssShot {
 		{name: "36-ssh-key-menu", st: ssSecrets(on, withKeys(synced)), menu: true, then: func(w *Window, u *gunim.UI) {
 			w.secrets.table.SetCursor(secretKey(skItem("id_work")), u)
 		}},
+		{name: "38-add-ssh-key-working", st: ssSecrets(on, synced), then: func(w *Window, u *gunim.UI) {
+			ssClick(w.secrets.addSSH)
+			settle()
+			sendKeyForm(w, u, "~/.ssh/id_work", "words")
+		}},
+		{name: "39-add-ssh-key-why", st: ssSecrets(on, synced), then: func(w *Window, u *gunim.UI) {
+			ssClick(w.secrets.addSSH)
+			settle()
+			sendKeyForm(w, u, "~/.ssh/id_wrok", "words")
+			settle()
+			w.keyFormAnswered(app.KeyForm{Seq: w.keyForm.seq, Why: "There is no file there."}, u)
+		}},
 		{name: "37-change-ssh-keys-first", st: ssSecrets(keysLater, withKeys(synced)), then: func(w *Window, u *gunim.UI) { ssClick(w.secrets.strip.news[2].button) }},
 		{name: "32-recover-asks-the-passphrase", st: func() app.State {
 			return app.State{Panes: []app.Pane{{ID: "p1", Kind: app.KindSettings, Title: "Settings"}}, Layout: boxLayout(&app.Box{Pane: "p1"}),
 				Focus: "p1", SettingsTab: app.SettingsTabNetwork, SettingsAsked: 1, Network: app.NetworkState{Recover: app.NetRecover{Pass: true}}}
 		}, high: 960, then: func(w *Window, u *gunim.UI) { w.settings.network.pick(ntRecover, u) }},
 	}
+}
+
+// sendKeyForm types what is given in the open key form's fields, in turn, and
+// presses its OK.
+func sendKeyForm(w *Window, u *gunim.UI, typed ...string) {
+	d := w.dialog
+	for i, f := range fieldsOf(d) {
+		if i < len(typed) {
+			f.SetText(typed[i], u)
+		}
+	}
+	u.Send(d, d.OnAccept(u))
 }
 
 // ssClick clicks the node n, wherever it is in the window.

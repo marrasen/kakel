@@ -858,3 +858,75 @@ func sumOfKey(key []byte, pass string) string {
 	h.Write([]byte(pass))
 	return hex.EncodeToString(h.Sum(nil))
 }
+
+// JoinSameKeys makes one SSH key of those that are the same key with the same
+// passphrase: one key file's passphrase made an SSH key on two computers, each
+// before it had the other's (#516, review/ssh-keys-sync.md). The one made
+// first stays, the earliest ID where two were made at once, so each computer
+// keeps the same one; the logins of the others join it. Keys the same but with
+// passphrases that differ stay apart: each opens a file somewhere, and kakel
+// signs with the key once. It says how many went.
+func (v *Vault) JoinSameKeys() (int, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.data == nil {
+		return 0, ErrLocked
+	}
+	done, err := v.lockFiles()
+	if err != nil {
+		return 0, err
+	}
+	defer done()
+	v.refresh()
+	type same struct{ public, pass string }
+	groups := map[same][]int{}
+	for i, e := range v.items {
+		if e.Kind != SSHKey || e.Public == "" {
+			continue
+		}
+		pk, _, _, _, err := ssh.ParseAuthorizedKey([]byte(e.Public))
+		if err != nil {
+			continue
+		}
+		k := same{string(pk.Marshal()), e.Value}
+		groups[k] = append(groups[k], i)
+	}
+	was := slices.Clone(v.items)
+	gone := map[int]bool{}
+	for _, at := range groups {
+		if len(at) < 2 {
+			continue
+		}
+		slices.SortFunc(at, func(a, b int) int {
+			if c := v.items[a].Made.Compare(v.items[b].Made); c != 0 {
+				return c
+			}
+			return strings.Compare(v.items[a].ID, v.items[b].ID)
+		})
+		keep := &v.items[at[0]]
+		for _, i := range at[1:] {
+			for _, l := range v.items[i].Logins {
+				if !slices.Contains(keep.Logins, l) {
+					keep.Logins = append(keep.Logins, l)
+					keep.Changed = time.Now()
+				}
+			}
+			gone[i] = true
+		}
+	}
+	if len(gone) == 0 {
+		return 0, nil
+	}
+	var items []entry
+	for i, e := range v.items {
+		if !gone[i] {
+			items = append(items, e)
+		}
+	}
+	v.items = items
+	if err := v.save(); err != nil {
+		v.items = was
+		return 0, err
+	}
+	return len(gone), nil
+}

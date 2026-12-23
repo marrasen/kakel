@@ -714,7 +714,7 @@ func (w *Window) confirmRemoveSecret(it app.SecretItem, u *gunim.UI) {
 // keyFilesStay is what removing an SSH key leaves: the key files, on this
 // computer and the others, which kakel never removes. One a computer made from
 // a passphrase it saved for its own file is removed there too.
-const keyFilesStay = "Key files stay where they are, on each computer: kakel no longer signs in with the key from your secrets."
+const keyFilesStay = "Key files stay where they are, on each computer. A passphrase a computer saved for its own copy of the key is this SSH key now, and goes with it."
 
 // confirmRemoveSecrets asks before removing several secrets at once.
 func (w *Window) confirmRemoveSecrets(items []app.SecretItem, u *gunim.UI) {
@@ -979,7 +979,8 @@ func kindWords(it app.SecretItem) string {
 	case it.File != "":
 		return "key passphrase"
 	}
-	return string(it.Kind)
+	// Not "password" or "note": "wor" would find every password.
+	return ""
 }
 
 // secretWhere is where a secret is kept, as the list shows it: said only

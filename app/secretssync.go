@@ -197,7 +197,8 @@ type secretsLooked struct {
 	// stays says by ID which stay passphrases, and why (adoptKeyFiles).
 	tried map[string]bool
 	stays map[string]string
-	// adopted counts the passphrases that became SSH keys.
+	// adopted counts the passphrases that became SSH keys, and the SSH keys
+	// made one with others the same (JoinSameKeys).
 	adopted int
 }
 
@@ -256,6 +257,14 @@ func (a *app) secretsLookOff(m *netmember.Member, v *secrets.Vault, info netmemb
 			// What the others brought is noted as it is written (syncFile).
 			out.rep, out.err = m.SettleSecrets(u, a.syncFile(v))
 			out.settled = out.err == nil
+			// One key file's passphrase made an SSH key on two computers
+			// at once is one SSH key, sent as such at the next look.
+			if n, err := v.JoinSameKeys(); err != nil {
+				log.Printf("secrets: making one of the SSH keys that are the same: %v", err)
+			} else if n > 0 {
+				log.Printf("secrets: %d SSH keys were the same as others, and are one with them now", n)
+				out.adopted += n
+			}
 			items, _ := v.ItemsRead()
 			out.large, out.names = map[string]int{}, map[string]string{}
 			for _, it := range items {

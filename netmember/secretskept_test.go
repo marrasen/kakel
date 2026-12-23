@@ -53,7 +53,10 @@ func (p *secretsPlay) writtenAnew(m *Member, order func([]secrets.Export)) {
 	for _, it := range all {
 		var err error
 		if it.Kind == secrets.SSHKey {
-			_, err = p.vault(m).PutSSHKey(secrets.Item{Name: it.Name}, it.Key, it.Value)
+			// As the file had it: a key kept twice, with passphrases
+			// changed apart, stays twice, as an import keeps it. Add SSH
+			// Key, which refuses a key kept already, isn't another program.
+			_, _, err = p.vault(m).Import([]secrets.Export{{Item: secrets.Item{Name: it.Name, Kind: secrets.SSHKey}, Value: it.Value, Key: it.Key}}, secrets.KeepBoth)
 		} else {
 			_, err = p.vault(m).Put(secrets.Item{Name: it.Name, Kind: it.Kind, User: it.User}, it.Value)
 		}
