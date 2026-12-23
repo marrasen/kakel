@@ -126,6 +126,19 @@ older kakel lacks the hub's door key.
 
 ### Fixed
 
+- **Two kakels at home meet directly.** Soon after a laptop joins at home, it
+  and the hub's computer reach each other straight over the LAN, every time,
+  not through the hub in some runs. kakel now tries the hub at its address at
+  home on its own, rather than judging by whichever way to the hub was
+  fastest. (#507)
+- **The first Open Window after a laptop moves to another network opens the
+  window.** It could say *Couldn't connect … the connection to the hub was
+  lost*, and the second click worked: it had gone on the connection to where
+  the hub was. It is now asked for again over the new one. (#509)
+- A kakel kept from the last run that took a while to connect no longer takes
+  the keyboard from a shell you went on to meanwhile. (#509)
+- All Commands runs the saved command, tunnel or folder its line shows, also
+  when one was saved or removed while it was open. (#509)
 - **Secrets kept on this computer only** are told apart by the system's machine
   ID, not the computer's name: two computers sharing one secrets file, or a
   renamed one, no longer say that kept secrets are missing.
