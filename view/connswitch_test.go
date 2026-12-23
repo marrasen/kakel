@@ -21,6 +21,8 @@ func chipStage(t *testing.T, st app.State) (*Window, func(m machines.ID)) {
 	publish(st)
 	settle()
 	drain()
+	// The cards came in, moving their switches
+	waitOutHold()
 	click := func(m machines.ID) {
 		t.Helper()
 		c, ok := win.cards.cards[m]
