@@ -115,6 +115,8 @@ func newSecretsPane(w *Window) *secretsPane {
 	p.act.label.Fades = true
 	p.head.label.Size, p.head.label.Color = widget.DialogTitleSize, widget.Ink
 	p.table = widget.NewTable(slices.Clone(secretsColumns)...)
+	// Records come by themselves as the secrets sync: the row Enter acts on stays in sight.
+	p.table.HoldCursor = true
 	p.table.Row = func(k widget.Key) widget.TableRow {
 		it := p.byID[k]
 		kind := string(it.Kind)
