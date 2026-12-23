@@ -844,11 +844,12 @@ func (q asker) password(ctx context.Context, user, host, said string) (string, e
 			// The one the secrets keep for this login, the first time
 			// round. Refused, the question that follows says so.
 			*q.asked = true
-			if pass := q.inHand(ctx, func() string { return q.a.passwordInHand(login) }); pass != "" {
+			pass, refused := q.savedPassword(ctx, login)
+			if pass != "" {
 				return pass, nil
 			}
-			if q.unlockFor(ctx, hintOf("login", login), AskFact{Label: "Saved for", Name: login, Note: "its password"}) {
-				if pass := q.inHand(ctx, func() string { return q.a.passwordInHand(login) }); pass != "" {
+			if !refused && q.unlockFor(ctx, hintOf("login", login), AskFact{Label: "Saved for", Name: login, Note: "its password"}) {
+				if pass, _ := q.savedPassword(ctx, login); pass != "" {
 					return pass, nil
 				}
 			}

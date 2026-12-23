@@ -197,7 +197,7 @@ func TestAPickedSecretForAnotherKeyChangesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = mine
-	if _, err := keepSignIn(a.secrets, signIn{file: "/k/one", picked: other.ID}); err == nil {
+	if _, _, _, err := keepSignIn(a.secrets, signIn{file: "/k/one", picked: other.ID}); err == nil {
 		t.Fatal("a secret for another key was linked")
 	}
 	if got, _ := a.secrets.PassphraseFor("/k/one"); got != "a" {

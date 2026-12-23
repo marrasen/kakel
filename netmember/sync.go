@@ -257,7 +257,7 @@ func (m *Member) Waiting() int {
 	if err != nil {
 		return 0
 	}
-	return countIDs(out)
+	return len(recordIDs(out))
 }
 
 // WaitingFor counts the records whose edits wait for the relay at addr,
@@ -267,16 +267,54 @@ func (m *Member) WaitingFor(addr string) int {
 	if err != nil {
 		return 0
 	}
-	return countIDs(slices.DeleteFunc(out, func(sl network.Sealed) bool { return m.aside[addr][sl.ID].edit }))
+	return len(recordIDs(slices.DeleteFunc(out, func(sl network.Sealed) bool { return m.aside[addr][sl.ID].edit })))
 }
 
-// countIDs counts the records edits are of.
-func countIDs(out []network.Sealed) int {
-	ids := map[string]bool{}
-	for _, sl := range out {
-		ids[sl.ID] = true
+// SecretsOwed is what a relay owes of the synced passwords and notes
+// (network.KindSecret), by record: Waiting, those whose edits wait for it,
+// and Aside, those it won't take (push.go), which wait too, and may never go.
+type SecretsOwed struct{ Waiting, Aside []string }
+
+// SecretsWaiting counts, for each relay of the roster, the synced passwords
+// and notes it owes. A relay that owes none is left out.
+func (m *Member) SecretsWaiting() map[string]SecretsOwed {
+	r, err := m.Roster()
+	if err != nil {
+		return nil
 	}
-	return len(ids)
+	var out map[string]SecretsOwed
+	for _, rl := range r.Relays {
+		box, err := m.Store.OutboxFor(rl.Address)
+		if err != nil {
+			continue
+		}
+		box = slices.DeleteFunc(box, func(sl network.Sealed) bool { return sl.Kind != network.KindSecret })
+		var waiting, aside []network.Sealed
+		for _, sl := range box {
+			if m.aside[rl.Address][sl.ID].edit {
+				aside = append(aside, sl)
+			} else {
+				waiting = append(waiting, sl)
+			}
+		}
+		if o := (SecretsOwed{Waiting: recordIDs(waiting), Aside: recordIDs(aside)}); len(o.Waiting)+len(o.Aside) > 0 {
+			if out == nil {
+				out = map[string]SecretsOwed{}
+			}
+			out[rl.Address] = o
+		}
+	}
+	return out
+}
+
+// recordIDs are the records edits are of, each once, in order.
+func recordIDs(out []network.Sealed) []string {
+	var ids []string
+	for _, sl := range out {
+		ids = append(ids, sl.ID)
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids)
 }
 
 // syncer is one sync's work: the roster and keys it opens records with,

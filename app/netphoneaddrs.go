@@ -18,6 +18,7 @@ import (
 	"github.com/marrasen/kakel/relay"
 	"github.com/marrasen/kakel/secrets"
 	"github.com/marrasen/kakel/settings"
+	"github.com/marrasen/kakel/words"
 )
 
 // Phone addresses (review/phones-plan.md): which ports of the user's
@@ -920,12 +921,7 @@ func (a *app) phoneDefaultWords() string {
 }
 
 // wordsAnd is ws in a sentence: "a", "a and b", "a, b and c".
-func wordsAnd(ws []string) string {
-	if len(ws) < 2 {
-		return strings.Join(ws, "")
-	}
-	return strings.Join(ws[:len(ws)-1], ", ") + " and " + ws[len(ws)-1]
-}
+func wordsAnd(ws []string) string { return words.And(ws) }
 
 // PhoneCarrierWarn says what the relays called names can do when they
 // carry port, or a new address for "": what to read before one is ticked,

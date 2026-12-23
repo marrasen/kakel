@@ -272,7 +272,8 @@ func TestCleanNameDropsControlAndBidi(t *testing.T) {
 func TestTheAdminKeyIsNotEditedOrTyped(t *testing.T) {
 	a, _ := secretsApp(t)
 	startVault(t, a)
-	a.handle(PutSecret{Name: "Network admin key: Home", Kind: secrets.NetworkAdminKey, Value: "ed25519:x"})
+	putNow(t, a, PutSecret{Name: "Network admin key: Home", Kind: secrets.NetworkAdminKey, Value: "ed25519:x"})
+	waitFor(t, a, "it saved", func() bool { return len(a.st.Secrets.Items) > 0 })
 	id := a.st.Secrets.Items[0].ID
 	a.handle(EditSecret{ID: id})
 	if len(a.secretEditing) != 0 {

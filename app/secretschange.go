@@ -1,0 +1,361 @@
+package app
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/marrasen/kakel/secrets"
+	"github.com/marrasen/kakel/words"
+)
+
+// The list after a computer that could read the synced secrets is removed
+// (#474). It could read them all, and may be in a thief's hands: so the
+// question that ends the removal says so, and Secrets keeps the list of them
+// until the user is done. Changing one with Edit ticks it off, as the user
+// changes it first where it is used, and then here; one that doesn't matter
+// is ticked by hand. The list is on this computer's disk (secretslocal.go),
+// by item IDs alone, so it is there after a restart too.
+
+// changeList is the list as it is kept.
+type changeList struct {
+	// Devices are the computers removed, by name, At when the first was,
+	// and Last when the last was: one removed while the list is there adds
+	// to it.
+	Devices []string     `json:"devices"`
+	At      time.Time    `json:"at"`
+	Last    time.Time    `json:"last,omitzero"`
+	Items   []changeItem `json:"items"`
+	// Removed counts the removals, as two computers may share a name, and
+	// Filled those whose items are on it; Gone are the records under
+	// Recently deleted that were put on it once.
+	Removed int      `json:"removed,omitempty"`
+	Filled  int      `json:"filled,omitempty"`
+	Gone    []string `json:"gone,omitempty"`
+}
+
+// who are the computers removed, as said.
+func (c *changeList) who() string { return words.And(c.Devices) }
+
+// removals counts the removals the list is of: a list kept before Removed
+// was counts its computers.
+func (c *changeList) removals() int { return max(c.Removed, len(c.Devices)) }
+
+// changeItem is an item on it, by ID: an item in the vault, or one under
+// Recently deleted as goneID names it. Ticked says it is ticked off, By how:
+// "edit" by a change with Edit, "you" by hand, and At when.
+type changeItem struct {
+	ID     string    `json:"id"`
+	Ticked bool      `json:"ticked,omitempty"`
+	By     string    `json:"by,omitempty"`
+	At     time.Time `json:"at,omitzero"`
+}
+
+// SecretsChange is the list, as the window shows it.
+type SecretsChange struct {
+	// Device is the computer removed.
+	Device string
+	// Items are those on it, those that sign in to servers first.
+	Items []ChangeItem
+	// Ticked are how many are ticked off, of Total.
+	Ticked, Total int
+}
+
+// ChangeItem is an item on the list: About says who it signs in as, where,
+// and when it was ticked off. Server says it signs in to a server, and Gone
+// that it is under Recently deleted, so there is nothing here to edit.
+type ChangeItem struct {
+	ID, Name, About      string
+	Server, Ticked, Gone bool
+}
+
+// Intents about the list.
+type (
+	// TickSecretChange ticks the item ID off, or on again.
+	TickSecretChange struct {
+		ID string
+		On bool
+	}
+	// TickAllSecretChanges ticks every item off: the list ends.
+	TickAllSecretChanges struct{}
+	// ShowSecretsChange opens Secrets on the list.
+	ShowSecretsChange struct{}
+)
+
+// goneID is the ID on the list of the item record, under Recently deleted.
+func goneID(record string) string { return "gone:" + record }
+
+// couldRead says whether the computers of the network could read it, here
+// now: an item that syncs, or one kept on this computer only, which they may
+// have kept a copy of. A note too large to sync never went.
+func (a *app) couldRead(it SecretItem) bool {
+	kind := (it.Kind == secrets.Password || it.Kind == secrets.Note) && it.File == ""
+	return kind && !a.sync.told[it.ID]
+}
+
+// secretsCouldRead starts the list of what the computer called name could
+// read, as it is removed, and asks the user to look at it: every item it could
+// read, those under Recently deleted too. One removed while the list is there
+// adds to it. It is called on the program's goroutine, once the removal
+// stands.
+func (a *app) secretsCouldRead(name string) {
+	a.secretsLocalRead()
+	c := a.sync.local.Change
+	if c == nil {
+		c = &changeList{At: time.Now()}
+		a.sync.local.Change = c
+	} else {
+		c.Last = time.Now()
+		// What was changed since the list began, this one could read in its
+		// new value: those changes come off again. One ticked by hand, as
+		// not mattering, stays so.
+		for i := range c.Items {
+			if c.Items[i].Ticked && c.Items[i].By == "edit" {
+				c.Items[i] = changeItem{ID: c.Items[i].ID}
+			}
+		}
+	}
+	c.Removed = c.removals() + 1
+	if !slices.Contains(c.Devices, name) {
+		c.Devices = append(c.Devices, name)
+	}
+	a.secretsChangeFill()
+	a.secretsLocalSave()
+	a.secretsSyncShown()
+	// What was removed, it could read too: listed once Recently deleted is.
+	a.recentlyDeleted()
+	n := len(c.Items)
+	what := "your passwords and notes"
+	if n > 0 {
+		what = "your " + words.ManyOf(n, "password and note", "passwords and notes")
+	}
+	q := Ask{Title: name + " is removed from " + netName(a.net.info), Yes: "Show", No: "Close", Wide: true,
+		Text: "It could read " + what + ". Change the important ones.\n\nSecrets keeps the list until you are done."}
+	go func() {
+		ans, err := a.ask(a.ctx, q)
+		if err != nil || !ans.Yes {
+			return
+		}
+		a.toLoop(a.showSecretsChange)
+	}()
+}
+
+// showSecretsChange opens Secrets on the list.
+func (a *app) showSecretsChange() {
+	a.showSecretsPane(func(string) {
+		a.secretsLocalRead()
+		a.sync.local.Shows++
+		a.secretsLocalSave()
+		a.secretsSyncShown()
+	})
+}
+
+// secretsChangeFill puts every item the removed computers could read on the
+// list, while the secrets are open: those here, and those under Recently
+// deleted, removed before the list began, once it is read. Those on it stay
+// as they are.
+func (a *app) secretsChangeFill() {
+	c := a.sync.local.Change
+	if c == nil || !a.st.Secrets.Open {
+		return
+	}
+	on := map[string]bool{}
+	for _, ci := range c.Items {
+		on[ci.ID] = true
+	}
+	added := false
+	add := func(id string) {
+		if !on[id] {
+			on[id] = true
+			c.Items = append(c.Items, changeItem{ID: id})
+			added = true
+		}
+	}
+	if c.removals() > c.Filled {
+		for _, it := range a.st.Secrets.Items {
+			if a.couldRead(it) {
+				add(it.ID)
+			}
+		}
+		c.Filled, added = c.removals(), true
+	}
+	// Removed before the last computer was: it could read them too.
+	last := c.Last
+	if last.IsZero() {
+		last = c.At
+	}
+	for _, d := range a.sync.deleted {
+		if d.Gone.Before(last) && !slices.Contains(c.Gone, d.Record) {
+			c.Gone = append(c.Gone, d.Record)
+			add(goneID(d.Record))
+		}
+	}
+	if added {
+		a.secretsLocalSave()
+	}
+}
+
+// secretsChangeState is the list as the window shows it, nil for none.
+func (a *app) secretsChangeState() *SecretsChange {
+	a.secretsLocalRead()
+	c := a.sync.local.Change
+	if c == nil || !a.st.Secrets.Open {
+		return nil
+	}
+	a.secretsChangeFill()
+	byID := map[string]SecretItem{}
+	for _, it := range a.st.Secrets.Items {
+		byID[it.ID] = it
+	}
+	gone := map[string]DeletedItem{}
+	for _, d := range a.sync.deleted {
+		gone[goneID(d.Record)] = d
+	}
+	out := &SecretsChange{Device: c.who()}
+	for _, ci := range c.Items {
+		it, ok := byID[ci.ID]
+		if d, was := gone[ci.ID]; !ok && was {
+			it, ok = SecretItem{ID: ci.ID, Name: d.Name}, true
+		}
+		if !ok {
+			// Removed since, or put back under another ID: nobody signs
+			// in with it here any more.
+			continue
+		}
+		row := ChangeItem{ID: ci.ID, Name: it.Name, Ticked: ci.Ticked, Server: len(it.Logins) > 0}
+		about := it.User
+		if _, was := gone[ci.ID]; was {
+			about, row.Gone = "Recently deleted", true
+		}
+		if row.Server {
+			host := it.Logins[0]
+			if at := strings.LastIndex(host, "@"); at >= 0 {
+				host = host[at+1:]
+			}
+			about = strings.TrimSpace(it.User + " on " + host)
+		}
+		switch {
+		case ci.Ticked && ci.By == "edit":
+			about = joinDot(about, "changed "+dayAt(ci.At))
+		case ci.Ticked:
+			about = joinDot(about, "ticked by you")
+		}
+		row.About = about
+		out.Items = append(out.Items, row)
+		out.Total++
+		if ci.Ticked {
+			out.Ticked++
+		}
+	}
+	slices.SortStableFunc(out.Items, func(x, y ChangeItem) int {
+		if x.Server != y.Server {
+			if x.Server {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(strings.ToLower(x.Name), strings.ToLower(y.Name))
+	})
+	return out
+}
+
+// secretsChangePutBack keeps the item record on the list as it is put back,
+// now under its own ID, id, ticked or not as it was: the computer removed
+// could read it, and it is here again to change.
+func (a *app) secretsChangePutBack(record, id string) {
+	a.secretsLocalRead()
+	c := a.sync.local.Change
+	if c == nil {
+		return
+	}
+	i := slices.IndexFunc(c.Items, func(ci changeItem) bool { return ci.ID == goneID(record) })
+	if i < 0 {
+		return
+	}
+	if slices.ContainsFunc(c.Items, func(ci changeItem) bool { return ci.ID == id }) {
+		c.Items = slices.Delete(c.Items, i, i+1)
+	} else {
+		c.Items[i].ID = id
+	}
+	a.secretsLocalSave()
+	a.secretsSyncShown()
+}
+
+// joinDot is a and b, with a dot between where both say something.
+func joinDot(a, b string) string {
+	if a == "" {
+		return b
+	}
+	return a + " · " + b
+}
+
+// tickSecretChange ticks the item id off the list, or on again, by hand.
+func (a *app) tickSecretChange(id string, on bool) {
+	a.secretsChangeTick(id, on, "you")
+}
+
+// secretsChanged ticks the item id off the list, as it was changed with Edit.
+func (a *app) secretsChanged(id string) {
+	a.secretsChangeTick(id, true, "edit")
+}
+
+// secretsChangeTick ticks the item id, on or off, by how; the list ends once
+// all are ticked off.
+func (a *app) secretsChangeTick(id string, on bool, by string) {
+	a.secretsLocalRead()
+	c := a.sync.local.Change
+	if c == nil {
+		return
+	}
+	i := slices.IndexFunc(c.Items, func(ci changeItem) bool { return ci.ID == id })
+	if i < 0 {
+		return
+	}
+	if !on {
+		c.Items[i] = changeItem{ID: id}
+	} else if !c.Items[i].Ticked || by == "edit" {
+		c.Items[i] = changeItem{ID: id, Ticked: true, By: by, At: time.Now()}
+	}
+	a.secretsChangeEnd()
+	a.secretsLocalSave()
+}
+
+// tickAllSecretChanges ticks every item off: the list ends.
+func (a *app) tickAllSecretChanges() {
+	a.secretsLocalRead()
+	c := a.sync.local.Change
+	if c == nil {
+		return
+	}
+	for i := range c.Items {
+		if !c.Items[i].Ticked {
+			c.Items[i] = changeItem{ID: c.Items[i].ID, Ticked: true, By: "you", At: time.Now()}
+		}
+	}
+	a.secretsChangeEnd()
+	a.secretsLocalSave()
+}
+
+// secretsChangeEnd ends the list once each item on it that is still here is
+// ticked off.
+func (a *app) secretsChangeEnd() {
+	c := a.sync.local.Change
+	if c == nil {
+		return
+	}
+	here := map[string]bool{}
+	for _, it := range a.st.Secrets.Items {
+		here[it.ID] = true
+	}
+	for _, d := range a.sync.deleted {
+		here[goneID(d.Record)] = true
+	}
+	for _, ci := range c.Items {
+		if here[ci.ID] && !ci.Ticked {
+			return
+		}
+	}
+	a.sync.local.Change = nil
+	a.worked("Every one is ticked off", fmt.Sprintf("Secrets no longer lists what %s could read.", c.who()), "")
+}

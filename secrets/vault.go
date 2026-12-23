@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"slices"
 	"strings"
@@ -195,6 +196,9 @@ type Vault struct {
 
 	mu   sync.Mutex
 	file *file
+	// unread says the last look at the files didn't read them, as another
+	// process held them: what was read before stands (Unread).
+	unread bool
 	// data is the key the contents are sealed with, and nil while the
 	// vault is locked. Its presence is what "unlocked" means.
 	data  []byte
@@ -567,6 +571,11 @@ func (v *Vault) refresh() {
 	// file says (settleMoves).
 	defer v.refreshHere()
 	f, err := readFile(v.path)
+	// Unread where the disk didn't give it, as another process had it open
+	// past the tries again: not where it isn't there, nor where what it
+	// holds can't be read, which another look doesn't mend.
+	var pe *fs.PathError
+	v.unread = errors.As(err, &pe) && !errors.Is(err, os.ErrNotExist)
 	if err != nil {
 		return
 	}
@@ -699,7 +708,55 @@ func (v *Vault) Items() ([]Item, error) {
 	if done, err := v.lockFiles(); err == nil {
 		defer done()
 		v.refresh()
+	} else if errors.Is(err, ErrLocked) {
+		return nil, err
+	} else {
+		v.unread = true
 	}
+	return v.sortedItems(), nil
+}
+
+// Unread says the list Items gave last is what was read before, as the files
+// couldn't be read then: another kakel held them too long, or another
+// process had the vault file open. It is read again with the next look at
+// the files that reads them.
+func (v *Vault) Unread() bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.unread
+}
+
+// ItemsAt are the items, as Items reads them, with the count of saves of the
+// file they were read from, for PutAt and PutDetailsAt.
+func (v *Vault) ItemsAt() ([]Item, uint64, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.data == nil {
+		return nil, 0, ErrLocked
+	}
+	done, err := v.lockFiles()
+	if err != nil {
+		return nil, 0, err
+	}
+	defer done()
+	v.refresh()
+	return v.sortedItems(), v.saves, nil
+}
+
+// ItemsRead are the items as Items read them last, sorted as it sorts them,
+// with no look at the files: it never waits for another kakel, which Items
+// may, so it is what a list on the program's own goroutine shows (#557).
+func (v *Vault) ItemsRead() ([]Item, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.data == nil {
+		return nil, ErrLocked
+	}
+	return v.sortedItems(), nil
+}
+
+// sortedItems are the items held, by name and then ID. The caller holds v.mu.
+func (v *Vault) sortedItems() []Item {
 	out := make([]Item, 0, len(v.items)+len(v.here))
 	for _, e := range v.all() {
 		out = append(out, e.Item)
@@ -710,7 +767,7 @@ func (v *Vault) Items() ([]Item, error) {
 		}
 		return strings.Compare(a.ID, b.ID)
 	})
-	return out, nil
+	return out
 }
 
 // Secret is one item's value, which is the only way to reach one.
@@ -729,6 +786,15 @@ func (v *Vault) Secret(id string) (string, error) {
 // SecretUnasked is Secret for what kakel does by itself: it doesn't
 // count as the user using the secrets, which would put off their lock.
 func (v *Vault) SecretUnasked(id string) (string, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.secret(id)
+}
+
+// Peek is the value of item id, as Secret gives it, without counting as a
+// use: what kakel reads by itself, as the keys a sync of the secrets takes,
+// doesn't keep them from locking when they go unused.
+func (v *Vault) Peek(id string) (string, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	return v.secret(id)
@@ -853,28 +919,36 @@ func (v *Vault) PassphraseFor(keyFile string) (string, error) {
 // PasswordFor is the secret that signs in at login, user@host, as the
 // item's Logins name it. ErrNoSuchItem means none does.
 func (v *Vault) PasswordFor(login string) (string, error) {
+	_, value, err := v.LoginFor(login)
+	return value, err
+}
+
+// LoginFor is the item that signs in at login, user@host, as its Logins
+// name it, with its secret: the one PasswordFor gives. ErrNoSuchItem means
+// none does.
+func (v *Vault) LoginFor(login string) (Item, string, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if v.data == nil {
-		return "", ErrLocked
+		return Item{}, "", ErrLocked
 	}
 	if login == "" {
-		return "", ErrNoSuchItem
+		return Item{}, "", ErrNoSuchItem
 	}
 	// Another window may have saved it a moment ago.
 	done, err := v.lockFiles()
 	if err != nil {
-		return "", err
+		return Item{}, "", err
 	}
 	defer done()
 	v.refresh()
 	v.touch()
 	for _, e := range v.all() {
 		if slices.ContainsFunc(e.Logins, func(l string) bool { return SameLogin(l, login) }) {
-			return e.Value, nil
+			return e.Item, e.Value, nil
 		}
 	}
-	return "", ErrNoSuchItem
+	return Item{}, "", ErrNoSuchItem
 }
 
 // SameLogin reports whether two logins, user@host or user@host:port,
@@ -893,7 +967,17 @@ func SameLogin(a, b string) bool {
 //
 // An item with no id is new and is given one. A new one with Here set is
 // kept on this computer only (here.go), or not put in at all.
-func (v *Vault) Put(it Item, value string) (Item, error) {
+func (v *Vault) Put(it Item, value string) (Item, error) { return v.put(it, value, nil) }
+
+// PutAt is Put while the file is as it was at saves, as ItemsAt read it:
+// else it fails with ErrVaultChanged, and writes nothing. What was decided
+// on what was read then is decided again on what is there now.
+func (v *Vault) PutAt(saves uint64, it Item, value string) (Item, error) {
+	return v.put(it, value, &saves)
+}
+
+// put is Put, and PutAt where want is set.
+func (v *Vault) put(it Item, value string, want *uint64) (Item, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if v.data == nil {
@@ -906,6 +990,9 @@ func (v *Vault) Put(it Item, value string) (Item, error) {
 	}
 	defer done()
 	v.refresh()
+	if want != nil && v.saves != *want {
+		return Item{}, ErrVaultChanged
+	}
 	v.touch()
 	if strings.TrimSpace(it.Name) == "" {
 		return Item{}, errors.New("secrets: an item needs a name")
@@ -998,7 +1085,14 @@ func (v *Vault) putHere(it Item, value string, now time.Time) (Item, error) {
 //
 // The value is never read, so putting a better name on something does
 // not bring it out of the vault at all.
-func (v *Vault) PutDetails(it Item) (Item, error) {
+func (v *Vault) PutDetails(it Item) (Item, error) { return v.putDetails(it, nil) }
+
+// PutDetailsAt is PutDetails while the file is as it was at saves, as
+// ItemsAt read it: else it fails with ErrVaultChanged, and writes nothing.
+func (v *Vault) PutDetailsAt(saves uint64, it Item) (Item, error) { return v.putDetails(it, &saves) }
+
+// putDetails is PutDetails, and PutDetailsAt where want is set.
+func (v *Vault) putDetails(it Item, want *uint64) (Item, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if v.data == nil {
@@ -1011,6 +1105,9 @@ func (v *Vault) PutDetails(it Item) (Item, error) {
 	}
 	defer done()
 	v.refresh()
+	if want != nil && v.saves != *want {
+		return Item{}, ErrVaultChanged
+	}
 	v.touch()
 	if strings.TrimSpace(it.Name) == "" {
 		return Item{}, errors.New("secrets: an item needs a name")

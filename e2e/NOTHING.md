@@ -25,7 +25,7 @@ Tick yours in the pull request that builds it.
 - [ ] #471 Pushes that can't jam. No stage: it has tests of its own
 - [x] #472 Who may open secrets. Stage: secret
 - [x] #473 Secrets records. Stage: secret
-- [ ] #474 Secrets in the app. Stages: secret, lost
+- [x] #474 Secrets in the app. Stages: secret, lost
 - [ ] #475 The docs, and a stranger's try. No stage: people do it
 
 Bugs the goal found. A stage that sees one waits for its fix too, and

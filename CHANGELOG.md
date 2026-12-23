@@ -21,6 +21,17 @@ older kakel lacks the hub's door key.
 
 ### Added
 
+- **Passwords and notes on all your laptops and desktops.** A switch in
+  Secrets, and in Settings › Network, keeps them the same on each. It is off
+  until you turn it on; another computer gets them only after a yes on one that
+  has them, and Refuse is the default. Your servers carry them sealed, and your
+  recovery sheet opens them. Remove keeps an item 30 days under **Recently
+  deleted**, with **Put Back**. **Keep on this computer only…** takes one out of
+  the sync. A password from another computer asks before it is first used here,
+  naming where it goes, unless this computer's own disk notes it was used,
+  saved or typed here. After a computer that could read them is removed,
+  Secrets lists what to change. See USAGE.md › "Passwords and notes on all your
+  laptops and desktops".
 - **Create a network, step by step.** Seven steps: the name, the hub, your
   router, your home's name on the internet, a passphrase for your secrets, what
   to share, and the recovery sheet. **Back** keeps what you typed, and if you
@@ -50,7 +61,10 @@ older kakel lacks the hub's door key.
   new computer the hub in the lost one's place. The computers that are left
   come by themselves and hand over what they know. You see who is in the
   network, and say who stays, before anything changes. Once you have
-  said so, it goes on also after kakel was closed.
+  said so, it goes on also after kakel was closed. On a computer with no
+  secrets yet, their passphrase is asked on the same page, as when you create
+  or join a network. Your synced passwords and notes come back with the copy a
+  server kept.
 - **Save a backup…** saves a file that brings the network back when no
   computer is left. Only the recovery code opens it. Settings › Network says
   how old the last one is.
@@ -61,6 +75,13 @@ older kakel lacks the hub's door key.
 
 ### Changed
 
+- **The Secrets pane fits the room it has.** As it narrows, a step at a time
+  and only where the room runs out: first the buttons fold to their icons, each
+  saying its name in a tooltip; then User or key and Kind fade out whole,
+  leaving Name and Where; last Show, Edit and Remove go into the ⋯ menu. An
+  ordinary window keeps every column, none cut short, and Show, Edit and Remove
+  in the bar. Type and Copy keep their words, and wide, the auto-lock button
+  shows its time. The row selected stays in sight while secrets arrive.
 - **Tunnels come back by themselves.** A tunnel or SOCKS proxy with
   **Connect automatically** ticked comes back when the connection to its
   server drops, as when a VPN goes down or the computer sleeps. kakel
@@ -105,6 +126,17 @@ older kakel lacks the hub's door key.
 
 ### Fixed
 
+- **Secrets kept on this computer only** are told apart by the system's machine
+  ID, not the computer's name: two computers sharing one secrets file, or a
+  renamed one, no longer say that kept secrets are missing.
+- A Replace import of your own export no longer loses a kept value whose synced
+  item was removed since.
+- A row marked with Space keeps its mark as it moves to this computer only, so
+  Remove removes all that were marked.
+- The Secrets pane no longer waits on a secrets file that another kakel holds:
+  it shows what it read last, and typing and terminals go on. A busy file says
+  *Your secrets are busy in another kakel. Try again in a moment.*, and the
+  passphrase you typed stays.
 - **Your other computers come back at once after a recovery.** With
   **Recover a network** and **Make this computer the hub**, they could take
   another half a minute to find the new hub once you had signed. They now

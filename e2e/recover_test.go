@@ -56,6 +56,8 @@ func TestRecoverWhenEverythingIsLost(t *testing.T) {
 		np := d.networkPane(k, win)
 		d.click(k, np, "#465", "Recover a network", named("button", "Recover a network"))
 		d.typeInto(k, np, "#465", "the recovery sheet", paperField, onOneLine(paper))
+		// A new computer has no secrets: their passphrase is asked here.
+		d.passphraseAsked(k, np, "#465")
 		return np
 	}
 	goOn := func(k *kakel, np string) {

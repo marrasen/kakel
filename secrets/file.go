@@ -19,9 +19,10 @@ const Name = "secrets.json"
 // passwords. One that syncs is written as syncedVersion (sync.go).
 const fileVersion = 1
 
-// rename is os.Rename, replaced in a test that makes the last step of a
-// save fail.
-var rename = os.Rename
+// rename is newfile.Rename, which tries again while the vault file is open
+// elsewhere for a moment, as Windows refuses then; replaced in a test that
+// makes the last step of a save fail.
+var rename = newfile.Rename
 
 // file is the vault as it sits on disk.
 //
@@ -71,7 +72,8 @@ const slotKindSSH = "ssh"
 // readFile reads a vault file. A missing file is reported as
 // os.ErrNotExist for the caller to tell apart from a broken one.
 func readFile(path string) (*file, error) {
-	raw, err := os.ReadFile(path)
+	// Tried again while another process has it open (newfile.ReadShared).
+	raw, err := newfile.ReadShared(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, err

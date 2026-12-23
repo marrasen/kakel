@@ -68,7 +68,7 @@ func nothingStages() []nothingStage {
 			real: (*newcomer).officeJoins},
 		{name: "machine", what: "a machine shared on the desktop arrives on the others", needs: []int{462}, on: true,
 			real: (*newcomer).machine, standIn: (*newcomer).machine},
-		{name: "secret", what: "a password saved on the desktop arrives on the laptop, and on no server", needs: []int{472, 473, 474},
+		{name: "secret", what: "a password saved on the desktop arrives on the laptop, and on no server", needs: []int{472, 473, 474}, on: true,
 			real: (*newcomer).secret},
 		{name: "phone", what: "a phone on mobile data opens a service in the cabin", needs: []int{462, 468}, on: true,
 			real: (*newcomer).phone},
@@ -78,8 +78,8 @@ func nothingStages() []nothingStage {
 			real: (*newcomer).remove, standIn: (*newcomer).remove},
 		{name: "newhub", what: "the desktop dies, and the laptop takes over as the hub", needs: []int{464}, on: true,
 			real: (*newcomer).newHub},
-		{name: "lost", what: "every laptop and desktop is lost, and a new computer recovers all from the cabin's copy", needs: []int{465, 474, 483},
-			real: (*newcomer).lost, standIn: (*newcomer).lost},
+		{name: "lost", what: "every laptop and desktop is lost, and a new computer recovers all from the cabin's copy", needs: []int{465, 474, 483}, on: true,
+			real: (*newcomer).lost},
 	}
 }
 
@@ -849,16 +849,6 @@ func (d *newcomer) asksNothing(k *kakel, issue string) {
 	})
 }
 
-// passphraseAsked types a new passphrase for the secrets, which a
-// computer with none is asked for. What goes on from there is the caller's.
-func (d *newcomer) passphraseAsked(k *kakel, win, issue string) {
-	d.t.Helper()
-	for _, f := range []string{"Passphrase", "Passphrase again"} {
-		d.click(k, win, issue, f+", for your secrets", named("text field", f))
-		k.typeIn(win, vaultPassword)
-	}
-}
-
 // whatToShare goes through What to share as it is filled in: the other
 // computers may use this one, and the passwords stay here. The servers
 // saved on k, machines, are offered each with a tick, and are ticked. What
@@ -1172,8 +1162,17 @@ func (d *newcomer) secret() {
 	k.click(sw, "Save", named("button", "Save"))
 	k.find(sw, "the password saved", saying(secretName))
 	d.click(k, sw, at, "the switch to sync", checked(syncSwitch, false))
-	d.givesSecrets(d.laptop, d.lw, robinLaptop)
-	d.givesSecrets(d.office, d.ow, robinOffice)
+	// It says who gets them, who can't read them, and that the recovery
+	// sheet opens them too.
+	q, ok := k.anyShows(saying("Your recovery sheet"), longest)
+	if !ok {
+		d.t.Fatalf("step %d: %s: turning syncing on asks nothing", d.n, at)
+	}
+	d.click(k, q, at, "Turn On", named("button", "Turn On"))
+	// The desktop let the laptop in itself, so it knows its key and asks
+	// with no words; the workstation the laptop let in, it asks by them.
+	d.givesSecrets(d.laptop, d.lw, robinLaptop, false)
+	d.givesSecrets(d.office, d.ow, robinOffice, true)
 	d.synced = true
 	d.holdsSecret(d.laptop, d.lw)
 	d.holdsSecret(d.office, d.ow)
@@ -1184,27 +1183,65 @@ func (d *newcomer) secret() {
 
 // givesSecrets turns syncing on on l, called name, and has the desktop
 // give it the passwords. It joined before there was anything to sync, so
-// the desktop asks, and both show four words, as for a join.
-func (d *newcomer) givesSecrets(l *kakel, lw, name string) {
+// the desktop asks. Where the desktop didn't let it into the network itself,
+// as the workstation (byWords), the question asks which four words it shows,
+// a button each for three sets, and Robin picks the one l shows; else it asks
+// with Allow. Either way the desktop says that l gets them.
+func (d *newcomer) givesSecrets(l *kakel, lw, name string, byWords bool) {
 	d.t.Helper()
 	const at = "#474"
 	k := d.desktop
 	lsw := d.secretsIn(l, lw)
 	d.click(l, lsw, at, "the switch to sync", checked(syncSwitch, false))
+	// Where its page hadn't heard yet that the desktop has it on, it asks
+	// whether to turn it on, as on the first; its yes asks the desktop.
+	if q, ok := l.anyShows(saying("Your recovery sheet"), 3*time.Second); ok {
+		d.click(l, q, at, "Turn On", named("button", "Turn On"))
+	}
 	win, ok := k.anyShows(saying("Give "+name+" your "), longest)
 	if !ok {
 		d.t.Fatalf("step %d: not built yet: %s: the desktop doesn't ask whether to give %s the passwords", d.n, at, name)
 	}
-	var right string
-	for _, n := range k.findAll(win, func(n node) bool { return n.shown() && fourWords.MatchString(n.Name) }) {
-		if len(l.findAll(lsw, func(m node) bool { return m.shown() && m.Name == n.Name })) > 0 {
-			right = n.Name
+	d.needs(k, win, at, "Refuse", named("button", "Refuse"))
+	asksWords := len(k.findAll(win, saying("Which four words does "+name+" show?"))) > 0
+	switch {
+	case asksWords != byWords:
+		d.t.Fatalf("step %d: %s: the desktop asks about %s by its words %v, want %v", d.n, at, name, asksWords, byWords)
+	case byWords:
+		// A button each for three sets, none picked, and Refuse with the
+		// keyboard: the set l shows is the yes.
+		right := d.needs(l, lsw, at, name+"'s four words", func(n node) bool { return n.shown() && fourWords.MatchString(n.Name) }).Name
+		var seen []string
+		for end := time.Now().Add(30 * time.Second); len(seen) < 3 && time.Now().Before(end); time.Sleep(200 * time.Millisecond) {
+			seen = seen[:0]
+			for _, n := range k.findAll(win, func(n node) bool { return n.shown() && fourWords.MatchString(n.Name) && n.Role == "button" }) {
+				if !slices.Contains(seen, n.Name) {
+					seen = append(seen, n.Name)
+				}
+			}
+		}
+		if len(seen) != 3 || !slices.Contains(seen, right) {
+			d.t.Fatalf("step %d: %s: the desktop offers the sets %q, and %s shows %q: want three, one of them its", d.n, at, seen, name, right)
+		}
+		// A click in the first moment after a question came picks nothing.
+		time.Sleep(time.Second)
+		d.click(k, win, at, name+"'s words", named("button", right))
+	default:
+		d.click(k, win, at, "Allow", named("button", "Allow"))
+	}
+	// The desktop says that it gets them, and never that it doesn't.
+	gets, no := saying(name+" gets your passwords and notes"), saying(name+" doesn't get your secrets")
+	for end := time.Now().Add(longest); ; time.Sleep(200 * time.Millisecond) {
+		if _, ok := k.anyShows(no, 0); ok {
+			d.t.Fatalf("step %d: %s: the desktop says that %s doesn't get the passwords", d.n, at, name)
+		}
+		if _, ok := k.anyShows(gets, 0); ok {
+			break
+		}
+		if time.Now().After(end) {
+			d.t.Fatalf("step %d: %s: the desktop never says that %s gets the passwords", d.n, at, name)
 		}
 	}
-	if right == "" {
-		d.t.Fatalf("step %d: the desktop shows none of %s's words (%s)", d.n, name, at)
-	}
-	d.click(k, win, at, name+"'s words", func(n node) bool { return n.shown() && n.Name == right })
 }
 
 // secretsIn opens Secrets in window win of k, unlocked, and is the
@@ -1222,8 +1259,29 @@ func (d *newcomer) holdsSecret(k *kakel, win string) {
 	d.t.Helper()
 	sw := d.secretsIn(k, win)
 	d.click(k, sw, "#474", secretName, saying(secretName))
-	d.click(k, sw, "#474", "Show", named("button", "Show"))
-	d.needs(k, sw, "#474", "the password's value", saying(secretValue))
+	// Show is in the bar where the window has room for it, and in the row's
+	// menu where it has not: either way, as a person would.
+	if len(k.findAll(sw, named("button", "Show"))) > 0 {
+		d.click(k, sw, "#474", "Show", named("button", "Show"))
+	} else {
+		d.click(k, sw, "#474", "the row's menu", named("button", "More"))
+		d.click(k, sw, "#474", "Show, in the row's menu", named("menu item", "Show"))
+	}
+	// Shown in a question of its own, which may be a window of its own:
+	// closed after, so it lies over nothing later.
+	shown, ok := k.anyShows(saying(secretValue), longest)
+	if !ok {
+		d.t.Fatalf("step %d: #474: Show shows no %s", d.n, "value")
+	}
+	d.click(k, shown, "#474", "Done", named("button", "Done"))
+	for end := time.Now().Add(30 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+		if _, still := k.anyShows(saying(secretValue), 0); !still {
+			break
+		}
+		if time.Now().After(end) {
+			d.t.Fatalf("step %d: #474: the value stays shown after Done", d.n)
+		}
+	}
 }
 
 // saysNowhere wants text in no file under dir.
@@ -1483,7 +1541,12 @@ func (d *newcomer) remove() {
 		if !ok {
 			d.t.Fatalf("step %d: not built yet: #474: removing %s, which could read the synced passwords, lists none to change", d.n, robinOffice)
 		}
-		d.needs(l, win, "#474", secretName+" among the passwords to change", saying(secretName))
+		d.click(l, win, "#474", "Show", named("button", "Show"))
+		list, ok := l.anyShows(saying(robinOffice+" could read these"), longest)
+		if !ok {
+			d.t.Fatalf("step %d: #474: Show opens no list of what %s could read", d.n, robinOffice)
+		}
+		d.needs(l, list, "#474", secretName+" among the passwords to change", saying(secretName))
 	}
 	removed := func() string {
 		if st := k.state(); st.Network.ID != "" || !slices.Contains(st.Notices, "This kakel was removed from "+networkName) {
@@ -1619,6 +1682,9 @@ func (d *newcomer) lost() {
 	np := d.networkPane(k, d.fw)
 	d.click(k, np, at, "Recover a network", named("button", "Recover a network"))
 	d.typeInto(k, np, at, "the recovery sheet", paperField, onOneLine(d.sheet))
+	// A new computer has no secrets: their passphrase is asked on the page,
+	// as on Create and Join, and nowhere after it.
+	d.passphraseAsked(k, np, at)
 	d.next(k, np, at)
 	// The page says which port to forward, and the cabin comes by itself.
 	d.needs(k, np, at, "the UDP port to forward", saying("forward UDP port "+strconv.Itoa(d.hub.port)))
@@ -1627,8 +1693,10 @@ func (d *newcomer) lost() {
 	d.saysWhoStays(k, np, robinDesktop, robinLaptop)
 	d.keepSheet(k, np, at)
 	d.recovered(k, at)
+	d.asksNothing(k, at)
 	d.opens(k, d.fw, robinCabin)
 	if d.synced {
+		// Opened by the recovery sheet, from the cabin's copy.
 		d.holdsSecret(k, d.fw)
 	}
 }

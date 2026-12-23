@@ -2343,6 +2343,82 @@ replace each key: make a new key, put its public key where the old one
 is (GitHub, your servers), and take the old one off. The removed kakel
 may have kept a copy.
 
+### Passwords and notes on all your laptops and desktops
+
+The passwords and notes in Secrets can be the same on your laptops and
+desktops. It is off until you turn it on: the switch **Keep passwords and notes
+the same on my laptops and desktops** is at the top of Secrets, and in Settings ›
+Network under **Passwords and notes**. Keys, and the passphrases that open them,
+stay on each computer. Your servers carry the passwords sealed, and can't read
+them.
+
+1. Turn it on, on one computer. The question says who gets them, who can't
+   read them (your servers), and that **your recovery sheet opens them too**:
+   keep the paper where only you find it.
+2. Turn it on on each of the others. Each asks the one that has them, whose
+   secrets must be unlocked. That one asks **Give robin-laptop your
+   secrets?** Its user always says yes there by hand: **Refuse** is what Enter
+   and closing the question do. A computer that it didn't let into the network
+   itself shows four words, as a join does, and you pick the same on the one
+   that asks. If it shows others, choose Refuse: somebody else may be asking in
+   its name.
+3. The first time, both keep what they had: an item with the same name and
+   different contents is kept twice, the second named after its computer, as
+   *GitHub (robin-laptop)*. The line *31 added here, 2 kept twice* has **Show**,
+   which lists only those. Remove the ones you don't need; **Close** lists them
+   all again.
+
+The line under the switch says how it stands: *The same on robin-laptop.
+Checked today at 14:02.*, *Can't reach robin-laptop now…*, or *Locked. Unlock
+to get what changed on robin-laptop.* A change made on one goes to the others
+when they are next reached and unlocked. An item changed on two computers
+before they met is kept twice, and said so. *Syncing with robin-laptop…*
+means a change waits for a hub that is reached now; a hub or relay that is
+down doesn't keep the line there. *Not synced: the hub didn't take 1 change.
+See the Window Log.* means a hub refused a change, as one with no room left
+does; the Window Log says why.
+
+- **Keep on this computer only…** in a row's ⋯ menu takes an item out of the
+  sync. It asks first, and **Remove the copy on robin-laptop** removes the
+  others' copies; without it they keep theirs as it is now, as their own. From
+  then on, **nothing else keeps it unless you export it.** With the tick,
+  **OK** turns red and Enter cancels: click **OK** to remove the others'
+  copies. **Sync with my
+  laptops and desktops** in the same menu puts it back. See
+  [Secrets kept on this computer only](#secrets-kept-on-this-computer-only).
+- A note larger than 60 KiB stays on this computer only, and is said so.
+- **Remove** removes an item on all of them. For 30 days it is under
+  **Recently deleted**, at the top of Secrets, on all of them, and **Put Back**
+  brings it back everywhere. An item put back that a removed computer could
+  read stays on the list of what to change. An item kept on this computer only
+  is removed here alone. **Back**, Escape or Alt+Left goes back to the list.
+- **Before a password from another computer is first used here**, kakel asks:
+  *Use the password nas on this computer?* It names where it goes, and where it
+  was saved. Away from home, an address such as 10.0.0.30 can be somebody else's
+  computer. Quick Connect, a saved server, an agent's or a tunnel's connection,
+  a pick from the saved secrets and Type all ask, once. A password made,
+  typed, changed or imported on this computer, or here before syncing was
+  turned on, asks nowhere it goes, until another computer changes it, or
+  adds a login to it: then that value, or that login, asks. Only a note on
+  this computer's own disk lets a password go without the question; where
+  kakel can't be sure, it asks.
+- **A save that meets a change every time**, as another computer writes your
+  secrets again and again, opens the form again with what you typed, and says
+  so: save again.
+- **When a computer that could read them is removed**, kakel says so, and
+  Secrets keeps a list of what it could read, the passwords that sign in to
+  your servers first. Change the important ones where you use them, then here
+  with **Edit**, which ticks them off; tick one yourself where it doesn't
+  matter. The line *robin-laptop could read 45 of these. 3 are ticked off.*
+  stays until you are done, also after a restart. If another computer that
+  could read them is removed before you are done, the list takes in what it
+  could read too, and what was deleted since the first: what you changed with
+  **Edit** is ticked off again, as that one could read the new password; what
+  you ticked yourself stays ticked.
+- **Turning it off** on a computer leaves its passwords and notes there, and
+  the others keep their copies. What you change on one no longer reaches the
+  other.
+
 ### Ports of your kakels
 
 A kakel offers a port to your other kakels, as T3 Code at
@@ -2761,8 +2837,9 @@ key reads what phones send through it.
 
 A secret kept on this computer only is in `secrets-here.json`, in kakel's
 private folder, and nowhere else: not in your synced secrets, not on your other
-computers, and not in a copy of the secrets file. **It has no other copy unless
-you export it.** Export Secrets writes it, with *yes* in the `here` column, and
+computers, and not in a copy of the secrets file. Copies your other computers
+kept when you took it out of the sync stay as they were then, unless you ticked
+**Remove the copy on …**. **Nothing else keeps it unless you export it.** Export Secrets writes it, with *yes* in the `here` column, and
 importing that file keeps it on this computer only again.
 
 If the file is lost while kakel is closed (a cleaner, a new user profile, a
@@ -2810,6 +2887,10 @@ only with the old sheet: save a new one.
    your sheet, or open it with **Open a file…**. With the code alone, type
    the hub's address, port and door key too, if you know them.
    A backup file needs only the code: open it there.
+   On a computer with no secrets yet, choose their passphrase on the same
+   page, typed twice: they keep the network's new key, and your synced
+   passwords and notes once they are back. Secrets that are there but locked
+   are unlocked when you click **Next**.
 2. This computer takes the place of the lost hub, on the same port. On your
    router, forward that UDP port to this computer. The page says to which
    address. Computers at home come without it.

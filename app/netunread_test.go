@@ -79,7 +79,7 @@ func TestANetworkThatCantBeReadIsLeftAlone(t *testing.T) {
 	b.handle(NetworkCreate{Name: "Other", Here: true, Passphrase: "four small boats"})
 	b.handle(NetworkJoin{Invite: "kakel://network?invite=x"})
 	b.handle(NetworkJoinOpen{Invite: "kakel://network?invite=x"})
-	b.handle(NetworkRecover{Code: "x"})
+	b.handle(NetworkRecover{Passphrase: recoverPass, Code: "x"})
 	if b.net.busy != "" || b.hub.srv != nil || len(b.st.Asks) != 0 || b.st.Network.Join.Fills != fills {
 		t.Errorf("something starts: %q, %+v", b.net.busy, b.st.Asks)
 	}

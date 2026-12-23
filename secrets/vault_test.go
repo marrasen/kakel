@@ -913,3 +913,44 @@ func TestASecretAnswersForItsLoginsAndItsKey(t *testing.T) {
 		t.Fatal("a second secret for the same key was taken")
 	}
 }
+
+// PutAt and PutDetailsAt write only on the version of the file the items
+// were read from: a write by another window in between makes them fail with
+// ErrVaultChanged, and they write nothing over it.
+func TestPutAtWritesNothingOverAChangeMadeMeanwhile(t *testing.T) {
+	v, key, path := aVault(t)
+	it, err := v.Put(Item{Name: "Bank", Kind: Password, User: "robin"}, "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := other.Unlock([]ssh.Signer{key}); err != nil {
+		t.Fatal(err)
+	}
+	_, saves, err := v.ItemsAt()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := other.Put(it, "changed in the other window"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.PutAt(saves, it, "typed here"); !errors.Is(err, ErrVaultChanged) {
+		t.Errorf("PutAt over a change says %v", err)
+	}
+	renamed := it
+	renamed.Name = "My bank"
+	if _, err := v.PutDetailsAt(saves, renamed); !errors.Is(err, ErrVaultChanged) {
+		t.Errorf("PutDetailsAt over a change says %v", err)
+	}
+	if got, _ := v.Peek(it.ID); got != "changed in the other window" {
+		t.Errorf("the value is %q", got)
+	}
+	// Read again, it writes.
+	_, saves, _ = v.ItemsAt()
+	if _, err := v.PutAt(saves, it, "typed here"); err != nil {
+		t.Errorf("PutAt on what is there says %v", err)
+	}
+}

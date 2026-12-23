@@ -104,6 +104,10 @@ type Info struct {
 	// SecretsAsk is this kakel's question to be let in to the synced secrets,
 	// which its device record carries, nil for none.
 	SecretsAsk *VaultAsk `json:"secretsAsk,omitempty"`
+	// SecretsNo are the questions to be let in to the synced secrets that this
+	// kakel's user refused, as RefuseSecrets keeps them: its device record
+	// carries them, so the computer that asked can say so.
+	SecretsNo []string `json:"secretsNo,omitempty"`
 	// OldKeysFor are the relays not yet known to let in the keys a
 	// key replacement put in place: the old device key is kept for them
 	// (catchUpWithOld) until none is left.
@@ -475,11 +479,6 @@ func (m *Member) Save() error {
 // own first, so two kakels on one folder don't mix theirs.
 func WriteWhole(path string, body []byte) error { return writeWhole(path, body) }
 
-// busyTries are the waits before a file that another process has open is
-// tried again: on Windows it can't be replaced while it is read, nor opened
-// in the moment it is replaced.
-var busyTries = []time.Duration{0, 5 * time.Millisecond, 20 * time.Millisecond, 50 * time.Millisecond, 100 * time.Millisecond, 250 * time.Millisecond, 500 * time.Millisecond}
-
 // rename is os.Rename, and readFile os.ReadFile; tests make them fail.
 var (
 	rename   = os.Rename
@@ -487,28 +486,22 @@ var (
 )
 
 // replaceFile puts the file at from in place of the one at to, tried again
-// for a second while it can't be.
-func replaceFile(from, to string) (err error) {
-	for _, wait := range busyTries {
-		time.Sleep(wait)
-		if err = rename(from, to); err == nil || errors.Is(err, fs.ErrNotExist) {
-			return err
-		}
-	}
-	return err
+// for a second while it can't be: on Windows it can't be replaced while it
+// is read (newfile.Again).
+func replaceFile(from, to string) error {
+	return newfile.Again(func() error { return rename(from, to) })
 }
 
 // readShared reads a file that another process may replace meanwhile, tried
 // again for a second while it can't be. One that isn't there is said at
 // once.
 func readShared(path string) (b []byte, err error) {
-	for _, wait := range busyTries {
-		time.Sleep(wait)
-		if b, err = readFile(path); err == nil || errors.Is(err, fs.ErrNotExist) {
-			return b, err
-		}
-	}
-	return nil, err
+	err = newfile.Again(func() error {
+		var err error
+		b, err = readFile(path)
+		return err
+	})
+	return b, err
 }
 
 // writeWhole is WriteWhole.
@@ -884,6 +877,9 @@ type DeviceBody struct {
 	CodeHash string   `json:"codeHash,omitempty"`
 	// SecretsAsk asks the others to let it in to the synced secrets.
 	SecretsAsk *VaultAsk `json:"secretsAsk,omitempty"`
+	// SecretsNo are the questions of others that its user refused, each
+	// named by VaultAsk.refusal.
+	SecretsNo []string `json:"secretsNo,omitempty"`
 }
 
 // Write makes an edit of this kakel's: the next revision of the record
@@ -991,7 +987,7 @@ func (m *Member) deviceBody() ([]byte, error) {
 	i := m.Told()
 	return json.Marshal(DeviceBody{Name: i.DeviceName, LAN: i.LAN, Network: i.Name,
 		ServeKey: i.ServeKey, ServeSig: i.ServeSig, CodeHash: i.CodeHash,
-		SecretsAsk: i.SecretsAsk})
+		SecretsAsk: i.SecretsAsk, SecretsNo: i.SecretsNo})
 }
 
 // catchUpDevice writes this kakel's device record when a change to it didn't

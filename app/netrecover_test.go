@@ -72,6 +72,10 @@ func (w *lostAll) die(t *testing.T) {
 	waitAll(t, "the box to lose the hub", func() bool { w.box.showNetwork(); return !w.box.st.Network.Reached }, w.box)
 }
 
+// recoverPass is the passphrase of the secrets typed on the Recover form,
+// where a computer has none yet.
+const recoverPass = "four words robin chose"
+
 // fresh is a new computer.
 func (w *lostAll) fresh(t *testing.T) *app {
 	t.Helper()
@@ -98,7 +102,6 @@ func (w *lostAll) signs(t *testing.T, a *app, all ...*app) {
 		t.Errorf("the lost laptop is listed as %+v", r)
 	}
 	a.handle(asIs(q, "", lost, nil))
-	answer(t, a, "No secrets yet", true)
 	waitAll(t, "the network back", func() bool { return a.st.Network.Sheet != nil || a.st.Network.Problem != "" }, append(all, a)...)
 	if p := a.st.Network.Problem; p != "" {
 		t.Fatalf("it wasn't recovered: %s", p)
@@ -137,7 +140,7 @@ func TestRecoverWithTheSheetAlone(t *testing.T) {
 	w := loseAll(t)
 	w.die(t)
 	a := w.fresh(t)
-	a.handle(NetworkRecover{Code: w.sheet})
+	a.handle(NetworkRecover{Passphrase: recoverPass, Code: w.sheet})
 	waitAll(t, "the server's copy", func() bool { return a.st.Network.Recover.Kakels == 1 }, a, w.box)
 	r := a.st.Network.Recover
 	if !r.On || !r.Ready || r.Name != "Home" || r.Port != w.box.net.roster.Relays[0].Hub.Port || r.Problem != "" || r.Through != "" {
@@ -181,7 +184,7 @@ func TestAServerIsBackOnceTheRecoveryIsSigned(t *testing.T) {
 	}
 	w.die(t)
 	a := w.fresh(t)
-	a.handle(NetworkRecover{Code: w.sheet})
+	a.handle(NetworkRecover{Passphrase: recoverPass, Code: w.sheet})
 	waitAll(t, "the hub that recovers", func() bool { return a.hub.srv != nil }, a, w.box)
 	asked := make(chan struct{})
 	go func() {
@@ -211,7 +214,7 @@ func TestRecoverWithTheBackupAlone(t *testing.T) {
 	a := w.fresh(t)
 	a.handle(NetworkRecoverOpen{Path: w.file})
 	waitFor(t, a, "the file", func() bool { return a.st.Network.Recover.File != "" })
-	a.handle(NetworkRecover{Code: w.l.code.String()})
+	a.handle(NetworkRecover{Passphrase: recoverPass, Code: w.l.code.String()})
 	waitFor(t, a, "its copy", func() bool { return a.st.Network.Recover.On || a.st.Network.Problem != "" })
 	r := a.st.Network.Recover
 	if !r.Ready || r.Kakels != 0 || len(r.From) != 1 || !strings.Contains(r.From[0].Says, "What came later isn't in it") || r.Port == 0 {
@@ -242,13 +245,13 @@ func TestAWrongSheetIsSaid(t *testing.T) {
 	}
 	code := w.l.code.String()
 	refused("nothing", "no recovery code in that", NetworkRecover{})
-	refused("a worn code", "no recovery code in that", NetworkRecover{Code: strings.Replace(w.sheet, code[:4], "XXXX", 1)})
+	refused("a worn code", "no recovery code in that", NetworkRecover{Passphrase: recoverPass, Code: strings.Replace(w.sheet, code[:4], "XXXX", 1)})
 	s, _, _ := network.ReadSheet(w.sheet)
 	door := network.DoorKeyLetters(s.Door)
-	refused("a worn door key", "line “Door key” can't be read", NetworkRecover{Code: strings.Replace(w.sheet, door, door[:9], 1)})
-	refused("the code alone", "Type the UDP port and the door key", NetworkRecover{Code: code})
-	refused("a port that is none", "number from 1 to 65535", NetworkRecover{Code: code, Port: "x"})
-	refused("a door key that is none", "not a door key", NetworkRecover{Code: code, Port: "24873", Door: "ABC"})
+	refused("a worn door key", "line “Door key” can't be read", NetworkRecover{Passphrase: recoverPass, Code: strings.Replace(w.sheet, door, door[:9], 1)})
+	refused("the code alone", "Type the UDP port and the door key", NetworkRecover{Passphrase: recoverPass, Code: code})
+	refused("a port that is none", "number from 1 to 65535", NetworkRecover{Passphrase: recoverPass, Code: code, Port: "x"})
+	refused("a door key that is none", "not a door key", NetworkRecover{Passphrase: recoverPass, Code: code, Port: "24873", Door: "ABC"})
 
 	// A file that is neither, and a backup of another network.
 	junk := filepath.Join(t.TempDir(), "notes.txt")
@@ -267,7 +270,7 @@ func TestAWrongSheetIsSaid(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	refused("another sheet's code", "doesn't open it", NetworkRecover{Code: other.String()})
+	refused("another sheet's code", "doesn't open it", NetworkRecover{Passphrase: recoverPass, Code: other.String()})
 	// A sheet saved as a file fills the field.
 	saved := filepath.Join(t.TempDir(), "sheet.txt")
 	if err := os.WriteFile(saved, []byte(w.sheet), 0o600); err != nil {
@@ -295,7 +298,7 @@ func TestARecoveryIsGivenUp(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := w.fresh(t)
-	a.handle(NetworkRecover{Code: w.sheet})
+	a.handle(NetworkRecover{Passphrase: recoverPass, Code: w.sheet})
 	waitFor(t, a, "the port to be taken", func() bool { return a.st.Network.Recover.Problem != "" })
 	if p := a.st.Network.Recover.Problem; !strings.Contains(p, "in use by another program") || !strings.Contains(p, "tries again by itself") {
 		t.Errorf("with its port taken it says %q", p)
@@ -309,6 +312,7 @@ func TestARecoveryIsGivenUp(t *testing.T) {
 	if p := a.st.Network.Problem; !strings.Contains(p, "no copy of the network was found yet") && !strings.Contains(p, "No copy of the network was found yet") {
 		t.Errorf("going on with nothing says %q", p)
 	}
+	// The passphrase isn't kept: the secrets are made by then.
 	typed := NetworkRecover{Code: w.sheet}
 	a.handle(NetworkRecoverStop{})
 	waitFor(t, a, "it to be given up", func() bool { return !a.st.Network.Recover.On && a.st.Network.Busy == "" })
@@ -329,7 +333,7 @@ func TestARecoveryCutShortIsSaid(t *testing.T) {
 	w := loseAll(t)
 	w.die(t)
 	a := w.fresh(t)
-	a.handle(NetworkRecover{Code: w.sheet})
+	a.handle(NetworkRecover{Passphrase: recoverPass, Code: w.sheet})
 	waitAll(t, "the server's copy", func() bool { return a.st.Network.Recover.Ready }, a, w.box)
 	a.net.recover.stop()
 	a.hubClose()
@@ -350,7 +354,7 @@ func TestAHubOfNoRecoveryIsLeftBehind(t *testing.T) {
 	w := loseAll(t)
 	w.die(t)
 	a := w.fresh(t)
-	a.handle(NetworkRecover{Code: w.sheet})
+	a.handle(NetworkRecover{Passphrase: recoverPass, Code: w.sheet})
 	waitAll(t, "the server's copy", func() bool { return a.st.Network.Recover.Ready }, a, w.box)
 	a.recoverHubOn(true)
 	if k := loadHubKept(a.hubDirOr()); !k.On || !k.Recover {
@@ -364,7 +368,7 @@ func TestAHubOfNoRecoveryIsLeftBehind(t *testing.T) {
 		t.Errorf("it says %q", s)
 	}
 	waitFor(t, b, "its hub's folder to go", func() bool { _, err := os.Stat(b.hubDirOr()); return os.IsNotExist(err) && b.net.busy == "" })
-	b.handle(NetworkRecover{Code: w.sheet})
+	b.handle(NetworkRecover{Passphrase: recoverPass, Code: w.sheet})
 	waitAll(t, "the server's copy again", func() bool { return b.st.Network.Recover.Ready || b.st.Network.Problem != "" }, b, w.box)
 	if p := b.st.Network.Problem; p != "" {
 		t.Errorf("another recovery: %s", p)
@@ -377,7 +381,7 @@ func TestARecoverySignedGoesOn(t *testing.T) {
 	w := loseAll(t)
 	w.die(t)
 	a := w.fresh(t)
-	a.handle(NetworkRecover{Code: w.sheet})
+	a.handle(NetworkRecover{Passphrase: recoverPass, Code: w.sheet})
 	waitAll(t, "the server's copy", func() bool { r := a.st.Network.Recover; return len(r.From) == 1 && r.From[0].Done }, a, w.box)
 	re := &a.net.recover
 	old, _ := re.r.Old(re.sheet.SheetFacts)
@@ -414,7 +418,7 @@ func TestRecoverThroughAHubThatStillRuns(t *testing.T) {
 	w := loseAll(t)
 	w.desk.net.stop()
 	a := w.fresh(t)
-	a.handle(NetworkRecover{Code: w.sheet})
+	a.handle(NetworkRecover{Passphrase: recoverPass, Code: w.sheet})
 	waitAll(t, "the hub's copy", func() bool { return a.st.Network.Recover.On || a.st.Network.Problem != "" }, a, w.box)
 	if r := a.st.Network.Recover; r.Through != "the hub at 127.0.0.1" || !r.Ready || r.Port != 0 || a.hub.srv != nil {
 		t.Fatalf("it shows %+v: %s", r, a.st.Network.Problem)
@@ -427,7 +431,7 @@ func TestRecoverThroughAHubThatStillRuns(t *testing.T) {
 	waitAll(t, "the server to follow", func() bool { return sameRoster(a, w.box) }, a, w.box)
 	// The old sheet is used up, and a living hub says so.
 	b := w.fresh(t)
-	b.handle(NetworkRecover{Code: w.sheet})
+	b.handle(NetworkRecover{Passphrase: recoverPass, Code: w.sheet})
 	waitAll(t, "the old sheet refused", func() bool { return b.st.Network.Recover.Warn != "" || b.st.Network.Problem != "" }, a, b, w.box)
 	if r := b.st.Network.Recover; r.Warn != "A hub answers at 127.0.0.1:"+strconv.Itoa(w.port(t))+", but it can't help: it doesn't know this recovery sheet. There may be a newer one." || r.Ready || r.Through != "" {
 		t.Errorf("an old sheet: %+v", r)
@@ -440,14 +444,14 @@ func TestAReplacedSheetIsSaid(t *testing.T) {
 	w := loseAll(t)
 	w.die(t)
 	a := w.fresh(t)
-	a.handle(NetworkRecover{Code: w.sheet})
+	a.handle(NetworkRecover{Passphrase: recoverPass, Code: w.sheet})
 	waitAll(t, "the server's copy", func() bool { r := a.st.Network.Recover; return len(r.From) == 1 && r.From[0].Done }, a, w.box)
 	w.signs(t, a, w.box)
 	waitAll(t, "the server at the new hub", func() bool { return sameRoster(a, w.box) }, a, w.box)
 	a.net.stop()
 	a.hubClose()
 	b := w.fresh(t)
-	b.handle(NetworkRecover{Code: w.sheet})
+	b.handle(NetworkRecover{Passphrase: recoverPass, Code: w.sheet})
 	// It lost two hubs in a row, so it may be half a minute until it tries again.
 	waitAllFor(t, 2*time.Minute, "the server to say so", func() bool { return b.st.Network.Recover.Warn != "" }, b, w.box)
 	if r := b.st.Network.Recover; !strings.Contains(r.Warn, "replaced by a newer one") || r.Ready || r.Kakels != 0 {
@@ -612,7 +616,7 @@ func TestTheSheetSignsNoThiefsAddress(t *testing.T) {
 	w.die(t)
 	w.box.net.stop()
 	a := w.fresh(t)
-	a.handle(NetworkRecover{Code: w.sheet})
+	a.handle(NetworkRecover{Passphrase: recoverPass, Code: w.sheet})
 	waitFor(t, a, "the hub", func() bool { return a.hub.srv != nil })
 	if _, err := w.l.m.AskNewHubs(t.Context()); err != nil {
 		t.Fatal(err)
@@ -628,7 +632,6 @@ func TestTheSheetSignsNoThiefsAddress(t *testing.T) {
 		t.Errorf("the list says of the hub here %+v, not %q", here, want)
 	}
 	a.handle(asIs(q, "", []string{w.l.m.Info.Device, w.desk.net.info.Device}, nil))
-	answer(t, a, "No secrets yet", true)
 	waitFor(t, a, "the network back", func() bool { return a.st.Network.Sheet != nil || a.st.Network.Problem != "" })
 	if p := a.st.Network.Problem; p != "" {
 		t.Fatal(p)
@@ -649,7 +652,7 @@ func TestAnAddressFromTheCopyIsSaid(t *testing.T) {
 	a := w.fresh(t)
 	a.handle(NetworkRecoverOpen{Path: w.file})
 	waitFor(t, a, "the file", func() bool { return a.st.Network.Recover.File != "" })
-	a.handle(NetworkRecover{Code: w.l.code.String()})
+	a.handle(NetworkRecover{Passphrase: recoverPass, Code: w.l.code.String()})
 	waitFor(t, a, "its copy", func() bool { return a.st.Network.Recover.Ready && a.hub.srv != nil })
 	if r := a.st.Network.Recover; r.Door != "" {
 		t.Errorf("it asks to check a door key that nobody typed: %+v", r)
@@ -674,7 +677,7 @@ func TestTheListSaysWhoLetEachIn(t *testing.T) {
 	w.thiefSigns(t, func(r *network.Roster) { r.Devices = append(r.Devices, line) })
 	w.die(t)
 	a := w.fresh(t)
-	a.handle(NetworkRecover{Code: w.sheet})
+	a.handle(NetworkRecover{Passphrase: recoverPass, Code: w.sheet})
 	waitAll(t, "the hub", func() bool { return a.hub.srv != nil }, a, w.box)
 	if _, err := w.l.m.AskNewHubs(t.Context()); err != nil {
 		t.Fatal(err)
@@ -711,7 +714,7 @@ func TestWhatWasTypedIsShownToCheck(t *testing.T) {
 	a := w.fresh(t)
 	s, _, _ := network.ReadSheet(w.sheet)
 	door := network.DoorKeyLetters(s.Door)
-	in := NetworkRecover{Code: w.l.code.String(), Host: "127.0.0.1", Port: strconv.Itoa(s.Port), Door: strings.ToLower(door)}
+	in := NetworkRecover{Passphrase: recoverPass, Code: w.l.code.String(), Host: "127.0.0.1", Port: strconv.Itoa(s.Port), Door: strings.ToLower(door)}
 	a.handle(in)
 	waitFor(t, a, "the hub", func() bool { return a.hub.srv != nil })
 	if r := a.st.Network.Recover; r.Port != s.Port || r.Door != door || r.Kakels != 0 {
@@ -719,8 +722,8 @@ func TestWhatWasTypedIsShownToCheck(t *testing.T) {
 	}
 	a.handle(NetworkRecoverStop{})
 	waitFor(t, a, "it to be given up", func() bool { return !a.st.Network.Recover.On && a.st.Network.Busy == "" })
-	if got := a.st.Network.Recover.Fill; got != in {
-		t.Errorf("after Cancel the form has %+v", got)
+	if want := in; func() bool { want.Passphrase = ""; return a.st.Network.Recover.Fill != want }() {
+		t.Errorf("after Cancel the form has %+v", a.st.Network.Recover.Fill)
 	}
 	// Back from the form, it is empty again.
 	a.handle(NetworkRecoverStop{})
@@ -771,7 +774,7 @@ func TestABackupGoesOnPastAHubThatCantHelp(t *testing.T) {
 	a := w.fresh(t)
 	a.handle(NetworkRecoverOpen{Path: w.file})
 	waitFor(t, a, "the file", func() bool { return a.st.Network.Recover.File != "" })
-	a.handle(NetworkRecover{Code: w.sheet})
+	a.handle(NetworkRecover{Passphrase: recoverPass, Code: w.sheet})
 	waitFor(t, a, "its copy", func() bool { return a.st.Network.Recover.On || a.st.Network.Problem != "" })
 	r := a.st.Network.Recover
 	if !r.Ready || r.Through != "" || !strings.HasPrefix(r.Warn, "A hub answers at 127.0.0.1:"+strconv.Itoa(s.Port)+", but it can't help: ") {
@@ -920,14 +923,13 @@ func TestASignedRecoveryIsKept(t *testing.T) {
 	w.desk.net.stop()
 	w.box.net.stop()
 	a := w.fresh(t)
-	a.handle(NetworkRecover{Code: w.sheet})
+	a.handle(NetworkRecover{Passphrase: recoverPass, Code: w.sheet})
 	waitFor(t, a, "the hub's copy", func() bool { return a.st.Network.Recover.Ready })
 	// The hub dies as it takes it, and nobody hears its answer.
 	defer netmember.LosePushes(func() { _ = w.l.srv.Close() })()
 	a.handle(NetworkRecoverGo{})
 	waitFor(t, a, "the list", func() bool { return len(a.st.Asks) > 0 })
 	a.handle(asIs(a.st.Asks[0], "", []string{w.l.m.Info.Device, w.desk.net.info.Device}, nil))
-	answer(t, a, "No secrets yet", true)
 	waitAllFor(t, time.Minute, "that the answer was lost", func() bool { return a.st.Network.Problem != "" }, a)
 	if p := a.st.Network.Problem; p != "It isn't known whether the hub took the recovery, as its answer was lost. Click Next to ask it again." {
 		t.Errorf("it says %q", p)
@@ -945,10 +947,10 @@ func TestASignedRecoveryIsKept(t *testing.T) {
 	}
 	a.handle(NetworkRecoverStop{})
 	waitAllFor(t, time.Minute, "that it is asked by itself", func() bool { return strings.Contains(a.st.Network.Problem, "kakel goes on by itself to ask again") }, a)
-	a.handle(NetworkRecover{Code: w.sheet})
+	a.handle(NetworkRecover{Passphrase: recoverPass, Code: w.sheet})
 	waitFor(t, a, "the question", func() bool {
 		if a.net.busy == "" && len(a.st.Asks) == 0 {
-			a.handle(NetworkRecover{Code: w.sheet})
+			a.handle(NetworkRecover{Passphrase: recoverPass, Code: w.sheet})
 		}
 		return len(a.st.Asks) > 0
 	})
@@ -962,7 +964,7 @@ func TestASignedRecoveryIsKept(t *testing.T) {
 	}
 	waitFor(t, a, "the question again", func() bool {
 		if a.net.busy == "" && len(a.st.Asks) == 0 {
-			a.handle(NetworkRecover{Code: w.sheet})
+			a.handle(NetworkRecover{Passphrase: recoverPass, Code: w.sheet})
 		}
 		return len(a.st.Asks) > 0
 	})
@@ -982,7 +984,7 @@ func (w *lostAll) hubGoesSilent(t *testing.T) *app {
 	w.desk.net.stop()
 	w.box.net.stop()
 	a := w.fresh(t)
-	a.handle(NetworkRecover{Code: w.sheet})
+	a.handle(NetworkRecover{Passphrase: recoverPass, Code: w.sheet})
 	waitFor(t, a, "the hub's copy", func() bool { return a.st.Network.Recover.Ready })
 	_ = w.l.srv.Close()
 	return a
@@ -1040,7 +1042,6 @@ func TestAHubThatStopsIsAskedAbout(t *testing.T) {
 		t.Errorf("the list says that something runs: %+v", q.part().Rows)
 	}
 	a.handle(asIs(q, "", []string{w.l.m.Info.Device, w.desk.net.info.Device}, nil))
-	answer(t, a, "No secrets yet", true)
 	waitAllFor(t, time.Minute, "the network", func() bool { return a.st.Network.Sheet != nil || a.st.Network.Problem != "" }, a)
 	if p := a.st.Network.Problem; p != "" {
 		t.Fatalf("it wasn't recovered: %s", p)
@@ -1056,7 +1057,7 @@ func TestAHubThatStopsAfterTheListIsntReplaced(t *testing.T) {
 	w.desk.net.stop()
 	w.box.net.stop()
 	a := w.fresh(t)
-	a.handle(NetworkRecover{Code: w.sheet})
+	a.handle(NetworkRecover{Passphrase: recoverPass, Code: w.sheet})
 	waitFor(t, a, "the hub's copy", func() bool { return a.st.Network.Recover.Ready })
 	q := list(t, a)
 	if r := q.row(w.l.addr); !r.Ticked || !strings.HasPrefix(r.Detail, "It still runs, and stays.") {
@@ -1070,7 +1071,6 @@ func TestAHubThatStopsAfterTheListIsntReplaced(t *testing.T) {
 		return a.hub.srv != nil
 	}, a)
 	a.handle(asIs(q, "", nil, nil))
-	answer(t, a, "No secrets yet", true)
 	waitAllFor(t, time.Minute, "that it wasn't signed", func() bool { return a.st.Network.Sheet != nil || a.st.Network.Problem != "" }, a)
 	if a.net.m != nil || netmember.HowRescue(a.networkAt) != netmember.RescueUnsigned {
 		t.Fatal("the list said that the hub stays, and something else was signed")
@@ -1134,7 +1134,7 @@ func TestALookIsCancelled(t *testing.T) {
 	w.desk.net.stop()
 	w.box.net.stop()
 	a := w.fresh(t)
-	a.handle(NetworkRecover{Code: w.sheet})
+	a.handle(NetworkRecover{Passphrase: recoverPass, Code: w.sheet})
 	waitFor(t, a, "the hub's copy", func() bool { return a.st.Network.Recover.Ready })
 	_ = w.l.srv.Close()
 	silentHub(t, w.port(t))
@@ -1149,10 +1149,15 @@ func TestALookIsCancelled(t *testing.T) {
 	}
 
 	b := w.fresh(t)
-	b.handle(NetworkRecover{Code: w.sheet})
-	b.showNetwork()
-	if n := b.st.Network; !n.Recover.Stops || n.Busy != "Looking for your network…" {
-		t.Fatalf("looking, it shows %+v, %q", n.Recover, n.Busy)
+	b.handle(NetworkRecover{Passphrase: recoverPass, Code: w.sheet})
+	// Its secrets are made first, with the passphrase typed.
+	waitFor(t, b, "it to look", func() bool {
+		b.showNetwork()
+		n := b.st.Network
+		return n.Recover.Stops && n.Busy == "Looking for your network…" || n.Problem != ""
+	})
+	if p := b.st.Network.Problem; p != "" {
+		t.Fatalf("it doesn't look: %s", p)
 	}
 	began = time.Now()
 	b.handle(NetworkRecoverStop{})
@@ -1217,7 +1222,7 @@ func TestAHubWhoseFolderWasHeldServesAfterCancel(t *testing.T) {
 			w := loseAll(t)
 			w.die(t)
 			a := w.fresh(t)
-			a.handle(NetworkRecover{Code: w.sheet})
+			a.handle(NetworkRecover{Passphrase: recoverPass, Code: w.sheet})
 			waitAll(t, "the server's copy", func() bool { r := a.st.Network.Recover; return len(r.From) == 1 && r.From[0].Done }, a, w.box)
 			// In the way of the folder: something that can't be removed.
 			to := filepath.Join(filepath.Dir(a.net.recover.r.Member().Dir), w.l.m.Info.Network)
@@ -1235,7 +1240,6 @@ func TestAHubWhoseFolderWasHeldServesAfterCancel(t *testing.T) {
 			a.handle(NetworkRecoverGo{})
 			waitAll(t, "the list", func() bool { return len(a.st.Asks) > 0 }, a, w.box)
 			a.handle(asIs(a.st.Asks[0], "", []string{w.l.m.Info.Device, w.desk.net.info.Device}, nil))
-			answer(t, a, "No secrets yet", true)
 			waitAll(t, "that the folder is held", func() bool { return a.st.Network.Problem != "" }, a, w.box)
 			if p := a.st.Network.Problem; !strings.Contains(p, "What was signed is kept") {
 				t.Fatalf("it says %q", p)
@@ -1306,7 +1310,7 @@ func TestRecoverTakesAHomesNameWithOtherLetters(t *testing.T) {
 	if says, lacks := SheetReads(whole("Hub address: " + name)); lacks || says != "The sheet of Åsas nät. Its hub was at "+name+", UDP port 24873." {
 		t.Errorf("the form says %q", says)
 	}
-	if _, err := recoverSheet(NetworkRecover{Code: code.String(), Host: "hemma björkås"}); err == nil {
+	if _, err := recoverSheet(NetworkRecover{Passphrase: recoverPass, Code: code.String(), Host: "hemma björkås"}); err == nil {
 		t.Error("what is no name is taken")
 	}
 }
@@ -1323,7 +1327,7 @@ func (w *lostAll) handsHalf(t *testing.T) (a *app, rest func()) {
 		t.Fatal("the copy comes in one part")
 	}
 	a = w.fresh(t)
-	a.handle(NetworkRecover{Code: w.sheet})
+	a.handle(NetworkRecover{Passphrase: recoverPass, Code: w.sheet})
 	waitFor(t, a, "the recovery to wait", func() bool { return a.net.recover.r != nil && a.net.busy == "" })
 	hands := func(p relay.HubCopy) {
 		t.Helper()

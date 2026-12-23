@@ -254,7 +254,94 @@ func TestTwoKakelsThatSaveTheSecretsAtOnceLoseNothing(t *testing.T) {
 	}
 }
 
-// A kakel that holds the lock on the secrets longer than lockWait: what the
+// Two kakels save the secrets at once while something else, as a virus
+// scanner does, opens both files for moments: on Windows a file open
+// elsewhere can't be replaced, nor opened as it is, and each refusal passes.
+// Every save goes through, and every item is in both at the end.
+func TestSecretsSavedWhileTheirFilesAreHeldOpenForMomentsLoseNothing(t *testing.T) {
+	a, key, path, here := aVaultHere(t)
+	b := openAgain(t, path, here, key)
+	stop := make(chan struct{})
+	var holder sync.WaitGroup
+	holder.Go(func() {
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if f, err := os.Open([]string{path, here}[i%2]); err == nil {
+				time.Sleep(time.Millisecond)
+				_ = f.Close()
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
+	const each = 20
+	var wg sync.WaitGroup
+	for n, v := range []*Vault{a, b} {
+		wg.Go(func() {
+			for i := range each {
+				if _, err := v.Put(Item{Name: fmt.Sprintf("k%d-%d", n, i), Kind: Password, Here: i%4 == 0}, fmt.Sprintf("v%d-%d", n, i)); err != nil {
+					t.Error(err)
+				}
+				if _, err := v.Items(); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	close(stop)
+	holder.Wait()
+	for _, v := range []*Vault{a, b, openAgain(t, path, here, key)} {
+		items, err := v.Items()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(items) != 2*each {
+			t.Errorf("%d items, not %d", len(items), 2*each)
+		}
+	}
+}
+
+// A list given while another kakel holds the files too long is what was read
+// before, and says so; the next look, once they are free, reads them.
+func TestAListGivenFromMemoryAsTheFilesWereBusySaysSo(t *testing.T) {
+	a, key, path, here := aVaultHere(t)
+	b := openAgain(t, path, here, key)
+	if _, err := b.Put(Item{Name: "Pool", Kind: Password}, "p"); err != nil {
+		t.Fatal(err)
+	}
+	was := LockWait
+	LockWait = 50 * time.Millisecond
+	t.Cleanup(func() { LockWait = was })
+	f, err := os.OpenFile(lockName(path), os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	if ok, err := filelock.Try(f); !ok || err != nil {
+		t.Skipf("no locks on this disk: %v", err)
+	}
+	items, err := a.Items()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 0 || !a.Unread() {
+		t.Errorf("with the files held, the list is %v, unread %v", items, a.Unread())
+	}
+	_ = filelock.Unlock(f)
+	items, err = a.Items()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || a.Unread() {
+		t.Errorf("with the files free, the list is %v, unread %v", items, a.Unread())
+	}
+}
+
+// A kakel that holds the lock on the secrets longer than LockWait: what the
 // other tries fails, and says so, and nothing is written. Once the one that
 // held it dies, however it dies, the secrets are free again.
 func TestALockHeldTooLongIsAnErrorAndADeadKakelHoldsNone(t *testing.T) {
@@ -266,9 +353,9 @@ func TestALockHeldTooLongIsAnErrorAndADeadKakelHoldsNone(t *testing.T) {
 	if _, err := v.Put(Item{Name: "Mail", Kind: Password}, "m"); err != nil {
 		t.Fatal(err)
 	}
-	was := lockWait
-	lockWait = 200 * time.Millisecond
-	t.Cleanup(func() { lockWait = was })
+	was := LockWait
+	LockWait = 200 * time.Millisecond
+	t.Cleanup(func() { LockWait = was })
 	cmd := exec.Command(os.Args[0], "-test.run=^TestALockHeldTooLongIsAnErrorAndADeadKakelHoldsNone$")
 	cmd.Env = append(os.Environ(), "KAKEL_SECRETS_HOLD_LOCK="+lockName(path))
 	out, err := cmd.StdoutPipe()
@@ -301,7 +388,7 @@ func TestALockHeldTooLongIsAnErrorAndADeadKakelHoldsNone(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = cmd.Wait()
-	lockWait = 5 * time.Second
+	LockWait = 5 * time.Second
 	if _, err := v.Put(Item{Name: "GitHub", Kind: Password}, "g"); err != nil {
 		t.Errorf("after the other kakel died: %v", err)
 	}
@@ -419,7 +506,7 @@ func TestAMissingKeptFileIsNeverSaidFalsely(t *testing.T) {
 		}
 	})
 	t.Run("another computer", func(t *testing.T) {
-		a, key, path, _ := aVaultHere(t)
+		a, key, path, here := aVaultHere(t)
 		it, _ := a.Put(Item{Name: "GitHub", Kind: Password}, "g")
 		keep(t, a, it.ID, Kept{})
 		// The other computer has its own private folder, and has never kept
@@ -428,13 +515,40 @@ func TestAMissingKeptFileIsNeverSaidFalsely(t *testing.T) {
 		if line, _ := other.HereNotice(); line != "" {
 			t.Errorf("said %q", line)
 		}
-		// Nor with the same path, on a computer of another name.
-		was := hostName
-		hostName = func() (string, error) { return "the-other-one", nil }
-		t.Cleanup(func() { hostName = was })
-		same := openAgain(t, path, t.TempDir()+"/"+HereName, key)
+		// Nor with the same path, on a computer of the same name with
+		// another machine ID, as two that share one home folder and vault
+		// file, where the other has no file of its own (#557).
+		was := machineName
+		machineName = func() string { return "machine the-other-one" }
+		t.Cleanup(func() { machineName = was })
+		gone := here + ".elsewhere"
+		if err := os.Rename(here, gone); err != nil {
+			t.Fatal(err)
+		}
+		same := openAgain(t, path, here, key)
 		if line, _ := same.HereNotice(); line != "" {
 			t.Errorf("said %q", line)
+		}
+	})
+	t.Run("a note from before the machine ID", func(t *testing.T) {
+		// A note named by the computer's name, from an older kakel, says
+		// nothing, and goes as this computer saves the vault file.
+		a, key, path, here := aVaultHere(t)
+		it, _ := a.Put(Item{Name: "GitHub", Kind: Password}, "g")
+		keep(t, a, it.ID, Kept{})
+		a.mu.Lock()
+		before := a.hereWhereBefore()
+		a.notes = append(a.notes, hereNote{Where: before, Count: 3})
+		a.mu.Unlock()
+		if _, err := a.Put(Item{Name: "Bank", Kind: Password}, "b"); err != nil {
+			t.Fatal(err)
+		}
+		again := openAgain(t, path, here, key)
+		again.mu.Lock()
+		notes := slices.Clone(again.notes)
+		again.mu.Unlock()
+		if slices.ContainsFunc(notes, func(n hereNote) bool { return n.Where == before }) {
+			t.Errorf("the note from before stays: %+v", notes)
 		}
 	})
 }
@@ -472,5 +586,97 @@ func TestAMoveWhoseLastWriteFailsSaysItStands(t *testing.T) {
 	}
 	if !valueAnywhere(t, path, here, key, "g") {
 		t.Error("the value is lost")
+	}
+}
+
+// A synced item and a kept one of one name, exported, and the synced one
+// removed since. Reading the export back with Replace leaves the kept value as
+// it was: the synced row is a new item of the vault file, and never goes over
+// the kept one (#557).
+func TestAReplaceImportAfterTheSyncedOneWentKeepsTheKeptValue(t *testing.T) {
+	a, key, path, _ := aVaultHere(t)
+	gh, err := a.Put(Item{Name: "GitHub", Kind: Password, User: "robin"}, "kept-value")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keep(t, a, gh.ID, Kept{})
+	synced, err := a.Put(Item{Name: "GitHub", Kind: Password, User: "robin"}, "synced-value")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := exportRead(t, a)
+	if err := a.Remove(synced.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := a.Import(rows, ReplaceThem); err != nil {
+		t.Fatal(err)
+	}
+	all, _ := a.Everything()
+	if !slices.ContainsFunc(all, func(e Export) bool { return e.Here && e.Value == "kept-value" }) {
+		t.Errorf("the kept value is lost: %+v", all)
+	}
+	if inVaultFile(t, path, key, "kept-value") {
+		t.Error("the kept value is in the vault file")
+	}
+	if !inVaultFile(t, path, key, "synced-value") {
+		t.Error("the synced row wasn't read back in")
+	}
+}
+
+// While a goroutine waits for another kakel's lock, as the settling of the
+// synced secrets may, what the program's own goroutine asks of the vault is
+// answered at once: whether it is locked, and the items as read last. Locked
+// meanwhile, the one that waited gets ErrLocked, and writes nothing (#557).
+func TestAWaitForAnotherKakelHoldsNothingElseUp(t *testing.T) {
+	if os.Getenv("KAKEL_SECRETS_HOLD_LOCK") != "" {
+		holdLock(os.Getenv("KAKEL_SECRETS_HOLD_LOCK"))
+		return
+	}
+	v, _, path, _ := aVaultHere(t)
+	if _, err := v.Put(Item{Name: "Mail", Kind: Password}, "m"); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestAWaitForAnotherKakelHoldsNothingElseUp$")
+	cmd.Env = append(os.Environ(), "KAKEL_SECRETS_HOLD_LOCK="+lockName(path))
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	if line, err := bufio.NewReader(out).ReadString('\n'); err != nil || strings.TrimSpace(line) != "locked" {
+		t.Fatalf("the other kakel said %q, %v", line, err)
+	}
+	waits := make(chan error, 1)
+	go func() {
+		_, err := v.Items()
+		waits <- err
+	}()
+	// The goroutine is in its wait by now, or soon: each look is answered
+	// well before the wait ends.
+	time.Sleep(50 * time.Millisecond)
+	for range 5 {
+		start := time.Now()
+		if v.Locked() {
+			t.Fatal("locked")
+		}
+		items, err := v.ItemsRead()
+		if err != nil || len(items) != 1 || items[0].Name != "Mail" {
+			t.Fatalf("read %+v, %v", items, err)
+		}
+		if took := time.Since(start); took > time.Second {
+			t.Fatalf("a look took %v while another waited", took)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	v.Lock()
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = cmd.Wait()
+	if err := <-waits; !errors.Is(err, ErrLocked) {
+		t.Errorf("the one that waited, locked meanwhile: %v", err)
 	}
 }

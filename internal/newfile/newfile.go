@@ -103,19 +103,14 @@ func Write(path string, body []byte, perm fs.FileMode) error {
 }
 
 // Replace puts body at path in place of what is there, whole: the one or
-// the other is there after a crash.
+// the other is there after a crash. What is there may be open elsewhere for
+// a moment (Rename).
 func Replace(path string, body []byte, perm fs.FileMode) error {
-	if err := Step(path); err != nil {
-		return err
-	}
-	tmp, err := writeBeside(path, body, perm)
+	r, err := Prepare(path, body, perm)
 	if err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		return fmt.Errorf("write %s: %w", path, errors.Join(err, os.Remove(tmp)))
-	}
-	return nil
+	return r.Put()
 }
 
 // IsClaim reports whether the file at path is an empty one, which Write
@@ -183,3 +178,34 @@ func writeBeside(path string, body []byte, perm fs.FileMode) (string, error) {
 	}
 	return tmp, nil
 }
+
+// Ready is a file written beside the one it is to replace, and flushed:
+// Put puts it in place, and Drop takes it away instead. Replace is the two
+// at once; Prepare and Put apart let a caller hold its readers off only as
+// long as the rename takes, and not while the disk writes.
+type Ready struct {
+	tmp, path string
+}
+
+// Prepare writes body beside path, as Replace does before its rename.
+func Prepare(path string, body []byte, perm fs.FileMode) (*Ready, error) {
+	if err := Step(path); err != nil {
+		return nil, err
+	}
+	tmp, err := writeBeside(path, body, perm)
+	if err != nil {
+		return nil, err
+	}
+	return &Ready{tmp: tmp, path: path}, nil
+}
+
+// Put puts the file in place of what is at its path (Rename).
+func (r *Ready) Put() error {
+	if err := Rename(r.tmp, r.path); err != nil {
+		return fmt.Errorf("write %s: %w", r.path, errors.Join(err, os.Remove(r.tmp)))
+	}
+	return nil
+}
+
+// Drop takes the file away, unput.
+func (r *Ready) Drop() { _ = os.Remove(r.tmp) }

@@ -74,3 +74,11 @@ func Ago(d time.Duration) string {
 	}
 	return strconv.Itoa(int(d/(24*time.Hour))) + " days ago"
 }
+
+// And writes names in a sentence: "a", "a and b", "a, b and c".
+func And(names []string) string {
+	if len(names) < 2 {
+		return strings.Join(names, "")
+	}
+	return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
+}

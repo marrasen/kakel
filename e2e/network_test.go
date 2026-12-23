@@ -729,6 +729,17 @@ func (d *day) click(k *kakel, win, issue, what string, m match) {
 	k.click(win, what, m)
 }
 
+// passphraseAsked types a new passphrase for the secrets, which a
+// computer with none is asked for on the page that makes, joins or
+// recovers a network. What goes on from there is the caller's.
+func (d *day) passphraseAsked(k *kakel, win, issue string) {
+	d.t.Helper()
+	for _, f := range []string{"Passphrase", "Passphrase again"} {
+		d.click(k, win, issue, f+", for your secrets", named("text field", f))
+		k.typeIn(win, vaultPassword)
+	}
+}
+
 // typeInto clicks the field m picks in window win and types text there.
 func (d *day) typeInto(k *kakel, win, issue, what string, m match, text string) {
 	d.t.Helper()
@@ -2075,6 +2086,7 @@ func (d *day) recover() {
 	d.click(k, np, "#465", "Recover a network", named("button", "Recover a network"))
 	// The sheet of a network with a relay names it, and its fingerprint.
 	d.typeInto(k, np, "#465", "the recovery sheet", paperField, onOneLine(d.paper))
+	d.passphraseAsked(k, np, "#465")
 	d.click(k, np, "#465", "Next", func(n node) bool { return named("button", "Next")(n) && !n.Disabled })
 	d.saysWhoStays(k, np)
 	// A new code made at once: the old one is spent

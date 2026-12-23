@@ -400,6 +400,9 @@ type Notice struct {
 	Close bool
 	// win is the window it shows in.
 	win int
+	// logged is what goes in the Window Log in its place, where it names
+	// a secret, which no log ever does: "" for what it says.
+	logged string
 }
 
 // NoticeButton is a button of a notice that asks: its label, and the
@@ -947,6 +950,11 @@ type app struct {
 	// watchingVault while an open secrets pane reads the vault again.
 	leaving       bool
 	watchingVault bool
+	// vaultRead is the read of the secrets' files that runs off the
+	// program's goroutine (readVault).
+	vaultRead vaultReading
+	// sync is how the synced secrets stand here (secretssync.go).
+	sync secretsSync
 	// hubAsked is set once hubAlone has asked, until kakel is no longer
 	// alone with the hub.
 	hubAsked bool
@@ -1961,7 +1969,7 @@ func (a *app) publish() {
 }
 
 func (a *app) handle(in gunim.Intent) {
-	if a.handleTab(in) || a.handleOverview(in) || a.handleServers(in) || a.handleSharing(in) || a.handleNetwork(in) || a.handleShared(in) {
+	if a.handleTab(in) || a.handleOverview(in) || a.handleServers(in) || a.handleSharing(in) || a.handleNetwork(in) || a.handleShared(in) || a.handleSecretsSync(in) {
 		return
 	}
 	var err error
@@ -2116,6 +2124,8 @@ func (a *app) handle(in gunim.Intent) {
 		a.showTunnel(in.ID)
 	case ShowSecrets:
 		a.showSecretsPane(func(string) {})
+	case ShowSecretsChange:
+		a.showSecretsChange()
 	case UnlockSecrets:
 		a.withSecrets("Couldn't open the secrets", func(*secrets.Vault) error { return nil })
 	case LockSecrets:
@@ -2519,6 +2529,12 @@ func (a *app) notice(kind NoticeKind, title, body, clip string) {
 	a.post(Notice{Title: title, Body: body, Kind: kind, Clipboard: clip})
 }
 
+// secretNotice is notice for one that names a secret: logged is what the
+// Window Log says instead, which names none.
+func (a *app) secretNotice(kind NoticeKind, title, body, logged string) {
+	a.post(Notice{Title: title, Body: body, Kind: kind, logged: logged})
+}
+
 // post shows n in the window in front, numbered after the last.
 func (a *app) post(n Notice) { a.postIn(a.frontID(), n) }
 
@@ -2531,9 +2547,12 @@ func (a *app) postIn(win int, n Notice) {
 	// Into the Window Log too, where it stays once the toast has gone:
 	// a failure is read again there, or copied. What it puts on the
 	// clipboard is not: that may be a secret.
-	if n.Body != "" {
+	switch {
+	case n.logged != "":
+		log.Print(n.logged)
+	case n.Body != "":
 		log.Printf("%s: %s", n.Title, n.Body)
-	} else {
+	default:
 		log.Print(n.Title)
 	}
 	a.notices++
