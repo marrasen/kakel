@@ -449,3 +449,42 @@ func TestARefuseAndAnAllowAtOnceEndInOneState(t *testing.T) {
 		t.Errorf("it changed again: the laptop in %v, says %q", lap.sync.stand.Here, lap.st.Secrets.Sync.Line)
 	}
 }
+
+// The list after a removal has what is under Recently deleted too, as the
+// computer removed could read it, and a second removal adds to the list
+// rather than starting another: what was ticked off stays ticked.
+func TestASecondRemovalAddsToTheListWithRecentlyDeletedOnIt(t *testing.T) {
+	desk, lap := syncedPair(t)
+	putOn(t, desk, secrets.Item{Name: "Old", Kind: secrets.Password}, "o")
+	waitAll(t, "it synced", func() bool { return hasItem(desk, "Old") && itemOf(t, desk, "Old").Synced }, desk, lap)
+	desk.handle(RemoveSecret{ID: itemOf(t, desk, "Old").ID})
+	waitAll(t, "it removed", func() bool { return !hasItem(desk, "Old") }, desk, lap)
+	time.Sleep(10 * time.Millisecond)
+	desk.secretsCouldRead("robin-laptop")
+	answerAsk(t, "robin-laptop is removed from "+netName(desk.net.info), AskAnswered{}, desk, lap)
+	names := func() []string {
+		var out []string
+		if c := desk.st.Secrets.Sync.Change; c != nil {
+			for _, it := range c.Items {
+				out = append(out, it.Name+"|"+it.About)
+			}
+		}
+		slices.Sort(out)
+		return out
+	}
+	waitAll(t, "Recently deleted on the list", func() bool {
+		return slices.ContainsFunc(names(), func(n string) bool { return n == "Old|Recently deleted" })
+	}, desk, lap)
+	desk.handle(TickSecretChange{ID: itemOf(t, desk, "Bank").ID, On: true})
+	putOn(t, desk, secrets.Item{Name: "New", Kind: secrets.Password}, "n")
+	waitAll(t, "it saved", func() bool { return hasItem(desk, "New") }, desk, lap)
+	desk.secretsCouldRead("robin-office")
+	answerAsk(t, "robin-office is removed from "+netName(desk.net.info), AskAnswered{}, desk, lap)
+	c := desk.st.Secrets.Sync.Change
+	if c == nil || c.Device != "robin-laptop and robin-office" || c.Ticked != 1 || c.Total != 3 {
+		t.Fatalf("after the second, the list is %+v: %q", c, names())
+	}
+	if got := names(); !slices.ContainsFunc(got, func(n string) bool { return strings.HasPrefix(n, "New|") }) {
+		t.Errorf("the second removal's items aren't on it: %q", got)
+	}
+}

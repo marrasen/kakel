@@ -413,7 +413,7 @@ func newChangeRow(id string) *changeRow {
 func (r *changeRow) show(it app.ChangeItem, u *gunim.UI) {
 	r.Label, r.Detail = it.Name, it.About
 	r.SetChecked(it.Ticked, u)
-	r.edit.SetOpen(!it.Ticked, u)
+	r.edit.SetOpen(!it.Ticked && !it.Gone, u)
 	if u != nil {
 		u.Invalidate()
 	}

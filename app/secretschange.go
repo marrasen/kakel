@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/marrasen/kakel/secrets"
 	"github.com/marrasen/kakel/words"
 )
 
@@ -19,13 +20,22 @@ import (
 
 // changeList is the list as it is kept.
 type changeList struct {
-	// Device is the computer removed, by name, and At when.
-	Device string       `json:"device"`
-	At     time.Time    `json:"at"`
-	Items  []changeItem `json:"items"`
+	// Devices are the computers removed, by name, and At when the first
+	// was: one removed while the list is there adds to it.
+	Devices []string     `json:"devices"`
+	At      time.Time    `json:"at"`
+	Items   []changeItem `json:"items"`
+	// Filled counts the computers whose items are on it, and Gone are the
+	// records under Recently deleted that were put on it once.
+	Filled int      `json:"filled,omitempty"`
+	Gone   []string `json:"gone,omitempty"`
 }
 
-// changeItem is an item on it, by ID. Ticked says it is ticked off, By how:
+// who are the computers removed, as said.
+func (c *changeList) who() string { return words.And(c.Devices) }
+
+// changeItem is an item on it, by ID: an item in the vault, or one under
+// Recently deleted as goneID names it. Ticked says it is ticked off, By how:
 // "edit" by a change with Edit, "you" by hand, and At when.
 type changeItem struct {
 	ID     string    `json:"id"`
@@ -45,10 +55,11 @@ type SecretsChange struct {
 }
 
 // ChangeItem is an item on the list: About says who it signs in as, where,
-// and when it was ticked off. Server says it signs in to a server.
+// and when it was ticked off. Server says it signs in to a server, and Gone
+// that it is under Recently deleted, so there is nothing here to edit.
 type ChangeItem struct {
-	ID, Name, About string
-	Server, Ticked  bool
+	ID, Name, About      string
+	Server, Ticked, Gone bool
 }
 
 // Intents about the list.
@@ -64,25 +75,38 @@ type (
 	ShowSecretsChange struct{}
 )
 
+// goneID is the ID on the list of the item record, under Recently deleted.
+func goneID(record string) string { return "gone:" + record }
+
+// couldRead says whether the computers of the network could read it, here
+// now: an item that syncs, or one kept on this computer only, which they may
+// have kept a copy of. A note too large to sync never went.
+func (a *app) couldRead(it SecretItem) bool {
+	kind := (it.Kind == secrets.Password || it.Kind == secrets.Note) && it.File == ""
+	return kind && !a.sync.told[it.ID]
+}
+
 // secretsCouldRead starts the list of what the computer called name could
-// read, as it is removed, and asks the user to look at it. It is called on the
-// program's goroutine, once the removal stands.
+// read, as it is removed, and asks the user to look at it: every item it could
+// read, those under Recently deleted too. One removed while the list is there
+// adds to it. It is called on the program's goroutine, once the removal
+// stands.
 func (a *app) secretsCouldRead(name string) {
 	a.secretsLocalRead()
-	var items []changeItem
-	for _, it := range a.st.Secrets.Items {
-		if syncsHere(it) {
-			items = append(items, changeItem{ID: it.ID})
-		}
+	c := a.sync.local.Change
+	if c == nil {
+		c = &changeList{At: time.Now()}
+		a.sync.local.Change = c
 	}
-	if !a.st.Secrets.Open {
-		// Locked: every item that may sync is on it, once they open.
-		items = nil
+	if !slices.Contains(c.Devices, name) {
+		c.Devices = append(c.Devices, name)
 	}
-	a.sync.local.Change = &changeList{Device: name, At: time.Now(), Items: items}
+	a.secretsChangeFill()
 	a.secretsLocalSave()
 	a.secretsSyncShown()
-	n := len(items)
+	// What was removed, it could read too: listed once Recently deleted is.
+	a.recentlyDeleted()
+	n := len(c.Items)
 	what := "your passwords and notes"
 	if n > 0 {
 		what = "your " + words.ManyOf(n, "password and note", "passwords and notes")
@@ -108,19 +132,42 @@ func (a *app) showSecretsChange() {
 	})
 }
 
-// secretsChangeFill puts every item that syncs on a list started while the
-// secrets were locked, once they open.
+// secretsChangeFill puts every item the removed computers could read on the
+// list, while the secrets are open: those here, and those under Recently
+// deleted, removed before the list began, once it is read. Those on it stay
+// as they are.
 func (a *app) secretsChangeFill() {
 	c := a.sync.local.Change
-	if c == nil || len(c.Items) > 0 || !a.st.Secrets.Open {
+	if c == nil || !a.st.Secrets.Open {
 		return
 	}
-	for _, it := range a.st.Secrets.Items {
-		if syncsHere(it) {
-			c.Items = append(c.Items, changeItem{ID: it.ID})
+	on := map[string]bool{}
+	for _, ci := range c.Items {
+		on[ci.ID] = true
+	}
+	added := false
+	add := func(id string) {
+		if !on[id] {
+			on[id] = true
+			c.Items = append(c.Items, changeItem{ID: id})
+			added = true
 		}
 	}
-	if len(c.Items) > 0 {
+	if len(c.Devices) > c.Filled {
+		for _, it := range a.st.Secrets.Items {
+			if a.couldRead(it) {
+				add(it.ID)
+			}
+		}
+		c.Filled, added = len(c.Devices), true
+	}
+	for _, d := range a.sync.deleted {
+		if d.Gone.Before(c.At) && !slices.Contains(c.Gone, d.Record) {
+			c.Gone = append(c.Gone, d.Record)
+			add(goneID(d.Record))
+		}
+	}
+	if added {
 		a.secretsLocalSave()
 	}
 }
@@ -137,15 +184,26 @@ func (a *app) secretsChangeState() *SecretsChange {
 	for _, it := range a.st.Secrets.Items {
 		byID[it.ID] = it
 	}
-	out := &SecretsChange{Device: c.Device}
+	gone := map[string]DeletedItem{}
+	for _, d := range a.sync.deleted {
+		gone[goneID(d.Record)] = d
+	}
+	out := &SecretsChange{Device: c.who()}
 	for _, ci := range c.Items {
 		it, ok := byID[ci.ID]
+		if d, was := gone[ci.ID]; !ok && was {
+			it, ok = SecretItem{ID: ci.ID, Name: d.Name}, true
+		}
 		if !ok {
-			// Removed since: nobody signs in with it any more.
+			// Removed since, or put back under another ID: nobody signs
+			// in with it here any more.
 			continue
 		}
 		row := ChangeItem{ID: ci.ID, Name: it.Name, Ticked: ci.Ticked, Server: len(it.Logins) > 0}
 		about := it.User
+		if _, was := gone[ci.ID]; was {
+			about, row.Gone = "Recently deleted", true
+		}
 		if row.Server {
 			host := it.Logins[0]
 			if at := strings.LastIndex(host, "@"); at >= 0 {
@@ -244,11 +302,14 @@ func (a *app) secretsChangeEnd() {
 	for _, it := range a.st.Secrets.Items {
 		here[it.ID] = true
 	}
+	for _, d := range a.sync.deleted {
+		here[goneID(d.Record)] = true
+	}
 	for _, ci := range c.Items {
 		if here[ci.ID] && !ci.Ticked {
 			return
 		}
 	}
 	a.sync.local.Change = nil
-	a.worked("Every one is ticked off", fmt.Sprintf("Secrets no longer lists what %s could read.", c.Device), "")
+	a.worked("Every one is ticked off", fmt.Sprintf("Secrets no longer lists what %s could read.", c.who()), "")
 }
