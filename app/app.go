@@ -884,6 +884,8 @@ type app struct {
 	ctx      context.Context
 	machines *machines.Registry
 	ring     *remote.Ring
+	// heldKeys are the SSH keys of the secrets the ring holds (sshkeysync.go).
+	heldKeys heldKeys
 	book     *remote.Book
 	// replies waits for the answers to asks, by ID, and askIDs counts
 	// them.
@@ -2136,6 +2138,12 @@ func (a *app) handle(in gunim.Intent) {
 		a.setSecretsLockAfter(in.After)
 	case PutSecret:
 		a.putSecret(in)
+	case AddSSHKey:
+		a.addSSHKey(in)
+	case SaveSSHKeyAs:
+		a.saveSSHKeyAs(in)
+	case ChangeSSHKey:
+		a.changeSSHKey(in)
 	case RemoveSecret:
 		a.removeSecrets("Couldn't remove the secret", []string{in.ID})
 	case RemoveSecrets:

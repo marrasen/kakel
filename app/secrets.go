@@ -92,6 +92,11 @@ type SecretItem struct {
 	// that it is of a kind that would, and stays here as it can't, as a
 	// note too large.
 	Synced, Stays bool
+	// Fingerprint and KeyType are an SSH key's, and Sum tells its file and
+	// passphrase from another pair (ChangeSSHKey.Was). Trouble says why
+	// kakel doesn't sign with an SSH key, or why a passphrase of a key file
+	// isn't one, "" for nothing to say.
+	Fingerprint, KeyType, Sum, Trouble string
 }
 
 // SecretKey is something that opens the vault: a key, or the vault's
@@ -176,6 +181,8 @@ func (a *app) vault() (*secrets.Vault, error) {
 	if err := a.keepHere(v); err != nil {
 		return nil, err
 	}
+	// The network's own keys are never SSH keys in the secrets.
+	v.RefuseKeys(a.refuseKey)
 	a.secrets = v
 	go a.lockWhenUnused(a.ctx)
 	return v, nil
@@ -673,7 +680,8 @@ func secretsSame(x, y Secrets) bool {
 		x.HereTrouble == y.HereTrouble && x.HereDismiss == y.HereDismiss &&
 		slices.EqualFunc(x.Items, y.Items, func(a, b SecretItem) bool {
 			return a.ID == b.ID && a.Name == b.Name && a.User == b.User && a.File == b.File && a.Kind == b.Kind &&
-				a.Here == b.Here && slices.Equal(a.Logins, b.Logins)
+				a.Here == b.Here && slices.Equal(a.Logins, b.Logins) && a.Fingerprint == b.Fingerprint && a.Sum == b.Sum &&
+				a.Trouble == b.Trouble
 		}) && slices.Equal(x.Keys, y.Keys)
 }
 
@@ -697,8 +705,17 @@ func (a *app) publishVault() {
 	if s.Open {
 		items, _ := v.ItemsRead()
 		a.noteSecretHints(items)
+		sums := map[string]string{}
+		if keys, err := v.SSHKeys(); err == nil {
+			for _, k := range keys {
+				sums[k.ID] = secrets.KeySum(k.Key, k.Pass)
+			}
+		}
 		for _, it := range items {
-			s.Items = append(s.Items, secretItem(it))
+			si := secretItem(it)
+			si.Sum = sums[it.ID]
+			si.Trouble = cmp.Or(a.heldKeys.why[it.ID], a.heldKeys.stays[it.ID])
+			s.Items = append(s.Items, si)
 		}
 		// Logged where it is found (secrets.loadHere), and shown here.
 		s.HereTrouble, s.HereDismiss = v.HereNotice()
@@ -711,6 +728,7 @@ func (a *app) publishVault() {
 	}
 	opened := s.Open && !a.st.Secrets.Open
 	a.st.Secrets = s
+	a.sshKeysShown(v, s.Open)
 	if s.Open && v.Unread() {
 		// What was read before, as the files were busy: read again once
 		// they are free, whether the pane shows or not, as sign-ins, the
@@ -787,7 +805,28 @@ func (a *app) readVault(v *secrets.Vault) {
 
 // secretItem is an item as the window is sent it, without its value.
 func secretItem(it secrets.Item) SecretItem {
-	return SecretItem{ID: it.ID, Name: it.Name, User: it.User, File: it.File, Kind: it.Kind, Logins: it.Logins, Here: it.Here}
+	out := SecretItem{ID: it.ID, Name: it.Name, User: it.User, File: it.File, Kind: it.Kind, Logins: it.Logins, Here: it.Here}
+	if it.Kind == secrets.SSHKey {
+		if pk, _, _, _, err := ssh.ParseAuthorizedKey([]byte(it.Public)); err == nil {
+			out.Fingerprint, out.KeyType = ssh.FingerprintSHA256(pk), keyTypeName(pk.Type())
+		}
+	}
+	return out
+}
+
+// keyTypeName is an SSH key's type as people say it.
+func keyTypeName(t string) string {
+	switch {
+	case t == ssh.KeyAlgoED25519:
+		return "ED25519"
+	case t == ssh.KeyAlgoRSA:
+		return "RSA"
+	case strings.HasPrefix(t, "ecdsa-"):
+		return "ECDSA"
+	case t == ssh.KeyAlgoDSA:
+		return "DSA"
+	}
+	return t
 }
 
 // secretKey is a slot as the pane lists it.
@@ -1303,6 +1342,9 @@ func (a *app) lockSecretsQuietly() (agentOpens bool) {
 		return false
 	}
 	v.Lock()
+	// The SSH keys of the secrets go with them, at once: unlocked in
+	// memory only while the secrets are open.
+	a.ring.ForgetHeld()
 	// The keys that open them go too, unlocked as they are: kept, they
 	// would open the secrets again at the next look, with no question.
 	for _, k := range v.Keys() {

@@ -49,6 +49,9 @@ var (
 	ErrKeyTooLarge = errors.New("that file is too large to be a private SSH key")
 	// ErrKeyUnlocksSecrets says the key is one that unlocks these secrets.
 	ErrKeyUnlocksSecrets = errors.New("this key unlocks the secrets, so it can't be kept in them")
+	// ErrKeyCarried says the key is one kakel carries for another of the
+	// user's computers (CarriedKey).
+	ErrKeyCarried = errors.New("kakel carries this key for another of your computers, so it never leaves this one")
 	// ErrNotAnSSHKey says an item isn't an SSH key.
 	ErrNotAnSSHKey = errors.New("secrets: that item isn't an SSH key")
 	// errKeyAsValue says an SSH key's passphrase is changed only with its
@@ -203,12 +206,26 @@ func (v *Vault) Refused(pk ssh.PublicKey) error {
 	return v.refused(pk)
 }
 
+// samePublic says whether two public key lines are of one key, whatever
+// comment either has.
+func samePublic(a, b string) bool {
+	pa, _, _, _, errA := ssh.ParseAuthorizedKey([]byte(a))
+	pb, _, _, _, errB := ssh.ParseAuthorizedKey([]byte(b))
+	return errA == nil && errB == nil && bytes.Equal(pa.Marshal(), pb.Marshal())
+}
+
 // refused is Refused. The caller holds v.mu.
 func (v *Vault) refused(pk ssh.PublicKey) error {
 	if v.file != nil {
 		fp := Fingerprint(pk)
 		if slices.ContainsFunc(v.file.Slots, func(s slot) bool { return s.Kind == slotKindSSH && s.Fingerprint == fp }) {
 			return ErrKeyUnlocksSecrets
+		}
+	}
+	if v.data != nil {
+		line := publicLine(pk)
+		if slices.ContainsFunc(v.all(), func(e entry) bool { return e.Kind == CarriedKey && samePublic(e.Public, line) }) {
+			return ErrKeyCarried
 		}
 	}
 	if v.refuse != nil {
@@ -228,10 +245,17 @@ func (v *Vault) PutSSHKey(it Item, key []byte, pass string) (Item, error) {
 
 // PutSSHKeyAt is PutSSHKey while the file is as it was at saves.
 func (v *Vault) PutSSHKeyAt(saves uint64, it Item, key []byte, pass string) (Item, error) {
-	return v.putSSHKey(it, key, pass, &saves)
+	return v.putSSHKey(it, key, pass, func() error {
+		if v.saves != saves {
+			return ErrVaultChanged
+		}
+		return nil
+	})
 }
 
-func (v *Vault) putSSHKey(it Item, key []byte, pass string, want *uint64) (Item, error) {
+// ok, when given, is asked with the files locked and read again whether the
+// put may go on.
+func (v *Vault) putSSHKey(it Item, key []byte, pass string, ok func() error) (Item, error) {
 	// Opened before the lock: it may take a moment.
 	s, err := OpenKey(key, pass)
 	if err != nil {
@@ -253,8 +277,10 @@ func (v *Vault) putSSHKey(it Item, key []byte, pass string, want *uint64) (Item,
 	}
 	defer done()
 	v.refresh()
-	if want != nil && v.saves != *want {
-		return Item{}, ErrVaultChanged
+	if ok != nil {
+		if err := ok(); err != nil {
+			return Item{}, err
+		}
 	}
 	v.touch()
 	if err := v.refused(pub); err != nil {
@@ -383,7 +409,6 @@ func (v *Vault) ChangeKeyPassphrase(id, sum, newPass string) (Item, error) {
 			e, found = x, true
 		}
 	}
-	saves := v.saves
 	done()
 	v.mu.Unlock()
 	switch {
@@ -398,7 +423,18 @@ func (v *Vault) ChangeKeyPassphrase(id, sum, newPass string) (Item, error) {
 	if err != nil {
 		return Item{}, err
 	}
-	return v.putSSHKey(e.Item, raw, newPass, &saves)
+	// Another write meanwhile is no matter: only one to this key.
+	return v.putSSHKey(e.Item, raw, newPass, func() error {
+		for _, x := range v.all() {
+			if x.ID == id {
+				if x.Kind != SSHKey || KeySum(x.Key, x.Value) != sum {
+					return ErrVaultChanged
+				}
+				return nil
+			}
+		}
+		return ErrNoSuchItem
+	})
 }
 
 // KeySum tells one SSH key's file and passphrase from another's, as a form
@@ -429,12 +465,13 @@ type NotAdopted struct {
 	Why error
 }
 
-// AdoptKeyFiles makes each passphrase of a key file an SSH key, in place:
+// AdoptKeyFiles makes each passphrase of a key file an SSH key, in place, but
+// for those whose IDs skip says, which were tried:
 // the file it opens is read, as kakel reads it to sign in with that
 // passphrase, and kept with it as one item, where the passphrase opens it and
 // it isn't refused here. The file is only read. Those that stay passphrases
 // are said, with why. Nothing is read but the files the passphrases name.
-func (v *Vault) AdoptKeyFiles() (adopted int, out []NotAdopted, err error) {
+func (v *Vault) AdoptKeyFiles(skip map[string]bool) (adopted int, out []NotAdopted, err error) {
 	v.mu.Lock()
 	if v.data == nil {
 		v.mu.Unlock()
@@ -446,7 +483,7 @@ func (v *Vault) AdoptKeyFiles() (adopted int, out []NotAdopted, err error) {
 		done()
 	}
 	for _, e := range v.items {
-		if e.Kind == Passphrase && e.File != "" {
+		if e.Kind == Passphrase && e.File != "" && !skip[e.ID] {
 			them = append(them, e)
 		}
 	}

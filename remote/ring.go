@@ -1,11 +1,13 @@
 package remote
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
 	"errors"
 	"os"
 	"sort"
+	"strings"
 	"sync"
 
 	"golang.org/x/crypto/ssh"
@@ -59,7 +61,15 @@ func (r *Ring) Signers() []ssh.Signer {
 	}
 	sort.Strings(paths)
 	out := make([]ssh.Signer, 0, len(paths))
+	seen := map[string]bool{}
 	for _, p := range paths {
+		// One key once: a key file unlocked and the same key from the
+		// secrets, or two items of one key, are one key to offer.
+		b := string(r.signers[p].PublicKey().Marshal())
+		if seen[b] {
+			continue
+		}
+		seen[b] = true
 		out = append(out, r.signers[p])
 	}
 	return out
@@ -230,6 +240,63 @@ func (r *Ring) AgentTrouble() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.agentTrouble
+}
+
+// HeldPrefix starts the name of a key the ring holds that is no file: one
+// from the secrets (Hold).
+const HeldPrefix = "secrets:"
+
+// Hold keeps signer under name, which names no file: a key from the secrets,
+// unlocked in memory, which every connection signs with as it does with a key
+// file unlocked. Its name starts with HeldPrefix.
+func (r *Ring) Hold(name string, signer ssh.Signer) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.signers[name] = signer
+}
+
+// Held are the names of the keys Hold keeps.
+func (r *Ring) Held() []string {
+	var out []string
+	for _, p := range r.Paths() {
+		if strings.HasPrefix(p, HeldPrefix) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// ForgetHeld drops every key Hold keeps: the secrets locked.
+func (r *Ring) ForgetHeld() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for p := range r.signers {
+		if strings.HasPrefix(p, HeldPrefix) {
+			delete(r.signers, p)
+		}
+	}
+}
+
+// HoldsHeld reports whether a key Hold keeps is pub.
+func (r *Ring) HoldsHeld(pub ssh.PublicKey) bool {
+	if r == nil || pub == nil {
+		return false
+	}
+	want := pub.Marshal()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for p, s := range r.signers {
+		if strings.HasPrefix(p, HeldPrefix) && bytes.Equal(s.PublicKey().Marshal(), want) {
+			return true
+		}
+	}
+	return false
 }
 
 // Forget drops one key, so the next connection asks for it again.

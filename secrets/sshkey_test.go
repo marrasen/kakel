@@ -120,6 +120,15 @@ func TestTheKeysThatMayNotBeSSHKeysAreRefused(t *testing.T) {
 	if _, err := v.PutSSHKey(Item{Name: "admin"}, other, ""); !errors.Is(err, admin) {
 		t.Fatalf("refused by the app: %v", err)
 	}
+	// A key kakel carries for another computer.
+	carried, cs := sshtest.KeyFile{Kind: "ed25519"}.Make(t)
+	line := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(cs.PublicKey())))
+	if _, err := v.Put(Item{Name: "Carried SSH key", Kind: CarriedKey, Public: line + " robin@desk"}, string(carried)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.PutSSHKey(Item{Name: "carried"}, carried, ""); !errors.Is(err, ErrKeyCarried) {
+		t.Fatalf("a carried key: %v", err)
+	}
 	// Nor through an import.
 	var b bytes.Buffer
 	if err := WriteCSV(&b, []Export{{Item: Item{Name: "admin", Kind: SSHKey}, Key: other}, {Item: Item{Name: "unlock", Kind: SSHKey}, Key: raw}}); err != nil {
@@ -133,7 +142,7 @@ func TestTheKeysThatMayNotBeSSHKeysAreRefused(t *testing.T) {
 	if err != nil || r.Added != 0 || r.Refused != 2 {
 		t.Fatalf("imported %+v, %v", r, err)
 	}
-	if items, _ := v.Items(); len(items) != 0 {
+	if items, _ := v.Items(); len(items) != 1 || items[0].Kind != CarriedKey {
 		t.Fatalf("kept %+v", items)
 	}
 }
@@ -267,7 +276,7 @@ func TestAPassphraseOfAKeyFileBecomesAnSSHKey(t *testing.T) {
 	}
 	gone, _ := v.Put(Item{Name: "gone", Kind: Passphrase, File: filepath.Join(dir, "id_gone")}, "x")
 	bad, _ := v.Put(Item{Name: "id_rsa", Kind: Passphrase, File: wrong}, "not it")
-	n, out, err := v.AdoptKeyFiles()
+	n, out, err := v.AdoptKeyFiles(nil)
 	if err != nil || n != 1 || len(out) != 2 {
 		t.Fatalf("adopted %d, %+v, %v", n, out, err)
 	}
@@ -295,7 +304,7 @@ func TestAPassphraseOfAKeyFileBecomesAnSSHKey(t *testing.T) {
 	if !bytes.Equal(b, raw) || !fi.ModTime().Equal(old) {
 		t.Fatal("the key file was changed")
 	}
-	if n, _, _ := v.AdoptKeyFiles(); n != 0 {
+	if n, _, _ := v.AdoptKeyFiles(nil); n != 0 {
 		t.Fatal("adopted twice")
 	}
 }

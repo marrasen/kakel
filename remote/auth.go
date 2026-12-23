@@ -635,11 +635,22 @@ func identities(cfg Config) (plain []ssh.Signer, locked []string, err error) {
 			continue
 		}
 		signer, needsPass, read, err := readIdentity(p)
+		heldHas := func(pub ssh.PublicKey) bool { return !cfg.NoRing && cfg.Ring.HoldsHeld(pub) }
 		switch {
+		case err == nil && heldHas(signer.PublicKey()):
+			// The secrets hold this key: the ring offers it.
 		case err == nil:
 			plain = append(plain, signer)
+		case needsPass && heldHas(publicOfLocked(p)):
+			// Locked here, and the secrets hold it unlocked: not asked for.
+			saySo(cfg.Saying, "the key "+p+" is the one the secrets hold, so its passphrase isn't asked for")
 		case needsPass:
 			locked = append(locked, p)
+		case named && !read && errors.Is(err, fs.ErrNotExist) && !cfg.NoRing && len(cfg.Ring.Held()) > 0:
+			// A key named for this server that isn't on this computer:
+			// the keys the secrets hold are offered in its place, as one
+			// of them is likely it, set up on another computer.
+			saySo(cfg.Saying, "the key "+p+" isn't on this computer, so the SSH keys in the secrets are offered")
 		case named:
 			return nil, nil, fmt.Errorf("remote: private key %s: %w", p, err)
 		case !read && !errors.Is(err, fs.ErrNotExist):
@@ -652,6 +663,24 @@ func identities(cfg Config) (plain []ssh.Signer, locked []string, err error) {
 		}
 	}
 	return plain, locked, nil
+}
+
+// publicOfLocked is the public key of the locked key file at path, where the
+// file says it in the clear, as OpenSSH's own format does, or its .pub does:
+// nil where neither does.
+func publicOfLocked(path string) ssh.PublicKey {
+	if b, err := os.ReadFile(path); err == nil {
+		_, err := ssh.ParsePrivateKey(b)
+		if m, ok := errors.AsType[*ssh.PassphraseMissingError](err); ok && m.PublicKey != nil {
+			return m.PublicKey
+		}
+	}
+	if b, err := os.ReadFile(path + ".pub"); err == nil {
+		if pk, _, _, _, err := ssh.ParseAuthorizedKey(b); err == nil {
+			return pk
+		}
+	}
+	return nil
 }
 
 // readIdentity loads one private key.

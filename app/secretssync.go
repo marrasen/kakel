@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -192,6 +193,12 @@ type secretsLooked struct {
 	counts int
 	// mended says that MendSecrets put an edit in the outbox.
 	mended bool
+	// tried are the passphrases of key files tried as the look began, and
+	// stays says by ID which stay passphrases, and why (adoptKeyFiles).
+	tried map[string]bool
+	stays map[string]string
+	// adopted counts the passphrases that became SSH keys.
+	adopted int
 }
 
 // secretsLook looks again at how syncing stands, and settles the synced
@@ -212,17 +219,19 @@ func (a *app) secretsLook() {
 		v = a.secrets
 	}
 	counts := a.net.counts
+	tried := maps.Clone(a.heldKeys.tried)
 	go func() {
-		out := a.secretsLookOff(m, v, info)
+		out := a.secretsLookOff(m, v, info, tried)
 		out.counts = counts
 		a.toLoop(func() { a.secretsLooked(m, out) })
 	}()
 }
 
 // secretsLookOff is the part of secretsLook off the program's goroutine.
-func (a *app) secretsLookOff(m *netmember.Member, v *secrets.Vault, info netmember.Info) secretsLooked {
+func (a *app) secretsLookOff(m *netmember.Member, v *secrets.Vault, info netmember.Info, tried map[string]bool) secretsLooked {
 	var out secretsLooked
 	out.stand = m.SecretsNow()
+	out.tried = tried
 	if v != nil && out.stand.Here {
 		u, err := unlockedOf(v, info)
 		if err != nil {
@@ -241,6 +250,9 @@ func (a *app) secretsLookOff(m *netmember.Member, v *secrets.Vault, info netmemb
 				out.mended = m.Waiting() > was
 				return nil
 			})
+			// The passphrases of key files are SSH keys from here on: each
+			// with the file kakel reads to sign in with it (#516).
+			out.adopted, out.stays = a.adoptKeyFiles(v, tried)
 			// What the others brought is noted as it is written (syncFile).
 			out.rep, out.err = m.SettleSecrets(u, a.syncFile(v))
 			out.settled = out.err == nil
@@ -275,6 +287,18 @@ func (a *app) secretsLooked(m *netmember.Member, out secretsLooked) {
 	}
 	if a.net.m != m {
 		return
+	}
+	if out.stays != nil {
+		h := &a.heldKeys
+		if h.tried == nil {
+			h.tried = map[string]bool{}
+		}
+		if h.stays == nil {
+			h.stays = map[string]string{}
+		}
+		for id, why := range out.stays {
+			h.tried[id], h.stays[id] = true, why
+		}
 	}
 	a.secretsLocalRead()
 	s := &a.sync
@@ -322,7 +346,7 @@ func (a *app) secretsLooked(m *netmember.Member, out secretsLooked) {
 			}
 		}
 		a.secretsReported(out)
-		if r := out.rep; r.Added+r.Changed+r.Removed+r.PutBack+r.Joined > 0 {
+		if r := out.rep; r.Added+r.Changed+r.Removed+r.PutBack+r.Joined+out.adopted > 0 {
 			// What came is in the file: the list reads it again.
 			a.showVault()
 		}
@@ -457,12 +481,14 @@ func (a *app) netKickAll() {
 // secretsOpened is called as the secrets open: what changed while they were
 // locked is settled.
 func (a *app) secretsOpened() {
+	a.heldKeys.tried, a.heldKeys.stays = nil, nil
 	a.secretsLook()
 }
 
 // secretsEdited is called after the user changed the vault file here: the
-// change goes to the others.
+// change goes to the others. A passphrase of a key file is tried again.
 func (a *app) secretsEdited() {
+	a.heldKeys.tried, a.heldKeys.stays = nil, nil
 	a.secretsLook()
 }
 
@@ -488,10 +514,11 @@ func (a *app) secretsMarkItems() {
 	a.st.Secrets.Sync.Count = n
 }
 
-// syncsHere reports whether it is of a kind that syncs: a password or a note
-// that opens no key file here, and isn't kept on this computer only.
+// syncsHere reports whether it is of a kind that syncs: a password, a note or
+// an SSH key that opens no key file here, and isn't kept on this computer
+// only.
 func syncsHere(it SecretItem) bool {
-	return (it.Kind == secrets.Password || it.Kind == secrets.Note) && it.File == "" && !it.Here
+	return (it.Kind == secrets.Password || it.Kind == secrets.Note || it.Kind == secrets.SSHKey) && it.File == "" && !it.Here
 }
 
 // secretsSyncState is how syncing stands, for the window.
@@ -827,6 +854,18 @@ func (a *app) turnOnAsk() Ask {
 		q.Facts = append(q.Facts, AskFact{Label: "Can't read them", Name: servers[0], Note: "It is a server."})
 	} else if len(servers) > 1 {
 		q.Facts = append(q.Facts, AskFact{Label: "Can't read them", Name: wordsAnd(servers), Note: "They are servers."})
+	}
+	// The SSH keys go too, each with its passphrase: those there are, and
+	// the passphrases of key files, which become SSH keys (#516).
+	keys := 0
+	for _, it := range a.st.Secrets.Items {
+		if !it.Here && (it.Kind == secrets.SSHKey || it.Kind == secrets.Passphrase && it.File != "") {
+			keys++
+		}
+	}
+	if keys > 0 {
+		q.Facts = append(q.Facts, AskFact{Label: "Go too", Name: words.Count(keys, "SSH key"),
+			Note: "Each with its passphrase. Keep one on this computer only from its menu."})
 	}
 	q.Facts = append(q.Facts, AskFact{Label: "Opens them too", Name: "Your recovery sheet", Note: "Keep the paper where only you find it."})
 	return q
