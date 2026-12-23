@@ -304,6 +304,21 @@ func (m *Member) clientAs(rl network.Relay, key ed25519.PrivateKey) *relay.Netwo
 	return hubClient(rl, key, m.doorKey(), append(at, lan...), tcpFirst, m.wonBy(rl.Address))
 }
 
+// ClientAtHome is a client of the hub of rl at at alone, one of its
+// addresses at home, over UDP: no other way is tried beside it, so a
+// connection made says the hub answers there. nil for a relay with no
+// hub, or a roster with no door key.
+func (m *Member) ClientAtHome(rl network.Relay, at string) *relay.NetworkClient {
+	rl = m.current(rl)
+	door := m.doorKey()
+	if rl.Hub == nil || len(door) != network.DoorKeySize {
+		return nil
+	}
+	c := clientFor(rl, m.keys().Device)
+	c.Hub = &relay.HubWay{Addr: at, Door: slices.Clone(door), Pool: hubPool}
+	return c
+}
+
 // hubClient is a client of the relay rl as key: over its hub, with the
 // door key door, at more beside the roster's hosts, and over TCP too when
 // it has that. A relay with no hub, or no door key known, is reached over
