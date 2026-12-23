@@ -157,8 +157,8 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-      - uses: actions/cache/save@v4
+      - uses: ./.github/actions/go-save
         if: github.ref == 'refs/heads/main' && matrix.part != 'from-nothing' && (!contains(matrix.part, '/') || contains(matrix.part, ' 1/'))
         with:
-          path: ${{ steps.go.outputs.paths }}
+          paths: ${{ steps.go.outputs.paths }}
           key: ${{ steps.go.outputs.key }}

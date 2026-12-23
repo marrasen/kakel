@@ -88,10 +88,10 @@ jobs:
           go vet -tags webclient ./webbundle
           go test -tags webclient ./webbundle
 
-      - uses: actions/cache/save@v4
+      - uses: ./.github/actions/go-save
         if: github.ref == 'refs/heads/main'
         with:
-          path: ${{ steps.go.outputs.paths }}
+          paths: ${{ steps.go.outputs.paths }}
           key: ${{ steps.go.outputs.key }}
 
   # On Linux only. The release workflow runs the suite on Windows as well,
