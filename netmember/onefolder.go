@@ -29,15 +29,16 @@ import (
 // which each finds in the copy (ownDeviceRecord).
 //
 // Nor the device ID, which a key replacement changes with the keys file: with
-// another ID in member.json than this kakel last read, the other replaced the
-// keys, and this one writes nothing. Written, its member.json would name the old
-// ID beside the new keys. It reads both again instead (reload), and goes on
-// with them. With another network or folder mark in member.json the folder is
-// another's (folder.go), and nothing is written either.
-
-// ErrOtherKeys says that another kakel on this computer moved to new keys
-// meanwhile: this one wrote nothing, and goes on with the new keys.
-var ErrOtherKeys = errors.New("another kakel on this computer moved to new keys meanwhile, so this change wasn't kept: try again")
+// another ID in member.json than this kakel last read, and the keys of that ID
+// in the keys file, the other replaced the keys. This one takes them and
+// member.json on, with what it changed itself on top (takeKeys), and goes on
+// with them: written as it was, its member.json would name the old ID beside
+// the new keys. Where no keys of that ID are here, it is an older kakel's
+// member.json from before a key replacement of this one's (v0.12.2-beta.32 and
+// before write the whole of what they read), and this one writes its own over
+// it. With another network or folder mark in member.json the folder is
+// another's (folder.go), and nothing is written. An older kakel's write has no
+// folder mark, and is this one's folder still.
 
 // sharedFields are the fields of Info another kakel on the folder may change,
 // each group kept or taken whole, but for those taken by key or by item: a
@@ -155,10 +156,9 @@ func copyInfo(i Info) *Info {
 
 // keepOthers takes into Info what another kakel on the folder changed in
 // member.json, where this one changed nothing since it last read or wrote it
-// (seen). With an error nothing may be written: the folder is another's
-// (ErrNotOurs), or the other moved to new keys (ErrOtherKeys), which this kakel
-// has now too. The caller holds infoMu to write, and to write member.json after,
-// the folder's lock too.
+// (seen). With ErrNotOurs nothing may be written: the folder is another's. The
+// caller holds infoMu to write, and to write member.json after, the folder's
+// lock too.
 func (m *Member) keepOthers() error {
 	if m.seen == nil {
 		return nil
@@ -176,12 +176,16 @@ func (m *Member) keepOthers() error {
 		// Damaged: written whole again.
 		return nil
 	}
-	if disk.Network != m.Info.Network || disk.Folder != m.Info.Folder {
+	if disk.Network != m.Info.Network || disk.Folder != "" && disk.Folder != m.Info.Folder {
 		return ErrNotOurs
 	}
 	if disk.Device != m.seen.Device && disk.Device != m.Info.Device {
-		m.reload(disk)
-		return ErrOtherKeys
+		if k, how, ok := m.keysOf(disk); ok {
+			m.takeKeys(disk, k, how)
+		}
+		// Else an older kakel's member.json from before this one replaced its
+		// keys: this one's goes over it, whole.
+		return nil
 	}
 	for _, merge := range sharedFields {
 		merge(&m.Info, m.seen, &disk)
@@ -190,13 +194,10 @@ func (m *Member) keepOthers() error {
 	return nil
 }
 
-// reload takes member.json as another kakel on the folder wrote it as it moved
-// to new keys, disk, in place of Info, and the keys it moved to, those of
-// disk.Device, in place of this kakel's. Those are in the keys file before
-// member.json names them, or still beside it as the next keys while it is
-// replaced (swapKeys). The caller holds infoMu.
-func (m *Member) reload(disk Info) {
-	m.Info, m.seen = *copyInfo(disk), copyInfo(disk)
+// keysOf are the keys of the device ID disk names, as the keys file has them, or
+// the next keys beside it while a key replacement puts them in its place
+// (swapKeys); false where neither does.
+func (m *Member) keysOf(disk Info) (Keys, keyseal.How, bool) {
 	for _, at := range []struct{ file, id string }{
 		{keysFile, keyID(disk.Network)},
 		{nextKeysFile, nextKeyID(disk.Network)},
@@ -205,17 +206,38 @@ func (m *Member) reload(disk Info) {
 		if err != nil {
 			continue
 		}
-		k, err := decodeKeys(raw)
-		if err != nil || k.Line(disk.Role).ID != disk.Device {
-			continue
+		if k, err := decodeKeys(raw); err == nil && k.Line(disk.Role).ID == disk.Device {
+			return k, how, true
 		}
-		m.keysMu.Lock()
-		m.Keys, m.KeysHow = k, how
-		m.keysMu.Unlock()
-		log.Printf("network: another kakel on this computer moved to new keys; this one goes on with them")
-		return
 	}
-	log.Printf("network: another kakel on this computer moved to new keys, which this one can't read yet")
+	return Keys{}, "", false
+}
+
+// takeKeys has this kakel go on with k, the keys another kakel on the folder
+// moved to, and member.json as that one wrote it, disk: what this one changed
+// of the shared fields since it last read member.json, and its addresses on the
+// LAN, go on top, to be written at the next Save. The program is told
+// (TakeLeftovers), to serve and reach with them. The caller holds infoMu.
+func (m *Member) takeKeys(disk Info, k Keys, how keyseal.How) {
+	mine := copyInfo(m.Info)
+	for _, merge := range sharedFields {
+		merge(mine, m.seen, &disk)
+	}
+	ownDevice(mine, &disk)
+	m.Info, m.seen = *mine, copyInfo(disk)
+	m.keysMu.Lock()
+	m.Keys, m.KeysHow = k, how
+	m.keysMu.Unlock()
+	m.swapped.Store(true)
+	log.Printf("network: another kakel on this computer moved to new keys; this one goes on with them")
+}
+
+// ownDevice takes the fields of Info that belong to one device ID of the folder,
+// and to the folder itself, from from: all that sharedFields and LAN leave.
+func ownDevice(to, from *Info) {
+	to.Network, to.Device, to.Role, to.Folder = from.Network, from.Device, from.Role, from.Folder
+	to.DeviceRecord, to.DeviceRev, to.DeviceOwed = from.DeviceRecord, from.DeviceRev, from.DeviceOwed
+	to.Joining, to.Recovering = from.Joining, from.Recovering
 }
 
 // readOthers takes into Info what another kakel on the folder changed in

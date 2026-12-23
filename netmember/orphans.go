@@ -41,7 +41,7 @@ func (m *Member) Orphans(kinds ...string) (out []Orphan, names map[string]string
 	if err != nil {
 		return nil, nil, err
 	}
-	ring, err := m.Store.Keyring(m.Keys.Box)
+	ring, err := m.Store.Keyring(m.keys().Box)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -133,7 +133,7 @@ func (m *Member) TakeOverRecord(id string) error {
 	if !ok {
 		return errors.New("that record is not held here any more")
 	}
-	ring, err := m.Store.Keyring(m.Keys.Box)
+	ring, err := m.Store.Keyring(m.keys().Box)
 	if err != nil {
 		return err
 	}
@@ -156,6 +156,6 @@ func (m *Member) TakeOverRecord(id string) error {
 	if err != nil {
 		return err
 	}
-	_, err = m.takeOverOnly(before, after, rec.Writer, ring, key, m.Info.Device, m.Keys.Device, id)
+	_, err = m.takeOverOnly(before, after, rec.Writer, ring, key, m.Info.Device, m.keys().Device, id)
 	return err
 }

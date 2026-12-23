@@ -957,7 +957,7 @@ func (m *Member) approved(ctx context.Context) (in, refused bool, err error) {
 		return false, false, nil
 	}
 	if err := m.ours(func() error {
-		if err := m.Store.PutWrappedKey(r, kp.Keys[i].Devices[m.Info.Device], m.Keys.Box); err != nil {
+		if err := m.Store.PutWrappedKey(r, kp.Keys[i].Devices[m.Info.Device], m.keys().Box); err != nil {
 			return fmt.Errorf("the data key on the hub doesn't open: %w", err)
 		}
 		if r := m.joinedWith(); r != nil {

@@ -125,7 +125,7 @@ func (m *Member) SetServed(ctx context.Context, host ssh.Signer, code string) er
 	if host != nil {
 		key = strings.TrimSpace(string(ssh.MarshalAuthorizedKey(host.PublicKey())))
 	}
-	own := m.Keys.Device.Public().(ed25519.PublicKey)
+	own := m.keys().Device.Public().(ed25519.PublicKey)
 	hash := CodeHash(m.Info.Network, m.Info.Device, code)
 	if key == m.Info.ServeKey && hash == m.Info.CodeHash && (key == "" || m.ownProofHolds(own)) {
 		return nil

@@ -459,8 +459,8 @@ func (m *Member) abandon() { _ = drop(m.Dir, m.Info.Network) }
 
 // Save writes member.json, with what another kakel on the folder changed in
 // it meanwhile, where this one changed nothing (keepOthers). Where that one
-// moved to new keys, nothing is written (ErrOtherKeys), nor where the folder is
-// another's now (ErrNotOurs).
+// moved to new keys, this one takes them, and writes its own change on top.
+// Nothing is written where the folder is another's now (ErrNotOurs).
 func (m *Member) Save() error { return m.locked(m.saveLocked) }
 
 // saveLocked is Save, for a caller that holds the folder's lock.
@@ -700,7 +700,7 @@ func (m *Member) answeringOf(ctx context.Context, rls []network.Relay) (*relay.N
 		if started == len(rls) {
 			return
 		}
-		i, c := started, m.clientAs(rls[started], m.Keys.Device)
+		i, c := started, m.clientAs(rls[started], m.keys().Device)
 		started++
 		go func() {
 			each, cancel := context.WithTimeout(asked, answerWithin)
@@ -782,7 +782,7 @@ func (m *Member) eachRelay(ctx context.Context, within time.Duration, do func(ct
 	var errs []error
 	did := false
 	for _, rl := range rls {
-		c := m.clientAs(rl, m.Keys.Device)
+		c := m.clientAs(rl, m.keys().Device)
 		err := Part(ctx, within, rl.Address, func(ctx context.Context) error { return do(ctx, c) })
 		c.Close()
 		if err == nil {
@@ -848,7 +848,7 @@ func (m *Member) kept(n int, err error) (took, waits bool, _ error) {
 // dataKey is the data key of the roster's epoch, as unwrapped from the
 // store.
 func (m *Member) dataKey(r *network.Roster) (network.DataKey, error) {
-	ring, err := m.Store.Keyring(m.Keys.Box)
+	ring, err := m.Store.Keyring(m.keys().Box)
 	if err != nil {
 		return network.DataKey{}, err
 	}
@@ -901,7 +901,7 @@ func (m *Member) Write(id, kind, owner string, body json.RawMessage, deleted boo
 	}
 	rec := network.Record{ID: id, Kind: kind, Revision: 1, Writer: m.Info.Device, Owner: owner,
 		Time: time.Now().UnixMilli(), Deleted: deleted, Body: body}
-	ring, ringErr := m.Store.Keyring(m.Keys.Box)
+	ring, ringErr := m.Store.Keyring(m.keys().Box)
 	return m.Store.Edit(id, func(held network.Sealed, ok bool) (network.Sealed, error) {
 		var prev *network.Record
 		if ok {
@@ -933,11 +933,11 @@ func (m *Member) sealWith(r *network.Roster, ring network.Keyring, rec network.R
 	if !ok {
 		return network.Sealed{}, network.ErrNoKey
 	}
-	sr, err := network.SignRecord(r.Network, rec, m.Keys.Device)
+	sr, err := network.SignRecord(r.Network, rec, m.keys().Device)
 	if err != nil {
 		return network.Sealed{}, err
 	}
-	return network.Seal(r, sr, key, m.Info.Device, m.Keys.Device)
+	return network.Seal(r, sr, key, m.Info.Device, m.keys().Device)
 }
 
 // PushName writes this kakel's device record, with its name, and sends
@@ -972,7 +972,7 @@ func (m *Member) writeDevice() error {
 	id := m.Told().DeviceRecord
 	if id == "" {
 		if r, err := m.Roster(); err == nil {
-			if ring, err := m.Store.Keyring(m.Keys.Box); err == nil {
+			if ring, err := m.Store.Keyring(m.keys().Box); err == nil {
 				id, _ = m.ownDeviceRecord(r, ring)
 			}
 		}
@@ -1230,7 +1230,7 @@ func (m *Member) devices() map[string]DeviceBody {
 	if err != nil {
 		return out
 	}
-	ring, err := m.Store.Keyring(m.Keys.Box)
+	ring, err := m.Store.Keyring(m.keys().Box)
 	if err != nil {
 		return out
 	}

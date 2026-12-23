@@ -398,7 +398,7 @@ func (m *Member) EveryRelayHolds(ctx context.Context) error {
 	names := r.RelayNames()
 	errs := make([]error, len(r.Relays))
 	for i, rl := range r.Relays {
-		c := m.clientAs(rl, m.Keys.Device)
+		c := m.clientAs(rl, m.keys().Device)
 		err := Part(ctx, answerWithin, rl.Address, func(each context.Context) error {
 			p, err := c.Rosters(each, r.Version-1)
 			if err == nil && !holdsVersion(p, r) {

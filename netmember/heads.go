@@ -161,7 +161,7 @@ func (s *syncer) nextHead(sending map[string]uint64) (*heading, error) {
 }
 
 func (s *syncer) sign(h network.Head, here bool) (*heading, error) {
-	sh, err := network.SignHead(s.r.Network, h, s.m.Keys.Device)
+	sh, err := network.SignHead(s.r.Network, h, s.m.keys().Device)
 	if err != nil {
 		return nil, err
 	}

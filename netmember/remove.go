@@ -588,7 +588,7 @@ func (m *Member) tookOff(ctx context.Context, c *relay.NetworkClient, sr network
 			m.catchUp(ctx, c, t.before, d.ID, t.since)
 		}
 	}
-	ring, err := m.Store.Keyring(m.Keys.Box)
+	ring, err := m.Store.Keyring(m.keys().Box)
 	if err != nil {
 		t.problem("Couldn't read the data keys: %v.", err)
 		return out
@@ -600,7 +600,7 @@ func (m *Member) tookOff(ctx context.Context, c *relay.NetworkClient, sr network
 	}
 	ring[t.after.Epoch] = t.key
 	for i, d := range t.gone {
-		missing, err := m.takeOver(t.before, t.after, d.ID, ring, t.key, m.Info.Device, m.Keys.Device)
+		missing, err := m.takeOver(t.before, t.after, d.ID, ring, t.key, m.Info.Device, m.keys().Device)
 		if i == 0 {
 			out.Missing = missing
 		}
@@ -608,7 +608,7 @@ func (m *Member) tookOff(ctx context.Context, c *relay.NetworkClient, sr network
 			t.problem("Couldn't take over the records %s wrote: %v.", m.called()(d.ID), err)
 		}
 	}
-	t.problems = append(t.problems, m.resealAll(t.after, ring, t.key, m.Info.Device, m.Keys.Device)...)
+	t.problems = append(t.problems, m.resealAll(t.after, ring, t.key, m.Info.Device, m.keys().Device)...)
 	bodies := m.Phones()
 	for _, id := range t.rekeyed {
 		name := bodies[id].Name
@@ -677,7 +677,7 @@ func (m *Member) leftBehind(ctx context.Context, done string, sr network.SignedR
 		if rl.Address == done {
 			continue
 		}
-		c := m.clientAs(rl, m.Keys.Device)
+		c := m.clientAs(rl, m.keys().Device)
 		each, cancel := context.WithTimeout(ctx, answerWithin)
 		p, err := c.Rosters(each, 0)
 		cancel()
@@ -709,7 +709,7 @@ func (m *Member) tidyAdmins(next *network.Roster, signer ed25519.PublicKey) {
 // wrote while this kakel signed the version without it. A sync can no
 // longer open them, as their writer has left.
 func (m *Member) catchUp(ctx context.Context, c *relay.NetworkClient, before *network.Roster, removed string, since uint64) {
-	ring, err := m.Store.Keyring(m.Keys.Box)
+	ring, err := m.Store.Keyring(m.keys().Box)
 	if err != nil {
 		return
 	}
@@ -1004,21 +1004,21 @@ func (m *Member) settleRotation() (rotation, bool) {
 	if w := rot.Keys.Devices[m.Info.Device]; len(w) > 0 {
 		// One that won't open is not this kakel's to keep; the relay
 		// still gets the others.
-		_ = m.Store.PutWrappedKey(r, w, m.Keys.Box)
+		_ = m.Store.PutWrappedKey(r, w, m.keys().Box)
 	}
 	if (rot.Removed != "" || rot.Reseal) && m.Info.Role == network.RoleAdmin {
 		// Remove lost the relay's answer before it took over the
 		// removed kakel's records: done now. The next sync sends them.
 		if before, err := m.versionBefore(v); err == nil {
-			if ring, err := m.Store.Keyring(m.Keys.Box); err == nil {
+			if ring, err := m.Store.Keyring(m.keys().Box); err == nil {
 				if key, ok := ring[r.Epoch]; ok {
 					for _, id := range append([]string{rot.Removed}, rot.Also...) {
 						if id == "" {
 							continue
 						}
-						_, _ = m.takeOver(before, r, id, ring, key, m.Info.Device, m.Keys.Device)
+						_, _ = m.takeOver(before, r, id, ring, key, m.Info.Device, m.keys().Device)
 					}
-					_ = m.resealAll(r, ring, key, m.Info.Device, m.Keys.Device)
+					_ = m.resealAll(r, ring, key, m.Info.Device, m.keys().Device)
 					rot.Removed, rot.Reseal, rot.Also = "", false, nil
 					_ = m.saveRotation(rot)
 				}
@@ -1046,6 +1046,9 @@ func (m *Member) Removed() bool {
 	if !m.Joined() {
 		return false
 	}
+	// Another kakel on the folder may have moved to new keys: the roster takes
+	// the old ID out then, and names this computer by the new one (takeKeys).
+	m.readOthers()
 	r, err := m.Roster()
 	return err == nil && !m.listedIn(r)
 }
@@ -1086,6 +1089,10 @@ func (m *Member) leftByCode(proof []network.SignedRoster) bool {
 // the chain held, and reports whether they take this kakel out. The
 // relay cannot make one up: only a version an admin signed counts.
 func (m *Member) TakeRemoval(ctx context.Context, proof []network.SignedRoster) (bool, error) {
+	// The hub tells a kakel still on the old keys that they are out, where
+	// another kakel on the folder replaced them: this one takes them on first,
+	// and is in.
+	m.readOthers()
 	// Only a relay of the roster brings it.
 	if m.leftByCode(proof) {
 		return true, nil
@@ -1144,7 +1151,7 @@ func (m *Member) fetchKeys(ctx context.Context, c *relay.NetworkClient) error {
 	if err != nil {
 		return err
 	}
-	ring, err := m.Store.Keyring(m.Keys.Box)
+	ring, err := m.Store.Keyring(m.keys().Box)
 	if err != nil {
 		return err
 	}
@@ -1165,7 +1172,7 @@ func (m *Member) fetchKeys(ctx context.Context, c *relay.NetworkClient) error {
 		if err != nil || !ok {
 			continue
 		}
-		if err := m.Store.PutWrappedKey(er, w, m.Keys.Box); err != nil {
+		if err := m.Store.PutWrappedKey(er, w, m.keys().Box); err != nil {
 			errs = append(errs, fmt.Errorf("the data key of epoch %d on the hub doesn't open: %w", k.Epoch, err))
 		}
 	}

@@ -15,7 +15,7 @@ func (m *Member) Opened(kind string) (recs []network.Record, skipped int, err er
 	if err != nil {
 		return nil, 0, err
 	}
-	ring, err := m.Store.Keyring(m.Keys.Box)
+	ring, err := m.Store.Keyring(m.keys().Box)
 	if err != nil {
 		return nil, 0, err
 	}

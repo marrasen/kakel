@@ -199,7 +199,7 @@ func TryHubAt(ctx context.Context, m *Member, rl network.Relay, at string) error
 	h := *rl.Hub
 	h.Hosts, h.TCP = nil, false
 	only.Hub = &h
-	c := hubClient(only, m.Keys.Device, m.doorKey(), []string{at}, false, nil)
+	c := hubClient(only, m.keys().Device, m.doorKey(), []string{at}, false, nil)
 	defer c.Close()
 	if c.Hub == nil {
 		return errors.New("the network has no door key for its hubs yet")

@@ -420,8 +420,13 @@ func DropHalfJoined(root string, now time.Time) error {
 	var errs []error
 	for _, e := range entries {
 		if e.IsDir() && strings.HasPrefix(e.Name(), ".") && strings.HasSuffix(e.Name(), goneSuffix) {
+			gone := filepath.Join(Base(root), e.Name())
+			if back, err := putBack(root, gone); back || err != nil {
+				errs = append(errs, err)
+				continue
+			}
 			// kakel ended as this went.
-			errs = append(errs, removeFolder(filepath.Join(Base(root), e.Name())))
+			errs = append(errs, removeFolder(gone))
 			continue
 		}
 		id, isNew := strings.CutSuffix(strings.TrimPrefix(e.Name(), "."), ".new")

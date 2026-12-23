@@ -153,11 +153,12 @@ older kakel lacks the hub's door key.
 - **New keys stay new with two kakels on one computer.** After Replace keys in
   one kakel, a second on the same computer, as `kakel -serve` beside the
   desktop's, could take it back to its old device ID while the new keys were
-  in place. It now goes on with the new keys instead. The two also no longer
+  in place, or take itself for removed and leave the network. It now serves
+  and connects with the new keys, without a restart. The two also no longer
   lose a vault key each let in at once, or what a key replacement left to
   tidy up.
 - **Reached from outside** shows on a computer whose clock is more than five
-  minutes behind the hub's.
+  minutes behind the hub's, at the time it was first heard of.
 - **Your other computers come back at once after a recovery.** With
   **Recover a network** and **Make this computer the hub**, they could take
   another half a minute to find the new hub once you had signed. They now

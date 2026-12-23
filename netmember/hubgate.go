@@ -596,7 +596,7 @@ func (m *Member) hubFirst(ctx context.Context, rs []network.SignedRoster) ([]net
 	said := make([]error, len(answer))
 	var wg sync.WaitGroup
 	for i, rl := range answer {
-		c := m.clientAs(rl, m.Keys.Device)
+		c := m.clientAs(rl, m.keys().Device)
 		wg.Go(func() {
 			defer c.Close()
 			_, err := c.PushRosters(ctx, relay.RosterPush{Base: r.Version, Rosters: ask})

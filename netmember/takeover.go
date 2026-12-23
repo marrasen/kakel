@@ -21,7 +21,7 @@ import (
 // here holds: a stolen device can name records that never were. It
 // returns them, to say as a warning (TakeOverWarning).
 func (m *Member) TakeOver(before, after *network.Roster, removed string) ([]string, error) {
-	ring, err := m.Store.Keyring(m.Keys.Box)
+	ring, err := m.Store.Keyring(m.keys().Box)
 	if err != nil {
 		return nil, err
 	}
@@ -29,7 +29,7 @@ func (m *Member) TakeOver(before, after *network.Roster, removed string) ([]stri
 	if err != nil {
 		return nil, err
 	}
-	return m.takeOver(before, after, removed, ring, key, m.Info.Device, m.Keys.Device)
+	return m.takeOver(before, after, removed, ring, key, m.Info.Device, m.keys().Device)
 }
 
 // takeOver is TakeOver with the keys given: ring opens the records

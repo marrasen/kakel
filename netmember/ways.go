@@ -44,6 +44,9 @@ type hubWays struct {
 	// Said are, by relay Address, who came in to the hub from outside last, as it
 	// told this kakel (relay.EventAway).
 	Said map[string]relay.HubAway `json:"said,omitempty"`
+	// SaidAt are, by relay Address, when the visit in Said was shown first, by this
+	// kakel's clock, in Unix seconds: the hub's clock may be ahead.
+	SaidAt map[string]int64 `json:"saidAt,omitempty"`
 }
 
 // waysBook holds the ways of each network this kakel is in, by its
@@ -178,40 +181,49 @@ func (m *Member) ReachedFromAway(address string, v6 bool) time.Time {
 	return time.Time{}
 }
 
-// clocksApart is how far the hub's clock may be ahead of this one's.
+// clocksApart is how far the hub's clock may have been ahead of this one's: a visit
+// the hub put further ahead holds up none after it.
 const clocksApart = 5 * time.Minute
 
 // SetHubAway keeps who came in from outside last to the hub of the relay at address, as
 // the hub says. It reports whether that is news: a hub that started again may know less
-// than it has told, and the last visit doesn't go back in time. A visit the hub's clock
-// puts further ahead than clocksApart is kept as made then: this computer's clock may be
-// behind, and a time far ahead would keep every later visit out.
+// than it has told, and the last visit doesn't go back in time. The hub says the same
+// visit again at each connect, by its own clock, and is compared by that. The time
+// shown is noted once, as the visit first comes, and no later than now: the hub's clock
+// may be ahead of this one's.
 func (m *Member) SetHubAway(address string, w relay.HubAway, now time.Time) bool {
-	last := now.Add(clocksApart).Unix()
 	if w.At <= 0 || w.By != "" && !network.ValidID(w.By) {
 		return false
 	}
-	w.At = min(w.At, last)
 	waysBook.Lock()
 	defer waysBook.Unlock()
 	ways := waysLocked(m.Dir)
-	if was := ways.Said[address]; was == w || w.At < was.At && was.At <= last {
+	// One that the hub put far ahead, its clock wrong then, holds up no later visit.
+	if was := ways.Said[address]; was == w || w.At < was.At && was.At <= now.Add(clocksApart).Unix() {
 		return false
 	}
 	if ways.Said == nil {
 		ways.Said = map[string]relay.HubAway{}
 	}
+	if ways.SaidAt == nil {
+		ways.SaidAt = map[string]int64{}
+	}
 	ways.Said[address] = w
+	ways.SaidAt[address] = min(w.At, now.Unix())
 	saveWaysLocked(m.Dir, ways)
 	return true
 }
 
-// HubAway is who came in from outside last to the hub of the relay at address, and
-// false while it has told of nobody.
+// HubAway is who came in from outside last to the hub of the relay at address, at the
+// time shown, and false while it has told of nobody.
 func (m *Member) HubAway(address string) (relay.HubAway, bool) {
 	waysBook.Lock()
 	defer waysBook.Unlock()
-	w, ok := waysLocked(m.Dir).Said[address]
+	ways := waysLocked(m.Dir)
+	w, ok := ways.Said[address]
+	if at, shown := ways.SaidAt[address]; shown {
+		w.At = at
+	}
 	return w, ok
 }
 

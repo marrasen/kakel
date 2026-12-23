@@ -19,3 +19,25 @@ func TestAVisitFromAHubTenMinutesAheadIsKept(t *testing.T) {
 		t.Error("a hub whose clock is 10 minutes ahead is never heard: this laptop never shows Reached from outside")
 	}
 }
+
+// A hub whose clock is ahead says the same last visit again each time a kakel
+// connects (relay: EventAway on every control). It isn't news, and keeps the time
+// it was shown at first: else the page would say "Reached from outside: today at <a
+// moment from now>" for a visit that may be days old, and never let it age.
+func TestTheSameVisitFromAHubAheadKeepsTheTimeFirstShown(t *testing.T) {
+	m, now := &Member{Dir: t.TempDir()}, time.Now()
+	w := relay.HubAway{By: network.NewID(), At: now.Add(24 * time.Hour).Unix()}
+	m.SetHubAway("hub", w, now)
+	first, _ := m.HubAway("hub")
+	if first.At > now.Unix() {
+		t.Errorf("a visit is shown at %v, after now", time.Unix(first.At, 0))
+	}
+	later := now.Add(3 * time.Hour)
+	if m.SetHubAway("hub", w, later) {
+		t.Error("the same visit, said again on the next connect, is news")
+	}
+	if got, _ := m.HubAway("hub"); got.At != first.At {
+		t.Errorf("the same visit said again 3 hours later is shown at %v, not %v as before",
+			time.Unix(got.At, 0).Format(time.TimeOnly), time.Unix(first.At, 0).Format(time.TimeOnly))
+	}
+}
