@@ -34,9 +34,10 @@ network's seal, its body is sealed again with the secrets key. Inside that are:
 | `item` | kind, name, user, value, address, notes, places to sign in, made, changed. Empty in a *marker* |
 
 Fields a kakel doesn't know are kept as they came, in the version and in the
-item, and go on with every copy it makes. Two names are taken already:
+item, and go on with every copy it makes. Three names are taken already:
 
-- `history` on the version: the earlier values of #517.
+- `of`, `page` and `history` on the version: a *page* of the earlier values of
+  #517, which is a record of its own (rows 34 to 48, `secret-history.md`).
 - `key` on the item: the private key file of an SSH key item (#516), as it is
   on disk, still locked, whose passphrase is its `value`: one value, which a
   change replaces whole (review/ssh-keys-sync.md). An item of kind `ssh-key`
@@ -54,12 +55,11 @@ way, so a newer kakel's fields never need a change of these rules:
 - A field on both otherwise is the later version's (by `at`, then by ID).
 
 So a newer kakel puts what has to survive a join in a list of members that each
-stand alone. #517 keeps `history` as a list of earlier versions, each with its
-own ID, time and computer, and shows them sorted by time: two changes made apart
-then have both histories, on every kakel, also one that doesn't know `history`.
-It keeps the list small enough that a version fits; one that doesn't fit is
-never written, and its copies wait (row 19). The fields of the item take part in
-"same content", so two items that differ there are both kept, never joined.
+stand alone. #517 first meant to keep the earlier values so, as `history` on the
+version. A version is at most 192 KiB, and that holds three SSH keys: the
+history is in pages of its own instead (`secret-history.md`), and the item's
+record never holds it. The fields of the item take part in "same content", so
+two items that differ there are both kept, never joined.
 
 The secrets box is bound to the network, the record's ID, the secrets epoch and
 its purpose. It is padded to 256 bytes, 1, 4, 16 or 64 KiB, and then to the
@@ -178,6 +178,33 @@ laptop's file).
 | 31 | an SSH key given a new passphrase | its version | the file locked anew and the new passphrase go as one version on the old (row 21): the others take it (row 2), and the old passphrase goes with the old file. Each still signs | `TestANewPassphraseGoesWithItsKeyFile`, `TestANewPassphraseOnOneComputerAndTheOthersStillSign` |
 | 32 | an SSH key given a new passphrase | another new passphrase, apart | both kept, as row 6, each with the file it locks: no passphrase is ever kept with a file it doesn't open | `TestTwoPassphrasesSetApartAreBothKeptAndBothOpen`, `TestPassphrasesChangedApartAreBothKeptAndNeitherLocksTheKey` |
 | 33 | an SSH key kept on this computer only | any | as row 26: neither its file, nor a new passphrase, nor the file locked anew leaves this computer | `TestAnSSHKeyKeptHereNeverLeaves`, `TestAnSSHKeyKeptOnThisComputerOnlyNeverLeavesIt` |
+
+## Earlier values (#517)
+
+Each item keeps its earlier values, whole, until **Forget History**
+(`secret-history.md`). In the vault file each item has `history` and `forgot`;
+in the sync, the history of record R is in *pages*: records of kind `secret`
+whose IDs are made from R and the page's number, each a set of earlier values
+and tombstones (the ID of one forgotten). A join of two copies is the union, a
+tombstone wins over its value, and one set always fills the same pages.
+
+| # | What the kakel holds | What comes, or is done | What it does | Test |
+|---|---|---|---|---|
+| 34 | an item | changed here: any field, a new passphrase, import with Replace | the vault keeps the item as it was, whole, as an earlier value, with when and on which computer. An edit that changes nothing keeps none | `TestEveryChangeKeepsTheEarlierValue`, `TestAnEditThatChangesNothingKeepsNoEarlierValue` |
+| 35 | an item with earlier values | Put Back of one | the item is as that one was, and what it replaced is an earlier value. An SSH key's key and passphrase go back together; an earlier passphrase isn't put back on a key | `TestPutBackKeepsWhatItReplaced`, `TestAnSSHKeyIsPutBackWithItsPassphrase` |
+| 36 | earlier values, syncing | a settling | they go in the record's pages, written before the record, and the others put them in their vault files. A page of a record not settled yet waits with it | `TestHistoryGoesToTheOthers` |
+| 37 | pages of R | a copy of one, or two copies in any order | the union: every value and tombstone of either, a tombstone over its value. The same set fills the same pages on every kakel; a page no longer needed is written empty | `TestPagesJoinAsAUnion`, `TestPagesAreTheSameWhateverTheOrder`, `TestHistoryEndsTheSameInAnyOrder` |
+| 38 | earlier values | Forget History | they leave the item, and their IDs go in `forgot`; the settling makes them tombstones in the pages, and writes every page without them. A computer locked or off then does the same at its next unlock | `TestForgetHistoryClearsItEverywhere`, `TestForgetHistoryReachesAComputerThatWasOff` |
+| 39 | tombstones | a copy of a page from before them: a computer away for months, a hub that puts an old copy back, a network backup file | the tombstones win, and the page is written over: the forgotten value never comes back. A value replaced apart from the forgetting has another ID, and is kept | `TestAForgottenValueNeverComesBack`, `TestAValueReplacedApartFromTheForgettingIsKept` |
+| 40 | A | B, apart, other content (row 6) | the one that stays has the earlier values of both, and the other's value as an earlier value too, as made on its computer, with an ID made from that version: both changes are in History on every computer. The item of its own starts with none. Row 5: one version, both histories | `TestTwoChangesApartAreBothInHistory`, `TestTheSameChangeApartJoinsTheHistories` |
+| 41 | a removed item (rows 7 to 13) | Restore, or 30 days | the history stays while the item is in Recently deleted, and comes back with Restore. With the marker (row 11) the pages are written empty: it goes with the item. An item that comes back (rows 9, 13) has what its pages hold | `TestHistoryStaysWhileRemovedAndGoesWithTheItem` |
+| 42 | an item with earlier values | Keep on this computer only | they go with it into `secrets-here.json`, and so do those made while it is kept. None of them is ever in the vault file or a page. The others keep the pages of the record it was, as they keep its copy | `TestAKeptItemsHistoryNeverLeaves`, `TestAStopAtAnyWriteOfAKeptItemsHistoryLeaksNothing` |
+| 43 | an item kept here, with earlier values | Sync with my laptops and desktops | asked: ticked, its earlier values go with it, as the file's own. Unticked, they are forgotten here, with no tombstones: the record's pages, of before it was kept, come back. What was forgotten while it was kept is never sent | `TestLetSyncSendsTheHistoryOnlyWhenTicked` |
+| 44 | earlier values | past 5,000 pages or 32 MiB, or one too large for a page | it stays in this computer's vault file, said under History and logged by the item's ID. The edit syncs as ever | `TestHistoryPastTheLimitsStaysHereAndTheEditSyncs` |
+| 45 | earlier values | a backup of the vault file put back, a stop at any write, two computers that share the file | nothing is lost and nothing forgotten comes back: the backup's history joins the pages, a stop is put right by the next settling, and two devices read the same IDs | `TestHistorySurvivesABackupOfTheVaultFile`, `TestAStopAtAnyWriteLosesNoHistory`, `TestTwoComputersSharingAFileKeepOneHistory` |
+| 46 | a vault file with earlier values | an older kakel | the file is version 2, and so is `secrets-here.json` with them: an older kakel refuses it, and drops nothing | `TestAFileWithHistoryIsRefusedByAnOlderKakel`, `TestAKeptFileWithHistoryIsVersionTwo` |
+| 47 | an item | a settling, a rename by kakel, a passphrase made an SSH key, two copies of one key joined, a move to or from this computer only | no earlier value is made. Joined keys have both histories | `TestBookkeepingKeepsNoEarlierValue`, `TestJoinedKeysKeepBothHistories` |
+| 48 | pages | a copy by a computer removed since (row 28), or sealed with an earlier secrets key (row 15) | the removed one's values are taken, its tombstones never: a stolen laptop can't forget anything. A page with an earlier key is sealed again with the newest | `TestARemovedComputerCantForget`, `TestPagesAreSealedAgainWithANewKey` |
 
 The store's copy goes first, and then the file. A stop between the two leaves
 the file a step behind the store, which the next settle puts right (row 20). The
