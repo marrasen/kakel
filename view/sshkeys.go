@@ -85,6 +85,9 @@ func (w *Window) sshKeyForm(it app.SecretItem, u *gunim.UI) {
 		form.Add("", why)
 	}
 	form.Add("Name", name).Add("Key", print).Add("New passphrase", pass).Add("Confirm", again).Add("", none)
+	elsewhere := widget.NewLabel("A copy of the file elsewhere, as in ~/.ssh, keeps its old passphrase.")
+	elsewhere.Color, elsewhere.Size = widget.Placeholder, widget.CaptionSize
+	form.Add("", elsewhere)
 	d := widget.NewDialog("Edit " + it.Name)
 	d.Body = form
 	d.SetButtons("Save", "Cancel")

@@ -719,6 +719,12 @@ func (a *app) publishVault() {
 		}
 		// Logged where it is found (secrets.loadHere), and shown here.
 		s.HereTrouble, s.HereDismiss = v.HereNotice()
+		// A key that unlocks these secrets, come from another computer, is
+		// said over the list too, until it is out of the slots (#516).
+		unlocks := keyTrouble(secrets.ErrKeyUnlocksSecrets)
+		if s.HereTrouble == "" && slices.ContainsFunc(s.Items, func(it SecretItem) bool { return it.Trouble == unlocks }) {
+			s.HereTrouble, s.HereDismiss = unlocks, false
+		}
 		for _, k := range v.Keys() {
 			key := secretKey(k)
 			key.Removing = vaultkeys.RemovingCosts(v, k)

@@ -466,3 +466,42 @@ func TestTheNetworksOwnKeysAreRefused(t *testing.T) {
 		t.Errorf("another key: %v", err)
 	}
 }
+
+// An SSH key that comes from another computer and unlocks the secrets here is
+// taken, as any synced item, but never signed with here: its row and a line
+// over the list say to add another way in and take the key out of them. It
+// isn't opened again and again as the list is shown.
+func TestAnIncomingKeyThatUnlocksTheseSecretsIsKeptAndSaidSo(t *testing.T) {
+	desk, lap := syncedPair(t)
+	at, _, s := keyAt(t, "ed25519", false, "")
+	v, _ := lap.vault()
+	if err := v.AddKey(s, at); err != nil {
+		t.Fatal(err)
+	}
+	srv := serverFor(t, s)
+	desk.handle(AddSSHKey{Path: at})
+	keyItem(t, lap, "id_ed25519", desk)
+	unlocks := keyTrouble(secrets.ErrKeyUnlocksSecrets)
+	waitAll(t, "it said", func() bool {
+		lap.showVault()
+		return itemOf(t, lap, "id_ed25519").Trouble == unlocks && lap.st.Secrets.HereTrouble == unlocks
+	}, desk, lap)
+	if len(lap.ring.Held()) != 0 {
+		t.Errorf("the laptop holds %v", lap.ring.Held())
+	}
+	if err := signsIn(t, lap, srv); err == nil {
+		t.Error("the laptop signs in with the key from the store")
+	}
+	// Shown again, it is loaded already: nothing is opened.
+	lap.showVault()
+	waitAll(t, "no loading", func() bool { return !lap.heldKeys.loading }, desk, lap)
+	lap.showVault()
+	if lap.heldKeys.loading {
+		t.Error("the refused key is opened again as the list is shown")
+	}
+	// The desktop, which it doesn't unlock, signs with it.
+	heldNow(t, desk, 1, lap)
+	if err := signsIn(t, desk, srv); err != nil {
+		t.Errorf("the desktop doesn't sign in: %v", err)
+	}
+}

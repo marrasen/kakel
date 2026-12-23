@@ -161,6 +161,9 @@ func (a *app) sshKeysShown(v *secrets.Vault, open bool) {
 				why[k.ID] = keyTrouble(err)
 				// By its ID alone: never its name, nor what it holds.
 				log.Printf("secrets: kakel doesn't sign with the SSH key %s: %s", k.ID, why[k.ID])
+				// Loaded with no signer: it isn't opened again until it
+				// changes.
+				now[k.ID] = heldKey{sum: sum}
 				continue
 			}
 			now[k.ID] = heldKey{sum: sum, signer: s}
@@ -173,19 +176,20 @@ func (a *app) sshKeysShown(v *secrets.Vault, open bool) {
 				return
 			}
 			for _, name := range a.ring.Held() {
-				if _, ok := now[strings.TrimPrefix(name, remote.HeldPrefix)]; !ok {
+				if k := now[strings.TrimPrefix(name, remote.HeldPrefix)]; k.signer == nil {
 					a.ring.Forget(name)
 				}
 			}
 			for id, k := range now {
-				a.ring.Hold(remote.HeldPrefix+id, k.signer)
+				if k.signer != nil {
+					a.ring.Hold(remote.HeldPrefix+id, k.signer)
+				}
 			}
-			// Kept for those that opened before and still do.
+			// Kept for those that didn't open before, and weren't tried
+			// again as they are the same.
 			for id, w := range h.why {
-				if _, ok := want[id]; ok && why[id] == "" {
-					if _, held := now[id]; !held {
-						why[id] = w
-					}
+				if k, ok := now[id]; ok && k.signer == nil && why[id] == "" {
+					why[id] = w
 				}
 			}
 			h.loaded, h.why = now, why

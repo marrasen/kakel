@@ -62,9 +62,11 @@ itself:
 
 - **The key that unlocks these secrets** (any of the vault's key slots): *This
   key unlocks the secrets, so it can't be kept in them.*
-- **The network's admin keys**, this kakel's **key in the network**, and any
-  **carried key**: *This is kakel's own key for your network. It never leaves
-  this computer.*
+- **The network's admin keys**, and the device and host keys of its kakels:
+  *This is kakel's own key for your network. It never leaves this computer.*
+- **A carried key** (one kakel holds for another of the user's computers):
+  *kakel carries this key for another of your computers, so it never leaves this
+  one.*
 - **Security keys** (`sk-ssh-ed25519@openssh.com`, `sk-ecdsa-sha2-nistp256@openssh.com`):
   the file holds only a handle, and signing needs the token. x/crypto/ssh can't
   sign with one: *kakel can't sign with a security key by itself. Keep using it
@@ -140,7 +142,7 @@ for another name. Nothing else ever writes an SSH key to disk.
 
 ## A new passphrase
 
-**Change Passphrase…** on an SSH key opens the key with the passphrase it has,
+**Edit** on an SSH key (its name, and a new passphrase) opens the key with the passphrase it has,
 locks it again with the new one in OpenSSH's format (a PEM key becomes an
 OpenSSH one, with the item's name as its comment), and saves both as one edit.
 An old DSA key can't be locked anew by x/crypto/ssh, and is said so. That edit is one version, so the
