@@ -156,7 +156,7 @@ func ssShots() []ssShot {
 	away := on
 	away.Line, away.Tone = "Can't reach robin-laptop now. It had the same ones yesterday at 18:40. Changes made here go there once it is back.", ""
 	away.Kakels = []app.SecretsKakel{{Name: ssLaptop, Says: "Can't be reached now. It had the same ones yesterday at 18:40."},
-		{Name: "robin-office", Says: "It doesn't have them. Turn this on there to give it them.", Tone: "unsure"},
+		{Name: "robin-office", Says: "It doesn't have them. To give them to it, turn this on in Secrets there. If it has no such switch, update kakel there.", Tone: "unsure"},
 		{Name: "cabin", Says: ssServer, Server: true}}
 	plain := ssItems(false, nil)
 	return []ssShot{
@@ -185,6 +185,11 @@ func ssShots() []ssShot {
 			ssClick(w.secrets.strip.news[1].button)
 		}},
 		{name: "13-secrets-on", st: ssSecrets(on, synced)},
+		{name: "13b-type-into-a-terminal", st: func() app.State {
+			st := ssSecrets(on, synced)()
+			st.Secrets.TypeInto, st.Secrets.TypeIntoTitle = "p9", "robin@cabin: ~/src/kakel/view"
+			return st
+		}},
 		{name: "14-network-on", st: ssNetwork(on, true), high: 960},
 		{name: "15-on-but-locked", st: func() app.State {
 			st := ssSecrets(locked, nil)()
@@ -196,6 +201,15 @@ func ssShots() []ssShot {
 		}},
 		{name: "17-this-computer-only-question", st: ssSecrets(on, synced), then: func(w *Window, u *gunim.UI) {
 			w.keepHereDialog(synced[slices.IndexFunc(synced, func(it app.SecretItem) bool { return it.ID == "GitHub" })], []string{ssLaptop}, u)
+		}},
+		{name: "17b-this-computer-only-ticked", st: ssSecrets(on, synced), then: func(w *Window, u *gunim.UI) {
+			w.keepHereDialog(synced[slices.IndexFunc(synced, func(it app.SecretItem) bool { return it.ID == "GitHub" })], []string{ssLaptop}, u)
+			settle()
+			walkNodes(w.dialog.Body, func(n gunim.Node) {
+				if c, ok := n.(*widget.Checkbox); ok {
+					ssClick(c)
+				}
+			})
 		}},
 		{name: "18-remove-question", st: ssSecrets(on, synced), then: func(w *Window, u *gunim.UI) {
 			w.confirmRemoveSecret(synced[slices.IndexFunc(synced, func(it app.SecretItem) bool { return it.ID == "Old router" })], u)
@@ -219,6 +233,10 @@ func ssShots() []ssShot {
 			Text: "Your 26 passwords and notes stay here, and robin-laptop keeps its copies. What you change on one no longer reaches the other."})},
 		{name: "30-cant-reach-the-others", st: ssSecrets(away, synced)},
 		{name: "31-network-trouble", st: ssNetwork(away, true), high: 960},
+		{name: "32-recover-asks-the-passphrase", st: func() app.State {
+			return app.State{Panes: []app.Pane{{ID: "p1", Kind: app.KindSettings, Title: "Settings"}}, Layout: boxLayout(&app.Box{Pane: "p1"}),
+				Focus: "p1", SettingsTab: app.SettingsTabNetwork, SettingsAsked: 1, Network: app.NetworkState{Recover: app.NetRecover{Pass: true}}}
+		}, high: 960, then: func(w *Window, u *gunim.UI) { w.settings.network.pick(ntRecover, u) }},
 	}
 }
 
@@ -324,4 +342,31 @@ func ssWriteMenu(t *testing.T, win *Window, path string, size geom.Size) {
 	to := image.Pt(int(at.Max.X)-px.Bounds().Dx()+margin, int(at.Min.Y)-px.Bounds().Dy()+margin-6)
 	draw.Draw(img, px.Bounds().Add(to), px, image.Point{}, draw.Over)
 	gunimtest.WritePNG(t, path, img.SubImage(image.Rect(0, 0, int(size.W), int(size.H))))
+}
+
+// TestShotsSecretsNarrowing writes frames of the Secrets pane as its window
+// narrows from wide to narrow and back, past where its columns once swapped:
+// the labels fold and the columns shrink as it goes.
+func TestShotsSecretsNarrowing(t *testing.T) {
+	dir := os.Getenv("KAKEL_SHOTS")
+	if dir == "" {
+		t.Skip("KAKEL_SHOTS names no folder to write the pictures to")
+	}
+	on := ssOn()
+	_, _, publish := windowStageOf(t, geom.Sz(1000, 760))
+	publish(ssSecrets(on, ssItems(true, []string{"Company portal", "Office door"}))())
+	settle()
+	i := 0
+	shot := func(w float32) {
+		lastWindow.Offscreen().Resize(geom.Sz(w, 760))
+		frames(2)
+		ssWrite(t, filepath.Join(dir, "frames", fmt.Sprintf("33-narrowing-%02d.png", i)), geom.Sz(1000, 760))
+		i++
+	}
+	for w := float32(1000); w >= 420; w -= 40 {
+		shot(w)
+	}
+	for w := float32(460); w <= 1000; w += 90 {
+		shot(w)
+	}
 }

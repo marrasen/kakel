@@ -586,3 +586,19 @@ func TestAQuestionTakenBackOnALookIsSent(t *testing.T) {
 	waitAll(t, "the question taken back, and sent", quiet, desk, lap)
 	waitAll(t, "the laptop to say they are the same", func() bool { return lap.st.Secrets.Sync.Tone == "good" }, desk, lap)
 }
+
+// A laptop or desktop that doesn't have the secrets is told how to give them
+// to it, and, as its kakel may be too old to have the switch, to update it.
+func TestAKakelWithoutTheSecretsIsSaidHowToGetThem(t *testing.T) {
+	desk, lap := syncPair(t)
+	turnOn(t, desk, lap)
+	var said string
+	for _, k := range desk.secretsKakels(nil) {
+		if k.Name == desk.kakelListed(lap.net.info.Device) {
+			said = k.Says
+		}
+	}
+	if said != "It doesn't have them. To give them to it, turn this on in Secrets there. If it has no such switch, update kakel there." {
+		t.Errorf("of the laptop it says %q", said)
+	}
+}

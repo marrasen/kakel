@@ -673,7 +673,7 @@ func (a *app) secretsKakels(others []string) []SecretsKakel {
 		case d.Role != network.RoleAdmin:
 			k.Says, k.Server = "A server: it can't read them.", true
 		case !slices.Contains(others, d.ID):
-			k.Says = "It doesn't have them. Turn this on there to give it them."
+			k.Says = "It doesn't have them. To give them to it, turn this on in Secrets there. If it has no such switch, update kakel there."
 		case !a.net.online[d.ID]:
 			k.Says = "Can't be reached now."
 			if at, ok := a.sync.same[d.ID]; ok {

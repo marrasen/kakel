@@ -134,7 +134,8 @@ func accessSays(text string) bool {
 }
 
 // Show on "kept twice" lists only the items kept twice, and its line says
-// so, with Show all; Show all lists them all again, and the line goes.
+// so. Show folds away as Close folds in, frame by frame: no button renames
+// itself. Close lists them all again, and the line goes.
 func TestShowListsOnlyTheItemsKeptTwice(t *testing.T) {
 	win, _, publish := windowStageOf(t, geom.Sz(1000, 760))
 	sy := ssOn()
@@ -152,17 +153,26 @@ func TestShowListsOnlyTheItemsKeptTwice(t *testing.T) {
 	if got := win.secrets.act.label.Text; !strings.HasPrefix(got, "4 of 28 secrets") {
 		t.Errorf("Show lists %q", got)
 	}
-	if twice.says.Text != "2 kept twice. Remove the ones you don't need." || twice.button.Label != "Show all" {
-		t.Errorf("the line says %q, %q", twice.says.Text, twice.button.Label)
+	if twice.says.Text != "The list shows only the 2 kept twice. Remove the ones you don't need." || twice.button.Label != "Show" ||
+		twice.buttonAt.Open() || !twice.closeAt.Open() {
+		t.Errorf("the line says %q, with %q open %v and Close open %v", twice.says.Text, twice.button.Label, twice.buttonAt.Open(), twice.closeAt.Open())
 	}
 	sentIntents()
-	ssClick(twice.button)
+	ssClick(twice.close)
+	var shown []float32
+	for range 20 {
+		frames(1)
+		shown = append(shown, twice.closeAt.Shown())
+	}
+	if !slices.ContainsFunc(shown, func(v float32) bool { return v > 0.05 && v < 0.95 }) {
+		t.Errorf("Close doesn't fold away over frames: %v", shown)
+	}
 	settle()
 	if got := win.secrets.act.label.Text; !strings.HasPrefix(got, "28 secrets") {
-		t.Errorf("Show all lists %q", got)
+		t.Errorf("Close lists %q", got)
 	}
 	if seen := sentOf[app.SecretsNewsSeen](); len(seen) != 1 || seen[0].Kind != app.NewsTwice {
-		t.Errorf("Show all sends %+v", seen)
+		t.Errorf("Close sends %+v", seen)
 	}
 }
 
@@ -205,8 +215,9 @@ func TestRecentlyDeletedSlidesInAndPutsBack(t *testing.T) {
 	}
 }
 
-// Keep on this computer only asks first, saying that such a secret has no
-// other copy unless exported, and the tick removes the others' copies.
+// Keep on this computer only asks first. It says that the others' copies stay
+// as they are, and, ticked, that they are removed; the tick removes them.
+// Ticked, Enter cancels: only OK itself removes the others' copies.
 func TestKeepOnThisComputerOnlyAsksAndTheTickRemovesTheOthersCopies(t *testing.T) {
 	for _, tick := range []bool{false, true} {
 		win, _, publish := windowStageOf(t, geom.Sz(1000, 760))
@@ -222,15 +233,52 @@ func TestKeepOnThisComputerOnlyAsksAndTheTickRemovesTheOthersCopies(t *testing.T
 		}
 		col := d.Body.(*widget.Flex)
 		text := col.Children()[0].(*widget.Label).Text
-		if !strings.Contains(text, "robin-laptop has a copy.") || !strings.Contains(text, "no other copy, unless you export it") {
+		if !strings.Contains(text, "robin-laptop has a copy.") {
 			t.Errorf("it says %q", text)
 		}
-		box := col.Children()[1].(*widget.Checkbox)
+		copies := col.Children()[1].(*widget.Label)
+		if copies.Text != "Its copy on robin-laptop stays as it is now. From then on, nothing else keeps it unless you export it." {
+			t.Errorf("of the copy it says %q", copies.Text)
+		}
+		box := col.Children()[2].(*widget.Checkbox)
 		if box.Label != "Remove the copy on robin-laptop" {
 			t.Errorf("the tick says %q", box.Label)
 		}
 		box.SetChecked(tick, lastUI)
+		box.OnChange(tick, lastUI)
+		if tick && copies.Text != "Its copy on robin-laptop is removed. From then on, nothing else keeps it unless you export it." {
+			t.Errorf("ticked, of the copy it says %q", copies.Text)
+		}
+		// Ticked, OK is no longer the default: it fades to the danger look.
+		want := widget.ButtonPrimary
+		if tick {
+			want = widget.ButtonDanger
+		}
+		frames(1)
+		if d.OK().Kind != want {
+			t.Errorf("ticked %v, OK is %v", tick, d.OK().Kind)
+		}
+		if tick {
+			if !d.OK().Step(0) {
+				t.Error("OK doesn't fade to its new look")
+			}
+		}
 		sentIntents()
+		if tick {
+			lastUI.Focus(box)
+			pressKey(gi.KeyEnter, 0)
+			settle()
+			sent := sentIntents()
+			closed := slices.ContainsFunc(sent, func(in gunim.Intent) bool { _, ok := in.(app.DialogClosed); return ok })
+			if slices.ContainsFunc(sent, func(in gunim.Intent) bool { _, ok := in.(app.KeepSecretHere); return ok }) || !closed {
+				t.Fatalf("ticked, Enter sends %+v", sent)
+			}
+			win.keepHereDialog(it, []string{ssLaptop}, lastUI)
+			settle()
+			d = win.dialog
+			col = d.Body.(*widget.Flex)
+			col.Children()[2].(*widget.Checkbox).SetChecked(true, lastUI)
+		}
 		lastUI.Send(d, d.OnAccept(lastUI))
 		frames(2)
 		if kept := sentOf[app.KeepSecretHere](); len(kept) != 1 || kept[0].ID != "GitHub" || kept[0].OthersKeep == tick {

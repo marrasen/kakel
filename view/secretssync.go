@@ -9,6 +9,7 @@ import (
 	"github.com/marrasen/gunim"
 	"github.com/marrasen/gunim/geom"
 	"github.com/marrasen/gunim/icon"
+	"github.com/marrasen/gunim/input"
 	"github.com/marrasen/gunim/theme"
 	"github.com/marrasen/gunim/widget"
 
@@ -83,25 +84,38 @@ type syncNews struct {
 	kind   string
 	says   *widget.Label
 	button *widget.Button
-	fold   *widget.Fold
+	// close ends what button started, as the list showing only the items
+	// kept twice: it folds in as button folds away, so neither renames.
+	close             *widget.Button
+	buttonAt, closeAt *widget.Fold
+	fold              *widget.Fold
 }
 
 func newSyncNews(kind string, click func(*syncNews, *gunim.UI) gunim.Intent) *syncNews {
-	n := &syncNews{kind: kind, says: widget.NewLabel(""), button: widget.NewButton("Show")}
+	n := &syncNews{kind: kind, says: widget.NewLabel(""), button: widget.NewButton("Show"), close: widget.NewButton("Close")}
 	n.says.Fades = true
-	n.button.Small = true
+	n.button.Small, n.close.Small = true, true
 	n.button.OnClick = func(u *gunim.UI) gunim.Intent { return click(n, u) }
+	n.close.OnClick = n.button.OnClick
+	n.buttonAt, n.closeAt = widget.NewFold(n.button, true), widget.NewFold(n.close, false)
+	n.buttonAt.Axis, n.closeAt.Axis = widget.Horizontal, widget.Horizontal
 	ic := widget.NewIcon(icon.Info, "")
 	ic.Color = widget.ToastWarningInk
-	row := widget.Row(ic, n.says, n.button).Grow(n.says, 1)
+	row := widget.Row(ic, n.says, n.buttonAt, n.closeAt).Grow(n.says, 1)
 	row.Cross, row.Gap = widget.CrossCenter, settingsButtons
 	n.fold = widget.NewFold(under(row, linkUnder), false)
 	return n
 }
 
-func (n *syncNews) show(text, button string, u *gunim.UI) {
+// show says text, with button, or with Close where closing.
+func (n *syncNews) show(text, button string, closing bool, u *gunim.UI) {
 	if text != "" {
-		n.says.Text, n.button.Label = text, button
+		n.says.Text = text
+		if button != "" {
+			n.button.Label = button
+		}
+		n.buttonAt.SetOpen(!closing, u)
+		n.closeAt.SetOpen(closing, u)
 	}
 	n.fold.SetOpen(text != "", u)
 }
@@ -186,14 +200,15 @@ func (s *secretsStrip) show(st app.SecretsSync, twice bool, u *gunim.UI) {
 	for _, n := range s.news {
 		i := slices.IndexFunc(st.News, func(x app.SecretsNews) bool { return x.Kind == n.kind })
 		if i < 0 {
-			n.show("", "", u)
+			n.show("", "", false, u)
 			continue
 		}
-		text, button := st.News[i].Text, st.News[i].Button
+		text, closing := st.News[i].Text, false
 		if n.kind == app.NewsTwice && twice {
-			text, button = keptTwice(len(st.Twice))+". Remove the ones you don't need.", "Show all"
+			// The list shows only those: Close shows all of it again.
+			text, closing = "The list shows only the "+keptTwice(len(st.Twice))+". Remove the ones you don't need.", true
 		}
-		n.show(text, button, u)
+		n.show(text, st.News[i].Button, closing, u)
 	}
 }
 
@@ -230,6 +245,8 @@ func (p *secretsPane) subPage(title *widget.Label, body gunim.Node, more ...guni
 	back := widget.NewButton("Secrets")
 	back.Icon, back.Ghost, back.Tooltip = icon.ArrowLeft, true, "Back to Secrets"
 	back.OnClick = func(u *gunim.UI) gunim.Intent { p.back(u); return nil }
+	// Narrow, it folds to its arrow, as the bars' buttons do.
+	p.backs = append(p.backs, back)
 	title.Size, title.MaxLines, title.Fades = widget.DialogTitleSize, 1, true
 	row := widget.Row(back, title).Grow(title, 1)
 	row.Cross, row.Gap = widget.CrossCenter, settingsButtons
@@ -240,17 +257,35 @@ func (p *secretsPane) subPage(title *widget.Label, body gunim.Node, more ...guni
 	return col
 }
 
-// back slides the list in again, from the left.
+// back slides the list in again, from the left, with the keyboard on what
+// opened the page.
 func (p *secretsPane) back(u *gunim.UI) {
+	was := p.page
 	p.page = ""
 	p.pages.Show(p.col, geom.Pt(-1, 0), u)
+	switch {
+	case was == "deleted" && slices.Contains(p.head.shown, gunim.Node(p.recent)):
+		u.FocusFirstLaidOut(p.recent)
+	default:
+		u.FocusFirstLaidOut(p.table)
+	}
 }
 
-// open slides the page called name in, from the right.
-func (p *secretsPane) open(name string, page gunim.Node, u *gunim.UI) {
+// open slides the page called name in, from the right, with the keyboard on
+// first, its list.
+func (p *secretsPane) open(name string, page, first gunim.Node, u *gunim.UI) {
 	p.page = name
 	p.pages.Show(page, geom.Pt(1, 0), u)
+	u.FocusFirstLaidOut(first)
 }
+
+// deletedColumns are Recently deleted's columns, wide; narrowing, Deleted
+// shrinks away as the list's columns do, leaving Name and when it is removed
+// for good, to deletedLeast.
+var (
+	deletedColumns = []widget.TableColumn{{Title: "Name"}, {Title: "Deleted", Width: 260}, {Title: "Removed for good", Width: 170}}
+	deletedLeast   = []float32{0, 1, 130}
+)
 
 // deletedPage is Recently deleted: what was removed in the last 30 days,
 // with Put Back.
@@ -264,8 +299,7 @@ type deletedPage struct {
 
 func newDeletedPage(p *secretsPane) *deletedPage {
 	d := &deletedPage{bar: newButtonBar(), byKey: map[widget.Key]app.DeletedItem{}}
-	d.table = widget.NewTable(widget.TableColumn{Title: "Name"}, widget.TableColumn{Title: "Deleted", Width: 260},
-		widget.TableColumn{Title: "Removed for good", Width: 170})
+	d.table = widget.NewTable(slices.Clone(deletedColumns)...)
 	d.table.Row = func(k widget.Key) widget.TableRow {
 		it := d.byKey[k]
 		return widget.TableRow{Cells: []string{it.Name, deletedWhere(it), endsIn(it.Ends, time.Now())}}
@@ -338,15 +372,23 @@ type changePage struct {
 	others    *widget.List
 	serversAt *widget.Fold
 	othersAt  *widget.Fold
+	all       *widget.Checkbox
 }
 
 func newChangePage(p *secretsPane) *changePage {
 	c := &changePage{title: widget.NewLabel(""), bar: widget.NewProgressBar(), count: faintLabel(""),
 		servers: widget.NewList(), others: widget.NewList()}
 	c.count.Fades = true
-	all := widget.NewButton("Tick all")
-	all.Ghost, all.Small = true, true
-	all.OnClick = widget.Sends(app.TickAllSecretChanges{})
+	// A tick of its own, as the rows have: a button would need a verb that
+	// isn't one of kakel's.
+	all := widget.NewCheckbox("All of them are changed")
+	all.OnChange = func(on bool, _ *gunim.UI) gunim.Intent {
+		if on {
+			return app.TickAllSecretChanges{}
+		}
+		return nil
+	}
+	c.all = all
 	count := widget.Row(c.count, all).Grow(c.count, 1)
 	count.Cross = widget.CrossCenter
 	group := func(title string, l *widget.List) *widget.Fold {
@@ -368,6 +410,7 @@ func (c *changePage) show(ch *app.SecretsChange, u *gunim.UI) {
 	}
 	c.title.Text = ch.Device + " could read these"
 	c.count.Text = fmt.Sprintf("%d of %d ticked off", ch.Ticked, ch.Total)
+	c.all.SetChecked(ch.Total > 0 && ch.Ticked == ch.Total, u)
 	if ch.Total > 0 {
 		c.bar.SetValue(float32(ch.Ticked)/float32(ch.Total), u)
 	}
@@ -425,13 +468,13 @@ func (p *secretsPane) openChange(u *gunim.UI) {
 		return
 	}
 	p.change.show(p.st.Sync.Change, inTree(u, p.change.node))
-	p.open("change", p.change.node, u)
+	p.open("change", p.change.node, p.change.node, u)
 }
 
 // openDeleted opens Recently deleted, and asks for the list.
 func (p *secretsPane) openDeleted(u *gunim.UI) {
 	p.deleted.show(p.st.Sync, inTree(u, p.deleted.node))
-	p.open("deleted", p.deleted.node, u)
+	p.open("deleted", p.deleted.node, p.deleted.table, u)
 	u.Send(p.deleted.table, app.ShowRecentlyDeleted{})
 }
 
@@ -541,26 +584,65 @@ func (w *Window) keepHereDialog(it app.SecretItem, others []string, u *gunim.UI)
 	if len(others) > 1 {
 		has, tick = " have copies", "Remove the copies on "
 	}
-	text := "Changes made here no longer reach your other computers."
+	text := "Changes made here no longer reach your other computers. From then on, nothing else keeps it unless you export it."
 	if len(others) > 0 {
 		text = words.And(others) + has + ". Changes made here no longer reach " + pronounOf(others) + "."
 	}
-	text += " A secret on this computer only has no other copy, unless you export it."
-	parts := []gunim.Node{widget.NewLabel(text)}
+	said := widget.NewLabel(text)
+	parts := []gunim.Node{said}
+	// What becomes of the others' copies, as the tick says.
 	var remove *widget.Checkbox
+	var copies *widget.Label
 	if len(others) > 0 {
+		copies = widget.NewLabel(copiesStay(others, false))
+		copies.Fades = true
 		remove = widget.NewCheckbox(tick + words.And(others))
-		parts = append(parts, remove)
+		remove.OnChange = func(on bool, u *gunim.UI) gunim.Intent {
+			copies.Text = copiesStay(others, on)
+			// Ticked, OK removes, and is no longer the one Enter presses:
+			// it fades to the look of a button that destroys.
+			d.Danger = on
+			u.Invalidate()
+			return nil
+		}
+		parts = append(parts, copies, remove)
 	}
 	col := widget.Column(parts...)
 	col.Cross, col.Gap = widget.CrossStretch, widget.FormGap
 	d.Body = col
 	d.SetButtons("OK", "Cancel")
+	// With the tick, OK removes the others' copies: Enter doesn't press it
+	// then, but Cancel, and only a click on OK, or Enter on it, goes on.
+	d.Keys = func(e input.Event, u *gunim.UI) bool {
+		k, ok := e.(input.KeyPress)
+		if !ok || remove == nil || !remove.Checked() || k.Key != input.KeyEnter && k.Key != input.KeyKPEnter {
+			return false
+		}
+		// As Cancel: the dialog says it closed.
+		if c := d.Cancel(); c.OnClick != nil {
+			u.Send(c, c.OnClick(u))
+		}
+		return true
+	}
 	d.OnAccept = func(*gunim.UI) gunim.Intent {
 		return app.KeepSecretHere{ID: it.ID, OthersKeep: remove == nil || !remove.Checked()}
 	}
 	d.OnDismiss = widget.Sends(app.DialogClosed{})
 	w.openDialog(d, u)
+}
+
+// copiesStay says what becomes of the copies on others as an item is kept on
+// this computer only: they stay as they are, or, removed, they go.
+func copiesStay(others []string, removed bool) string {
+	switch {
+	case removed && len(others) > 1:
+		return "Its copies on " + words.And(others) + " are removed. From then on, nothing else keeps it unless you export it."
+	case removed:
+		return "Its copy on " + others[0] + " is removed. From then on, nothing else keeps it unless you export it."
+	case len(others) > 1:
+		return "Its copies on " + words.And(others) + " stay as they are now. From then on, nothing else keeps it unless you export it."
+	}
+	return "Its copy on " + others[0] + " stays as it is now. From then on, nothing else keeps it unless you export it."
 }
 
 // pronounOf is "it" for one computer, "them" for more.

@@ -17,6 +17,11 @@ type buttonBar struct {
 	label *widget.Label
 	// shown are the buttons in the bar now.
 	shown []gunim.Node
+	// keep is the room the text keeps where the buttons would take it,
+	// and squeeze the button that gives its own up for it, its label
+	// ending in "…": as the bar narrows, a little at a time.
+	keep    float32
+	squeeze gunim.Node
 }
 
 func newButtonBar() *buttonBar {
@@ -64,6 +69,18 @@ func (b *buttonBar) Layout(c gunim.Constraints, _ gunim.Frame, kids gunim.Childr
 		k := kids.At(i)
 		byNode[k.Node()] = k
 		sizes[k.Node()] = k.Layout(gunim.Constraints{Max: geom.Sz(c.Max.W, height)})
+	}
+	if k, ok := byNode[b.squeeze]; ok && b.keep > 0 {
+		need := 2*padX + gap + b.keep
+		for _, n := range b.shown {
+			if s, ok := sizes[n]; ok {
+				need += s.W + gap
+			}
+		}
+		if over := need - c.Max.W; over > 0 {
+			s := sizes[b.squeeze]
+			sizes[b.squeeze] = k.Layout(gunim.Constraints{Max: geom.Sz(max(0, s.W-over), height)})
+		}
 	}
 	x := c.Max.W - padX
 	for i := len(b.shown) - 1; i >= 0; i-- {

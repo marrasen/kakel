@@ -2365,7 +2365,8 @@ them.
 3. The first time, both keep what they had: an item with the same name and
    different contents is kept twice, the second named after its computer, as
    *GitHub (robin-laptop)*. The line *31 added here, 2 kept twice* has **Show**,
-   which lists only those. Remove the ones you don't need.
+   which lists only those. Remove the ones you don't need; **Close** lists them
+   all again.
 
 The line under the switch says how it stands: *The same on robin-laptop.
 Checked today at 14:02.*, *Can't reach robin-laptop now…*, or *Locked. Unlock
@@ -2375,15 +2376,17 @@ before they met is kept twice, and said so.
 
 - **Keep on this computer only…** in a row's ⋯ menu takes an item out of the
   sync. It asks first, and **Remove the copy on robin-laptop** removes the
-  others' copies; without it they keep theirs, as their own. **A secret on this
-  computer only has no other copy unless you export it.** **Sync with my
+  others' copies; without it they keep theirs as it is now, as their own. From
+  then on, **nothing else keeps it unless you export it.** With the tick,
+  **OK** turns red and Enter cancels: click **OK** to remove the others'
+  copies. **Sync with my
   laptops and desktops** in the same menu puts it back. See
   [Secrets kept on this computer only](#secrets-kept-on-this-computer-only).
 - A note larger than 60 KiB stays on this computer only, and is said so.
 - **Remove** removes an item on all of them. For 30 days it is under
   **Recently deleted**, at the top of Secrets, on all of them, and **Put Back**
   brings it back everywhere. An item kept on this computer only is removed
-  here alone.
+  here alone. **Back**, Escape or Alt+Left goes back to the list.
 - **Before a password from another computer is first used here**, kakel asks:
   *Use the password nas on this computer?* It names where it goes, and where it
   was saved. Away from home, an address such as 10.0.0.30 can be somebody else's
@@ -2817,8 +2820,9 @@ key reads what phones send through it.
 
 A secret kept on this computer only is in `secrets-here.json`, in kakel's
 private folder, and nowhere else: not in your synced secrets, not on your other
-computers, and not in a copy of the secrets file. **It has no other copy unless
-you export it.** Export Secrets writes it, with *yes* in the `here` column, and
+computers, and not in a copy of the secrets file. Copies your other computers
+kept when you took it out of the sync stay as they were then, unless you ticked
+**Remove the copy on …**. **Nothing else keeps it unless you export it.** Export Secrets writes it, with *yes* in the `here` column, and
 importing that file keeps it on this computer only again.
 
 If the file is lost while kakel is closed (a cleaner, a new user profile, a
