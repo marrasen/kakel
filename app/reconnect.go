@@ -51,10 +51,13 @@ type rejoin struct {
 	shown          bool
 	rest, restDone func()
 	// start says it is one kept from the last run, not connected to yet in this one: its tabs are opened once it is,
-	// in window win, and in front of the others only where front says the first try made it.
+	// in window win, and in front of the others only where front says the first try made it, and the keyboard is
+	// still in focus, where it was as that try began: a try that takes a while doesn't take it from a shell the user
+	// went on to meanwhile.
 	start bool
 	win   int
 	front bool
+	focus string
 	// opening says it is to a server connected to as kakel starts, for its tunnels, rather than one that dropped.
 	opening bool
 	// asks says the next try may ask what signing in needs, as the first one at start does. unasked says no try has
@@ -241,7 +244,7 @@ func (a *app) rejoinKept(name machines.ID, in ConnectWindow) {
 		return
 	}
 	in.ID, in.ViaSet, in.Only, in.InPlace, in.NoAsk = name, true, true, true, true
-	r := &rejoin{was: map[string]string{}, again: in, start: true, win: a.askedIn(), front: true, asks: true, unasked: true}
+	r := &rejoin{was: map[string]string{}, again: in, start: true, win: a.askedIn(), front: true, focus: a.st.Focus, asks: true, unasked: true}
 	r.saved, _ = a.savedWay(name)
 	a.rejoins[name] = r
 	a.machines.At(name).Dropped = true
@@ -591,7 +594,7 @@ func (a *app) rejoined(name machines.ID) {
 	a.machines.At(name).Dropped = false
 	log.Printf("connected to the kakel %s again", oneLine(a.machines.Name(name)))
 	if r.start {
-		a.openTabs(name, r.win, r.front, func() {
+		a.openTabs(name, r.win, r.front && a.st.Focus == r.focus, func() {
 			if a.machines.Get(name).Window == w {
 				r.start = false
 			}
