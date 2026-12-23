@@ -127,7 +127,7 @@ func TestANetworkThatCanNeverBeReadIsSetAside(t *testing.T) {
 				t.Error("Create a network doesn't open")
 			}
 			b.handle(NetworkStepsClose{})
-			b.handle(NetworkRecover{Code: sheet})
+			b.handle(NetworkRecover{Passphrase: recoverPass, Code: sheet})
 			waitFor(t, b, "the recovery to begin", func() bool { return b.net.busy == "" && (b.st.Network.Recover.On || b.st.Network.Problem != "") })
 			if b.st.Network.Problem != "" {
 				t.Fatalf("with its sheet it can't be recovered: %s", b.st.Network.Problem)
@@ -229,7 +229,7 @@ func waitingRecovery(t *testing.T) (w *lostAll, a *app, unlock func()) {
 	w = loseAll(t)
 	w.die(t)
 	a = w.fresh(t)
-	a.handle(NetworkRecover{Code: w.sheet})
+	a.handle(NetworkRecover{Passphrase: recoverPass, Code: w.sheet})
 	waitAll(t, "the server's copy", func() bool { r := a.st.Network.Recover; return len(r.From) == 1 && r.From[0].Done }, a, w.box)
 	re := &a.net.recover
 	old, _ := re.r.Old(re.sheet.SheetFacts)
@@ -459,7 +459,7 @@ func TestGiveUpSaysTheKeyringIsLocked(t *testing.T) {
 	if !b.st.Network.KeptKeyring {
 		t.Fatal("it isn't the keyring")
 	}
-	b.handle(NetworkRecover{Code: w.sheet})
+	b.handle(NetworkRecover{Passphrase: recoverPass, Code: w.sheet})
 	waitFor(t, b, "the question", func() bool { return len(b.st.Asks) > 0 })
 	q := b.st.Asks[0]
 	if strings.Contains(q.Text, "by itself") || !strings.Contains(q.Text, "keyring") {

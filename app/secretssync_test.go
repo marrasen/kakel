@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/secrets"
 )
 
@@ -529,20 +530,59 @@ func TestTheWindowLogNamesNoSecret(t *testing.T) {
 
 // A look counts what waits in the outbox off the program's goroutine, so a
 // sync that sent it may be taken there first, and the count the look brings
-// is stale. The line doesn't say "Syncing" for ever after: the count asks
-// for a sync, which counts again.
+// is stale. The line doesn't say "Syncing" for ever after: a count a sync
+// kept after the look began stands.
 func TestAStaleCountOfWhatWaitsToGoDoesNotSyncForEver(t *testing.T) {
 	desk, lap := syncedPair(t)
 	waitAll(t, "the laptop to say they are the same", func() bool {
 		lap.secretsLook()
 		return lap.st.Secrets.Sync.Tone == "good"
 	}, desk, lap)
-	waitAll(t, "the look done", func() bool { return !lap.sync.looking }, desk, lap)
-	// As a look that counted one, before the sync that sent it was taken.
-	lap.secretsLooked(lap.net.m, secretsLooked{stand: lap.sync.stand, asks: lap.sync.asks, settled: true, unsent: 1})
+	waitAll(t, "the look done, with nothing waiting", func() bool {
+		return !lap.sync.looking && lap.net.waiting == 0 && lap.st.Secrets.Sync.Tone == "good"
+	}, desk, lap)
+	// As a look that counted one before a sync that sent it counted
+	// nothing, but was taken after it.
+	lap.secretsLooked(lap.net.m, secretsLooked{stand: lap.sync.stand, asks: lap.sync.asks, settled: true, unsent: 1, counts: lap.net.counts - 1})
 	lap.secretsSyncShown()
-	if lap.st.Secrets.Sync.Tone == "good" {
-		t.Fatal("the stale count says nothing: the test is wrong")
+	if lap.st.Secrets.Sync.Tone != "good" || lap.net.waiting != 0 {
+		t.Fatalf("the stale count was kept: %d waiting, the line says %+v", lap.net.waiting, lap.st.Secrets.Sync)
 	}
-	waitAll(t, "the laptop to say they are the same again", func() bool { return lap.st.Secrets.Sync.Tone == "good" }, desk, lap)
+}
+
+// Let in, the laptop takes its question back in its device record, on a look,
+// and nothing else may come to send it: the look asks for a sync itself, or
+// the laptop says "Syncing with …" for ever. Forced here by a question left
+// over from before, as a look finds one once the laptop was let in.
+func TestAQuestionTakenBackOnALookIsSent(t *testing.T) {
+	desk, lap := syncPair(t)
+	turnOn(t, desk, lap)
+	laptopHears(t, desk, lap)
+	lap.handle(SecretsSyncOn{})
+	q := waitAsk(t, "Give "+lap.net.info.DeviceName+" your secrets?", desk, lap)
+	ask := lap.net.m.Told().SecretsAsk
+	if ask == nil {
+		t.Fatal("the laptop asks with no question in its device record")
+	}
+	ans := AskAnswered{ID: q.ID, Yes: true}
+	if len(q.Words) > 0 {
+		ans.Answers = []string{lap.st.Secrets.Sync.Words}
+	}
+	desk.handle(ans)
+	quiet := func() bool {
+		lap.net.mu.Lock()
+		defer lap.net.mu.Unlock()
+		return lap.net.m.Told().SecretsAsk == nil && lap.net.m.Waiting() == 0 && !lap.sync.looking
+	}
+	waitAll(t, "the password on the laptop, and nothing waiting", func() bool { return hasItem(lap, "Bank") && quiet() }, desk, lap)
+	lap.net.mu.Lock()
+	lap.net.m.Change(func(i *netmember.Info) { i.SecretsAsk = ask })
+	err := lap.net.m.Save()
+	lap.net.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	lap.secretsLook()
+	waitAll(t, "the question taken back, and sent", quiet, desk, lap)
+	waitAll(t, "the laptop to say they are the same", func() bool { return lap.st.Secrets.Sync.Tone == "good" }, desk, lap)
 }

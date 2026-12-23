@@ -384,6 +384,9 @@ type netHere struct {
 	cur atomic.Pointer[netmember.Member]
 	// waiting counts the records with edits not sent to every relay yet.
 	waiting int
+	// counts goes up each time waiting is counted again (netWaiting), so a
+	// count taken before another doesn't overwrite it.
+	counts int
 	// relays are how this kakel stands with each relay of the roster,
 	// and stays the control sockets it keeps on them, by address; ctx
 	// is the network's, which the stays run under.

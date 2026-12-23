@@ -2866,6 +2866,10 @@ only with the old sheet: save a new one.
    your sheet, or open it with **Open a file…**. With the code alone, type
    the hub's address, port and door key too, if you know them.
    A backup file needs only the code: open it there.
+   On a computer with no secrets yet, choose their passphrase on the same
+   page, typed twice: they keep the network's new key, and your synced
+   passwords and notes once they are back. Secrets that are there but locked
+   are unlocked when you click **Next**.
 2. This computer takes the place of the lost hub, on the same port. On your
    router, forward that UDP port to this computer. The page says to which
    address. Computers at home come without it.

@@ -833,16 +833,6 @@ func (d *newcomer) asksNothing(k *kakel, issue string) {
 	}
 }
 
-// passphraseAsked types a new passphrase for the secrets, which a
-// computer with none is asked for. What goes on from there is the caller's.
-func (d *newcomer) passphraseAsked(k *kakel, win, issue string) {
-	d.t.Helper()
-	for _, f := range []string{"Passphrase", "Passphrase again"} {
-		d.click(k, win, issue, f+", for your secrets", named("text field", f))
-		k.typeIn(win, vaultPassword)
-	}
-}
-
 // whatToShare goes through What to share as it is filled in: the other
 // computers may use this one, and the passwords stay here. The servers
 // saved on k, machines, are offered each with a tick, and are ticked. What
@@ -1669,6 +1659,9 @@ func (d *newcomer) lost() {
 	np := d.networkPane(k, d.fw)
 	d.click(k, np, at, "Recover a network", named("button", "Recover a network"))
 	d.typeInto(k, np, at, "the recovery sheet", paperField, onOneLine(d.sheet))
+	// A new computer has no secrets: their passphrase is asked on the page,
+	// as on Create and Join, and nowhere after it.
+	d.passphraseAsked(k, np, at)
 	d.next(k, np, at)
 	// The page says which port to forward, and the cabin comes by itself.
 	d.needs(k, np, at, "the UDP port to forward", saying("forward UDP port "+strconv.Itoa(d.hub.port)))
@@ -1677,8 +1670,10 @@ func (d *newcomer) lost() {
 	d.saysWhoStays(k, np, robinDesktop, robinLaptop)
 	d.keepSheet(k, np, at)
 	d.recovered(k, at)
+	d.asksNothing(k, at)
 	d.opens(k, d.fw, robinCabin)
 	if d.synced {
+		// Opened by the recovery sheet, from the cabin's copy.
 		d.holdsSecret(k, d.fw)
 	}
 }

@@ -42,9 +42,12 @@ type (
 	// was. Host, Port and Door are typed for a sheet that doesn't say them.
 	// Relay with Fingerprint is a relay or hub that still runs, for a sheet
 	// from an older kakel.
+	// Passphrase is the one of the secrets, where this computer has none
+	// yet: they are made with it before anything else.
 	NetworkRecover struct {
 		Code, Host, Port, Door string
 		Relay, Fingerprint     string
+		Passphrase             string
 	}
 	// NetworkRecoverOpen asks for a file in the system's dialog, over the
 	// window Window, unless Path names it: the recovery sheet, or a backup.
@@ -100,6 +103,9 @@ type NetRecover struct {
 	// Warn says what else was heard, "" for nothing: that the sheet may be an
 	// old one, or that a copy couldn't be taken.
 	Warn string
+	// Pass says that the form asks for the passphrase of the secrets, as this
+	// computer has none, and Locked that this page made them already.
+	Pass, Locked bool
 }
 
 // NetRecoverFrom is one who gave a copy of the network: Says it in a sentence,
@@ -119,6 +125,8 @@ type recoverHere struct {
 	fileName string
 	// noDialog says that the system has no dialog to choose a file in.
 	noDialog bool
+	// locked says that the form made the secrets.
+	locked bool
 	// r is the recovery, nil before it starts, with sheet, and stop ends what
 	// looks for hubs meanwhile. waits says the page of it is shown. paper is what
 	// its user typed of the sheet, and sheet has what a copy says besides.
@@ -304,8 +312,47 @@ func (a *app) networkRecover(in NetworkRecover) {
 		a.netProblem(recoverForm, err)
 		return
 	}
+	pass := in.Passphrase
+	v, err := a.vault()
+	if err != nil {
+		a.netProblem(recoverForm, err)
+		return
+	}
+	if !v.Exists() && pass == "" {
+		a.netProblem(recoverForm, errors.New("type a passphrase for your secrets first: this computer has none yet, and they keep the network's new key"))
+		return
+	}
 	a.netProblem(recoverForm, nil)
+	in.Passphrase = ""
 	re.typed = in
+	if v.Exists() {
+		// Secrets that are there are unlocked where the keys go in, as the
+		// network is signed (recoverWithKey).
+		a.recoverLook(in, sheet, typed, root)
+		return
+	}
+	// None yet: they are made first, with the passphrase typed on the form.
+	// They keep the keys made for the network. Nothing else changes before.
+	a.createSecrets(secretsFor{what: "Couldn't recover the network",
+		stayed: "your secrets stayed locked, so nothing was looked for. Choose Next to try again",
+		made:   func() { re.locked = true }}, pass,
+		func(err error) {
+			a.net.busy = ""
+			a.netProblem(recoverForm, err)
+		}, func(*secrets.Vault) error {
+			a.net.busy = ""
+			if re.r != nil || a.net.m != nil {
+				return nil
+			}
+			a.recoverLook(in, sheet, typed, root)
+			return nil
+		})
+}
+
+// recoverLook looks for the network that sheet is of, once the secrets are open:
+// at the relay typed, if any, and in the backup file opened.
+func (a *app) recoverLook(in NetworkRecover, sheet network.Sheet, typed network.Relay, root string) {
+	re := &a.net.recover
 	file, paper := re.file, sheet
 	a.net.busy = "Looking for your network…"
 	ctx, stop := context.WithCancel(a.ctx)
@@ -805,7 +852,7 @@ func (a *app) recoverStop() {
 			return
 		}
 		// Back from the form.
-		*re = recoverHere{fills: re.fills}
+		*re = recoverHere{fills: re.fills, locked: re.locked}
 		if a.net.form == recoverForm {
 			a.netProblem(recoverForm, nil)
 		}
@@ -826,7 +873,7 @@ func (a *app) recoverStop() {
 		if a.net.recover.r != r {
 			return
 		}
-		*re = recoverHere{fills: re.fills + 1, typed: re.typed, file: re.file, fileName: re.fileName, noDialog: re.noDialog}
+		*re = recoverHere{fills: re.fills + 1, typed: re.typed, file: re.file, fileName: re.fileName, noDialog: re.noDialog, locked: re.locked}
 		a.net.info = netmember.Info{}
 		a.netProblem(recoverForm, nil)
 		if kept {
@@ -1143,7 +1190,25 @@ func (a *app) recoverLeaves(r *netmember.Rescue, look netmember.SheetLook, as re
 // the list said (recoverAs). leavesOut says that its user was told what is lost
 // with a hub or relay that goes.
 func (a *app) recoverWithKey(r *netmember.Rescue, look netmember.SheetLook, as recoverAs, leavesOut bool) {
-	a.withSecrets("Couldn't recover the network", func(v *secrets.Vault) error {
+	// Secrets that are there and locked are unlocked now: the page says that
+	// it waits for that.
+	var stayed func()
+	waits := false
+	if v, err := a.vault(); err == nil && v.Exists() {
+		waits = v.Locked()
+		stayed = func() {
+			a.net.busy = ""
+			a.netProblem(recoverForm, errors.New("your secrets stayed locked, so nothing was signed. Click Next to try again"))
+			a.showNetwork()
+		}
+	}
+	if waits {
+		a.net.busy = "Waiting for you to unlock your secrets…"
+	}
+	a.withSecretsOr("Couldn't recover the network", func(v *secrets.Vault) error {
+		if waits {
+			a.net.busy = ""
+		}
 		re := &a.net.recover
 		if re.r != r || a.net.busy != "" {
 			return nil
@@ -1201,7 +1266,7 @@ func (a *app) recoverWithKey(r *netmember.Rescue, look netmember.SheetLook, as r
 			}
 		})
 		return nil
-	})
+	}, stayed)
 }
 
 // hubDirOr is hubDir, "" when there is none.
@@ -1445,8 +1510,10 @@ func (a *app) recoverGoOn(root string) {
 // recoverState is Recover a network, as it is shown.
 func (a *app) recoverState() NetRecover {
 	re := &a.net.recover
-	out := NetRecover{Fill: re.typed, Fills: re.fills, File: re.fileName, NoDialog: re.noDialog, Stops: re.cancel != nil}
+	out := NetRecover{Fill: re.typed, Fills: re.fills, File: re.fileName, NoDialog: re.noDialog, Stops: re.cancel != nil, Locked: re.locked}
 	if re.r == nil || !re.waits {
+		v, err := a.vault()
+		out.Pass = re.locked || err == nil && !v.Exists()
 		return out
 	}
 	st := re.state

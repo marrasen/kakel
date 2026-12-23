@@ -60,7 +60,10 @@ older kakel lacks the hub's door key.
   new computer the hub in the lost one's place. The computers that are left
   come by themselves and hand over what they know. You see who is in the
   network, and say who stays, before anything changes. Once you have
-  said so, it goes on also after kakel was closed.
+  said so, it goes on also after kakel was closed. On a computer with no
+  secrets yet, their passphrase is asked on the same page, as when you create
+  or join a network. Your synced passwords and notes come back with the copy a
+  server kept.
 - **Save a backup…** saves a file that brings the network back when no
   computer is left. Only the recovery code opens it. Settings › Network says
   how old the last one is.

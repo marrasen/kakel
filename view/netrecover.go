@@ -57,10 +57,23 @@ func (t *networkTab) recoverPage() gunim.Node {
 		return nil
 	}
 
+	// The passphrase of the secrets, where this computer has none: they keep
+	// the network's new key. As on Create and Join.
+	var ready func(u *gunim.UI)
+	pass := newPassPart(&t.recoverPass, &t.recoverAgain, t.st.Recover.Locked, func(u *gunim.UI) { ready(u) })
+	passIn := widget.NewFold(under(pass.node, stepOver), t.st.Recover.Pass)
+
 	next := widget.NewButton("Next")
 	next.Kind = widget.ButtonPrimary
 	commit := func(u *gunim.UI) {
 		in := app.NetworkRecover{Code: sheet.Text()}
+		if passIn.Open() && !t.st.Recover.Locked {
+			if t.recoverPass == "" || t.recoverPass != t.recoverAgain {
+				// What is missing is said under Next.
+				return
+			}
+			in.Passphrase = t.recoverPass
+		}
 		if rest.Open() {
 			in.Host, in.Port, in.Door = host.Text(), port.Text(), door.Text()
 		}
@@ -70,12 +83,13 @@ func (t *networkTab) recoverPage() gunim.Node {
 		t.send(in, u)
 	}
 	next.OnClick = func(u *gunim.UI) gunim.Intent { commit(u); return nil }
-	for _, f := range []*widget.TextField{host, port, door, addr, print} {
+	for _, f := range []*widget.TextField{host, port, door, addr, print, pass.one, pass.two} {
 		f.Keys = enterKeys(commit)
 	}
 	back := widget.NewButton("Back")
 	back.Icon = icon.ArrowLeft
 	back.OnClick = func(u *gunim.UI) gunim.Intent {
+		t.recoverPass, t.recoverAgain = "", ""
 		t.pick("", u)
 		return app.NetworkRecoverStop{}
 	}
@@ -84,7 +98,7 @@ func (t *networkTab) recoverPage() gunim.Node {
 	stop := widget.NewButton("Cancel")
 	stop.OnClick = func(*gunim.UI) gunim.Intent { return app.NetworkRecoverStop{} }
 	stopAt := widget.NewFold(under(buttons(stop), linkUnder), false)
-	ready := func(u *gunim.UI) {
+	ready = func(u *gunim.UI) {
 		says, part := app.SheetReads(sheet.Text())
 		if says != "" {
 			reads.Text = says
@@ -94,8 +108,14 @@ func (t *networkTab) recoverPage() gunim.Node {
 		for _, b := range []*widget.Button{next, openB, noFile, back} {
 			b.Disabled, b.Why = t.st.Busy != "", t.st.Busy
 		}
-		if !next.Disabled && strings.TrimSpace(sheet.Text()) == "" {
+		passIn.SetOpen(t.st.Recover.Pass, u)
+		why := pass.show(t.st.Recover.Locked, u)
+		switch {
+		case next.Disabled:
+		case strings.TrimSpace(sheet.Text()) == "":
 			next.Disabled, next.Why = true, "Paste or type your recovery sheet first. A backup file needs its code too."
+		case passIn.Open() && why != "":
+			next.Disabled, next.Why = true, why
 		}
 		if u != nil {
 			u.Invalidate()
@@ -126,7 +146,7 @@ func (t *networkTab) recoverPage() gunim.Node {
 	}
 	return ntColumn(ntHead("Recover a network"),
 		widget.NewLabel("For when every laptop and desktop is lost. You need your recovery sheet, and one of these: another computer of the network that still runs, as a server, or a backup file."),
-		sheet, foldsAt(readsAt, rest, fileAt, pathAt), buttons(openB, relayB), old,
+		sheet, foldsAt(readsAt, rest, fileAt, pathAt), buttons(openB, relayB), old, passIn,
 		foldsAt(note.fold, stopAt), formButtons(next, back))
 }
 

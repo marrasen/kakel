@@ -55,9 +55,11 @@ type networkTab struct {
 	sync  func(n app.NetworkState, u *gunim.UI)
 	st    app.NetworkState
 	// fills is the last NetJoin.Fills shown. joinPass and joinAgain are the
-	// passphrase as typed twice in Join a network.
-	fills               uint64
-	joinPass, joinAgain string
+	// passphrase as typed twice in Join a network, recoverPass and
+	// recoverAgain in Recover a network.
+	fills                     uint64
+	joinPass, joinAgain       string
+	recoverPass, recoverAgain string
 	// phones is the member page's Phones section, while it is built.
 	// phoneSeq is the last NetPhoneAdd.Seq shown, and phonesWere how many
 	// phones there were as Add a phone opened.
@@ -135,6 +137,7 @@ func (t *networkTab) show(n app.NetworkState, u *gunim.UI) {
 	}
 	if n.In || n.Joining {
 		t.mode, t.joinPass, t.joinAgain = "", "", ""
+		t.recoverPass, t.recoverAgain = "", ""
 	} else if n.Recover.On {
 		// Given up, the form is there again.
 		t.mode = ntRecover

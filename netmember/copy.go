@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -122,8 +123,24 @@ func (m *Member) RecoveryCopy() (network.Copy, error) {
 	if out.Heads, err = m.Store.Heads(); err != nil {
 		return out, err
 	}
-	out.Records, err = m.Store.Records()
-	return out, err
+	if out.Records, err = m.Store.Records(); err != nil {
+		return out, err
+	}
+	// The synced secrets a server or a locked kakel holds wait beside, as it
+	// can't open them (secretrecords.go): they are in the copy too, or the
+	// recovery loses them with the computers that could.
+	beside, err := m.Store.Beside()
+	if err != nil {
+		return out, err
+	}
+	for _, id := range slices.Sorted(maps.Keys(beside)) {
+		for _, sl := range beside[id] {
+			if sl.Kind == network.KindSecret && !slices.ContainsFunc(out.Records, func(h network.Sealed) bool { return sameSealed(h, sl) }) {
+				out.Records = append(out.Records, sl)
+			}
+		}
+	}
+	return out, nil
 }
 
 // copyWithin is how long handing a copy over may take.

@@ -192,6 +192,10 @@ type secretsLooked struct {
 	// unsent counts the records in the outbox after it, not yet taken by a
 	// hub.
 	unsent int
+	// counts is a.net.counts as the look began.
+	counts int
+	// mended says that MendSecrets put an edit in the outbox.
+	mended bool
 }
 
 // secretsLook looks again at how syncing stands, and settles the synced
@@ -215,8 +219,10 @@ func (a *app) secretsLook() {
 	for id := range a.sync.local.Mine {
 		mine[id] = true
 	}
+	counts := a.net.counts
 	go func() {
 		out := a.secretsLookOff(m, v, info, mine)
+		out.counts = counts
 		a.toLoop(func() { a.secretsLooked(m, out) })
 	}()
 }
@@ -234,9 +240,13 @@ func (a *app) secretsLookOff(m *netmember.Member, v *secrets.Vault, info netmemb
 			// A new key that is due first: it is a change of the network,
 			// made in its turn.
 			_ = a.net.mu.Do(a.ctx, func(ctx context.Context) error {
+				was := m.Waiting()
 				if _, err := m.MendSecrets(ctx, u); err != nil && !errors.Is(err, netmember.ErrSecretsNew) {
 					log.Printf("network: making the new key to the synced passwords and notes: %v", err)
 				}
+				// It may take the question to be let in back, in this
+				// kakel's device record, for the next sync to send.
+				out.mended = m.Waiting() > was
 				return nil
 			})
 			before := map[string][]string{}
@@ -316,11 +326,16 @@ func (a *app) secretsLooked(m *netmember.Member, out secretsLooked) {
 	if others := readersBut(out.stand.Readers, a.net.info.Device); len(others) > 0 {
 		s.had = others
 	}
-	// Counted off the program's goroutine: a sync that sent them may have
-	// been taken here before this, and nothing would count again. So a
-	// count above nothing asks for a sync, which counts after it.
-	a.net.waiting = out.unsent
-	if out.unsent > 0 {
+	// Counted off the program's goroutine: a sync that counted after the
+	// look began may have been taken here first, and its count is as new.
+	// A count kept since, by a sync, stands.
+	if a.net.counts == out.counts {
+		a.netWaiting(out.unsent)
+	} else {
+		out.unsent = a.net.waiting
+	}
+	// What the look put in the outbox goes now: nothing else asks for a sync.
+	if out.rep.Sent > 0 || out.mended {
 		a.netKickAll()
 	}
 	switch {
@@ -338,9 +353,6 @@ func (a *app) secretsLooked(m *netmember.Member, out secretsLooked) {
 			}
 		}
 		a.secretsReported(out)
-		if out.rep.Sent > 0 {
-			a.netKickAll()
-		}
 		if r := out.rep; r.Added+r.Changed+r.Removed+r.PutBack+r.Joined > 0 {
 			// What came is in the file: the list reads it again.
 			a.showVault()
@@ -1179,6 +1191,7 @@ func (a *app) handleSecretsSync(in any) bool {
 func (a *app) netWaiting(n int) {
 	was := a.net.waiting
 	a.net.waiting = n
+	a.net.counts++
 	if was > 0 && n == 0 && a.sync.stand.Here {
 		a.secretsLook()
 	}
