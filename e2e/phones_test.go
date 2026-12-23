@@ -196,9 +196,10 @@ type phones struct {
 // await waits until why says nothing is wrong, and else stops the test.
 func (p *phones) await(what string, within time.Duration, why func() string) {
 	p.t.Helper()
-	last := ""
+	last, began := "", time.Now()
 	for end := time.Now().Add(within); ; time.Sleep(200 * time.Millisecond) {
 		if last = why(); last == "" {
+			saySlow(p.t, began, what)
 			return
 		}
 		if time.Now().After(end) {

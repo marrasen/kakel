@@ -227,9 +227,10 @@ func (d *day) notBuilt(issue, what string) {
 // test naming the issue that makes it pass.
 func (d *day) awaitNet(k *kakel, issue, what string, within time.Duration, why func() string) {
 	d.t.Helper()
-	last := ""
+	last, began := "", time.Now()
 	for end := time.Now().Add(within); ; time.Sleep(200 * time.Millisecond) {
 		if last = why(); last == "" {
+			saySlow(d.t, began, k.name+": "+what)
 			return
 		}
 		if time.Now().After(end) {

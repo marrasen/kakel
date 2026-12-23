@@ -712,9 +712,10 @@ func (d *newcomer) networks() {
 // until waits for why to say nothing is wrong.
 func (d *newcomer) until(what string, why func() string) {
 	d.t.Helper()
-	last := ""
+	last, began := "", time.Now()
 	for end := time.Now().Add(longest); ; time.Sleep(200 * time.Millisecond) {
 		if last = why(); last == "" {
+			saySlow(d.t, began, what)
 			return
 		}
 		if time.Now().After(end) {

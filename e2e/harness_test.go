@@ -522,13 +522,23 @@ func (k *kakel) ended() {
 	}
 }
 
+// saySlow logs a wait for what since began that took over two seconds: what
+// a long test spends its time on.
+func saySlow(t *testing.T, began time.Time, what string) {
+	t.Helper()
+	if took := time.Since(began); took > 2*time.Second {
+		t.Logf("waited %.1fs for %s", took.Seconds(), what)
+	}
+}
+
 // await waits until why says nothing is wrong, for as long as a step
 // may take, and fails with the last thing it said.
 func (k *kakel) await(what string, why func() string) {
 	k.t.Helper()
-	last := ""
+	last, began := "", time.Now()
 	for end := time.Now().Add(longest); ; {
 		if last = why(); last == "" {
+			saySlow(k.t, began, k.name+": "+what)
 			return
 		}
 		if time.Now().After(end) {
