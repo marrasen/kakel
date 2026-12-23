@@ -22,9 +22,11 @@ import (
 func quickNewHub(t *testing.T) {
 	t.Helper()
 	withFakeAwake(t)
-	a, b, c, d, e := searchHubEvery, hubWatchEvery, hubMoveAgain, hubAskFirst, hubAskWait
-	searchHubEvery, hubWatchEvery, hubMoveAgain, hubAskFirst, hubAskWait = 200*time.Millisecond, 20*time.Millisecond, 200*time.Millisecond, 2*time.Second, 0
-	t.Cleanup(func() { searchHubEvery, hubWatchEvery, hubMoveAgain, hubAskFirst, hubAskWait = a, b, c, d, e })
+	a, b, c, d, e, f := searchHubEvery, hubWatchEvery, hubMoveAgain, hubAskFirst, hubAskWait, hubStartedEvery
+	searchHubEvery, hubWatchEvery, hubMoveAgain, hubAskFirst, hubAskWait, hubStartedEvery = 200*time.Millisecond, 20*time.Millisecond, 200*time.Millisecond, 2*time.Second, 0, 100*time.Millisecond
+	t.Cleanup(func() {
+		searchHubEvery, hubWatchEvery, hubMoveAgain, hubAskFirst, hubAskWait, hubStartedEvery = a, b, c, d, e, f
+	})
 }
 
 // deadHub is a network whose hub is on a computer that just died, with

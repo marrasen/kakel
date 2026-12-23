@@ -282,6 +282,10 @@ type Member struct {
 	writers map[string]wrote
 	// addingMu guards phonesAddingFile.
 	addingMu sync.Mutex
+	// starting is the hub that this kakel found gathering or recovering last,
+	// nil for none (HubStarted).
+	startingMu sync.Mutex
+	starting   *relay.HubShown
 	// heard is, in a recovery, when the others heard of each roster version, by
 	// its hash.
 	heardMu sync.Mutex

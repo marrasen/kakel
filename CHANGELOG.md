@@ -137,6 +137,10 @@ older kakel lacks the hub's door key.
   it shows what it read last, and typing and terminals go on. A busy file says
   *Your secrets are busy in another kakel. Try again in a moment.*, and the
   passphrase you typed stays.
+- **Your other computers come back at once after a recovery.** With
+  **Recover a network** and **Make this computer the hub**, they could take
+  another half a minute to find the new hub once you had signed. They now
+  follow it from when they find it.
 - **Open Window, clicked just as a kakel connects, no longer disconnects it.**
   On a narrow Machines pane, the buttons that come with the connection moved the
   status switch to where **Open Window** stood, and a click meant for **Open

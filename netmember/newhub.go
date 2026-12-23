@@ -219,6 +219,7 @@ func (m *Member) askNewHub(ctx context.Context, r *network.Roster, h relay.HubSh
 		if herr != nil {
 			return herr
 		}
+		m.hubStarting(&h)
 		return errors.Join(err, c.SwapRosters(ctx, mine))
 	}
 	if len(p.Rosters) == 0 {
@@ -232,6 +233,43 @@ func (m *Member) askNewHub(ctx context.Context, r *network.Roster, h relay.HubSh
 		return ErrStrangeHub
 	}
 	return m.takeHanded(ctx, p.Rosters)
+}
+
+// hubStarting keeps h, found gathering or recovering, for HubStarted. Nil
+// forgets it.
+func (m *Member) hubStarting(h *relay.HubShown) {
+	m.startingMu.Lock()
+	defer m.startingMu.Unlock()
+	m.starting = h
+}
+
+// HubStarted waits for the hub that AskNewHubs found gathering or recovering
+// last to have its network, and reports whether it has. It shows its own
+// certificate from then on, so each every only that is looked at: no copy is
+// handed again, and this kakel's key isn't shown. It reports false at once
+// with no such hub, and when ctx ends.
+func (m *Member) HubStarted(ctx context.Context, every time.Duration) bool {
+	m.startingMu.Lock()
+	h := m.starting
+	m.startingMu.Unlock()
+	if h == nil {
+		return false
+	}
+	defer m.hubStarting(nil)
+	for sleepCtx(ctx, every) {
+		r, err := m.Roster()
+		if err != nil {
+			return false
+		}
+		has := false
+		for now := range relay.PeekHubs(ctx, []string{h.At}, r.DoorKey) {
+			has = has || !bytes.Equal(now.Key, h.Key)
+		}
+		if has {
+			return true
+		}
+	}
+	return false
 }
 
 // HandRosters takes the versions another kakel handed this one's hub, as

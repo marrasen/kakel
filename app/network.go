@@ -292,6 +292,11 @@ type netHere struct {
 	// syncing holds a *sync.Mutex for each relay, by address: one sync with
 	// it at a time waits for mu, however much it says has changed.
 	syncing sync.Map
+	// follows says that a hub found starting is followed (netHubStarts), and
+	// followEvery is hubStartedEvery as this kakel took the network: a search
+	// goes on for a moment after the network was left.
+	follows     atomic.Bool
+	followEvery atomic.Int64
 	// m is the network, nil when this kakel is in none. The fields
 	// after it are what the program's goroutine knows of it, posted by
 	// the steps.
@@ -824,6 +829,7 @@ func (a *app) netTakes(m *netmember.Member) {
 	a.netCarryTake(m)
 	// A control socket on each relay; as the computer wakes or its
 	// network changes, every relay is tried again at once.
+	a.net.followEvery.Store(int64(hubStartedEvery))
 	a.netStays(m)
 	go watchWake(ctx, a.netWake)
 	go a.netLANWatch(ctx, m)

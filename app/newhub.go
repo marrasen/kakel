@@ -124,6 +124,9 @@ var (
 	// hubWatchEvery is how often a kakel looks whether a question about a
 	// hub waits, or was answered by kakel -network-accept-hub.
 	hubWatchEvery = 3 * time.Second
+	// hubStartedEvery is how often a hub that was found starting is looked at,
+	// to see whether it has its network by now.
+	hubStartedEvery = 2 * time.Second
 	// hubTellEvery is how often old hubs are told, at first, and
 	// hubTellLongest how seldom at last.
 	hubTellEvery, hubTellLongest = time.Minute, 6 * time.Hour
@@ -984,6 +987,7 @@ func (a *app) netAskNewHubs(ctx context.Context, m *netmember.Member) {
 	if err != nil && ctx.Err() == nil {
 		log.Printf("network: look for a new hub: %v", err)
 	}
+	a.netHubStarts(ctx, m)
 	if !took || r == nil {
 		return
 	}
@@ -996,6 +1000,30 @@ func (a *app) netAskNewHubs(ctx context.Context, m *netmember.Member) {
 		netmember.HubPool().Moved()
 		a.netWake()
 	})
+}
+
+// hubStartedWithin is how long a hub that was found starting is followed. After
+// that it is found as any other new hub is.
+const hubStartedWithin = 15 * time.Minute
+
+// netHubStarts follows a hub that was found starting, as one that a new
+// computer recovers the network with, off this goroutine: once its user has
+// signed, it is asked again at once. The tries at the old hub are far apart
+// by then.
+func (a *app) netHubStarts(ctx context.Context, m *netmember.Member) {
+	if !a.net.follows.CompareAndSwap(false, true) {
+		return
+	}
+	every := time.Duration(a.net.followEvery.Load())
+	go func() {
+		within, cancel := context.WithTimeout(ctx, hubStartedWithin)
+		started := m.HubStarted(within, every)
+		cancel()
+		a.net.follows.Store(false)
+		if started {
+			a.netAskNewHubs(ctx, m)
+		}
+	}()
 }
 
 // hubMovedWords is how the hub now is reached otherwise than old.
