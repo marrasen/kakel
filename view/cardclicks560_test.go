@@ -741,6 +741,42 @@ func TestWordsStayAsTheRailSlidesAway(t *testing.T) {
 	}
 }
 
+// Dragged narrower a little a frame, past where the rail goes, the window passes widths where two columns of cards
+// would fit without it: the words of the one card that stands never fold away for columns that don't come.
+func TestWordsStayAsTheWindowIsDraggedPastWhereTheRailGoes(t *testing.T) {
+	for _, p := range [][2]int{{800, 600}, {760, 560}, {1000, 600}} {
+		states := cardStates(time.Now())
+		win, _, publish := windowStageOf(t, geom.Sz(float32(p[0]), 480))
+		publish(states["connected"])
+		settle()
+		h := win.cards.cards[machines.NetID("d2")].head
+		look := func() (out [5]bool) {
+			for i, c := range h.chips {
+				out[i] = c.LabelFolded()
+			}
+			out[4] = h.connWords != nil && h.connWords.Target() < 0.5
+			return out
+		}
+		changes, was := map[int]int{}, look()
+		for w := p[0]; w > p[1]; w -= 4 {
+			lastWindow.Offscreen().Resize(geom.Sz(float32(w-4), 480))
+			frames(1)
+			now := look()
+			for i := range now {
+				if now[i] != was[i] {
+					changes[i]++
+				}
+			}
+			was = now
+		}
+		for i, n := range changes {
+			if n > 1 {
+				t.Errorf("%v: part %d of the card's words went and came %d times as the window was dragged", p, i, n)
+			}
+		}
+	}
+}
+
 // A window narrowed in one step folds a card's words over frames: the switch's words go as it narrows, not in a frame.
 func TestWordsFoldOverFramesAsTheWindowNarrowsInOneStep(t *testing.T) {
 	states := cardStates(time.Now())

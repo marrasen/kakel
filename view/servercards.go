@@ -594,13 +594,20 @@ func (g *cardGrid) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Childre
 			rows(gr.small, x, sw, min(to, smallWidth)-sw, max(1, int((room+cardGap)/(sw+cardGap))))
 		}
 		if len(gr.cards) > 0 {
-			// cw is a column's width for so many columns in room.
-			cw := func(room float32) float32 {
-				cols := max(1, int((room+cardGap)/(cardWidth+cardGap)))
-				return (room - float32(cols-1)*cardGap) / float32(cols)
+			// columns is how many columns fit in room, and how wide each is.
+			columns := func(room float32) (cols int, cw float32) {
+				cols = max(1, int((room+cardGap)/(cardWidth+cardGap)))
+				return cols, (room - float32(cols-1)*cardGap) / float32(cols)
 			}
-			cols := max(1, int((room+cardGap)/(cardWidth+cardGap)))
-			rows(gr.cards, x, cw(room), cw(to)-cw(room), cols)
+			cols, cw := columns(room)
+			colsTo, cwTo := columns(to)
+			wider := cwTo - cw
+			if colsTo != cols {
+				// More columns to come make each card narrower only if the window stays this wide: dragged on, it
+				// may never have them. The words wait until the cards stand in them.
+				wider = max(wider, 0)
+			}
+			rows(gr.cards, x, cw, wider, cols)
 		}
 		y += 8
 		span()
