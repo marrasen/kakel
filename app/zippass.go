@@ -201,9 +201,12 @@ func (a *app) keepZipPassword(name, where, value string) {
 		if i := slices.IndexFunc(items, func(it secrets.Item) bool { return it.Kind == secrets.Password && it.Name == name }); i >= 0 {
 			it, said = items[i], name+" changed in the secrets"
 		}
-		if _, err := v.Put(it, value); err != nil {
+		put, err := v.Put(it, value)
+		if err != nil {
 			return err
 		}
+		// Typed here: this computer's own.
+		a.usedHere(put)
 		// The secret is named after the zip: the Window Log names neither.
 		a.secretNotice(NoticeWorked, said, "Opens "+name+" from now on, without asking.", "secrets: a zip's password saved in the secrets")
 		return nil

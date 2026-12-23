@@ -121,9 +121,17 @@ func (a *app) importSecrets(in ImportSecrets) {
 		case Replace:
 			dup = secrets.ReplaceThem
 		}
+		before, err := v.Everything()
+		if err != nil {
+			return err
+		}
 		r, err := v.ImportSecrets(read, dup)
 		if err != nil {
 			return err
+		}
+		// What the file brought in is this computer's own.
+		if after, err := v.Everything(); err == nil {
+			a.usedHere(importedItems(before, after)...)
 		}
 		said := words.Count(r.Added, "secret") + " read in"
 		if r.Skipped > 0 {
@@ -159,4 +167,20 @@ func notKeptWords(r secrets.Imported) string {
 		return what + ": this kakel keeps no secrets on this computer only"
 	}
 	return what + ": the secrets kept on this computer only can't be read. Import the file again once they can"
+}
+
+// importedItems are the items of after that are new since before, or have
+// another value.
+func importedItems(before, after []secrets.Export) []secrets.Item {
+	was := make(map[string]string, len(before))
+	for _, e := range before {
+		was[e.ID] = e.Value
+	}
+	var out []secrets.Item
+	for _, e := range after {
+		if v, ok := was[e.ID]; !ok || v != e.Value {
+			out = append(out, secrets.Item{ID: e.ID, Logins: e.Logins})
+		}
+	}
+	return out
 }

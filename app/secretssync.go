@@ -1185,7 +1185,7 @@ func (a *app) netWaiting(n int, secrets map[string]netmember.SecretsOwed) {
 // that hub's own row says so, and the others have it.
 func (a *app) secretsUnsent() bool {
 	for addr, o := range a.net.secretsWaiting {
-		if h := a.net.relays[addr]; o.Waiting > 0 && h != nil && h.reached {
+		if h := a.net.relays[addr]; len(o.Waiting) > 0 && h != nil && h.reached {
 			return true
 		}
 	}
@@ -1193,13 +1193,30 @@ func (a *app) secretsUnsent() bool {
 }
 
 // secretsSetAside counts the synced passwords and notes a hub that is reached
-// won't take (netmember.SecretsOwed.Aside): they reach no other computer
-// through it, and the line says so, as the hub's own row does.
+// won't take (netmember.SecretsOwed.Aside), and no other hub that is reached
+// has taken either: they reach no other computer, and the line says so, as
+// the hub's own row does. One another hub took goes through that one.
 func (a *app) secretsSetAside() int {
+	var reached []netmember.SecretsOwed
+	for addr, h := range a.net.relays {
+		if h != nil && h.reached {
+			reached = append(reached, a.net.secretsWaiting[addr])
+		}
+	}
+	seen := map[string]bool{}
 	n := 0
-	for addr, o := range a.net.secretsWaiting {
-		if h := a.net.relays[addr]; h != nil && h.reached {
-			n = max(n, o.Aside)
+	for _, o := range reached {
+		for _, id := range o.Aside {
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			took := slices.ContainsFunc(reached, func(r netmember.SecretsOwed) bool {
+				return !slices.Contains(r.Waiting, id) && !slices.Contains(r.Aside, id)
+			})
+			if !took {
+				n++
+			}
 		}
 	}
 	return n

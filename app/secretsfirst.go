@@ -2,9 +2,11 @@ package app
 
 import (
 	"context"
+	"errors"
 	"log"
 	"slices"
 
+	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/secrets"
 )
 
@@ -14,10 +16,18 @@ import (
 // where this one is now. So a password that came from another computer is
 // sent nowhere from this one before its user said yes, in a question that
 // says where it goes. A sign-in that uses it by itself asks (Quick Connect,
-// a saved server, an agent's or a tunnel's connection, all of which sign in
-// through the asker), and so does a pick of it from the saved secrets, and
-// Type. Once used here, it asks no more; what was made or changed here never
-// asks.
+// a saved server, a restored session, an agent's or a tunnel's connection,
+// all of which sign in through the asker), and so does a pick of it from the
+// saved secrets, and Type.
+//
+// It fails closed: only a note on this computer's own disk lets a password go
+// (secretsused.go). A value of this computer's own (made, typed, changed or
+// imported here, or here when syncing was first turned on) asks nowhere,
+// but at a login another computer added to it; a value another computer
+// changed asks again; a yes, or a use here, at a place holds there. Whether
+// syncing is on comes from that file, which every settling marks, or from
+// the network's own state on disk, never from a look; where neither can be
+// read, it asks.
 
 // firstUseAsk is the question before the password name is used here for the
 // first time: it goes to where, and was saved on from, "" where that isn't
@@ -64,24 +74,33 @@ func (a *app) firstUse(id, place string) (name, from string, asks bool) {
 // firstUseOf says whether the use of it at place, user@host[:port], "" where
 // none is known, as for Type, waits for a question, and its name and where
 // it was saved. It fails closed: a password asks unless this computer's disk
-// notes it was used, saved or typed here, at place where one is given
-// (secretsused.go). Only a password asks, and not one kept on this computer
-// only, nor any while syncing was never on here.
+// notes it here (secretsused.go): its value as this computer's own, but at a
+// login another computer added to it, or a yes, or a use, at place. Only a
+// password asks, and not one kept on this computer only, nor any while
+// syncing was never on here (syncingHere).
 func (a *app) firstUseOf(it secrets.Item, place string) (name, from string, asks bool) {
 	if it.ID == "" || it.Here || it.Kind != secrets.Password {
 		return "", "", false
 	}
-	used, err := a.secretsUsedNow(a.sync.stand.Here)
-	if err != nil {
+	used, err := a.secretsUsedNow()
+	switch {
+	case errors.Is(err, errUsedNewer):
+		// What was said yes to while this kakel runs holds.
+	case err != nil:
 		log.Printf("secrets: read where the passwords were used here: %v. Each asks before it is used", err)
+	case !used.Synced && !a.syncingHere():
+		return "", "", false
 	}
-	switch at, ok := used.Items[it.ID]; {
-	case err == nil && !used.Synced:
-		return "", "", false
-	case err == nil && ok && place == "":
-		return "", "", false
-	case err == nil && ok && slices.ContainsFunc(at, func(l string) bool { return secrets.SameLogin(l, place) }):
-		return "", "", false
+	if err == nil || errors.Is(err, errUsedNewer) {
+		same := func(l string) bool { return secrets.SameLogin(l, place) }
+		at, noted := used.Items[it.ID]
+		switch {
+		case noted && (place == "" || slices.ContainsFunc(at, same)):
+			return "", "", false
+		case used.Own[it.ID] && place != "" && !slices.ContainsFunc(it.Logins, same):
+			// This computer's own, at a login it is picked for now.
+			return "", "", false
+		}
 	}
 	a.secretsLocalRead()
 	from = a.sync.local.Came[it.ID]
@@ -93,6 +112,24 @@ func (a *app) firstUseOf(it secrets.Item, place string) (name, from string, asks
 		name = place
 	}
 	return name, from, true
+}
+
+// syncingHere says whether this computer has the synced secrets, as the
+// network's own state on disk says, never a look: so where it can't be
+// read, or the network can't be opened or is being recovered.
+func (a *app) syncingHere() bool {
+	switch {
+	case a.net.m != nil:
+		r, err := a.net.m.Roster()
+		if err != nil {
+			log.Printf("secrets: read whether this computer has the synced secrets: %v. Each password asks before it is used", err)
+			return true
+		}
+		return r.Secrets != nil && slices.ContainsFunc(r.SecretsReaders(), func(rd network.SecretsReader) bool { return rd.Device == a.net.info.Device })
+	case a.net.unread != "" || a.net.recover.r != nil:
+		return true
+	}
+	return false
 }
 
 // secretUsedHere drops the notes of what came, for the items ids made or
@@ -262,11 +299,16 @@ func (f *syncFile) SyncedView(network, device string) (secrets.SyncView, error) 
 	return view, err
 }
 
-// ApplySync implements netmember.SecretsFile, noting what came: a synced
-// password new here, and the logins new to one. On the first settling, with
-// nothing here before, nothing is noted: the yes to be let in was given for
-// them all.
+// ApplySync implements netmember.SecretsFile. Before the change is written,
+// this computer's disk notes that syncing is on, and forgets what was noted
+// of a value another computer changed (usedSettling): a note that can't be
+// written leaves the change unwritten. After, it keeps which record each
+// item noted is, and what came, for the question to say where it was saved.
 func (f *syncFile) ApplySync(saves uint64, c secrets.SyncChange) error {
+	if err := f.a.usedSettling(f.Vault, c); err != nil {
+		log.Printf("secrets: note that syncing is on, before a settling writes: %v", err)
+		return err
+	}
 	if err := f.Vault.ApplySync(saves, c); err != nil {
 		return err
 	}

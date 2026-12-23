@@ -108,7 +108,7 @@ func TestTheLineIsTheSameAgainWhenAHubThatWasDownComesBack(t *testing.T) {
 	t.Cleanup(func() { _ = back.Close() })
 	waitAllFor(t, 90*time.Second, "the second hub back", func() bool { return reachedOn(desk, addr) }, desk, lap)
 	waitAllFor(t, 40*time.Second, "the same again", func() bool {
-		return desk.st.Secrets.Sync.Tone == "good" && desk.net.secretsWaiting[addr] == (netmember.SecretsOwed{})
+		return desk.st.Secrets.Sync.Tone == "good" && len(desk.net.secretsWaiting[addr].Waiting)+len(desk.net.secretsWaiting[addr].Aside) == 0
 	}, desk, lap)
 }
 
@@ -226,7 +226,7 @@ func TestAnotherKakelOnTheSameVaultKeepsWhatWasNotedOfAFirstUse(t *testing.T) {
 		go func() { defer wg.Done(); other.usedAt("other-"+itoa(i), "robin@10.0.1."+itoa(i)) }()
 	}
 	wg.Wait()
-	u, err := lap.secretsUsedNow(true)
+	u, err := lap.secretsUsedNow()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -242,7 +242,7 @@ func TestAnotherKakelOnTheSameVaultKeepsWhatWasNotedOfAFirstUse(t *testing.T) {
 
 // A note that can't be written, as the disk is full or kakel quits, lets
 // nothing go: the password asks again before its next use, and says so in
-// the log.
+// the log. A file half written is begun again with the next yes.
 func TestAPasswordWhoseNoteWasLostAsksAgain(t *testing.T) {
 	desk, lap := syncedPair(t)
 	_ = desk
@@ -259,8 +259,11 @@ func TestAPasswordWhoseNoteWasLostAsksAgain(t *testing.T) {
 		t.Error("with the notes file unreadable, Bank asks nothing")
 	}
 	lap.usedAt(id)
-	if _, _, asks := lap.firstUse(id, ""); !asks {
-		t.Error("a note written over an unreadable file lets Bank go")
+	if _, _, asks := lap.firstUse(id, ""); asks {
+		t.Error("a yes over a file half written doesn't hold")
+	}
+	if _, _, asks := lap.firstUse(id, "robin@10.0.0.9"); !asks {
+		t.Error("begun again, the file lets Bank go at a login never said yes to")
 	}
 	// A disk that takes nothing: the folder can't be written.
 	if err := os.Remove(path); err != nil {
@@ -372,8 +375,6 @@ func TestAnOwnPasswordPutBackAsksNothing(t *testing.T) {
 	desk.handle(PutSecretBack{Record: desk.sync.deleted[i].Record})
 	waitAll(t, "Wiki back", func() bool { desk.secretsLook(); return hasItem(desk, "Wiki") }, desk, lap)
 	waitAll(t, "the desktop's looks done", func() bool { return !desk.sync.looking }, desk, lap)
-	uu, _ := desk.secretsUsedNow(true)
-	t.Logf("now %s; used %+v", itemOf(t, desk, "Wiki").ID, uu)
 	if pass, asked := signInWith(t, desk, "admin@10.0.0.40", lap); asked {
 		t.Errorf("Wiki, typed on this computer, asks before its use here after a Put Back here (got %q)", pass)
 	}

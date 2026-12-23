@@ -2396,10 +2396,12 @@ does; the Window Log says why.
   *Use the password nas on this computer?* It names where it goes, and where it
   was saved. Away from home, an address such as 10.0.0.30 can be somebody else's
   computer. Quick Connect, a saved server, an agent's or a tunnel's connection,
-  a pick from the saved secrets and Type all ask, once. Only a note on this
-  computer's own disk, that the password was used, saved or typed here, lets
-  it go without the question; where kakel can't be sure, it asks. Passwords
-  that were here before you turned syncing on ask nothing.
+  a pick from the saved secrets and Type all ask, once. A password made,
+  typed, changed or imported on this computer, or here before syncing was
+  turned on, asks nowhere it goes, until another computer changes it, or
+  adds a login to it: then that value, or that login, asks. Only a note on
+  this computer's own disk lets a password go without the question; where
+  kakel can't be sure, it asks.
 - **A save that meets a change every time**, as another computer writes your
   secrets again and again, opens the form again with what you typed, and says
   so: save again.
