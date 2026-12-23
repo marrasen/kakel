@@ -325,6 +325,8 @@ func playHistory(t *testing.T, seed int64, steps int) {
 				if _, _, err := k.m.KeepSecretHere(p.u(k.m), p.vault(k.m), keep.ID, othersKeep); err == nil {
 					base, _, _ := strings.Cut(keep.Name, " (")
 					keptNames[base] = true
+				} else {
+					what += ": " + err.Error()
 				}
 				break
 			}
@@ -346,6 +348,8 @@ func playHistory(t *testing.T, seed int64, steps int) {
 					if _, _, err := k.m.KeepSecretHere(p.u(k.m), p.vault(k.m), keep.ID, othersKeep); err == nil {
 						base, _, _ := strings.Cut(keep.Name, " (")
 						keptNames[base] = true
+					} else {
+						what += ": " + err.Error()
 					}
 				}
 				break
@@ -516,6 +520,8 @@ func playHistory(t *testing.T, seed int64, steps int) {
 			if _, _, err := k.m.KeepSecretHere(p.u(k.m), p.vault(k.m), it.ID, othersKeep); err == nil {
 				base, _, _ := strings.Cut(it.Name, " (")
 				keptNames[base] = true
+			} else {
+				what += ": " + err.Error()
 			}
 		case r < 19 && !k.locked:
 			it, ok := pick(func(e secrets.Export) bool { return e.Here })
@@ -737,7 +743,76 @@ func playHistory(t *testing.T, seed int64, steps int) {
 						for _, x := range e.History {
 							h = append(h, fmt.Sprintf("%s %q elsewhere=%v from=%s", x.ID, x.Value, x.Elsewhere, x.From))
 						}
-						t.Logf("%s: %s (%s) history %v forgot %v record %s", o.m.Info.DeviceName, name, e.ID, h, e.Forgot, p.recordOf(o.m, name))
+						r, _ := o.m.Roster()
+						view, _ := p.vault(o.m).SyncedView(r.Network, o.m.Info.Device)
+						var mks []string
+						for _, mk := range view.State.Marks {
+							if mk.Item == e.ID {
+								mks = append(mks, fmt.Sprintf("%s version=%s removed=%d joined=%v", mk.Record, mk.Version, mk.Removed, mk.Joined))
+							}
+						}
+						var kept []string
+						for _, kp := range view.Kept {
+							if kp.Item == e.ID {
+								kept = append(kept, fmt.Sprintf("was %s at %s forgot %v", kp.Record, kp.Version, kp.Forgot))
+							}
+						}
+						t.Logf("%s: %s (%s) here=%v kept %v marks %v history %v forgot %v", o.m.Info.DeviceName, name, e.ID, e.Here, kept, mks, h, e.Forgot)
+						for _, mk := range view.State.Marks {
+							if mk.Item != e.ID {
+								continue
+							}
+							for n := range 4 {
+								pid := network.SecretPageID(mk.Record, n)
+								if _, ok, _ := o.m.Store.Record(pid); !ok {
+									continue
+								}
+								c := heldOf(t, p, o.m, pid)
+								var es []string
+								for _, x := range c.ver.History {
+									v := ""
+									if x.Item != nil {
+										v = x.Item.Value
+									}
+									es = append(es, fmt.Sprintf("%s %q gone=%v here=%v by=%s", x.ID, v, x.Gone, x.Here, x.From))
+								}
+								t.Logf("   page %d of %s (version %s, revision %d by %s at %d): %v", n, mk.Record, c.ver.V, c.rec.Revision, c.rec.Writer, c.rec.Time, es)
+								out, _ := o.m.Store.Outbox()
+								var ob []string
+								for _, sl := range out {
+									if sl.ID == pid {
+										ob = append(ob, fmt.Sprintf("revision %d by %s", sl.Revision, sl.Sealer))
+									}
+								}
+								var settledOthers []string
+								for _, x := range ks {
+									if x == o {
+										continue
+									}
+									if xs, ok, _ := x.m.Store.Record(pid); ok {
+										settledOthers = append(settledOthers, fmt.Sprintf("%s's revision %d settled=%v", x.m.Info.DeviceName, xs.Revision, o.m.Store.BesideSettled(xs)))
+									}
+								}
+								beside, _ := o.m.Store.Beside()
+								var bs []string
+								for _, sl := range beside[pid] {
+									bs = append(bs, fmt.Sprintf("revision %d by %s", sl.Revision, sl.Sealer))
+								}
+								t.Logf("     sealer %s, outbox %v, waiting beside %v, %v", c.sl.Sealer, ob, bs, settledOthers)
+								for addr, as := range o.m.aside {
+									if a, ok := as[pid]; ok {
+										t.Logf("     set aside at %s: %+v", addr, a)
+									}
+								}
+								if o == ks[len(ks)-1] {
+									for _, line := range strings.Split(said.String(), "\n") {
+										if strings.Contains(line, pid) || strings.Contains(line, mk.Record) {
+											t.Logf("     log: %s", line)
+										}
+									}
+								}
+							}
+						}
 					}
 				}
 			}

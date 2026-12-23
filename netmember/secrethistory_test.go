@@ -625,6 +625,73 @@ func TestAStopAtAnyWriteLosesNoHistory(t *testing.T) {
 	}
 }
 
+// Row 45, with row 37: pages a stop kept out of the outbox go to the others,
+// also where the hub holds, at a lower revision, a page another computer
+// wrote later that holds nothing they don't. The hub's copy was settled here
+// with the secrets open, and the pages held are what came of it: the clock
+// doesn't say which goes, as it does of two edits of a record made apart.
+func TestPagesAStopKeptBackGoOverALaterPageTheyHold(t *testing.T) {
+	p := newSecretsPlay(t)
+	p.letInAll()
+	var ahead time.Duration
+	t.Cleanup(SetNow(func() time.Time { return time.Now().Add(ahead) }))
+	p.put(p.laptop, "GitHub", "one")
+	p.round()
+	p.change(p.laptop, "GitHub", "two")
+	p.round()
+	p.sameHistoryOn("GitHub", []string{"one"}, p.all()...)
+	pid := network.SecretPageID(p.recordOf(p.desktop, "GitHub"), 0)
+	// The desktop forgets "one", and then replaces "two": a stop keeps each
+	// page it writes out of its outbox.
+	it, _ := p.item(p.desktop, "GitHub")
+	p.must(p.vault(p.desktop).ForgetHistory(it.ID))
+	p.stopBeforeOutbox(p.desktop, pid)
+	p.change(p.desktop, "GitHub", "three")
+	p.stopBeforeOutbox(p.desktop, pid)
+	// The laptop forgets "one" too, later, and its page, which holds nothing
+	// the desktop's don't, reaches the hub first.
+	ahead = time.Minute
+	it, _ = p.item(p.laptop, "GitHub")
+	p.must(p.vault(p.laptop).ForgetHistory(it.ID))
+	p.settle(p.laptop)
+	syncOK(t, p.laptop)
+	p.round()
+	p.round()
+	p.same([]string{"GitHub=three"}, p.all()...)
+	p.sameHistoryOn("GitHub", []string{"two"}, p.all()...)
+}
+
+// stopBeforeOutbox settles m's synced secrets, and stops it as the page pid
+// is written, before it goes in the outbox: kakel ended there.
+func (p *secretsPlay) stopBeforeOutbox(m *Member, pid string) {
+	p.t.Helper()
+	var was uint64
+	if sl, ok, _ := m.Store.Record(pid); ok {
+		was = sl.Revision
+	}
+	for n := range 64 {
+		stopped, _ := stopAfter(filepath.Dir(m.Dir), n, nil, func() error {
+			_, err := m.SettleSecrets(p.u(m), p.vault(m))
+			return err
+		})
+		p.reopen(m)
+		sl, ok, _ := m.Store.Record(pid)
+		if !ok || sl.Revision <= was {
+			if !stopped {
+				p.t.Fatalf("%s wrote no page", m.Info.DeviceName)
+			}
+			continue
+		}
+		out, err := m.Store.Outbox()
+		p.must(err)
+		if !stopped || slices.ContainsFunc(out, func(o network.Sealed) bool { return o.ID == pid }) {
+			p.t.Fatalf("%s's page went in the outbox before a stop", m.Info.DeviceName)
+		}
+		return
+	}
+	p.t.Fatalf("%s's settling never stopped as the page was written", m.Info.DeviceName)
+}
+
 // Row 42: a stop at any write of a settling of a kept item, or of a Let sync
 // that doesn't send its earlier values, leaks none of them: they are never in
 // the vault file, a page, or on another computer.
