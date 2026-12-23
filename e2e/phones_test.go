@@ -196,9 +196,10 @@ type phones struct {
 // await waits until why says nothing is wrong, and else stops the test.
 func (p *phones) await(what string, within time.Duration, why func() string) {
 	p.t.Helper()
-	last := ""
+	last, began := "", time.Now()
 	for end := time.Now().Add(within); ; time.Sleep(200 * time.Millisecond) {
 		if last = why(); last == "" {
+			saySlow(p.t, began, what)
 			return
 		}
 		if time.Now().After(end) {
@@ -671,10 +672,14 @@ func (p *phones) nameIt(np, name string) {
 // showCode clicks Show the code, once it may be.
 func (p *phones) showCode(np string) {
 	p.t.Helper()
+	before := p.laptop.state().Network.Code
 	p.click(p.laptop, np, "#413", "Show the code", func(n node) bool {
 		return n.shown() && n.Role == "button" && n.Name == "Show the code" && !n.Disabled
 	})
-	p.vaultIfAsked(p.laptop)
+	p.vaultIfAsked(p.laptop, func() bool {
+		code := p.laptop.state().Network.Code
+		return code != "" && code != before
+	})
 }
 
 // closeAddPhone closes Add a phone with the button called button.
@@ -1739,12 +1744,13 @@ func (p *phones) removeKakel(k *kakel, win string, dev netDevice) {
 	k.reveal(win, dev.Name+"'s card", named("group", dev.Name))
 	p.click(k, win, "#355", dev.Name+"'s menu", onCard(dev.Name, named("button", "ellipsis")))
 	p.click(k, win, "#355", "Remove from network…", named("menu item", "Remove from network…"))
-	p.vaultIfAsked(k)
-	ask, ok := k.anyShows(named("button", "Remove"), 30*time.Second)
+	remove := func(n node) bool { return n.shown() && named("button", "Remove")(n) }
+	p.vaultIfAsked(k, func() bool { _, ok := k.anyShows(remove, 0); return ok })
+	ask, ok := k.anyShows(remove, 30*time.Second)
 	if !ok {
 		p.t.Fatalf("step %d: Remove from network… asks no question with a Remove button", p.n)
 	}
-	p.click(k, ask, "#355", "Remove", named("button", "Remove"))
+	p.click(k, ask, "#355", "Remove", remove)
 }
 
 // Step 25: an older admin kakel (#414). The laptop's twin, run from main
