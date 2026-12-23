@@ -302,7 +302,7 @@ func (m *Member) VaultKeyOf(u Unlocked) (network.VaultKey, error) {
 	case u.Vault == nil:
 		return network.VaultKey{}, errNoVaultGiven
 	}
-	return network.SignVaultKey(m.Info.Network, u.Vault.PublicKey(), u.Admin.Public().(ed25519.PublicKey), m.Keys.Device)
+	return network.SignVaultKey(m.Info.Network, u.Vault.PublicKey(), u.Admin.Public().(ed25519.PublicKey), m.keys().Device)
 }
 
 // TurnOnSecrets lets this computer in as the first, with a new secrets key. Of

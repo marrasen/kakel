@@ -121,7 +121,7 @@ func (m *Member) read(ctx context.Context, rls []network.Relay, v *network.Roste
 			if code == nil || err != nil && ctx.Err() == nil {
 				// One where the code was replaced, or not made yet, may know
 				// this kakel.
-				p, err = pull(m.Keys.Device)
+				p, err = pull(m.keys().Device)
 			}
 			answers <- wider{rl: rl, pull: p, err: err, at: time.Now()}
 		}()
@@ -380,10 +380,10 @@ func (m *Member) give(ctx context.Context, g *ground, sr network.SignedRoster, v
 				did, _ := askHolds(ctx, c, sr)
 				return did, err
 			}
-			first, then := m.Keys.Device, code
+			first, then := m.keys().Device, code
 			if w.pull.Held {
 				// It has everybody else wait.
-				first, then = code, m.Keys.Device
+				first, then = code, m.keys().Device
 			}
 			done, err := with(first)
 			if !done && (relay.KeyRefused(err) || w.pull.Held) {
@@ -392,7 +392,7 @@ func (m *Member) give(ctx context.Context, g *ground, sr network.SignedRoster, v
 			if !done {
 				// The code is replaced as this is taken, so a relay may hang
 				// up on it before it answers, and knows this kakel again.
-				c := m.clientAs(w.rl, m.Keys.Device)
+				c := m.clientAs(w.rl, m.keys().Device)
 				defer c.Close()
 				done, _ = askHolds(ctx, c, sr)
 			}
@@ -487,7 +487,7 @@ func (m *Member) UseSheet(ctx context.Context, use SheetUse) (out Removal, err e
 	code := use.Code.AdminKey()
 	m.settleRotation()
 	// Read before the versions under which they counted go.
-	old, err := m.Store.Keyring(m.Keys.Box)
+	old, err := m.Store.Keyring(m.keys().Box)
 	if err != nil {
 		return out, err
 	}

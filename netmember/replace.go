@@ -265,7 +265,7 @@ func (m *Member) useNewKeys(ctx context.Context, nc *relay.NetworkClient, before
 	// the old keys, which they still know, give it to them. One that
 	// doesn't answer is given it by the next sync with it.
 	m.spread(ctx, nc.Addr, true)
-	ring, err := m.Store.Keyring(m.Keys.Box)
+	ring, err := m.Store.Keyring(m.keys().Box)
 	if err != nil {
 		return err
 	}
@@ -339,6 +339,9 @@ type Leftovers struct {
 
 // TakeLeftovers hands out the Leftovers, each once.
 func (m *Member) TakeLeftovers() Leftovers {
+	// Another kakel on the folder may have moved to new keys, which this one
+	// takes on then (takeKeys), and serves with.
+	m.readOthers()
 	// None that is in use is ever among them: that key would be gone for good.
 	// Read as it is now: the program changes it beside (SetVaultItem).
 	info := m.Told()
@@ -378,8 +381,8 @@ func (m *Member) swapKeys(k Keys) error {
 	// The old device key stays while a relay may not yet know the new
 	// one (catchUpWithOld). None when Open finishes a swap cut short
 	// after the old keys went.
-	if m.Keys.Device != nil {
-		if err := m.keepOldKey(m.Keys.Device); err != nil {
+	if m.keys().Device != nil {
+		if err := m.keepOldKey(m.keys().Device); err != nil {
 			// The roster names the new keys already: they go in place
 			// all the same, or this kakel is locked out everywhere. Only
 			// a relay that was away may turn it away after.
@@ -456,7 +459,7 @@ func (m *Member) moveOwn(old string) error {
 	if err != nil {
 		return err
 	}
-	ring, err := m.Store.Keyring(m.Keys.Box)
+	ring, err := m.Store.Keyring(m.keys().Box)
 	if err != nil {
 		return err
 	}
@@ -546,7 +549,7 @@ func (m *Member) finishKeys(ctx context.Context) {
 	// No relay lets the new keys in: each must let the old ones in, with
 	// no newer roster, before they are let go.
 	for _, rl := range r.Relays {
-		oc := m.clientAs(rl, m.Keys.Device)
+		oc := m.clientAs(rl, m.keys().Device)
 		each, cancel := context.WithTimeout(ctx, answerWithin)
 		p, err := oc.Rosters(each, r.Version)
 		cancel()
@@ -585,7 +588,7 @@ func (m *Member) namesNext(keys Keys) bool {
 // kakel opens it once the roster doesn't name them.
 func (m *Member) moveToNextKeys(keys Keys) error {
 	oldID := m.Info.Device
-	ring, _ := m.Store.Keyring(m.Keys.Box)
+	ring, _ := m.Store.Keyring(m.keys().Box)
 	if err := m.swapKeys(keys); err != nil {
 		return err
 	}
@@ -594,7 +597,7 @@ func (m *Member) moveToNextKeys(keys Keys) error {
 	if err != nil {
 		return nil
 	}
-	more, err := m.Store.Keyring(m.Keys.Box)
+	more, err := m.Store.Keyring(m.keys().Box)
 	if err != nil {
 		return nil
 	}
@@ -608,7 +611,7 @@ func (m *Member) moveToNextKeys(keys Keys) error {
 		if err := m.moveRecords(now, oldID, ring, k); err != nil {
 			log.Printf("network: move what this kakel wrote with its old keys to its new ones: %s", strings.ReplaceAll(err.Error(), "\n", "; "))
 		}
-		_ = m.resealAll(now, ring, k, m.Info.Device, m.Keys.Device)
+		_ = m.resealAll(now, ring, k, m.Info.Device, m.keys().Device)
 		if oldID != m.Info.Device {
 			if err := errors.Join(m.moveOwn(oldID), m.writeDevice()); err != nil {
 				log.Printf("network: move this kakel's own records to its new keys: %s", strings.ReplaceAll(err.Error(), "\n", "; "))
@@ -631,7 +634,7 @@ func (m *Member) moveRecords(now *network.Roster, oldID string, ring network.Key
 	}
 	for _, before := range slices.Backward(past) {
 		if _, in := before.Device(oldID); in {
-			_, err := m.takeOver(before, now, oldID, ring, key, m.Info.Device, m.Keys.Device)
+			_, err := m.takeOver(before, now, oldID, ring, key, m.Info.Device, m.keys().Device)
 			return err
 		}
 	}
@@ -666,7 +669,7 @@ func (m *Member) ReplaceRelayCert(ctx context.Context, addr string, admin ed2551
 	// The same ways, to the new certificate.
 	nrl := rl
 	nrl.Pin = pin
-	nc := m.clientAs(nrl, m.Keys.Device)
+	nc := m.clientAs(nrl, m.keys().Device)
 	defer nc.Close()
 	if _, err := nc.Rosters(ctx, r.Version); err != nil {
 		return nil, fmt.Errorf("the hub made a new certificate, but doesn't answer on it: %w", err)

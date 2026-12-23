@@ -240,7 +240,7 @@ func (r *Rescue) State() RescueState {
 	if err != nil {
 		return out
 	}
-	ring, err := r.m.Store.Keyring(r.m.Keys.Box)
+	ring, err := r.m.Store.Keyring(r.m.keys().Box)
 	if err != nil {
 		return out
 	}
@@ -1182,11 +1182,11 @@ func (r *Rescue) putKeys(keys map[uint64][]byte) error {
 			log.Printf("network: recover: the data key %d of a copy doesn't open: %v", epoch, err)
 			continue
 		}
-		mine, err := network.WrapDataKey(at, key, m.Keys.Box.PublicKey().Bytes())
+		mine, err := network.WrapDataKey(at, key, m.keys().Box.PublicKey().Bytes())
 		if err != nil {
 			return err
 		}
-		if err := m.Store.PutWrappedKey(at, mine, m.Keys.Box); err != nil {
+		if err := m.Store.PutWrappedKey(at, mine, m.keys().Box); err != nil {
 			return err
 		}
 	}
@@ -1295,11 +1295,11 @@ func (r *Rescue) Sign(ctx context.Context, req RescueSign) (*Member, Removal, er
 			}
 		}
 	}
-	me := m.Keys.Line(network.RoleAdmin)
+	me := m.keys().Line(network.RoleAdmin)
 	me.Admin = req.Admin.Public().(ed25519.PublicKey)
 	var letIn *network.VaultKey
 	if req.Vault != nil {
-		vk, err := network.SignVaultKey(m.Info.Network, req.Vault, me.Admin, m.Keys.Device)
+		vk, err := network.SignVaultKey(m.Info.Network, req.Vault, me.Admin, m.keys().Device)
 		if err != nil {
 			return nil, none, err
 		}
@@ -1584,7 +1584,7 @@ func (m *Member) resumeRescue(ctx context.Context) (bool, error) {
 		rl, silent := m.whoTook(ctx, now, next, rot)
 		switch {
 		case rl != nil:
-			from = m.clientAs(*rl, m.Keys.Device)
+			from = m.clientAs(*rl, m.keys().Device)
 			defer from.Close()
 		case len(silent) > 0:
 			return false, fmt.Errorf("%w: %s doesn't answer", ErrRescueWaits, strings.Join(silent, ", and "))
@@ -1645,7 +1645,7 @@ func (m *Member) whoTook(ctx context.Context, now, next *network.Roster, rot rot
 	var wg sync.WaitGroup
 	for i, rl := range rls {
 		wg.Go(func() {
-			c := m.clientAs(rl, m.Keys.Device)
+			c := m.clientAs(rl, m.keys().Device)
 			defer c.Close()
 			p, err := c.Rosters(ctx, 0)
 			if err != nil && !relay.KeyRefused(err) {

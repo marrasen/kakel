@@ -103,7 +103,7 @@ func (m *Member) RecoveryCopy() (network.Copy, error) {
 		}
 	}
 	top := rs[len(rs)-1]
-	ring, err := m.Store.Keyring(m.Keys.Box)
+	ring, err := m.Store.Keyring(m.keys().Box)
 	if err != nil {
 		return out, err
 	}
@@ -156,7 +156,7 @@ var errOldSheet = errors.New("somebody recovers the network there with a recover
 func (m *Member) handCopy(ctx context.Context, r *network.Roster, h relay.HubShown) error {
 	ctx, cancel := context.WithTimeout(ctx, copyWithin)
 	defer cancel()
-	c := h.Client(m.Keys.Device, r.DoorKey)
+	c := h.Client(m.keys().Device, r.DoorKey)
 	defer c.Close()
 	if !r.IsRecoveryKey(h.Key) {
 		by, err := m.replacing(h.Key)

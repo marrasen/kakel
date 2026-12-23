@@ -38,7 +38,7 @@ func (m *Member) spread(ctx context.Context, done string, alone bool) {
 		if rl.Address == done {
 			continue
 		}
-		c := m.clientAs(rl, m.Keys.Device)
+		c := m.clientAs(rl, m.keys().Device)
 		_ = part(ctx, answerWithin, !alone, rl.Address, func(ctx context.Context) error {
 			_, _, err := m.Sync(ctx, c, 0)
 			if err == nil {
@@ -72,7 +72,7 @@ func (m *Member) AddRelay(ctx context.Context, rl network.Relay, claim string, a
 		return fmt.Errorf("the roster lists the hub at %s already, with the fingerprint %s. Remove it first to add it with another",
 			rl.Where(), relay.Fingerprint(r.Relays[i].Pin))
 	}
-	nc := m.clientAs(rl, m.Keys.Device)
+	nc := m.clientAs(rl, m.keys().Device)
 	defer nc.Close()
 	theirs, err := nc.Rosters(ctx, 0)
 	if err != nil {
@@ -308,7 +308,7 @@ func (m *Member) changeRosterSaying(ctx context.Context, admin ed25519.PrivateKe
 // and then no says why not in words. again says the hub holds versions this
 // kakel lacked, which it has now: the change is to be signed anew.
 func (m *Member) yesOf(ctx context.Context, rl network.Relay, push relay.RosterPush) (yes *network.HubYes, again bool, no error) {
-	c := m.clientAs(rl, m.Keys.Device)
+	c := m.clientAs(rl, m.keys().Device)
 	defer c.Close()
 	ask := func() error {
 		each, cancel := context.WithTimeout(ctx, answerWithin)
@@ -387,7 +387,7 @@ func (m *Member) pushAround(ctx context.Context, c *relay.NetworkClient, rls []n
 		case <-late.C:
 			for _, rl := range others {
 				out++
-				go give(m.clientAs(rl, m.Keys.Device))
+				go give(m.clientAs(rl, m.keys().Device))
 			}
 		case a := <-answers:
 			out--

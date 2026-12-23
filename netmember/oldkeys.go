@@ -154,7 +154,7 @@ func (m *Member) letsNewKeysIn(addr string) {
 // asks with the keys in use again, and why the last try failed. Lines
 // for the Window Log go in rep.
 func (m *Member) catchUpWithOld(ctx context.Context, c *relay.NetworkClient, rep *SyncReport) (bool, error) {
-	if !bytes.Equal(c.Key, m.Keys.Device) || !slices.Contains(m.Info.OldKeysFor, c.Addr) {
+	if !bytes.Equal(c.Key, m.keys().Device) || !slices.Contains(m.Info.OldKeysFor, c.Addr) {
 		return false, nil
 	}
 	keys := m.readOldKeys()

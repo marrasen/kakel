@@ -12,6 +12,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/marrasen/kakel/machines"
+	"github.com/marrasen/kakel/remote"
 )
 
 // The re-check of connecting again (#482, PR #506). A test that fails says what is left.
@@ -164,4 +165,104 @@ func TestAClickOnQuietTriesThatFailOnAndOnIsAnswered(t *testing.T) {
 		t.Errorf("Open Window on a kakel that is off ended after %v with no tab, and nothing said why: notices %+v",
 			time.Since(clicked).Round(time.Millisecond), desk.st.Notices)
 	}
+}
+
+// A first try that takes a while, as with a server far away, comes through while the user types in a shell here: the
+// keyboard stays there.
+func TestRecheckASlowFirstTryDoesNotTakeTheKeyboard(t *testing.T) {
+	_, srv, desk, id := deskKeeping(t)
+	endKakel(t, desk)
+	desk = startAgain(t, desk)
+	desk.reconnectAtStart()
+	must(t, desk.open("", Placement{}))
+	mine := desk.st.Focus
+	// The server answers only after a while
+	moment(t, 2*time.Second, desk)
+	if desk.machines.Get(id).Window != nil {
+		t.Fatal("connected already, so this shows nothing")
+	}
+	waitAll(t, "its tab", func() bool { return len(runsOn(desk, id)) > 0 }, srv, desk)
+	moment(t, time.Second, srv, desk)
+	if desk.st.Focus != mine {
+		t.Errorf("2 seconds into typing in %s the keyboard went to %s, on the server", mine, desk.st.Focus)
+	}
+}
+
+// Through, changed in Machines while the kakel is waited for, is used by the next try.
+func TestRecheckANewThroughInMachinesIsTried(t *testing.T) {
+	_, b, keyFile := ownApps(t)
+	gate, err := net.Listen("tcp", "127.0.0.1:0")
+	must(t, err)
+	t.Cleanup(func() { _ = gate.Close() })
+	came := make(chan struct{}, 16)
+	go func() {
+		for {
+			c, err := gate.Accept()
+			if err != nil {
+				return
+			}
+			came <- struct{}{}
+			_ = c.Close()
+		}
+	}()
+	dead, err := net.Listen("tcp", "127.0.0.1:0")
+	must(t, err)
+	at := dead.Addr().String()
+	must(t, dead.Close())
+	must(t, b.book.Put(remote.Host{Name: "gate", Address: "127.0.0.1", User: "robin", Port: portAt(t, gate.Addr().String()), Identities: []string{keyFile}}, ""))
+	g, _ := b.book.Lookup("gate")
+	id := savedOff(t, b, at, keyFile)
+	b.reconnectAtStart()
+	waitFor(t, b, "the first try to fail", func() bool { r := b.rejoins[id]; return r != nil && r.tries > 0 && !r.trying })
+	if len(came) != 0 {
+		t.Fatal("the gate was asked already")
+	}
+	h, _ := b.machines.Saved(id)
+	h.Via = g.ID
+	must(t, b.saveServer(SaveServer{Host: h, Under: h.Name}))
+	waitFor(t, b, "a try through the gate", func() bool { return len(came) > 0 })
+}
+
+// A saved kakel that is removed from Machines while it is waited for, or tried, is gone: nothing tries it on, and
+// nothing keeps it for the next start.
+func TestRecheckASavedKakelRemovedWhileWaitedForIsGone(t *testing.T) {
+	_, b, keyFile := ownApps(t)
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	must(t, err)
+	t.Cleanup(func() { _ = l.Close() })
+	id := savedOff(t, b, l.Addr().String(), keyFile)
+	b.reconnectAtStart()
+	if !b.rejoins[id].trying {
+		t.Fatal("nothing is tried")
+	}
+	must(t, b.removeServer(id))
+	moment(t, 2*time.Second, b)
+	b.publish()
+	if b.rejoins[id] != nil || b.machines.Get(id).Dialing != nil || len(b.settings.Reconnect()) != 0 || b.machines.IsQuick(id) {
+		t.Errorf("removed, it is still there: waited for %v, kept %v", b.rejoins[id] != nil, b.settings.Reconnect())
+	}
+	noFailures(t, b)
+}
+
+// Disconnect while the question for the passphrase is up takes the question away, and nothing asks again.
+func TestRecheckDisconnectWithTheQuestionUp(t *testing.T) {
+	a, b, keyFile := ownApps(t)
+	connectOwn(t, a, b, keyFile, 1)
+	id := b.st.Panes[0].Machine
+	must(t, b.disconnectWindow(id))
+	pumpBoth(t, a, b, "the connection to go", func() bool { return b.machines.Get(id).Window == nil })
+	b.remove(b.st.Panes[0].ID)
+	lockedKey(t, keyFile, "open sesame")
+	must(t, b.settings.PutReconnect([]string{string(id)}))
+	b.st.Asks, b.st.Notices = nil, nil
+	b.reconnectAtStart()
+	pumpBoth(t, a, b, "the question", func() bool { return len(b.st.Asks) > 0 })
+	must(t, b.disconnect(id))
+	end := time.Now().Add(2 * time.Second)
+	pumpBoth(t, a, b, "a moment", func() bool { return time.Now().After(end) })
+	b.publish()
+	if len(b.st.Asks) != 0 || b.rejoins[id] != nil || len(b.settings.Reconnect()) != 0 || b.machines.Get(id).Dropped {
+		t.Errorf("disconnected: questions %+v, kept %v", b.st.Asks, b.settings.Reconnect())
+	}
+	noFailures(t, b)
 }

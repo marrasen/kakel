@@ -136,15 +136,15 @@ func TestTheRelaysOwnLANAddressMakesItHome(t *testing.T) {
 	key := public.Address + lanRouteSuffix
 
 	a := &app{}
-	a.netRelayLAN(t.Context(), l.m, public, []string{"192.168.77.5:7443"})
+	a.netRelayLAN(t.Context(), l.m, public, []string{"192.168.77.5:7443"}, nil)
 	if rt := a.net.lan.routes.of(key); rt != nil {
 		t.Fatalf("an address in no network this computer is on was tried: %+v", rt)
 	}
-	a.netRelayLAN(t.Context(), l.m, network.Relay{Address: public.Address, Pin: bytes.Repeat([]byte{7}, 32)}, []string{l.addr})
+	a.netRelayLAN(t.Context(), l.m, network.Relay{Address: public.Address, Pin: bytes.Repeat([]byte{7}, 32)}, []string{l.addr}, nil)
 	if rt := a.net.lan.routes.of(key); rt != nil {
 		t.Fatalf("a relay showing another certificate noted the way %+v", rt)
 	}
-	a.netRelayLAN(t.Context(), l.m, public, []string{l.addr})
+	a.netRelayLAN(t.Context(), l.m, public, []string{l.addr}, nil)
 	rt := a.net.lan.routes.of(key)
 	if rt == nil || rt.remote.String() != "127.0.0.1" || rt.key != "home" {
 		t.Fatalf("the relay reached at its LAN address noted %+v", rt)

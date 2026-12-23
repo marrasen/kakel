@@ -131,6 +131,19 @@ older kakel lacks the hub's door key.
 
 ### Fixed
 
+- **Two kakels at home meet directly.** Soon after a laptop joins at home, it
+  and the hub's computer reach each other straight over the LAN, every time,
+  not through the hub in some runs. kakel now tries the hub at its address at
+  home on its own, rather than judging by whichever way to the hub was
+  fastest. (#507)
+- **The first Open Window after a laptop moves to another network opens the
+  window.** It could say *Couldn't connect … the connection to the hub was
+  lost*, and the second click worked: it had gone on the connection to where
+  the hub was. It is now asked for again over the new one. (#509)
+- A kakel kept from the last run that took a while to connect no longer takes
+  the keyboard from a shell you went on to meanwhile. (#509)
+- All Commands runs the saved command, tunnel or folder its line shows, also
+  when one was saved or removed while it was open. (#509)
 - **Secrets kept on this computer only** are told apart by the system's machine
   ID, not the computer's name: two computers sharing one secrets file, or a
   renamed one, no longer say that kept secrets are missing.
@@ -142,6 +155,16 @@ older kakel lacks the hub's door key.
   it shows what it read last, and typing and terminals go on. A busy file says
   *Your secrets are busy in another kakel. Try again in a moment.*, and the
   passphrase you typed stays.
+- **New keys stay new with two kakels on one computer.** After Replace keys in
+  one kakel, a second on the same computer, as `kakel -serve` beside the
+  desktop's, could take it back to its old device ID while the new keys were
+  in place, or take itself for removed and leave the network. It now serves
+  and connects with the new keys, without a restart. The two also no longer
+  lose a vault key each let in at once, or what a key replacement left to
+  tidy up. After the update, start every kakel on the computer again before
+  you use Replace keys: an older one still running takes itself for removed.
+- **Reached from outside** shows on a computer whose clock is more than five
+  minutes behind the hub's, at the time it was first heard of.
 - **Your other computers come back at once after a recovery.** With
   **Recover a network** and **Make this computer the hub**, they could take
   another half a minute to find the new hub once you had signed. They now

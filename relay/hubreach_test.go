@@ -675,3 +675,41 @@ func TestABadClaimLineKeepsItsSecretsOutOfTheError(t *testing.T) {
 		}
 	}
 }
+
+// The laptop is carried from home, and Robin clicks Open Window on the
+// desktop at once, before or just after kakel notices the move: the stream
+// is asked for on the connection to the hub's address at home, which the
+// move then gives up for one at its public name. It is asked for again
+// over that one, so the first Open Window after a move opens the window,
+// and doesn't say it couldn't connect (#509, item 6).
+func TestAJoinAsTheLaptopMovesGoesOnOverTheNewWay(t *testing.T) {
+	for _, noticed := range []bool{true, false} {
+		n := newHubNet(t)
+		far(t, n.quic(n.desktop.key), echoHub)
+		home, name := newUDPWay(t, n.bound), newUDPWay(t, n.bound)
+		name.quiet(true)
+		pool := &HubPool{}
+		laptop := n.over(home.name, n.laptop.key, pool)
+		laptop.Hub.Addrs = []string{name.name}
+		far(t, laptop, echoHub)
+		link(t, pool, laneTyping)
+
+		// Carried to the office, where only the public name answers.
+		home.quiet(true)
+		name.quiet(false)
+		if noticed {
+			pool.Moved()
+		} else {
+			time.AfterFunc(300*time.Millisecond, pool.Moved)
+		}
+		in, cancel := context.WithTimeout(ctx(t), 15*time.Second)
+		began := time.Now()
+		s, err := laptop.Join(in, n.desktop.dev.ID)
+		cancel()
+		if err != nil {
+			t.Fatalf("the move noticed %v: the first stream to the desktop after it failed after %v: %v", noticed, time.Since(began).Round(time.Millisecond), err)
+		}
+		t.Cleanup(func() { _ = s.Close() })
+		stillEchoes(t, s)
+	}
+}

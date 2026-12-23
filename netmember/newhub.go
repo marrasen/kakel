@@ -202,7 +202,7 @@ func (m *Member) askNewHub(ctx context.Context, r *network.Roster, h relay.HubSh
 		// This kakel's own, gathering.
 		return nil
 	}
-	c := h.Client(m.Keys.Device, r.DoorKey)
+	c := h.Client(m.keys().Device, r.DoorKey)
 	defer c.Close()
 	after := r.Version - min(r.Version, rosterOverlap)
 	var p relay.RosterPull
@@ -496,7 +496,7 @@ func (m *Member) FoundHub(srv *relay.NetworkServer) error {
 	if v, ok, err := m.Store.Vouch(); err == nil && ok {
 		vouch = &v
 	}
-	return srv.Found(held, vouch, m.Keys.Device.Public().(ed25519.PublicKey))
+	return srv.Found(held, vouch, m.keys().Device.Public().(ed25519.PublicKey))
 }
 
 // FillHub brings this kakel's own hub rl into step with its copy, and
@@ -702,7 +702,7 @@ func (m *Member) GoOnMoving(ctx context.Context) (Handed, error) {
 		m.dropMoving()
 		return Handed{}, ErrNotMoved
 	}
-	c := hubClient(mv.Old, m.Keys.Device, next.DoorKey, append(m.HubAt(mv.Old.Address), m.HubLAN(mv.Old.Address)...), false, nil)
+	c := hubClient(mv.Old, m.keys().Device, next.DoorKey, append(m.HubAt(mv.Old.Address), m.HubLAN(mv.Old.Address)...), false, nil)
 	defer c.Close()
 	if m.dropDeadMove() {
 		return Handed{}, ErrNotMoved
@@ -776,7 +776,7 @@ func (m *Member) MoveDone(ctx context.Context) error {
 	if !ok {
 		return nil
 	}
-	c := hubClient(mv.Old, m.Keys.Device, m.doorKey(), append(m.HubAt(mv.Old.Address), m.HubLAN(mv.Old.Address)...), false, nil)
+	c := hubClient(mv.Old, m.keys().Device, m.doorKey(), append(m.HubAt(mv.Old.Address), m.HubLAN(mv.Old.Address)...), false, nil)
 	defer c.Close()
 	err := c.HubMoved(ctx)
 	if r, rerr := m.Roster(); rerr == nil {
@@ -901,7 +901,7 @@ func (m *Member) tellOldHub(ctx context.Context, now *network.Roster, o oldHub) 
 	} else if len(more) == 0 && len(o.rl.Hub.Hosts) == 0 {
 		return false, err
 	}
-	c := hubClient(o.rl, m.Keys.Device, now.DoorKey, more, false, nil)
+	c := hubClient(o.rl, m.keys().Device, now.DoorKey, more, false, nil)
 	defer c.Close()
 	return c.TellHub(ctx, rs)
 }

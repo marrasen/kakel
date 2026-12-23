@@ -227,13 +227,13 @@ func (m *Member) AddHub(ctx context.Context, l relay.HubLine, admin ed25519.Priv
 	}
 	// Its own door key first: it takes the network's only once it holds
 	// the roster.
-	own := hubClient(rl, m.Keys.Device, l.Door, l.LAN, false, nil)
+	own := hubClient(rl, m.keys().Device, l.Door, l.LAN, false, nil)
 	defer own.Close()
 	asked := []*relay.NetworkClient{own}
 	if listed >= 0 {
 		// Added before: to the end, and it knocks with the network's door
 		// key, or cut off, and it still waits with its own.
-		nc := m.clientAs(r.Relays[listed], m.Keys.Device)
+		nc := m.clientAs(r.Relays[listed], m.keys().Device)
 		defer nc.Close()
 		asked = append(asked, nc)
 	}
@@ -288,7 +288,7 @@ func (m *Member) AddHub(ctx context.Context, l relay.HubLine, admin ed25519.Priv
 	}
 	// From here on it knocks with the network's door key, as every kakel
 	// does.
-	nc := m.clientAs(rl, m.Keys.Device)
+	nc := m.clientAs(rl, m.keys().Device)
 	defer nc.Close()
 	if _, _, err := m.Sync(ctx, nc, 0); err != nil {
 		return fmt.Errorf("the hub at %s holds the network, but didn't take all of it yet; it is given the rest on the next sync: %w", rl.Where(), err)

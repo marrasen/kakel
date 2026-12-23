@@ -44,6 +44,9 @@ type hubWays struct {
 	// Said are, by relay Address, who came in to the hub from outside last, as it
 	// told this kakel (relay.EventAway).
 	Said map[string]relay.HubAway `json:"said,omitempty"`
+	// SaidAt are, by relay Address, when the visit in Said was shown first, by this
+	// kakel's clock, in Unix seconds: the hub's clock may be ahead.
+	SaidAt map[string]int64 `json:"saidAt,omitempty"`
 }
 
 // waysBook holds the ways of each network this kakel is in, by its
@@ -178,37 +181,49 @@ func (m *Member) ReachedFromAway(address string, v6 bool) time.Time {
 	return time.Time{}
 }
 
-// clocksApart is how far the hub's clock may be ahead of this one's.
+// clocksApart is how far the hub's clock may have been ahead of this one's: a visit
+// the hub put further ahead holds up none after it.
 const clocksApart = 5 * time.Minute
 
 // SetHubAway keeps who came in from outside last to the hub of the relay at address, as
 // the hub says. It reports whether that is news: a hub that started again may know less
-// than it has told, and the last visit doesn't go back in time.
+// than it has told, and the last visit doesn't go back in time. The hub says the same
+// visit again at each connect, by its own clock, and is compared by that. The time
+// shown is noted once, as the visit first comes, and no later than now: the hub's clock
+// may be ahead of this one's.
 func (m *Member) SetHubAway(address string, w relay.HubAway, now time.Time) bool {
-	last := now.Add(clocksApart).Unix()
-	if w.At <= 0 || w.At > last || w.By != "" && !network.ValidID(w.By) {
+	if w.At <= 0 || w.By != "" && !network.ValidID(w.By) {
 		return false
 	}
 	waysBook.Lock()
 	defer waysBook.Unlock()
 	ways := waysLocked(m.Dir)
-	if was := ways.Said[address]; was == w || w.At < was.At && was.At <= last {
+	// One that the hub put far ahead, its clock wrong then, holds up no later visit.
+	if was := ways.Said[address]; was == w || w.At < was.At && was.At <= now.Add(clocksApart).Unix() {
 		return false
 	}
 	if ways.Said == nil {
 		ways.Said = map[string]relay.HubAway{}
 	}
+	if ways.SaidAt == nil {
+		ways.SaidAt = map[string]int64{}
+	}
 	ways.Said[address] = w
+	ways.SaidAt[address] = min(w.At, now.Unix())
 	saveWaysLocked(m.Dir, ways)
 	return true
 }
 
-// HubAway is who came in from outside last to the hub of the relay at address, and
-// false while it has told of nobody.
+// HubAway is who came in from outside last to the hub of the relay at address, at the
+// time shown, and false while it has told of nobody.
 func (m *Member) HubAway(address string) (relay.HubAway, bool) {
 	waysBook.Lock()
 	defer waysBook.Unlock()
-	w, ok := waysLocked(m.Dir).Said[address]
+	ways := waysLocked(m.Dir)
+	w, ok := ways.Said[address]
+	if at, shown := ways.SaidAt[address]; shown {
+		w.At = at
+	}
 	return w, ok
 }
 
@@ -302,6 +317,21 @@ func (m *Member) clientAs(rl network.Relay, key ed25519.PrivateKey) *relay.Netwo
 	lan, at, tcpFirst := slices.Clone(w.LAN[rl.Address]), slices.Clone(w.At[rl.Address]), w.TCPFirst[rl.Address]
 	waysBook.Unlock()
 	return hubClient(rl, key, m.doorKey(), append(at, lan...), tcpFirst, m.wonBy(rl.Address))
+}
+
+// ClientAtHome is a client of the hub of rl at at alone, one of its
+// addresses at home, over UDP: no other way is tried beside it, so a
+// connection made says the hub answers there. nil for a relay with no
+// hub, or a roster with no door key.
+func (m *Member) ClientAtHome(rl network.Relay, at string) *relay.NetworkClient {
+	rl = m.current(rl)
+	door := m.doorKey()
+	if rl.Hub == nil || len(door) != network.DoorKeySize {
+		return nil
+	}
+	c := clientFor(rl, m.keys().Device)
+	c.Hub = &relay.HubWay{Addr: at, Door: slices.Clone(door), Pool: hubPool}
+	return c
 }
 
 // hubClient is a client of the relay rl as key: over its hub, with the
