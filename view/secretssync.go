@@ -279,13 +279,10 @@ func (p *secretsPane) open(name string, page, first gunim.Node, u *gunim.UI) {
 	u.FocusFirstLaidOut(first)
 }
 
-// deletedColumns are Recently deleted's columns, wide; narrowing, Deleted
-// shrinks away as the list's columns do, leaving Name and when it is removed
-// for good, to deletedLeast.
-var (
-	deletedColumns = []widget.TableColumn{{Title: "Name"}, {Title: "Deleted", Width: 260}, {Title: "Removed for good", Width: 170}}
-	deletedLeast   = []float32{0, 1, 130}
-)
+// deletedColumns are Recently deleted's columns. Deleted fades away whole as
+// the list's columns do, at secretsNameWhere, leaving Name and when it is
+// removed for good.
+var deletedColumns = []widget.TableColumn{{Title: "Name"}, {Title: "Deleted", Width: 260}, {Title: "Removed for good", Width: 170}}
 
 // deletedPage is Recently deleted: what was removed in the last 30 days,
 // with Put Back.

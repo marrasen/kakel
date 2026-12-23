@@ -2,7 +2,6 @@ package view
 
 import (
 	"io/fs"
-	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -20,6 +19,7 @@ import (
 	"github.com/marrasen/gunim/icon"
 	gi "github.com/marrasen/gunim/input"
 	"github.com/marrasen/gunim/paint"
+	"github.com/marrasen/gunim/text"
 	"github.com/marrasen/gunim/theme"
 	"github.com/marrasen/gunim/widget"
 
@@ -37,8 +37,8 @@ type secretsPane struct {
 	table *widget.Table
 	act   *buttonBar
 	// copyAnd is Copy with Show, Edit and Remove after it, in rowActs,
-	// which folds them away, sideways, while the pane is narrow: they are
-	// in More then.
+	// which folds them away, sideways, at secretsInMenu: they are in More
+	// then.
 	copyAnd *widget.Flex
 	rowActs *widget.Fold
 	opens   *buttonBar
@@ -78,14 +78,14 @@ type secretsPane struct {
 	twice       bool
 	shownChange uint64
 	seen        bool
-	// narrow says the pane is narrow (secretsNarrow): the bars' buttons
-	// fold their labels away, but Type and Copy, and tips are the tooltips
-	// given them then. width is the width the columns were fitted to, and u
-	// the window's, as show last had it, for the folds to move.
-	narrow bool
-	width  float32
-	tips   map[*widget.Button]string
-	u      *gunim.UI
+	// stage is the step the pane has taken to fit its width (secretsWhole
+	// and on), and tips the tooltips given the buttons whose labels fold.
+	// width is the width it was fitted to, and u the window's, as show last
+	// had it, for the folds to move.
+	stage int
+	width float32
+	tips  map[*widget.Button]string
+	u     *gunim.UI
 	// shown is how many rows the list shows, as show last counted them.
 	shown int
 	// backs are the pages' Back buttons.
@@ -281,8 +281,8 @@ func (p *secretsPane) show(st app.Secrets, u *gunim.UI) {
 		// The tooltip has all of the title, which the label may cut.
 		p.typ.Label, p.typ.Disabled, p.typ.Tooltip = "Type into "+shortened(st.TypeIntoTitle, typeIntoLongest), false, "Type into "+st.TypeIntoTitle
 	}
-	// The time beside the icon, and all of it in the tooltip; narrow, the
-	// time folds away with the other labels.
+	// The time beside the icon, and all of it in the tooltip; folded, the
+	// time goes with the other labels.
 	p.autoLock.Label, p.autoLock.Tooltip = "Off", "Auto-lock: off. How long the secrets stay open while nothing uses them"
 	if st.LockAfter > 0 {
 		p.autoLock.Label = words.Duration(st.LockAfter)
@@ -316,17 +316,17 @@ var (
 	secretsActLead = theme.Insets("kakel.secrets.act.lead", geom.Insets{Left: 8})
 )
 
-// showAct sets the bar under the list for what it shows. Narrow, it says
-// only how many, and keeps Type, Copy and More: Show, Edit and Remove are
-// in More, and leave the bar as it narrows.
+// showAct sets the bar under the list for what it shows. Its labels folded,
+// it says only how many; at secretsInMenu it keeps Type, Copy and More: Show,
+// Edit and Remove are in More, and leave the bar as it narrows.
 func (p *secretsPane) showAct(u *gunim.UI) {
 	st := p.st
 	buttons := []gunim.Node{p.typ, p.copyAnd, p.more}
 	enter := " · Enter copies the one selected"
-	if p.narrow {
+	if p.stage >= secretsFolded {
 		enter = ""
 	}
-	p.rowActs.SetOpen(!p.narrow, u)
+	p.rowActs.SetOpen(p.stage < secretsInMenu, u)
 	switch shown := p.shown; {
 	case !st.Open:
 		p.act.set("Locked", u)
@@ -352,87 +352,163 @@ func (p *secretsPane) headButtons(st app.Secrets) []gunim.Node {
 // Children implements [gunim.Composite].
 func (p *secretsPane) Children() []gunim.Node { return []gunim.Node{p.pages} }
 
-// secretsNarrow is the width under which the pane is narrow: its bars'
-// buttons fold their labels away, as they glide, and say them in their
-// tooltips. Type and Copy, used most, keep theirs.
-var secretsNarrow = theme.Length("kakel.secrets.narrow", 760)
+// The pane fits itself to the room it has, a step at a time, each step taken
+// only where the one before leaves too little (secretsFits):
+//
+//   - secretsWhole: every column, every button with its label.
+//   - secretsFolded: the buttons of the header, the bar and the pages fold their
+//     labels away, and say them in their tooltips. Type and Copy, used most,
+//     keep theirs.
+//   - secretsNameWhere: User or key and Kind fade out, whole, and leave Name
+//     and Where, as in the narrow drawing; Recently deleted's Deleted and the
+//     keys' note go with them.
+//   - secretsInMenu: Show, Edit and Remove fold into More.
+//
+// Each step moves as it comes and goes: the labels fold, a column's words
+// fade at its full width before it narrows, so none shows cut, and the three
+// buttons fold away sideways.
+const (
+	secretsWhole = iota
+	secretsFolded
+	secretsNameWhere
+	secretsInMenu
+)
 
-// secretsColumns are the list's columns as wide as the pane is at
-// secretsFull and wider. Narrower, User or key and Kind shrink with it, to
-// nothing at secretsLeast, leaving Name and Where, as in the narrow
-// drawing: every column stays, and none changes at once as the pane
-// narrows, or as an item is kept on this computer only. secretsLeast are
-// the widths they shrink to; a column shrunk to a pixel draws nothing.
+// secretsColumns are the list's columns: Name shares what the others leave,
+// which keep their widths, as long as they show.
 var (
 	secretsColumns = []widget.TableColumn{{Title: "Name"}, {Title: "User or key", Width: 200}, {Title: "Kind", Width: 110},
 		{Title: "Where", Width: 170}}
-	secretsLeastWidths = []float32{0, 1, 1, 170}
+	// secretsGoing are the columns that go at secretsNameWhere.
+	secretsGoing = []int{1, 2}
 	// The fingerprint in a column of its own, wide enough for all of it:
 	// half of one can seem to match the wrong key. Narrow, the table
 	// scrolls sideways to it.
-	secretsKeyColumns    = []widget.TableColumn{{Title: "Key"}, {Title: "", Width: 150}, {Title: "Fingerprint", Width: 470}}
-	secretsKeyLeastWidth = []float32{0, 110, 470}
+	secretsKeyColumns = []widget.TableColumn{{Title: "Key"}, {Title: "", Width: 150}, {Title: "Fingerprint", Width: 470}}
 	// secretsKeyLeast is the least the key's name has.
 	secretsKeyLeast = float32(180)
-	secretsFull     = theme.Length("kakel.secrets.full", 900)
-	secretsLeast    = theme.Length("kakel.secrets.least", 560)
+	// secretsNameLeast is the least room Name keeps beside the columns
+	// shown: under it, the next step is taken.
+	secretsNameLeast = theme.Length("kakel.secrets.name.least", 150)
 )
 
-// columnsAt are cols fitted to a pane w wide: those of a set width go from
-// their width at full and wider to their least at low and narrower, in step
-// with w.
-func columnsAt(cols []widget.TableColumn, least []float32, w, full, low float32) []widget.TableColumn {
-	f := min(max((w-low)/max(full-low, 1), 0), 1)
-	out := slices.Clone(cols)
-	for i := range out {
-		if out[i].Width > 0 {
-			out[i].Width = max(1, float32(math.Round(float64(least[i]+(out[i].Width-least[i])*f))))
+// secretsBarPad and secretsBarGap are the bars' room at the ends and between
+// their buttons, as buttonBar lays them out; secretsTitleRoom is the most
+// room a heading asks for, the rest of a long one cut.
+const (
+	secretsBarPad    = 12
+	secretsBarGap    = 8
+	secretsTitleRoom = 160
+	// secretsTypeRoom is the room Type asks for: a longer label gives up
+	// its end before the bar takes a step.
+	secretsTypeRoom = 96
+)
+
+// stageFor is the step the pane takes at width w.
+func (p *secretsPane) stageFor(w float32, th *theme.Live) int {
+	for s := secretsWhole; s < secretsInMenu; s++ {
+		if p.fits(s, w, th) {
+			return s
 		}
 	}
-	return out
+	return secretsInMenu
 }
 
-// fit fits the pane to its width: the columns to width, and the buttons'
-// labels to narrow, folding as they go with u, at once without.
-func (p *secretsPane) fit(u *gunim.UI) {
-	if p.width > 0 {
-		full, low, inset := float32(900), float32(560), float32(0)
-		if u != nil {
-			full, low, inset = secretsFull.Get(u.Theme()), secretsLeast.Get(u.Theme()), widget.RowInset.Get(u.Theme())
+// fits reports whether the header, the list and the bar under it all fit a
+// pane w wide at step s.
+func (p *secretsPane) fits(s int, w float32, th *theme.Live) bool {
+	button := func(b *widget.Button, fold bool) float32 {
+		label, folded := b.Widths(th)
+		if fold {
+			return folded
 		}
-		p.fitColumns(full, low, inset)
+		return label
 	}
+	row := func(title string, size float32, nodes ...float32) float32 {
+		need := 2*secretsBarPad + min(text.Default().Shape(title, size).Advance, secretsTitleRoom)
+		for _, n := range nodes {
+			need += secretsBarGap + n
+		}
+		return need
+	}
+	fold := s >= secretsFolded
+	var head []float32
+	if p.st.Open {
+		for _, n := range p.headButtons(p.st) {
+			if b, ok := n.(*widget.Button); ok {
+				head = append(head, button(b, fold))
+			}
+		}
+	} else {
+		head = append(head, button(p.unlock, fold))
+	}
+	if row(secretsHeading(p.st), widget.DialogTitleSize.Get(th), head...) > w {
+		return false
+	}
+	inset := widget.RowInset.Get(th)
+	cols := secretsNameLeast.Get(th) + 2*inset
+	for i, c := range secretsColumns {
+		if c.Width > 0 && (s < secretsNameWhere || !slices.Contains(secretsGoing, i)) {
+			cols += c.Width
+		}
+	}
+	if cols > w {
+		return false
+	}
+	typ, _ := p.typ.Widths(th)
+	cp, _ := p.cp.Widths(th)
+	more, _ := p.more.Widths(th)
+	acts := secretsActLead.Get(th).Left + 2*secretsActGap.Get(th)
+	for _, b := range []*widget.Button{p.reveal, p.edit, p.remove} {
+		acts += button(b, fold)
+	}
+	return row("", widget.CaptionSize.Get(th), secretsCountKeeps, min(typ, secretsTypeRoom), cp+acts, more) <= w
+}
+
+// fit fits the pane to its width, a step at a time, as stageFor has it: the
+// steps move with u, and are taken at once without.
+func (p *secretsPane) fit(u *gunim.UI) {
+	if p.width > 0 && u != nil {
+		p.stage = p.stageFor(p.width, u.Theme())
+	}
+	s := p.stage
+	inset := float32(8)
+	if u != nil {
+		inset = widget.RowInset.Get(u.Theme())
+	}
+	for _, i := range secretsGoing {
+		p.table.SetColumnShown(i, s < secretsNameWhere, u)
+	}
+	p.deleted.table.SetColumnShown(1, s < secretsNameWhere, u)
+	p.keys.SetColumnShown(1, s < secretsNameWhere, u)
+	p.fitKeys(inset)
 	p.showAct(u)
-	p.autoLock.SetLabelFolded(p.narrow, u)
+	fold := s >= secretsFolded
+	p.autoLock.SetLabelFolded(fold, u)
 	for _, b := range p.backs {
-		b.SetLabelFolded(p.narrow, u)
+		b.SetLabelFolded(fold, u)
 	}
-	for _, b := range []*widget.Button{p.add, p.note, p.recent, p.lock, p.addKey, p.addPass, p.removeKey} {
-		b.SetLabelFolded(p.narrow, u)
-		if p.narrow && (b.Tooltip == "" || b.Tooltip == p.tips[b]) {
+	for _, b := range []*widget.Button{p.add, p.note, p.recent, p.lock, p.addKey, p.addPass, p.removeKey, p.reveal, p.edit, p.remove} {
+		b.SetLabelFolded(fold, u)
+		if fold && (b.Tooltip == "" || b.Tooltip == p.tips[b]) {
 			b.Tooltip, p.tips[b] = b.Label, b.Label
 		}
-		if !p.narrow && b.Tooltip == p.tips[b] {
+		if !fold && b.Tooltip == p.tips[b] {
 			b.Tooltip = ""
 		}
 	}
 }
 
-// fitColumns sets the columns for p.width, full the width at which they are
-// as wide as they get and low that at which they are as narrow; inset is
-// the room at the tables' ends.
-func (p *secretsPane) fitColumns(full, low, inset float32) {
-	cols := columnsAt(secretsColumns, secretsLeastWidths, p.width, full, low)
-	if !sameColumns(p.table.Columns, cols) {
-		p.table.Columns = cols
+// fitKeys gives the key's name room to read where what the other columns
+// leave it is less: from there it holds its width, and the fingerprint
+// scrolls. inset is the room at the table's ends.
+func (p *secretsPane) fitKeys(inset float32) {
+	keys := slices.Clone(secretsKeyColumns)
+	rest := p.width - 2*inset - keys[2].Width
+	if p.stage < secretsNameWhere {
+		rest -= keys[1].Width
 	}
-	if gone := columnsAt(deletedColumns, deletedLeast, p.width, full, low); !sameColumns(p.deleted.table.Columns, gone) {
-		p.deleted.table.Columns = gone
-	}
-	keys := columnsAt(secretsKeyColumns, secretsKeyLeastWidth, p.width, full, low)
-	// The key's name keeps room to read where what the others leave it is
-	// less: from there it holds its width, and the fingerprint scrolls.
-	if rest := p.width - 2*inset - keys[1].Width - keys[2].Width; rest < secretsKeyLeast {
+	if rest < secretsKeyLeast {
 		keys[0].Width = secretsKeyLeast
 	}
 	if !sameColumns(p.keys.Columns, keys) {
@@ -449,11 +525,11 @@ func sameColumns(a, b []widget.TableColumn) bool {
 func (p *secretsPane) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Children) geom.Size {
 	if c.Max.W != p.width {
 		p.width = c.Max.W
-		p.fitColumns(secretsFull.Get(f.Theme), secretsLeast.Get(f.Theme), widget.RowInset.Get(f.Theme))
-	}
-	if narrow := c.Max.W < secretsNarrow.Get(f.Theme); narrow != p.narrow {
-		p.narrow = narrow
-		p.fit(p.u)
+		p.fitKeys(widget.RowInset.Get(f.Theme))
+		if s := p.stageFor(p.width, f.Theme); s != p.stage {
+			p.stage = s
+			p.fit(p.u)
+		}
 	}
 	k := kids.At(0)
 	k.Layout(gunim.Tight(c.Max))

@@ -1243,7 +1243,14 @@ func (d *newcomer) holdsSecret(k *kakel, win string) {
 	d.t.Helper()
 	sw := d.secretsIn(k, win)
 	d.click(k, sw, "#474", secretName, saying(secretName))
-	d.click(k, sw, "#474", "Show", named("button", "Show"))
+	// Show is in the bar where the window has room for it, and in the row's
+	// menu where it has not: either way, as a person would.
+	if len(k.findAll(sw, named("button", "Show"))) > 0 {
+		d.click(k, sw, "#474", "Show", named("button", "Show"))
+	} else {
+		d.click(k, sw, "#474", "the row's menu", named("button", "More"))
+		d.click(k, sw, "#474", "Show, in the row's menu", named("menu item", "Show"))
+	}
 	// Shown in a question of its own, which may be a window of its own:
 	// closed after, so it lies over nothing later.
 	shown, ok := k.anyShows(saying(secretValue), longest)

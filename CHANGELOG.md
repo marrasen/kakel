@@ -74,11 +74,13 @@ older kakel lacks the hub's door key.
 
 ### Changed
 
-- **The Secrets pane fits a narrow window.** As it narrows, User or key and
-  Kind shrink away, leaving Name and Where, and the buttons fold to their icons,
-  each saying its name in a tooltip; Show, Edit and Remove are then in the ⋯
-  menu. Type and Copy keep their words, and wide, the auto-lock button shows its
-  time. The row selected stays in sight while secrets arrive.
+- **The Secrets pane fits the room it has.** As it narrows, a step at a time
+  and only where the room runs out: first the buttons fold to their icons, each
+  saying its name in a tooltip; then User or key and Kind fade out whole,
+  leaving Name and Where; last Show, Edit and Remove go into the ⋯ menu. An
+  ordinary window keeps every column, none cut short, and Show, Edit and Remove
+  in the bar. Type and Copy keep their words, and wide, the auto-lock button
+  shows its time. The row selected stays in sight while secrets arrive.
 - **Tunnels come back by themselves.** A tunnel or SOCKS proxy with
   **Connect automatically** ticked comes back when the connection to its
   server drops, as when a VPN goes down or the computer sleeps. kakel

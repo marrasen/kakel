@@ -2372,7 +2372,9 @@ The line under the switch says how it stands: *The same on robin-laptop.
 Checked today at 14:02.*, *Can't reach robin-laptop now…*, or *Locked. Unlock
 to get what changed on robin-laptop.* A change made on one goes to the others
 when they are next reached and unlocked. An item changed on two computers
-before they met is kept twice, and said so.
+before they met is kept twice, and said so. *Syncing with robin-laptop…*
+means a change waits for a hub that is reached now; a hub or relay that is
+down doesn't keep the line there.
 
 - **Keep on this computer only…** in a row's ⋯ menu takes an item out of the
   sync. It asks first, and **Remove the copy on robin-laptop** removes the
@@ -2397,7 +2399,11 @@ before they met is kept twice, and said so.
   your servers first. Change the important ones where you use them, then here
   with **Edit**, which ticks them off; tick one yourself where it doesn't
   matter. The line *robin-laptop could read 45 of these. 3 are ticked off.*
-  stays until you are done, also after a restart.
+  stays until you are done, also after a restart. If another computer that
+  could read them is removed before you are done, the list takes in what it
+  could read too, and what was deleted since the first: what you changed with
+  **Edit** is ticked off again, as that one could read the new password; what
+  you ticked yourself stays ticked.
 - **Turning it off** on a computer leaves its passwords and notes there, and
   the others keep their copies. What you change on one no longer reaches the
   other.

@@ -345,8 +345,10 @@ func ssWriteMenu(t *testing.T, win *Window, path string, size geom.Size) {
 }
 
 // TestShotsSecretsNarrowing writes frames of the Secrets pane as its window
-// narrows from wide to narrow and back, past where its columns once swapped:
-// the labels fold and the columns shrink as it goes.
+// narrows from wide to narrow and back: the labels fold, User or key and Kind
+// fade and go, and Show, Edit and Remove fold into More, as the room asks.
+// Then frames of each step alone, the window going at once from 1000 px to
+// 732, 560 and 420, and pictures of the pane at rest at each.
 func TestShotsSecretsNarrowing(t *testing.T) {
 	dir := os.Getenv("KAKEL_SHOTS")
 	if dir == "" {
@@ -368,5 +370,15 @@ func TestShotsSecretsNarrowing(t *testing.T) {
 	}
 	for w := float32(460); w <= 1000; w += 90 {
 		shot(w)
+	}
+	settle()
+	for _, w := range []float32{1000, 732, 560, 420} {
+		lastWindow.Offscreen().Resize(geom.Sz(w, 760))
+		for j := range 6 {
+			frames(3)
+			ssWrite(t, filepath.Join(dir, "frames", fmt.Sprintf("34-to-%d-%d.png", int(w), j)), geom.Sz(w, 760))
+		}
+		settle()
+		ssWrite(t, filepath.Join(dir, fmt.Sprintf("34-at-%d.png", int(w))), geom.Sz(w, 760))
 	}
 }
