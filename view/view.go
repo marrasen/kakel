@@ -3628,6 +3628,10 @@ type sideRow struct {
 	twin     *widget.Button
 	connEnd  float32
 	connLaid bool
+	// connWords runs from 0, the switch bare, to 1, saying its words,
+	// and connRoom is the bottom row's width it was laid in last.
+	connWords *anim.Float
+	connRoom  float32
 	// conn is a card's status switch, which connects and disconnects;
 	// nil on this computer's card.
 	conn *connSwitch
@@ -3643,7 +3647,10 @@ type sideRow struct {
 	subSwap *anim.Float
 	// tagEnd is where a card's tags must end, before its chip, and
 	// tagFades fade each tag in and out as it has room there or not.
+	// tagCut is where they are cut off now, before the chip as it
+	// stands, wider than it will be while its words go.
 	tagEnd   float32
+	tagCut   float32
 	tagFades []*anim.Float
 	// tagsAt is where a card's tags start, after the room its buttons
 	// take.

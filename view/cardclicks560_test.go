@@ -432,3 +432,206 @@ func TestShotsACardComingBack(t *testing.T) {
 		}
 	}
 }
+
+// pressOn presses the switch at at, by mouse or by finger.
+func pressOn(at geom.Point, touch bool) {
+	lastWindow.Input(gi.PointerDown{Pos: at, Button: gi.ButtonPrimary, Clicks: 1, Touch: touch, Time: time.Now()})
+}
+
+// letGoAt lets go of the pointer at at, by mouse or by finger.
+func letGoAt(at geom.Point, touch bool) {
+	lastWindow.Input(gi.PointerUp{Pos: at, Button: gi.ButtonPrimary, Touch: touch, Time: time.Now()})
+}
+
+// switchShapes are the rounded shapes drawn now in the box at, as a switch's knob and chip are.
+func switchShapes(at geom.Rect) string {
+	var shapes []string
+	for _, op := range lastWindow.Offscreen().Ops() {
+		if r, ok := op.(*paint.RRectOp); ok && r.Transform.C == at.Min.X && r.Transform.F == at.Min.Y {
+			shapes = append(shapes, fmt.Sprintf("%+v", *r))
+		}
+	}
+	return strings.Join(shapes, "\n")
+}
+
+// A click means what the switch said as it was pressed. A press that began before the state changed by itself, let go
+// of after, does nothing: from off, lost or connected, by mouse or finger, let go of where it was pressed or dragged
+// away and back. It plays no sound, and leaves the switch drawn as with no press at all.
+func TestAPressMadeBeforeTheStateChangedByItselfDoesNothingAsItIsLetGo(t *testing.T) {
+	d2 := machines.NetID("d2")
+	// to is what each state changes to by itself: a try begins, or the connection drops.
+	type change struct{ from, to app.State }
+	changes := func(dialing, connected app.State) map[string]change {
+		lost := dialing
+		lost.Dialing, lost.Dropped = nil, dialing.Dialing
+		off := dialing
+		off.Dialing = nil
+		return map[string]change{"off": {off, dialing}, "lost": {lost, dialing}, "connected": {connected, lost}}
+	}
+	run := func(name string, touch, press, drag bool) (string, []gunim.Intent, []gunim.Cue, bool) {
+		win, publish, dialing, connected := comingBack(t, 1100)
+		c := changes(dialing, connected)[name]
+		publish(c.from)
+		settle()
+		waitOutHold()
+		heard := &cues{}
+		lastWindow.SetCues(heard)
+		at, _ := lastUI.Bounds(win.cards.cards[d2].head.conn.sw)
+		if !touch {
+			lastWindow.Input(gi.PointerMove{Pos: at.Center(), Time: time.Now()})
+		}
+		frames(2)
+		drainIntents()
+		if press {
+			pressOn(at.Center(), touch)
+		}
+		frames(2)
+		publish(c.to)
+		frames(2)
+		if press {
+			if drag {
+				lastWindow.Input(gi.PointerMove{Pos: at.Center().Add(geom.Pt(0, 200)), Touch: touch, Time: time.Now()})
+				frames(2)
+				lastWindow.Input(gi.PointerMove{Pos: at.Center(), Touch: touch, Time: time.Now()})
+				frames(2)
+			}
+			letGoAt(at.Center(), touch)
+		} else {
+			frames(4)
+		}
+		frames(60)
+		at, _ = lastUI.Bounds(win.cards.cards[d2].head.conn.sw)
+		return switchShapes(at), sentIntents(), heard.played, win.dialog != nil
+	}
+	for _, name := range []string{"off", "lost", "connected"} {
+		for _, touch := range []bool{false, true} {
+			still, _, _, _ := run(name, touch, false, false)
+			for _, drag := range []bool{false, true} {
+				what := fmt.Sprintf("from %s, touch %v, dragged %v", name, touch, drag)
+				drawn, sent, played, asked := run(name, touch, true, drag)
+				if len(sent) > 0 || asked {
+					t.Errorf("%s: the press let go of after the change sent %#v, asked to disconnect: %v", what, sent, asked)
+				}
+				if len(played) > 0 {
+					t.Errorf("%s: the press let go of after the change played %v", what, played)
+				}
+				if drawn != still {
+					t.Errorf("%s: the switch is drawn otherwise than with no press: left pressed", what)
+				}
+			}
+		}
+	}
+}
+
+// A button that grows into a card's bottom row says its words only once all of its room is open, as Open Window does,
+// not cut short as "F…", "Fi…" on its way.
+func TestFilesSaysItsWordsOnlyOnceItsRoomIsOpen(t *testing.T) {
+	states := cardStates(time.Now())
+	win, _, publish := windowStageOf(t, geom.Sz(520, 900))
+	publish(states["off"])
+	settle()
+	head := win.cards.cards[machines.NetID("d2")].head
+	if win.cards.compact {
+		t.Fatal("the cards are compact, so this shows nothing")
+	}
+	files := head.chips[chipFiles]
+	publish(states["connected"])
+	grew := 0
+	for range 60 {
+		if open := head.rooms[chipFiles].Value(); open > 0.001 && open < 0.999 {
+			grew++
+			if !files.LabelFolded() {
+				t.Fatalf("Files says its words with %.2f of its room open", open)
+			}
+		}
+		frames(1)
+	}
+	settle()
+	if grew < 4 {
+		t.Fatalf("Files grew in over %d frames, so this shows nothing", grew)
+	}
+	if files.LabelFolded() {
+		t.Error("Files, all there, doesn't say its words")
+	}
+}
+
+// The status switch's words fade as it goes bare for want of room, its chip narrowing over frames, and don't vanish in
+// one frame.
+func TestTheSwitchsWordsFadeAsItGoesBare(t *testing.T) {
+	states := cardStates(time.Now())
+	win, _, publish := windowStageOf(t, geom.Sz(520, 900))
+	publish(states["lost"])
+	settle()
+	sw := win.cards.cards[machines.NetID("d2")].head.conn.sw
+	if sw.Bare {
+		t.Fatal("the switch is bare before, so this shows nothing")
+	}
+	publish(states["connected"])
+	widths := map[float32]bool{}
+	for range 60 {
+		r, _ := lastUI.Bounds(sw)
+		widths[r.Size().W] = true
+		frames(1)
+	}
+	settle()
+	if !sw.Bare {
+		t.Fatal("the switch isn't bare after, so this shows nothing")
+	}
+	if len(widths) < 5 {
+		t.Errorf("the switch went bare by %d widths: its words vanished at once", len(widths))
+	}
+}
+
+// A window narrowed so that the Machines pane's rail slides away leaves its cards as cards: they don't turn into lines
+// for the frames the rail is on its way, and back.
+func TestCardsStayCardsAsTheRailSlidesAway(t *testing.T) {
+	states := cardStates(time.Now())
+	win, _, publish := windowStageOf(t, geom.Sz(800, 900))
+	publish(states["connected"])
+	settle()
+	if !win.cards.wide || win.cards.compact {
+		t.Fatal("the pane has no rail, or its cards are lines, so this shows nothing")
+	}
+	lastWindow.Offscreen().Resize(geom.Sz(600, 900))
+	for f := range 40 {
+		frames(1)
+		if win.cards.compact {
+			t.Fatalf("%d frames after the window narrowed to 600, the cards are lines", f+1)
+		}
+	}
+	if win.cards.wide {
+		t.Fatal("the rail is still there, so this shows nothing")
+	}
+}
+
+// A Disconnect the user cancelled in its dialog isn't what they asked for: the connection dropping by itself after it
+// holds the switch, as any change the user didn't make. One they said yes to is theirs, and holds nothing.
+func TestADisconnectCancelledInItsDialogIsNotTheUsersOwn(t *testing.T) {
+	for _, yes := range []bool{false, true} {
+		win, publish, dialing, connected := comingBack(t, 1100)
+		publish(connected)
+		settle()
+		waitOutHold()
+		conn := win.cards.cards[machines.NetID("d2")].head.conn
+		at, _ := lastUI.Bounds(conn.sw)
+		clickAt(at.Center())
+		frames(10)
+		if win.dialog == nil {
+			t.Fatal("no dialog asked to disconnect, so this shows nothing")
+		}
+		gone := dialing
+		gone.Dialing = nil
+		if yes {
+			win.dialog.OnAccept(lastUI)
+		} else {
+			press(gi.KeyEscape, 0)
+			gone.Dropped = dialing.Dialing
+		}
+		settle()
+		drainIntents()
+		publish(gone)
+		if conn.held() == yes {
+			t.Errorf("said yes %v: the switch is held %v as the connection ends", yes, conn.held())
+		}
+	}
+}

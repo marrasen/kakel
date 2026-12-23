@@ -109,10 +109,12 @@ older kakel lacks the hub's door key.
   On a narrow Machines pane, the buttons that come with the connection moved the
   status switch to where **Open Window** stood, and a click meant for **Open
   Window** asked to disconnect. The buttons now grow into the room between their
-  neighbours as they fade in, so none lies on another, and **Open Window** folds
-  its words away over a few frames. The switch takes no click for a moment after
-  it moves, or after its state changes without you; a click it takes no notice
-  of makes no sound. You can still undo your own **Connect** at once. (#560)
+  neighbours as they fade in, so none lies on another, and a button's words come
+  only once they fit. The switch's words fade as it runs short of room. The
+  switch takes no click for a moment after it moves, or after its state changes
+  without you; a click it takes no notice of makes no sound. A click means what
+  the switch said as you pressed it. You can still undo your own **Connect** at
+  once. Cards no longer turn into lines for a moment as the window narrows. (#560)
 - **A file browser connects again by itself.** When the connection to its server
   or kakel dropped, it said "Open its files again to connect again", and stayed
   that way, also after `F5`. Now kakel connects again and the folder comes back.

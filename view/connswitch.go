@@ -28,9 +28,13 @@ import (
 type connSwitch struct {
 	sw *widget.StatusSwitch
 	// node is what goes in the tree: the switch, in a guard that keeps
-	// the pointer from it while it is held.
-	node *switchGuard
-	w    *Window
+	// the pointer from it while it is held. themed gives the switch a
+	// chip whose fill fades out as it goes bare, and back, and bare says
+	// which it wears.
+	node   *switchGuard
+	themed *widget.Themed
+	bare   bool
+	w      *Window
 	// of is the machine and what its card says of it.
 	of func() (machines.ID, *cardInfo)
 	// short leaves out how long it has been connected, where room is
@@ -57,6 +61,27 @@ type connSwitch struct {
 	rated *meter.Meter
 }
 
+// switchDressed is a switch's theme saying its words, and switchBare
+// one gone bare: its chip's fill fades out with its words.
+var (
+	switchDressed = theme.Make("kakel.switch")
+	switchBare    = theme.Make("kakel.switch.bare", theme.Set(widget.StatusSwitchTint, float32(0)))
+)
+
+// wear has the switch's chip fade to how it looks bare, or saying its
+// words.
+func (c *connSwitch) wear(bare bool) {
+	if bare == c.bare {
+		return
+	}
+	c.bare = bare
+	if bare {
+		c.themed.Use(switchBare)
+		return
+	}
+	c.themed.Use(switchDressed)
+}
+
 // trafficFloor is the speed, in bytes a second, the traffic graph's
 // scale reaches up to at least: the pings an idle connection answers
 // draw low, not full height.
@@ -64,6 +89,7 @@ const trafficFloor = 4 << 10
 
 func newConnSwitch(w *Window, of func() (machines.ID, *cardInfo), graph bool) *connSwitch {
 	c := &connSwitch{sw: widget.NewStatusSwitch(""), w: w, of: of}
+	c.themed = widget.NewThemed(c.sw, switchDressed)
 	c.node = &switchGuard{c: c}
 	c.sw.OnChange = func(_ bool, u *gunim.UI) gunim.Intent { return c.act(u) }
 	if graph {
@@ -101,7 +127,7 @@ func (c *connSwitch) sync(now time.Time, u *gunim.UI) {
 		return
 	}
 	if m == c.syncedOn && info.state != c.state {
-		c.changed(info.state)
+		c.changed(info.state, u)
 	}
 	// Another machine's, as on a machine's page, is a new switch
 	c.state, c.syncedOn = info.state, m
@@ -174,8 +200,8 @@ func (c *connSwitch) hold() {
 func (c *connSwitch) held() bool { return time.Now().Before(c.heldTill) }
 
 // changed hears that the state went to to: held, but where it is what
-// the user asked for.
-func (c *connSwitch) changed(to cardState) {
+// the user asked for. u may be nil, as from a layout.
+func (c *connSwitch) changed(to cardState, u *gunim.UI) {
 	on := to == cardConnected || to == cardDialing
 	if !c.asked.IsZero() && on == c.askedOn && time.Since(c.asked) < mineFor {
 		c.asked = time.Time{}
@@ -183,6 +209,23 @@ func (c *connSwitch) changed(to cardState) {
 	}
 	c.asked = time.Time{}
 	c.hold()
+	c.letGo(u)
+}
+
+// letGo ends a press on the switch that began before its state changed
+// by itself: the press was meant for what the switch said then, so its
+// release does nothing. The switch hears it let go away from itself,
+// which springs its knob back and flips nothing; the real release then
+// finds no press. Nothing pressed, it hears nothing it acts on.
+func (c *connSwitch) letGo(u *gunim.UI) {
+	if u == nil && c.w != nil && c.w.cards != nil {
+		u = c.w.cards.ui
+	}
+	if u == nil {
+		return
+	}
+	away := geom.Pt(-1e6, -1e6)
+	c.sw.Handle(input.PointerUp{Pos: away, Button: input.ButtonPrimary, Time: time.Now()}, u)
 }
 
 // act does what flipping the switch does in the machine's state.
@@ -195,18 +238,23 @@ func (c *connSwitch) act(u *gunim.UI) gunim.Intent {
 	if card.share != nil {
 		return c.shareAct(*card, u)
 	}
-	c.asked, c.askedOn = c.acted, card.state == cardOff || card.state == cardLost
+	mine := func(on bool) { c.asked, c.askedOn = time.Now(), on }
 	switch card.state {
 	case cardOff:
+		mine(true)
 		return app.ConnectMachine{Machine: m}
 	case cardDialing:
+		mine(false)
 		return app.Disconnect{Machine: m}
 	case cardConnected:
-		c.w.disconnect(m, u)
+		// Asked first, it is the user's once they say Disconnect.
+		c.w.disconnectThen(m, u, func() { mine(false) })
 	case cardLost:
 		if _, _, far := m.Far(); far {
+			mine(false)
 			return app.ClearMachine{ID: m}
 		}
+		mine(true)
 		return app.ConnectMachine{Machine: m}
 	}
 	return nil
@@ -234,8 +282,8 @@ type switchGuard struct {
 	c *connSwitch
 }
 
-// Children implements [gunim.Composite]: the switch.
-func (g *switchGuard) Children() []gunim.Node { return []gunim.Node{g.c.sw} }
+// Children implements [gunim.Composite]: the switch, in its theme.
+func (g *switchGuard) Children() []gunim.Node { return []gunim.Node{g.c.themed} }
 
 // Layout implements [gunim.Node]: the switch's size.
 func (g *switchGuard) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Children) geom.Size {

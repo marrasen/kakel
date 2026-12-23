@@ -262,8 +262,11 @@ type serverCards struct {
 	rows   []sideItem
 	filter string
 	// compact says the pane is too narrow for cards side by side: each
-	// card is a line, its buttons icons at its end.
+	// card is a line, its buttons icons at its end. coming is how much
+	// wider the grid gets as the rail slides on to where it goes, which
+	// compact is decided by.
 	compact bool
+	coming  float32
 	// groups are the groups the cards stand in, in order, and heads their headings, by group key.
 	groups []gridGroup
 	heads  map[string]*groupHead
@@ -516,7 +519,7 @@ func (g *cardGrid) Children() []gunim.Node {
 func (g *cardGrid) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Children) geom.Size {
 	const pad = 16
 	width := max(c.Max.W, 1)
-	g.s.compact = width < compactBelow
+	g.s.compact = width+g.s.coming < compactBelow
 	at := childrenByNode(kids)
 	placed := map[gunim.Node]bool{}
 	y := float32(4)
@@ -1153,6 +1156,8 @@ func (r *sideRow) layoutCard(c gunim.Constraints, f gunim.Frame, kids gunim.Chil
 	// laid anew at once.
 	laid := r.headH != nil
 	flipped := laid && r.headCompact != compact
+	// resized says the card is laid at another width than last time.
+	var resized bool
 	if len(r.chipFades) != len(r.chips) {
 		r.chipFades = make([]*anim.Float, len(r.chips))
 		r.rooms = make([]*anim.Float, len(r.chips))
@@ -1241,18 +1246,23 @@ func (r *sideRow) layoutCard(c gunim.Constraints, f gunim.Frame, kids gunim.Chil
 		return r.twin.Layout(gunim.Constraints{Max: geom.Sz(c.Max.W, cardChipHeight)}, f, gunim.Children{}).W
 	}
 	// words has the bottom buttons say their words, or fold them away,
-	// which a narrow card says as the pointer rests on them instead.
-	words := func(on bool) {
-		u := r.w.cards.ui
-		if !laid || flipped {
-			u = nil
-		}
+	// which a narrow card says as the pointer rests on them instead. A
+	// button growing into its room or shrinking out of it says none: its
+	// words come only once it is all there, as they fit, and go first.
+	words := func(on func(i int) bool) {
 		for i, word := range r.chipWords() {
+			say := on(i) && open[i] > 0.999 && r.rooms[i].Target() == 1
 			r.chips[i].Label, r.chips[i].Tooltip = word, ""
-			if !on {
+			if !say {
 				r.chips[i].Tooltip = word
 			}
-			r.chips[i].SetLabelFolded(!on, u)
+			// Folded or unfolded over frames where it shows; at once where
+			// it doesn't, as before it grows in.
+			u := r.w.cards.ui
+			if !laid || flipped || !in[i] || resized {
+				u = nil
+			}
+			r.chips[i].SetLabelFolded(!say, u)
 		}
 	}
 	for i, word := range r.chipWords() {
@@ -1263,7 +1273,7 @@ func (r *sideRow) layoutCard(c gunim.Constraints, f gunim.Frame, kids gunim.Chil
 	badge := float32(cardBadge)
 	if compact {
 		badge = 30
-		words(false)
+		words(func(int) bool { return false })
 		// From the end: ⋯, the gear, the chip, Files, Terminal.
 		x := c.Max.W - cardPad
 		for _, i := range []int{chipMore, chipGear, -1, chipFiles, chipTerminal} {
@@ -1272,7 +1282,7 @@ func (r *sideRow) layoutCard(c gunim.Constraints, f gunim.Frame, kids gunim.Chil
 				if local {
 					continue
 				}
-				s = conn.Layout(gunim.Constraints{Max: geom.Sz(c.Max.W, cardChipHeight)})
+				s = r.connLay(conn, true, !laid || flipped, c.Max.W, f)
 				x -= s.W
 				connAt, connW = geom.Pt(x, (h-s.H)/2), s.W
 				x -= cardChipGap
@@ -1310,12 +1320,18 @@ func (r *sideRow) layoutCard(c gunim.Constraints, f gunim.Frame, kids gunim.Chil
 		// the chip's.
 		y := h - cardPad - cardChipHeight
 		room := c.Max.W - 2*cardPad
+		// A card resized follows the window at once, as the rest of it
+		// does: its switch's words and its buttons' go or come in a frame.
+		resized = r.connRoom != 0 && r.connRoom != room
+		r.connRoom = room
 		// The tags take their room too: the chip says less, and the
 		// buttons lose their words, before a tag gives way.
 		var tw float32
+		tagW := make([]float32, len(r.tags))
 		for i := range r.tags {
 			if s := kids.At(2 + len(r.chips) + 1 + i).Layout(gunim.Constraints{Max: geom.Sz(room, cardChipHeight)}); s.W > 0 {
 				tw += s.W + cardChipGap
+				tagW[i] = s.W
 			}
 		}
 		// fit says whether the buttons fit, saying their words or not, as
@@ -1345,7 +1361,26 @@ func (r *sideRow) layoutCard(c gunim.Constraints, f gunim.Frame, kids gunim.Chil
 		if !fits {
 			fit(false)
 		}
-		words(fits)
+		// to is the switch as it stands once there, which the tags make
+		// room for.
+		to := cs
+		if !local {
+			cs = r.connLay(conn, r.conn.sw.Bare, !laid || flipped || resized, room, f)
+		}
+		// The buttons' words come only once there is room for them by
+		// the others as they stand now: the switch going bare, a button
+		// growing in, still without its words. Terminal says its words
+		// first.
+		words(func(i int) bool {
+			if !fits {
+				return false
+			}
+			files := natural(chipFiles, true) * open[chipFiles]
+			if i == chipFiles {
+				files = natural(chipFiles, false)
+			}
+			return natural(chipTerminal, false)+files+2*cardChipGap+cs.W+tw <= room+0.5
+		})
 		x = cardPad
 		for _, i := range []int{chipTerminal, chipFiles} {
 			s := layout(i)
@@ -1360,8 +1395,32 @@ func (r *sideRow) layoutCard(c gunim.Constraints, f gunim.Frame, kids gunim.Chil
 		r.tagsAt = x
 		r.tagEnd = c.Max.W - cardPad
 		if !local {
+			r.tagEnd -= to.W + cardChipGap
+		}
+		// Nor does the switch, its words coming back, widen onto buttons
+		// still folding theirs away, or onto the tags that stay: it takes
+		// what they leave it.
+		end := x
+		for _, w := range tagW {
+			if w > 0 && end+w <= r.tagEnd+0.5 {
+				end += w + cardChipGap
+			}
+		}
+		if most := c.Max.W - cardPad - end; !local && cs.W > most {
+			sw := r.conn.sw
+			bare := sw.Bare
+			sw.Bare = true
+			bw := conn.Layout(gunim.Constraints{Max: geom.Sz(room, cardChipHeight)}).W
+			sw.Bare = bare
+			if w := max(most, bw); w < cs.W {
+				sw.Bare = false
+				cs = conn.Layout(gunim.Constraints{Min: geom.Sz(w, 0), Max: geom.Sz(w, cardChipHeight)})
+			} else {
+				conn.Layout(gunim.Constraints{Min: geom.Sz(cs.W, 0), Max: geom.Sz(cs.W, cardChipHeight)})
+			}
+		}
+		if !local {
 			connAt, connW = geom.Pt(c.Max.W-cardPad-cs.W, y+(cardChipHeight-cs.H)/2), cs.W
-			r.tagEnd -= cs.W + cardChipGap
 		}
 	}
 	for i := range r.chips {
@@ -1384,6 +1443,13 @@ func (r *sideRow) layoutCard(c gunim.Constraints, f gunim.Frame, kids gunim.Chil
 	base := 2 + len(r.chips) + 1
 	x := r.tagsAt
 	fits, past := make([]bool, len(r.tags)), compact
+	// cut is where the switch stands now, wider than it will be as its
+	// words go: a tag fading out is narrowed to before it.
+	cut := r.tagEnd
+	if !local {
+		cut = min(cut, connAt.X-cardChipGap)
+	}
+	r.tagCut = cut
 	for i := range r.tags {
 		k := kids.At(base + i)
 		if compact {
@@ -1396,7 +1462,7 @@ func (r *sideRow) layoutCard(c gunim.Constraints, f gunim.Frame, kids gunim.Chil
 		// chip widening never lies on one.
 		past = past || x+s.W > r.tagEnd+0.5
 		if past {
-			s = k.Layout(gunim.Constraints{Max: geom.Sz(max(r.tagEnd-x, 0), cardChipHeight)})
+			s = k.Layout(gunim.Constraints{Max: geom.Sz(max(cut-x, 0.01), cardChipHeight)})
 		}
 		k.Place(geom.Pt(x, h-cardPad-cardChipHeight+(cardChipHeight-s.H)/2))
 		fits[i] = !past
@@ -1422,6 +1488,39 @@ func (r *sideRow) layoutCard(c gunim.Constraints, f gunim.Frame, kids gunim.Chil
 		}
 	}
 	return geom.Sz(c.Max.W, h)
+}
+
+// connLay lays the card's switch out bare, or saying its words: going
+// bare it narrows over frames, its words fading where they are cut and
+// its chip's fill with them, and widens so again as they come back. jump
+// takes it there at once, as on a card laid anew.
+func (r *sideRow) connLay(conn gunim.Child, bare, jump bool, maxW float32, f gunim.Frame) geom.Size {
+	to := anim.OnOff(!bare)
+	if r.connWords == nil {
+		r.connWords = anim.NewFloat(to)
+		r.Add(r.connWords)
+	}
+	switch {
+	case jump:
+		r.connWords.Jump(to)
+	case r.connWords.Target() != to:
+		r.connWords.Animate(to, widget.Settle.Get(f.Theme))
+		f.RedrawAt(f.Now)
+	}
+	r.conn.wear(bare)
+	sw, v := r.conn.sw, min(max(r.connWords.Value(), 0), 1)
+	limit := gunim.Constraints{Max: geom.Sz(maxW, cardChipHeight)}
+	if v < 0.001 || v > 0.999 {
+		sw.Bare = v < 0.5
+		return conn.Layout(limit)
+	}
+	// On its way: laid saying its words, as wide as how far it is.
+	sw.Bare = true
+	bw := conn.Layout(limit).W
+	sw.Bare = false
+	fw := conn.Layout(limit).W
+	w := bw + (fw-bw)*v
+	return conn.Layout(gunim.Constraints{Min: geom.Sz(w, 0), Max: geom.Sz(w, cardChipHeight)})
 }
 
 // cardHeight is a card's header's height: a line when compact, else
@@ -1524,7 +1623,7 @@ func (r *sideRow) paintCard(p *paint.Painter, f gunim.Frame, box geom.Size, kids
 			if v < 0.99 {
 				// The bottom row, where the tags stand, up to the chip: a
 				// tag going for want of room never draws over it.
-				row := geom.Rc(0, box.H-cardPad-cardChipHeight-8, max(r.tagEnd, 0), cardChipHeight+16)
+				row := geom.Rc(0, box.H-cardPad-cardChipHeight-8, max(r.tagCut, 0), cardChipHeight+16)
 				end := p.Layer(paint.LayerOpts{Opacity: v, Bounds: row, Clip: true})
 				kids.At(i).Paint(p)
 				end()
