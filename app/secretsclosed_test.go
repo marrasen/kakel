@@ -582,7 +582,12 @@ func (f *listingFile) ApplySync(saves uint64, c secrets.SyncChange) error {
 func TestAComputerGivenTheKeySinceTheLastLookLeavesTheList(t *testing.T) {
 	desk, lap := syncedPair(t)
 	waitAll(t, "it synced", func() bool { return itemOf(t, desk, "Bank").Synced }, desk, lap)
-	desk.sync.stand.Readers = []string{desk.net.info.Device} // as before the laptop's key
+	// As before the laptop's key, the page's roster too.
+	desk.sync.stand.Readers = []string{desk.net.info.Device}
+	old, sec := *desk.net.roster, *desk.net.roster.Secrets
+	sec.Readers = slices.DeleteFunc(slices.Clone(sec.Readers), func(rd network.SecretsReader) bool { return rd.Device != desk.net.info.Device })
+	old.Secrets = &sec
+	desk.net.roster = &old
 	name := lap.net.info.DeviceName
 	q := removeClick(t, desk, lap.net.info.Device)
 	desk.handle(asIs(q, "", nil, nil))
