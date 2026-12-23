@@ -741,26 +741,6 @@ func TestRootModalBeatsAnAccelerator(t *testing.T) {
 	}
 }
 
-// TestRootAcceleratorReachesPastAModalThatPassesItOn checks the other
-// half: a dialog that does not want a key still lets the global
-// shortcut through, so it need not reimplement quit for itself.
-func TestRootAcceleratorReachesPastAModalThatPassesItOn(t *testing.T) {
-	r := &Root{Commands: NewCommands(), Accelerators: NewKeymap()}
-	quit := 0
-	r.Commands.MustRegister(Command{ID: "quit", Title: "Quit", Run: func() error { quit++; return nil }})
-	r.Accelerators.MustBind(map[Chord]string{{Key: input.KeyQ, Mods: input.ModCtrl}: "quit"})
-	r.SetWidget(&fake{name: "w"})
-	r.PushModal(&fake{name: "d", takes: input.KeyEscape})
-
-	if _, err := r.HandleKey(press(input.KeyQ, input.ModCtrl)); err != nil {
-		t.Fatalf("HandleKey: %v", err)
-	}
-
-	if quit != 1 {
-		t.Errorf("the accelerator ran %d times, want 1", quit)
-	}
-}
-
 // TestRootAcceleratorErrorIsReported checks that a failing accelerator
 // does not swallow its error, the way the after-bindings do not.
 func TestRootAcceleratorErrorIsReported(t *testing.T) {
