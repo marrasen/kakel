@@ -203,7 +203,7 @@ func (m *Member) agreed(ctx context.Context) (*network.Roster, error) {
 		names, same := before.RelayNames(), true
 		for i, rl := range before.Relays {
 			err := Part(ctx, answerWithin, rl.Address, func(each context.Context) error {
-				c := m.clientAs(rl, m.Keys.Device)
+				c := m.clientAs(rl, m.keys().Device)
 				defer c.Close()
 				if _, _, err := m.Sync(each, c, 0); err != nil {
 					return err

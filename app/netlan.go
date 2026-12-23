@@ -959,16 +959,32 @@ const lanRouteSuffix = " lan"
 const lanRelayWithin = 5 * time.Second
 
 // netRelayLAN tries the relay rl at the LAN addresses it said it listens
-// on, lans, off the program's goroutine. The roster may name it by a
-// public name, which gives its public address even at home: then this
-// is how kakel learns it is on the relay's LAN. Only an address in the
-// prefix of a known network this computer is on now is tried, and only
-// a connection whose certificate matched the roster's pin is noted, so
-// a café with the same prefix makes nothing home. A network the relay
-// was reached on so is home from the next look on (netLANSee).
-func (a *app) netRelayLAN(ctx context.Context, m *netmember.Member, rl network.Relay, lans []string) {
+// on, over TCP at lans and, a hub, over UDP at hubLANs, off the program's
+// goroutine. The roster may name it by a public name, which gives its
+// public address even at home, and a hub is reached every way at once,
+// loopback too for the kakel beside it: whichever way won the control
+// socket may say nothing of the LAN. So each address at home is tried on
+// its own, and this is how kakel learns it is on the relay's LAN (#507).
+// Only an address in the prefix of a known network this computer is on now
+// is tried, and only a connection whose certificate matched the roster's
+// pin is noted, so a café with the same prefix makes nothing home. A
+// network the relay was reached on so is home from the next look on
+// (netLANSee).
+func (a *app) netRelayLAN(ctx context.Context, m *netmember.Member, rl network.Relay, lans, hubLANs []string) {
 	nets := lanNets()
+	type way struct {
+		at  string
+		hub bool
+	}
+	var ways []way
+	for _, s := range hubLANs {
+		ways = append(ways, way{s, true})
+	}
 	for _, s := range lans {
+		ways = append(ways, way{s, false})
+	}
+	for _, w := range ways {
+		s := w.at
 		if !lanDialable(s) {
 			continue
 		}
@@ -976,7 +992,15 @@ func (a *app) netRelayLAN(ctx context.Context, m *netmember.Member, rl network.R
 		if !slices.ContainsFunc(nets, func(n lanNet) bool { return n.Known && n.Prefix.Contains(at) }) {
 			continue
 		}
-		c := m.ClientOf(network.Relay{Address: s, Pin: rl.Pin})
+		var c *relay.NetworkClient
+		if w.hub {
+			c = m.ClientAtHome(rl, s)
+		} else {
+			c = m.ClientOf(network.Relay{Address: s, Pin: rl.Pin})
+		}
+		if c == nil {
+			continue
+		}
 		c.Verified = a.netRouteTo(rl.Address + lanRouteSuffix)
 		tctx, cancel := context.WithTimeout(ctx, lanRelayWithin)
 		_, err := c.Rosters(tctx, math.MaxUint64)

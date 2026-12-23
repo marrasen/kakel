@@ -437,7 +437,7 @@ func (s *syncer) load() error {
 	if err != nil {
 		return err
 	}
-	ring, err := s.m.Store.Keyring(s.m.Keys.Box)
+	ring, err := s.m.Store.Keyring(s.m.keys().Box)
 	if err != nil {
 		return err
 	}
@@ -1738,7 +1738,7 @@ func (s *syncer) reseal(sl network.Sealed) (network.Sealed, error) {
 	if !ok {
 		return network.Sealed{}, network.ErrNoKey
 	}
-	again, err := network.Seal(s.r, sr, key, s.m.Info.Device, s.m.Keys.Device)
+	again, err := network.Seal(s.r, sr, key, s.m.Info.Device, s.m.keys().Device)
 	if err != nil {
 		return network.Sealed{}, err
 	}
@@ -1845,7 +1845,7 @@ func (m *Member) syncRoster(ctx context.Context, c *relay.NetworkClient, full bo
 	if err != nil {
 		return err
 	}
-	if bytes.Equal(c.Key, m.Keys.Device) {
+	if bytes.Equal(c.Key, m.keys().Device) {
 		m.letsNewKeysIn(c.Addr)
 	}
 	if !full && m.goesElsewhere(ctx, c, r, p) {
@@ -2406,7 +2406,7 @@ func (m *Member) readWider(ctx context.Context, rls []network.Relay, parent uint
 	out := make([]wider, len(rls))
 	var wg sync.WaitGroup
 	for i, rl := range rls {
-		c := m.clientAs(rl, m.Keys.Device)
+		c := m.clientAs(rl, m.keys().Device)
 		wg.Go(func() {
 			defer c.Close()
 			each, cancel := context.WithTimeout(ctx, widenEach)

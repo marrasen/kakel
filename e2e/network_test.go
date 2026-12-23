@@ -2152,4 +2152,7 @@ type netDevice struct {
 	This, Online   bool
 	Path, Via      string
 	ForwardAgent   bool
+	// Direct are the LAN addresses it listens on, as its device record
+	// says.
+	Direct []string
 }

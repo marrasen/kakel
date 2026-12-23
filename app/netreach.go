@@ -463,10 +463,7 @@ func (a *app) netStay(ctx context.Context, m *netmember.Member, st *netStayHere)
 					a.events <- a.showNetwork
 				}
 			case relay.EventLAN:
-				if m.SetHubLAN(addr, e.HubLAN) && len(e.HubLAN) > 0 {
-					log.Printf("network: the hub at %s answers at home on %s", st.rl.Where(), strings.Join(e.HubLAN, ", "))
-				}
-				go a.netRelayLAN(ctx, m, st.rl, e.LAN)
+				a.netHeardLAN(ctx, m, st.rl, e)
 			}
 		},
 		Knock: func(c *relay.NetworkClient, ticket, from string, behind <-chan struct{}) {
@@ -524,6 +521,16 @@ func (a *app) netStay(ctx context.Context, m *netmember.Member, st *netStayHere)
 		}
 	}()
 	go st.stay.Run(ctx)
+}
+
+// netHeardLAN takes what the relay rl said of where it answers on its own
+// LANs (relay.EventLAN), off the program's goroutine: kept for the next
+// try, and tried now, so this kakel learns whether it is on that LAN.
+func (a *app) netHeardLAN(ctx context.Context, m *netmember.Member, rl network.Relay, e relay.NetEvent) {
+	if m.SetHubLAN(rl.Address, e.HubLAN) && len(e.HubLAN) > 0 {
+		log.Printf("network: the hub at %s answers at home on %s", rl.Where(), strings.Join(e.HubLAN, ", "))
+	}
+	go a.netRelayLAN(ctx, m, rl, e.LAN, e.HubLAN)
 }
 
 // knockWaits is how long a knock waits for what its relay told of before

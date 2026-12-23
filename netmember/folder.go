@@ -15,6 +15,7 @@ import (
 
 	"github.com/marrasen/kakel/internal/filelock"
 	"github.com/marrasen/kakel/internal/keyseal"
+	"github.com/marrasen/kakel/internal/newfile"
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/relay"
 )
@@ -43,7 +44,10 @@ const (
 func (m *Member) Here() bool { return !errors.Is(m.isOurs(), ErrNotOurs) }
 
 // isOurs is nil while m's folder holds what m was opened from, and ErrNotOurs when it
-// doesn't. Any other error says that this can't be told.
+// doesn't. Any other error says that this can't be told. A member.json with no folder
+// mark is an older kakel's write (v0.12.2-beta.32 and before know none), of this
+// folder where it names this kakel's device ID: a join of its own would have new keys,
+// and so another ID.
 func (m *Member) isOurs() error {
 	b, err := readShared(filepath.Join(m.Dir, memberFile))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -56,7 +60,7 @@ func (m *Member) isOurs() error {
 	if err := json.Unmarshal(b, &now); err != nil {
 		return err
 	}
-	if now.Folder != m.Told().Folder {
+	if told := m.Told(); now.Folder != told.Folder && !(now.Folder == "" && now.Device == told.Device) {
 		return ErrNotOurs
 	}
 	return nil
@@ -65,6 +69,18 @@ func (m *Member) isOurs() error {
 // ours runs do while m's folder is locked and its own: no other kakel takes it away or
 // puts another in its place meanwhile. With ErrNotOurs do isn't run.
 func (m *Member) ours(do func() error) error {
+	return m.locked(func() error {
+		if err := m.isOurs(); err != nil {
+			return err
+		}
+		return do()
+	})
+}
+
+// locked runs do while m's folder is locked: no other kakel on the folder changes
+// member.json, takes the folder away or puts another in its place meanwhile. With
+// the folder gone it is ErrNotOurs, and do isn't run.
+func (m *Member) locked(do func() error) error {
 	path := filepath.Join(m.Dir, folderLock)
 	for end := time.Now().Add(folderWait); ; time.Sleep(5 * time.Millisecond) {
 		f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
@@ -81,15 +97,13 @@ func (m *Member) ours(do func() error) error {
 			mine, merr := f.Stat()
 			now, nerr := os.Stat(path)
 			if merr != nil || nerr != nil || !os.SameFile(mine, now) {
+				_ = filelock.Unlock(f)
 				_ = f.Close()
 				continue
 			}
 		}
 		if ok || errors.Is(err, filelock.ErrUnsupported) {
 			defer func() { _ = filelock.Unlock(f); _ = f.Close() }()
-			if err := m.isOurs(); err != nil {
-				return err
-			}
 			return do()
 		}
 		_ = f.Close()
@@ -108,7 +122,7 @@ func (m *Member) ours(do func() error) error {
 // items of its vault file kept on this computer only stays beside the folder
 // (keptFile), so that joining again doesn't send one.
 func (m *Member) Leave() error {
-	gone := m.Dir
+	gone, told := m.Dir, m.Told()
 	err := m.ours(func() error {
 		dropKeys(m.Dir, m.Info.Network)
 		gone = goneFolder(m.Dir)
@@ -116,26 +130,119 @@ func (m *Member) Leave() error {
 	})
 	switch {
 	case errors.Is(err, ErrNotOurs):
-		if there(filepath.Join(m.Dir, memberFile)) {
-			return err
-		}
 		// Taken away already. What something wrote there since, as it went, goes.
-		return removeFolder(m.Dir)
+		return removeAside(m.Dir, nil, false)
 	case err != nil && there(filepath.Join(m.Dir, memberFile)):
 		return err
 	}
+	if gone == m.Dir {
+		// It didn't move while it was locked: on Windows the lock file open in it
+		// holds it in its place. It moves now, unlocked, and a newer one that took
+		// its place meanwhile goes back.
+		return removeAside(m.Dir, &told, true)
+	}
 	return removeFolder(gone)
 }
+
+// removeAside removes the folder dir, which is told's, or with told nil, the place
+// of a folder that was taken away, where something wrote as it went. Never by its
+// name: a newer join or membership may settle there at any moment (settle), and
+// would go with it. It is moved out of the place in one step first, and put back
+// where it turns out to be such a one (ErrNotOurs). One that can't be moved, as
+// while another program has a file in it open, is removed by its name with byName,
+// and else stays, for settle to take away.
+func removeAside(dir string, told *Info, byName bool) error {
+	if !leftBy(dir, told) {
+		return ErrNotOurs
+	}
+	if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	gone := goneFolderSoon(dir)
+	if gone == dir {
+		if !byName {
+			return nil
+		}
+		return removeFolder(dir)
+	}
+	if !leftBy(gone, told) {
+		if err := os.Rename(gone, dir); err != nil {
+			// DropHalfJoined puts it back at the next start.
+			return fmt.Errorf("a newer copy of the network took the place of the one that went, and couldn't be put back from %s: %w", gone, err)
+		}
+		return ErrNotOurs
+	}
+	return removeFolder(gone)
+}
+
+// leftBy reports whether the folder at dir may go with told's: member.json there is
+// told's, or there is none. With told nil only none is.
+func leftBy(dir string, told *Info) bool {
+	b, err := readShared(filepath.Join(dir, memberFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return true
+	}
+	if err != nil || told == nil {
+		return false
+	}
+	var i Info
+	if json.Unmarshal(b, &i) != nil {
+		return true
+	}
+	return i.Network == told.Network && (i.Folder == told.Folder || i.Folder == "" && i.Device == told.Device)
+}
+
+// renameFolder is os.Rename for a network's folder; a test has it fail, as it does
+// on Windows while a file in the folder is open.
+var renameFolder = os.Rename
 
 // goneFolder moves the folder dir out of its place, so that it goes as one, and returns
 // where it is now: dir still where it can't be moved, as on Windows while a file in it
 // is open.
 func goneFolder(dir string) string {
 	to := filepath.Join(filepath.Dir(dir), "."+strings.TrimPrefix(filepath.Base(dir), ".")+"."+network.NewID()+goneSuffix)
-	if err := os.Rename(dir, to); err != nil {
+	if err := renameFolder(dir, to); err != nil {
 		return dir
 	}
 	return to
+}
+
+// goneFolderSoon is goneFolder, tried again for a second while the folder can't be
+// moved, as on Windows while another program has a file in it open for a moment.
+func goneFolderSoon(dir string) string {
+	gone := dir
+	_ = newfile.Again(func() error {
+		if gone = goneFolder(dir); gone == dir {
+			return errors.New("not moved")
+		}
+		return nil
+	})
+	return gone
+}
+
+// putBack puts gone, a folder moved out of its place in Base(root) to look at it,
+// back where it was, where it holds a member.json and its keys and nothing has
+// taken its place: kakel stopped before it put back a newer join or membership
+// (removeAside). One that went as this kakel left has no keys any more (Leave), and
+// is not put back. It reports whether it did.
+func putBack(root, gone string) (bool, error) {
+	name, ok := strings.CutSuffix(strings.TrimPrefix(filepath.Base(gone), "."), goneSuffix)
+	id, mark, two := strings.Cut(name, ".")
+	if !ok || !two || !network.ValidID(id) || !network.ValidID(mark) {
+		return false, nil
+	}
+	if !there(filepath.Join(gone, memberFile)) || !there(filepath.Join(gone, keysFile)) {
+		return false, nil
+	}
+	to := filepath.Join(Base(root), id)
+	if there(filepath.Join(to, memberFile)) {
+		return false, nil
+	}
+	// What is left there, with no member.json, is nothing (as settle takes it).
+	if err := os.RemoveAll(to); err != nil {
+		return false, err
+	}
+	return true, os.Rename(gone, to)
 }
 
 // dropKeys removes what the keyring holds of the network kept in dir.

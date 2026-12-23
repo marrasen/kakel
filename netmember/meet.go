@@ -333,7 +333,7 @@ func (m *Member) Heard(ctx context.Context, h serve.NetHello) (took bool, behind
 // behindHeads lists the records the heads held name at a later revision
 // than this kakel holds, by ID.
 func (m *Member) behindHeads(r *network.Roster) []string {
-	ring, err := m.Store.Keyring(m.Keys.Box)
+	ring, err := m.Store.Keyring(m.keys().Box)
 	if err != nil {
 		return nil
 	}

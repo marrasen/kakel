@@ -418,7 +418,12 @@ type Window struct {
 	serverIDs     []string
 	paletteIDs    []string
 	paletteChips  [][]string
-	paletteLast   map[machines.ID]string
+	// palettePicks are what the palette's lines for one of a list send,
+	// a saved command, tunnel or folder, by their command, as the list
+	// was when the palette's was made: the list may change while it is
+	// open, and a line picked runs what it shows.
+	palettePicks map[string]gunim.Intent
+	paletteLast  map[machines.ID]string
 	// menus are the bar's menus as made last, and subs the lines of
 	// their lines' submenus, as w.layout's. picks are what the lines
 	// of the menus the bar has run, and barStale says newer menus wait
@@ -514,6 +519,11 @@ func NewWindow(sh *screen.Shells, keys *ui.Keymap, all []look.Themed) *Window {
 		case i == len(w.palette.Items) && joinLink != "":
 			return app.JoinShare{Link: joinLink}
 		case i < len(w.paletteIDs):
+			if in, ok := w.palettePicks[w.paletteIDs[i]]; ok {
+				w.afterUnlock = ""
+				u.Send(w, in)
+				break
+			}
 			w.run(w.paletteIDs[i], u)
 		}
 		return nil
@@ -1574,7 +1584,7 @@ func (w *Window) servers(saved []remote.Host) {
 			}
 		}
 	}()
-	w.palette.Items, w.paletteIDs, w.paletteChips = nil, nil, nil
+	w.palette.Items, w.paletteIDs, w.paletteChips, w.palettePicks = nil, nil, nil, map[string]gunim.Intent{}
 	machineLine := func(m machines.ID) {
 		where, ic := w.nameOf(m), icon.Server
 		var note string
@@ -1698,7 +1708,9 @@ func (w *Window) servers(saved []remote.Host) {
 		for i, f := range w.foldersOn(m) {
 			w.palette.Items = append(w.palette.Items, widget.PaletteItem{Title: f.Label(), Detail: where, Icon: icon.Folder,
 				Also: []string{"files", "favourite", "new file manager", f.Path}})
-			w.paletteIDs = append(w.paletteIDs, "conn.files."+w.cmdName(m)+"."+strconv.Itoa(i+1))
+			id := "conn.files." + w.cmdName(m) + "." + strconv.Itoa(i+1)
+			w.paletteIDs = append(w.paletteIDs, id)
+			w.palettePicks[id] = app.OpenFilesOn{Machine: m, Path: f.Path}
 		}
 	}
 	// Each shell here by its name, the one a new terminal starts said;
@@ -1737,8 +1749,10 @@ func (w *Window) servers(saved []remote.Host) {
 		}
 	}
 	for i, it := range w.savedCommandItems() {
+		id := "conn.saved." + strconv.Itoa(i+1)
 		w.palette.Items = append(w.palette.Items, it)
-		w.paletteIDs = append(w.paletteIDs, "conn.saved."+strconv.Itoa(i+1))
+		w.paletteIDs = append(w.paletteIDs, id)
+		w.palettePicks[id] = app.RunSavedCommand{Saved: w.savedCommands[i]}
 	}
 	for _, name := range w.fonts {
 		id := app.FontCommandID(name)
@@ -1746,8 +1760,10 @@ func (w *Window) servers(saved []remote.Host) {
 		w.paletteIDs = append(w.paletteIDs, id)
 	}
 	for i, it := range w.savedTunnelItems() {
+		id := "conn.savedtunnel." + strconv.Itoa(i+1)
 		w.palette.Items = append(w.palette.Items, it)
-		w.paletteIDs = append(w.paletteIDs, "conn.savedtunnel."+strconv.Itoa(i+1))
+		w.paletteIDs = append(w.paletteIDs, id)
+		w.palettePicks[id] = app.OpenSavedTunnel{Saved: w.savedTunnels[i]}
 	}
 }
 

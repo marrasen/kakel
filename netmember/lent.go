@@ -99,7 +99,7 @@ func (m *Member) lentRecords(each func(rec network.Record, keys []LentKey)) erro
 	if err != nil {
 		return err
 	}
-	ring, err := m.Store.Keyring(m.Keys.Box)
+	ring, err := m.Store.Keyring(m.keys().Box)
 	if err != nil {
 		return err
 	}

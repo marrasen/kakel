@@ -222,6 +222,9 @@ type e2eDevice struct {
 	Via string
 	// ForwardAgent says Forward agent is on for it here (#356).
 	ForwardAgent bool
+	// Direct are the LAN addresses its device record says it listens on,
+	// as this kakel tries them (Direct at home, #507).
+	Direct []string
 }
 
 // e2eSharedMachine is a machine shared with every kakel in the network.
@@ -644,7 +647,8 @@ func e2eNetworkOf(a *app) e2eNetwork {
 	n := a.st.Network
 	out := e2eNetwork{ID: n.ID, Name: n.Name, Roster: int(n.Roster), Admin: n.Admin, Sync: n.Sync}
 	for _, d := range n.Devices {
-		out.Devices = append(out.Devices, e2eDevice{ID: d.ID, Name: d.Name, Role: d.Role, This: d.This, Online: d.Online, Path: d.Path, Via: d.Via, ForwardAgent: d.ForwardAgent})
+		out.Devices = append(out.Devices, e2eDevice{ID: d.ID, Name: d.Name, Role: d.Role, This: d.This, Online: d.Online, Path: d.Path, Via: d.Via, ForwardAgent: d.ForwardAgent,
+			Direct: a.netDirects(d.ID)})
 	}
 	for _, rl := range n.Relays {
 		out.Relays = append(out.Relays, e2eNetRelay{Name: rl.Name, Address: rl.Address, Pin: rl.Fingerprint, Reached: rl.Reached, WireGuard: rl.WireGuard})

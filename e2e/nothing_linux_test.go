@@ -977,7 +977,46 @@ func (d *newcomer) laptopJoins() {
 	line := d.line(d.desktop, d.dw, "Laptop or desktop")
 	d.startLaptop()
 	d.joinsWith(d.desktop, d.laptop, d.lw, line, 2)
+	d.meetAtHome()
 	d.bothWays()
+	d.directAtHome()
+}
+
+// meetAtHome waits for the desktop and the laptop, both at home, to learn
+// that they are on the hub's LAN, listen there, and hear where the other
+// listens: soon after the laptop joined (#507).
+func (d *newcomer) meetAtHome() {
+	d.t.Helper()
+	for _, k := range []struct {
+		k     *kakel
+		other string
+	}{{d.desktop, robinLaptop}, {d.laptop, robinDesktop}} {
+		d.awaitNet(k.k, "#507", "where "+k.other+" listens at home", 30*time.Second, func() string {
+			for _, dev := range k.k.state().Network.Devices {
+				if dev.Name == k.other && len(dev.Direct) > 0 {
+					return ""
+				}
+			}
+			return fmt.Sprintf("devices %+v", k.k.state().Network.Devices)
+		})
+	}
+}
+
+// directAtHome checks that the windows bothWays opened at home, between
+// the desktop and the laptop, went straight over the LAN, not through the
+// hub (#507).
+func (d *newcomer) directAtHome() {
+	d.t.Helper()
+	for _, k := range []struct {
+		k     *kakel
+		other string
+	}{{d.desktop, robinLaptop}, {d.laptop, robinDesktop}} {
+		for _, dev := range k.k.state().Network.Devices {
+			if dev.Name == k.other && dev.Path != "direct" {
+				d.t.Fatalf("step %d: at home, %s reaches %s through the hub, not directly on the LAN (#507): %+v", d.n, k.k.name, k.other, dev)
+			}
+		}
+	}
 }
 
 // bothWays opens a window on the first computer from the laptop, and on
