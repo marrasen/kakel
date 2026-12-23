@@ -88,7 +88,7 @@ var ErrHubLost = errors.New("the connection to the hub was lost")
 // this computer moved to another network and the hub was silent on it
 // since: what was asked on it is asked again over the new one. It is
 // ErrHubLost too.
-var ErrHubMoved = fmt.Errorf("%w, as this computer moved to another network", ErrHubLost)
+var ErrHubMoved = fmt.Errorf("%w, and a new one took its place", ErrHubLost)
 
 // hubConfig is how QUIC runs on both ends. streamMost is how much one
 // stream may have under way unread.
