@@ -270,9 +270,9 @@ func TestAPasswordFromAnotherComputerAsksBeforeItsFirstUseHere(t *testing.T) {
 	lap.handle(TypeSecret{ID: id, Into: "p1"})
 	answerAsk(t, "Use the password Bank on this computer?", AskAnswered{Yes: true}, lap)
 	waitAll(t, "it used", func() bool { _, _, asks := lap.firstUse(id, ""); return !asks }, lap)
-	// What the desktop made there never asks.
-	if _, _, asks := lap.firstUse("nothing like it", ""); asks {
-		t.Error("an unknown item asks")
+	// An item it doesn't know asks: what it is can't be told.
+	if _, _, asks := lap.firstUse("nothing like it", ""); !asks {
+		t.Error("an unknown item asks nothing")
 	}
 }
 

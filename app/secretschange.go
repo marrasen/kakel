@@ -260,6 +260,28 @@ func (a *app) secretsChangeState() *SecretsChange {
 	return out
 }
 
+// secretsChangePutBack keeps the item record on the list as it is put back,
+// now under its own ID, id, ticked or not as it was: the computer removed
+// could read it, and it is here again to change.
+func (a *app) secretsChangePutBack(record, id string) {
+	a.secretsLocalRead()
+	c := a.sync.local.Change
+	if c == nil {
+		return
+	}
+	i := slices.IndexFunc(c.Items, func(ci changeItem) bool { return ci.ID == goneID(record) })
+	if i < 0 {
+		return
+	}
+	if slices.ContainsFunc(c.Items, func(ci changeItem) bool { return ci.ID == id }) {
+		c.Items = slices.Delete(c.Items, i, i+1)
+	} else {
+		c.Items[i].ID = id
+	}
+	a.secretsLocalSave()
+	a.secretsSyncShown()
+}
+
 // joinDot is a and b, with a dot between where both say something.
 func joinDot(a, b string) string {
 	if a == "" {

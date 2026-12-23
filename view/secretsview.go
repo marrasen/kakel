@@ -565,7 +565,12 @@ func (w *Window) showSecretEdits(st app.Secrets, u *gunim.UI) {
 		}
 		w.secretEditSeen = e.Seq
 		it := e.Item
-		w.secretForm(it.Kind, &it, e.Value, u)
+		if e.Again != "" {
+			// Open again with what was typed, which couldn't be saved.
+			w.secretFormOf(it.Kind, &it, e.Was, e.Value, e.Again, u)
+		} else {
+			w.secretForm(it.Kind, &it, e.Value, u)
+		}
 		u.Send(w, app.SecretEditShown{Seq: e.Seq})
 	}
 }
@@ -577,6 +582,13 @@ func (w *Window) showSecretEdits(st app.Secrets, u *gunim.UI) {
 // password manager keeps it; where it signs in by itself is shown, not
 // typed.
 func (w *Window) secretForm(kind secrets.Kind, old *app.SecretItem, was string, u *gunim.UI) {
+	w.secretFormOf(kind, old, was, was, "", u)
+}
+
+// secretFormOf is secretForm, opened with typed in the value's field, and
+// again, where it is set, saying above the fields why it is open again.
+// An old without an ID is a new one, which couldn't be saved.
+func (w *Window) secretFormOf(kind secrets.Kind, old *app.SecretItem, was, typed, again string, u *gunim.UI) {
 	name, user, value := widget.NewTextField(), widget.NewTextField(), widget.NewTextField()
 	user.Placeholder = "Optional"
 	value.Secret = true
@@ -589,15 +601,18 @@ func (w *Window) secretForm(kind secrets.Kind, old *app.SecretItem, was string, 
 		field, text = note, note.Text
 		label, title, missing = "Note", "Add Note", "Enter a note"
 		if old != nil {
-			note.SetText(was, nil)
+			note.SetText(typed, nil)
 		}
 	}
 	id := ""
 	if old != nil {
-		id, title = old.ID, "Edit "+old.Name
+		id = old.ID
+		if id != "" {
+			title = "Edit " + old.Name
+		}
 		name.SetText(old.Name, nil)
 		user.SetText(old.User, nil)
-		value.SetText(was, nil)
+		value.SetText(typed, nil)
 	} else if m := w.machineOf(w.lastTerm); m != "" {
 		// Named after the server in front of the user, which a password
 		// typed now is nearly always for.
@@ -606,7 +621,13 @@ func (w *Window) secretForm(kind secrets.Kind, old *app.SecretItem, was string, 
 	// Named after a server, completed from the servers' names.
 	servers := w.serverNames()
 	name.OnChange = func(text string, u *gunim.UI) gunim.Intent { name.Ghost = restOf(false, servers, text); return nil }
-	form := widget.NewForm().Add("Name", name).Add("User name", user).Add(label, field)
+	form := widget.NewForm()
+	if again != "" {
+		why := widget.NewLabel(again)
+		why.Color = widget.FieldErrorInk
+		form.Add("", why)
+	}
+	form.Add("Name", name).Add("User name", user).Add(label, field)
 	if old != nil && len(old.Logins) > 0 {
 		signs := widget.NewLabel(strings.Join(old.Logins, ", ") + ", by itself")
 		signs.Color = widget.Placeholder

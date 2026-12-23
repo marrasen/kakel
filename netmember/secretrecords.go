@@ -1706,6 +1706,10 @@ type DeletedSecret struct {
 // latest first. f is the vault: the others' copy of an item kept on this
 // computer only that was removed here is in the list here.
 func (m *Member) RecentlyDeleted(u Unlocked, f SecretsFile) ([]DeletedSecret, error) {
+	// Not between the writes of a settling: Remove takes the item from the
+	// vault file before the record that says so is written.
+	m.secretsMu.Lock()
+	defer m.secretsMu.Unlock()
 	out, err := m.recentlyDeleted(u, f)
 	if err != nil && !errors.Is(err, ErrSecretsOff) && !errors.Is(err, ErrNotReader) {
 		log.Printf("network: listing the synced passwords and notes removed: %v", err)

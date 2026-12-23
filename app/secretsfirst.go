@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"log"
 	"slices"
 
 	"github.com/marrasen/kakel/secrets"
@@ -32,39 +33,79 @@ func firstUseAsk(name, where, from string) Ask {
 }
 
 // firstUse says, for the item id used at place, whether its use waits for a
-// question, and its name and where it was saved. A password that syncs asks
-// where it came from another computer and wasn't used here yet, and where
-// place, user@host[:port], is one of its logins that another computer
-// added and that wasn't used here yet: also once the password itself was. A
-// place is "" where none is known, as for Type.
+// question, and its name and where it was saved. It looks the item up in the
+// vault: one it doesn't find asks (firstUseOf).
 func (a *app) firstUse(id, place string) (name, from string, asks bool) {
-	a.secretsLocalRead()
-	i := slices.IndexFunc(a.st.Secrets.Items, func(it SecretItem) bool { return it.ID == id })
-	if id == "" || i < 0 || a.st.Secrets.Items[i].Here {
+	if id == "" {
 		return "", "", false
 	}
-	from, came := a.sync.local.Came[id]
-	newPlace := place != "" && slices.ContainsFunc(a.sync.local.Places[id], func(l string) bool { return secrets.SameLogin(l, place) })
-	if (!came || a.sync.local.Mine[id]) && !newPlace {
-		return "", "", false
+	it := secrets.Item{ID: id}
+	found := false
+	if v, err := a.vault(); err == nil {
+		if items, err := v.ItemsRead(); err == nil {
+			if i := slices.IndexFunc(items, func(x secrets.Item) bool { return x.ID == id }); i >= 0 {
+				it, found = items[i], true
+			}
+		}
 	}
-	if from == "" {
-		from = a.sync.local.PlaceFrom[id]
+	if !found {
+		// Not read yet, as with the vault locked: the list says what it is.
+		if i := slices.IndexFunc(a.st.Secrets.Items, func(x SecretItem) bool { return x.ID == id }); i >= 0 {
+			x := a.st.Secrets.Items[i]
+			it, found = secrets.Item{ID: id, Name: x.Name, Kind: x.Kind, Logins: x.Logins, Here: x.Here}, true
+		}
 	}
-	return a.st.Secrets.Items[i].Name, from, true
+	if !found {
+		it.Kind = secrets.Password
+	}
+	return a.firstUseOf(it, place)
 }
 
-// secretUsedHere notes that the items ids were made or changed here: none
-// asks again, at any of their logins.
+// firstUseOf says whether the use of it at place, user@host[:port], "" where
+// none is known, as for Type, waits for a question, and its name and where
+// it was saved. It fails closed: a password asks unless this computer's disk
+// notes it was used, saved or typed here, at place where one is given
+// (secretsused.go). Only a password asks, and not one kept on this computer
+// only, nor any while syncing was never on here.
+func (a *app) firstUseOf(it secrets.Item, place string) (name, from string, asks bool) {
+	if it.ID == "" || it.Here || it.Kind != secrets.Password {
+		return "", "", false
+	}
+	used, err := a.secretsUsedNow(a.sync.stand.Here)
+	if err != nil {
+		log.Printf("secrets: read where the passwords were used here: %v. Each asks before it is used", err)
+	}
+	switch at, ok := used.Items[it.ID]; {
+	case err == nil && !used.Synced:
+		return "", "", false
+	case err == nil && ok && place == "":
+		return "", "", false
+	case err == nil && ok && slices.ContainsFunc(at, func(l string) bool { return secrets.SameLogin(l, place) }):
+		return "", "", false
+	}
+	a.secretsLocalRead()
+	from = a.sync.local.Came[it.ID]
+	if from == "" {
+		from = a.sync.local.PlaceFrom[it.ID]
+	}
+	name = it.Name
+	if name == "" {
+		name = place
+	}
+	return name, from, true
+}
+
+// secretUsedHere drops the notes of what came, for the items ids made or
+// changed here. What lets them go without a question is noted with the
+// items themselves, as they are saved (usedHere).
 func (a *app) secretUsedHere(ids ...string) {
 	for _, id := range ids {
 		a.secretUsedAt(id, "", true)
 	}
 }
 
-// secretUsedAt notes the user's yes to the item id, used at place, "" for
-// none known, or that it was made or changed here (all): it asks no more
-// there, and anywhere at all.
+// secretUsedAt drops the note that the item id came, as it was used here at
+// place, "" for none known, or made or changed here (all).
 func (a *app) secretUsedAt(id, place string, all bool) {
 	if id == "" {
 		return
@@ -74,13 +115,6 @@ func (a *app) secretUsedAt(id, place string, all bool) {
 	changed := false
 	if _, came := l.Came[id]; came {
 		delete(l.Came, id)
-		changed = true
-	}
-	if a.sync.stand.Here && !l.Mine[id] {
-		if l.Mine == nil {
-			l.Mine = map[string]bool{}
-		}
-		l.Mine[id] = true
 		changed = true
 	}
 	if places, ok := l.Places[id]; ok {
@@ -127,24 +161,9 @@ func (a *app) secretsCamePlaces(places map[string][]string, from map[string]stri
 	}
 }
 
-// secretsAllMine notes every item here now as this computer's own, as
-// syncing is turned on: they were here before.
-func (a *app) secretsAllMine() {
-	a.secretsLocalRead()
-	if a.sync.local.Mine == nil {
-		a.sync.local.Mine = map[string]bool{}
-	}
-	for _, it := range a.st.Secrets.Items {
-		if !it.Here {
-			a.sync.local.Mine[it.ID] = true
-		}
-	}
-	a.secretsLocalSave()
-}
-
 // secretsPrune drops what the file notes of items that are gone.
 func (a *app) secretsPrune(items []SecretItem) {
-	if !a.st.Secrets.Open || len(a.sync.local.Came)+len(a.sync.local.Mine)+len(a.sync.local.Places) == 0 {
+	if !a.st.Secrets.Open || len(a.sync.local.Came)+len(a.sync.local.Places) == 0 {
 		return
 	}
 	here := map[string]bool{}
@@ -155,12 +174,6 @@ func (a *app) secretsPrune(items []SecretItem) {
 	for id := range a.sync.local.Came {
 		if !here[id] {
 			delete(a.sync.local.Came, id)
-			changed = true
-		}
-	}
-	for id := range a.sync.local.Mine {
-		if !here[id] {
-			delete(a.sync.local.Mine, id)
 			changed = true
 		}
 	}
@@ -192,7 +205,7 @@ func (q asker) savedPassword(ctx context.Context, login string) (pass string, re
 			return ""
 		}
 		id = it.ID
-		name, from, asks = q.a.firstUse(id, login)
+		name, from, asks = q.a.firstUseOf(it, login)
 		return p
 	})
 	if pass == "" || !asks {
@@ -212,6 +225,7 @@ func (q asker) firstUseYes(ctx context.Context, id, name, where, place, from str
 	if err != nil || !ans.Yes {
 		return false
 	}
+	q.a.usedAt(id, place)
 	q.inHand(ctx, func() string { q.a.secretUsedAt(id, place, false); return "" })
 	return true
 }
@@ -219,15 +233,18 @@ func (q asker) firstUseYes(ctx context.Context, id, name, where, place, from str
 // syncFile is the vault as a settling writes to it. Every settling writes
 // what the others brought through it: a look's, and those of Remove, Keep
 // here, Sync again and Put Back. What a write brings that is new here, a
-// synced password or a login of one, is noted at once, on this computer's
-// disk (secrets-sync.json), so that its first use asks: no path that settles
-// can take one in unnoted.
+// synced password or a login of one, is noted with the computer it came from,
+// for the question before its first use to name. Whether it asks is not
+// decided here: anything not noted as used here asks (secretsused.go).
 type syncFile struct {
 	*secrets.Vault
 	a *app
 	// had are the logins of the items as the view read last had them, and
 	// as the writes since left them, by ID.
 	had map[string][]string
+	// items are, by synced record, the item each is in the file, as the
+	// last write left them.
+	items map[string]string
 }
 
 // syncFile wraps v for a settling.
@@ -252,6 +269,13 @@ func (f *syncFile) SyncedView(network, device string) (secrets.SyncView, error) 
 func (f *syncFile) ApplySync(saves uint64, c secrets.SyncChange) error {
 	if err := f.Vault.ApplySync(saves, c); err != nil {
 		return err
+	}
+	if len(c.State.Marks) > 0 {
+		f.items = make(map[string]string, len(c.State.Marks))
+		for _, mk := range c.State.Marks {
+			f.items[mk.Record] = mk.Item
+		}
+		f.a.usedByRecord(c.State.Marks)
 	}
 	first := len(f.had) == 0
 	came, places := map[string]bool{}, map[string][]string{}

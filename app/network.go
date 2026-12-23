@@ -308,7 +308,7 @@ type netHere struct {
 	reached bool
 	// secretsWaiting counts, for each relay, the synced passwords and notes
 	// waiting to go to it, as the last count found.
-	secretsWaiting map[string]int
+	secretsWaiting map[string]netmember.SecretsOwed
 	keysHow        string
 	// unread and unreadKeyring are NetworkState's. While unread isn't "", m is
 	// nil, and no network is made, joined or recovered (netUnread).
@@ -1015,7 +1015,7 @@ func (a *app) netRefresh(ctx context.Context, m *netmember.Member, c *relay.Netw
 	var rep netmember.SyncReport
 	var names map[string]string
 	var waiting int
-	var secretsWaiting map[string]int
+	var secretsWaiting map[string]netmember.SecretsOwed
 	var fork netmember.ForkWait
 	var forkOK, gone bool
 	var left netmember.Leftovers
@@ -1227,7 +1227,7 @@ func (a *app) netMend(ctx context.Context, m *netmember.Member, rl network.Relay
 	defer c.Close()
 	var gave bool
 	var waiting int
-	var secretsWaiting map[string]int
+	var secretsWaiting map[string]netmember.SecretsOwed
 	err := a.net.mu.Do(ctx, func(ctx context.Context) error {
 		err := netmember.Part(ctx, netMendWithin, c.Addr, func(ctx context.Context) error {
 			did, err := m.MendOn(ctx, c)

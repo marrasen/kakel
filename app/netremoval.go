@@ -692,9 +692,18 @@ func (a *app) netRemove(rm *removal, req netmember.RemoveRequest, fresh ...phone
 	takeOut := a.netCarriedOut(going)
 	// Who could read the synced secrets before: each of them that goes
 	// could read them all.
+	// The roster says it as it is now; what the last look saw may be from
+	// before one was given the key.
 	var readers []string
 	if a.sync.stand.Here {
 		readers = readersBut(a.sync.stand.Readers, a.net.info.Device)
+		if a.net.roster != nil {
+			for _, rd := range a.net.roster.SecretsReaders() {
+				if rd.Device != a.net.info.Device && !slices.Contains(readers, rd.Device) {
+					readers = append(readers, rd.Device)
+				}
+			}
+		}
 	}
 	var out netmember.Removal
 	var look *netmember.SheetLook

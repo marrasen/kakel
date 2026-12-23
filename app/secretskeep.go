@@ -214,8 +214,12 @@ func (a *app) putSecretBack(record string) {
 			return err
 		}
 		go func() {
-			_, err := m.RestoreSecret(u, a.syncFile(v), record)
+			f := a.syncFile(v)
+			_, err := m.RestoreSecret(u, f, record)
 			a.toLoop(func() {
+				if id := f.items[record]; err == nil && id != "" {
+					a.secretsChangePutBack(record, id)
+				}
 				if err != nil {
 					a.secretNotice(NoticeFailed, "Couldn't put "+name+" back", secretsWhy(err), "Couldn't put a secret back: "+secretsWhy(err))
 				} else {

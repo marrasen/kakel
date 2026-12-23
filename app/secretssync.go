@@ -187,7 +187,7 @@ type secretsLooked struct {
 	unsent int
 	// secretsWaiting counts, for each relay, the synced passwords and notes
 	// waiting to go to it (Member.SecretsWaiting).
-	secretsWaiting map[string]int
+	secretsWaiting map[string]netmember.SecretsOwed
 	// counts is a.net.counts as the look began.
 	counts int
 	// mended says that MendSecrets put an edit in the outbox.
@@ -310,7 +310,7 @@ func (a *app) secretsLooked(m *netmember.Member, out secretsLooked) {
 	switch {
 	case out.settled:
 		s.err = nil
-		if out.rep.Waiting == 0 && out.rep.WaitHere == 0 && !a.secretsUnsent() {
+		if out.rep.Waiting == 0 && out.rep.WaitHere == 0 && !a.secretsUnsent() && a.secretsSetAside() == 0 {
 			s.checked = time.Now()
 			for _, id := range s.had {
 				if a.net.online[id] {
@@ -594,6 +594,15 @@ func (a *app) secretsLineOn(out *SecretsSync, others, laptops []string) {
 				away = append(away, id)
 			}
 		}
+		if n := a.secretsSetAside(); n > 0 {
+			// A change the hub set aside reaches no other computer through it.
+			changes := "1 change"
+			if n > 1 {
+				changes = itoa(n) + " changes"
+			}
+			out.Line, out.Tone = "Not synced: the hub didn't take "+changes+". See the Window Log.", "unsure"
+			return
+		}
 		if len(away) == 0 && !s.checked.IsZero() && !a.secretsUnsent() {
 			out.Line, out.Tone = "The same on "+wordsAnd(namesOf(a, others))+". Checked "+dayAt(s.checked)+".", "good"
 			return
@@ -638,7 +647,7 @@ func (a *app) secretsKakels(others []string) []SecretsKakel {
 			if at, ok := a.sync.same[d.ID]; ok {
 				k.Says += " It had the same ones " + dayAt(at) + "."
 			}
-		case a.sync.checked.IsZero():
+		case a.sync.checked.IsZero() || a.secretsSetAside() > 0:
 			k.Says = "Has them."
 		default:
 			k.Says, k.Tone = "Has the same ones. Checked "+dayAt(a.sync.checked)+".", "good"
@@ -744,7 +753,7 @@ func (a *app) secretsSyncOn() {
 			shown = m.SecretsNow()
 		}
 		if shown.On && !shown.Here {
-			a.secretsAsk(m, u, shown, !hadKey)
+			a.secretsAsk(m, u, shown, !hadKey, v)
 			return nil
 		}
 		go a.secretsTurnOnAsk(m, u, shown, v)
@@ -769,17 +778,20 @@ func (a *app) secretsTurnOnAsk(m *netmember.Member, u netmember.Unlocked, shown 
 		}
 		a.sync.busy = "Turning it on…"
 		a.secretsSyncShown()
-		// What is here now was here before: none of it asks before it is
-		// used (secretsfirst.go).
-		a.secretsAllMine()
 		a.netStep(func(ctx context.Context) error {
+			// What is here now was here before: none of it asks before it
+			// is used (secretsused.go). Noted on the disk first, or not
+			// turned on.
+			if err := a.usedTurningOn(v); err != nil {
+				return fmt.Errorf("couldn't note the passwords that are here already: %w", err)
+			}
 			return m.TurnOnSecrets(ctx, u, shown)
 		}, func(err error) {
 			a.sync.busy = ""
 			switch {
 			case errors.Is(err, netmember.ErrSecretsOn):
 				// Another turned it on just now: this one asks.
-				a.secretsAsk(m, u, m.SecretsNow(), false)
+				a.secretsAsk(m, u, m.SecretsNow(), false, v)
 			case err != nil:
 				a.failed("Couldn't sync your passwords and notes", secretsWhy(err))
 			}
@@ -822,12 +834,19 @@ func (a *app) turnOnAsk() Ask {
 
 // secretsAsk has this computer ask the others to let it in, as its user
 // turned the switch on where another has it on. fresh says its vault key
-// was made just now, so the other computer asks for the four words.
-func (a *app) secretsAsk(m *netmember.Member, u netmember.Unlocked, shown netmember.SecretsStand, fresh bool) {
+// was made just now, so the other computer asks for the four words. v is
+// the vault.
+func (a *app) secretsAsk(m *netmember.Member, u netmember.Unlocked, shown netmember.SecretsStand, fresh bool, v *secrets.Vault) {
 	a.sync.busy = "Asking…"
 	a.secretsSyncShown()
 	var said string
 	a.netStep(func(ctx context.Context) (err error) {
+		// What is here now was here before what the others give: none of it
+		// asks before it is used (secretsused.go). Noted on the disk first,
+		// or nothing is asked.
+		if err := a.usedTurningOn(v); err != nil {
+			return fmt.Errorf("couldn't note the passwords that are here already: %w", err)
+		}
 		said, err = m.AskSecrets(ctx, u, shown)
 		return err
 	}, func(err error) {
@@ -1148,12 +1167,16 @@ func (a *app) handleSecretsSync(in any) bool {
 // synced passwords and notes waiting for each, after a sync. Where the last
 // of those went to the hubs reached, the synced secrets are looked at again:
 // their line says "The same" from then on.
-func (a *app) netWaiting(n int, secrets map[string]int) {
-	was := a.secretsUnsent()
+func (a *app) netWaiting(n int, secrets map[string]netmember.SecretsOwed) {
+	was, refused := a.secretsUnsent(), a.secretsSetAside()
 	a.net.waiting, a.net.secretsWaiting = n, secrets
 	a.net.counts++
-	if was && !a.secretsUnsent() && a.sync.stand.Here {
+	switch now := a.secretsSetAside(); {
+	case (was && !a.secretsUnsent() || refused > 0 && now == 0) && a.sync.stand.Here:
 		a.secretsLook()
+	case now != refused:
+		// A hub set a change aside, or more of them: the line says so now.
+		a.secretsSyncShown()
 	}
 }
 
@@ -1161,12 +1184,25 @@ func (a *app) netWaiting(n int, secrets map[string]int) {
 // hub that is reached. One waiting for a hub that is down doesn't count:
 // that hub's own row says so, and the others have it.
 func (a *app) secretsUnsent() bool {
-	for addr, n := range a.net.secretsWaiting {
-		if h := a.net.relays[addr]; n > 0 && h != nil && h.reached {
+	for addr, o := range a.net.secretsWaiting {
+		if h := a.net.relays[addr]; o.Waiting > 0 && h != nil && h.reached {
 			return true
 		}
 	}
 	return false
+}
+
+// secretsSetAside counts the synced passwords and notes a hub that is reached
+// won't take (netmember.SecretsOwed.Aside): they reach no other computer
+// through it, and the line says so, as the hub's own row does.
+func (a *app) secretsSetAside() int {
+	n := 0
+	for addr, o := range a.net.secretsWaiting {
+		if h := a.net.relays[addr]; h != nil && h.reached {
+			n = max(n, o.Aside)
+		}
+	}
+	return n
 }
 
 // isAre is n with the verb it takes: "1 is", "3 are".

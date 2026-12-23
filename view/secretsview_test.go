@@ -3,6 +3,7 @@ package view
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -295,5 +296,38 @@ func TestTheSecretsNoticeHasAnOKWhereItCanBeDismissed(t *testing.T) {
 	}
 	if _, ok := got[0].(app.DismissSecretsNotice); !ok {
 		t.Errorf("the OK sent %T", got[0])
+	}
+}
+
+// A save that met a change every time opens the form again with what was
+// typed, keeps the value it was opened with, says why above the fields,
+// and saves again from there.
+func TestAFormOpenedAgainKeepsWhatWasTypedAndSaysWhy(t *testing.T) {
+	win, _, publish := windowStage(t)
+	item := app.SecretItem{ID: "s1", Name: "db", User: "robin", Kind: secrets.Password}
+	again := "Not saved yet: your secrets were changed somewhere else each time this was saved. What you typed is still here: save again."
+	publish(app.State{Secrets: app.Secrets{Exists: true, Open: true, Items: []app.SecretItem{item},
+		Editing: []app.SecretEdit{{Seq: 1, Item: item, Value: "typed", Was: "old", Again: again}}}})
+	if win.dialog == nil {
+		t.Fatal("no form opened again")
+	}
+	if win.dialog.Title != "Edit db" {
+		t.Errorf("the form is called %q", win.dialog.Title)
+	}
+	if !slices.Contains(labelsIn(win.dialog.Body), again) {
+		t.Error("the form doesn't say why it is open again")
+	}
+	for len(lastWindow.Client().Intents()) > 0 {
+		<-lastWindow.Client().Intents()
+	}
+	in, _ := win.dialog.OnAccept(lastUI).(app.PutSecret)
+	if in != (app.PutSecret{ID: "s1", Name: "db", User: "robin", Kind: secrets.Password, Value: "typed", Was: "old"}) {
+		t.Errorf("saved again, it sends %#v", in)
+	}
+	// A new one that couldn't be saved is still Add.
+	publish(app.State{Secrets: app.Secrets{Exists: true, Open: true, Items: []app.SecretItem{item},
+		Editing: []app.SecretEdit{{Seq: 2, Item: app.SecretItem{Name: "mail", Kind: secrets.Password}, Value: "t2", Again: again}}}})
+	if win.dialog == nil || win.dialog.Title != "Add Secret" {
+		t.Errorf("a new one opened again is %+v", win.dialog)
 	}
 }

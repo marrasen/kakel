@@ -71,7 +71,11 @@ type SecretEdit struct {
 	Seq   uint64
 	Item  SecretItem
 	Value string
-	win   int
+	// Again, where it is set, says why the form is open again with what was
+	// typed in it, Value, which couldn't be saved; Was is the value the form
+	// first opened with, as PutSecret has it.
+	Again, Was string
+	win        int
 }
 
 // SecretItem is one secret, without the secret.
@@ -808,12 +812,20 @@ func (a *app) putSecret(in PutSecret) {
 	a.withSecrets("Couldn't save the secret", func(v *secrets.Vault) error {
 		a.sync.putting++
 		go func() {
-			then, err := putSecretOff(v, in, here)
+			then, err := putSecretOff(v, in, here, a.usedHere)
 			a.toLoop(func() {
 				a.sync.putting--
 				switch {
 				case errors.Is(err, secrets.ErrNoSuchItem):
 					a.failed("Couldn't save the secret", "That secret has been removed from somewhere else.")
+				case errors.Is(err, secrets.ErrVaultChanged):
+					// Changed under every try: what was typed comes back in
+					// the form, not lost.
+					log.Printf("secrets: couldn't save a secret: the secrets changed under every try; the form is open again with what was typed")
+					a.secretEdits++
+					a.secretEditing = []SecretEdit{{Seq: a.secretEdits, win: a.frontID(), Value: in.Value, Was: in.Was,
+						Again: "Not saved yet: your secrets were changed somewhere else each time this was saved. What you typed is still here: save again.",
+						Item:  SecretItem{ID: in.ID, Name: in.Name, User: in.User, Kind: in.Kind, Logins: a.secretLogins(in.ID)}}}
 				case err != nil:
 					a.failed("Couldn't save the secret", secretsWhy(err))
 				case then != nil:
@@ -829,9 +841,9 @@ func (a *app) putSecret(in PutSecret) {
 // putSecretOff is putSecret's work on the vault v, off the program's
 // goroutine, with what is then said and done there; here is this computer's
 // name, after which a value typed beside another is named.
-func putSecretOff(v *secrets.Vault, in PutSecret, here string) (func(a *app), error) {
+func putSecretOff(v *secrets.Vault, in PutSecret, here string, used func(...secrets.Item)) (func(a *app), error) {
 	for try := 0; ; try++ {
-		then, err := putSecretAt(v, in, here)
+		then, err := putSecretTry(v, in, here, used)
 		if try < 4 && errors.Is(err, secrets.ErrVaultChanged) {
 			// A settling, or another window, wrote between the read and
 			// the write: decided again on what is there now.
@@ -841,10 +853,24 @@ func putSecretOff(v *secrets.Vault, in PutSecret, here string) (func(a *app), er
 	}
 }
 
+// putSecretTry is one try of putSecretOff, putSecretAt but where a test puts
+// its own.
+var putSecretTry func(v *secrets.Vault, in PutSecret, here string, used func(...secrets.Item)) (func(a *app), error)
+
+func init() { putSecretTry = putSecretAt }
+
+// secretLogins are the logins of the item id, as listed.
+func (a *app) secretLogins(id string) []string {
+	if i := slices.IndexFunc(a.st.Secrets.Items, func(it SecretItem) bool { return it.ID == id }); i >= 0 {
+		return a.st.Secrets.Items[i].Logins
+	}
+	return nil
+}
+
 // putSecretAt is one try of putSecretOff: what it reads and what it writes
 // are of one version of the file, or it fails with secrets.ErrVaultChanged
 // and writes nothing.
-func putSecretAt(v *secrets.Vault, in PutSecret, here string) (func(a *app), error) {
+func putSecretAt(v *secrets.Vault, in PutSecret, here string, used func(...secrets.Item)) (func(a *app), error) {
 	it := secrets.Item{Name: in.Name, User: in.User, Kind: in.Kind}
 	value := in.Value
 	items, saves, err := v.ItemsAt()
@@ -861,6 +887,7 @@ func putSecretAt(v *secrets.Vault, in PutSecret, here string) (func(a *app), err
 			if err != nil {
 				return nil, err
 			}
+			used(put)
 			return func(a *app) {
 				if _, ok := a.syncing(); ok {
 					a.secretNotice(NoticePlain, in.Name+" was removed on another computer", "What you typed is saved as a new "+in.Name+". The one removed is under Recently deleted for 30 days.",
@@ -893,6 +920,7 @@ func putSecretAt(v *secrets.Vault, in PutSecret, here string) (func(a *app), err
 			if err != nil {
 				return nil, err
 			}
+			used(put)
 			return func(a *app) {
 				a.secretNotice(NoticePlain, it.Name+" was changed on another computer", "Both are kept. What you typed is "+beside.Name+".",
 					"secrets: a secret edited here was changed on another computer meanwhile: both are kept")
@@ -909,6 +937,7 @@ func putSecretAt(v *secrets.Vault, in PutSecret, here string) (func(a *app), err
 			if _, err := v.PutDetailsAt(saves, it); err != nil {
 				return nil, err
 			}
+			used(it)
 			return func(a *app) {
 				a.secretNotice(NoticeWorked, it.Name+" changed", "", "secrets: a secret changed")
 				a.secretUsedHere(it.ID)
@@ -920,6 +949,7 @@ func putSecretAt(v *secrets.Vault, in PutSecret, here string) (func(a *app), err
 	if err != nil {
 		return nil, err
 	}
+	used(put)
 	return func(a *app) {
 		if in.ID != "" {
 			a.secretNotice(NoticeWorked, it.Name+" changed", "", "secrets: a secret changed")
@@ -1053,6 +1083,7 @@ func (a *app) typeSecret(id, into string) {
 			if err != nil || !ans.Yes {
 				return
 			}
+			a.usedAt(id)
 			a.toLoop(func() {
 				a.secretUsedAt(id, "", false)
 				a.typeSecret(id, into)

@@ -270,28 +270,38 @@ func (m *Member) WaitingFor(addr string) int {
 	return countIDs(slices.DeleteFunc(out, func(sl network.Sealed) bool { return m.aside[addr][sl.ID].edit }))
 }
 
+// SecretsOwed is what a relay owes of the synced passwords and notes
+// (network.KindSecret): Waiting, those whose edits wait for it, and Aside,
+// those it won't take (push.go), which wait too, and may never go.
+type SecretsOwed struct{ Waiting, Aside int }
+
 // SecretsWaiting counts, for each relay of the roster, the synced passwords
-// and notes (network.KindSecret) whose edits wait for it, but for those it
-// won't take (Aside). A relay with none is left out.
-func (m *Member) SecretsWaiting() map[string]int {
+// and notes it owes. A relay that owes none is left out.
+func (m *Member) SecretsWaiting() map[string]SecretsOwed {
 	r, err := m.Roster()
 	if err != nil {
 		return nil
 	}
-	var out map[string]int
+	var out map[string]SecretsOwed
 	for _, rl := range r.Relays {
 		box, err := m.Store.OutboxFor(rl.Address)
 		if err != nil {
 			continue
 		}
-		box = slices.DeleteFunc(box, func(sl network.Sealed) bool {
-			return sl.Kind != network.KindSecret || m.aside[rl.Address][sl.ID].edit
-		})
-		if n := countIDs(box); n > 0 {
-			if out == nil {
-				out = map[string]int{}
+		box = slices.DeleteFunc(box, func(sl network.Sealed) bool { return sl.Kind != network.KindSecret })
+		var waiting, aside []network.Sealed
+		for _, sl := range box {
+			if m.aside[rl.Address][sl.ID].edit {
+				aside = append(aside, sl)
+			} else {
+				waiting = append(waiting, sl)
 			}
-			out[rl.Address] = n
+		}
+		if o := (SecretsOwed{Waiting: countIDs(waiting), Aside: countIDs(aside)}); o != (SecretsOwed{}) {
+			if out == nil {
+				out = map[string]SecretsOwed{}
+			}
+			out[rl.Address] = o
 		}
 	}
 	return out
