@@ -96,6 +96,8 @@ func (a *app) leave() {
 	a.closeJoined()
 	a.keepPlaces()
 	a.flushRecords()
+	// What syncing keeps here is on the disk before kakel goes.
+	a.sync.writes.wg.Wait()
 	for _, w := range a.wins {
 		if !w.gone {
 			w.c.Leave()

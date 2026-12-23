@@ -801,61 +801,104 @@ func (a *app) showSecretsPane(then func(id string)) {
 // putSecret keeps a new secret, or changes one. Nothing typed is lost: a
 // change to one removed somewhere else meanwhile is saved as a new one, and
 // a value changed somewhere else since the form opened is kept beside what
-// was typed (secretsTypedBeside).
+// was typed. The vault is written off the program's goroutine, which never
+// waits for its files.
 func (a *app) putSecret(in PutSecret) {
+	here := cmp.Or(a.net.info.DeviceName, "this computer")
 	a.withSecrets("Couldn't save the secret", func(v *secrets.Vault) error {
-		it := secrets.Item{Name: in.Name, User: in.User, Kind: in.Kind}
-		value := in.Value
-		if in.ID != "" {
-			items, err := v.Items()
-			if err != nil {
-				return err
+		a.sync.putting++
+		go func() {
+			then, err := putSecretOff(v, in, here)
+			a.toLoop(func() {
+				a.sync.putting--
+				switch {
+				case errors.Is(err, secrets.ErrNoSuchItem):
+					a.failed("Couldn't save the secret", "That secret has been removed from somewhere else.")
+				case err != nil:
+					a.failed("Couldn't save the secret", secretsWhy(err))
+				case then != nil:
+					then(a)
+				}
+				a.showVault()
+			})
+		}()
+		return nil
+	})
+}
+
+// putSecretOff is putSecret's work on the vault v, off the program's
+// goroutine, with what is then said and done there; here is this computer's
+// name, after which a value typed beside another is named.
+func putSecretOff(v *secrets.Vault, in PutSecret, here string) (func(a *app), error) {
+	it := secrets.Item{Name: in.Name, User: in.User, Kind: in.Kind}
+	value := in.Value
+	if in.ID != "" {
+		items, err := v.Items()
+		if err != nil {
+			return nil, err
+		}
+		i := slices.IndexFunc(items, func(it secrets.Item) bool { return it.ID == in.ID })
+		if i < 0 {
+			if value == "" {
+				return nil, secrets.ErrNoSuchItem
 			}
-			i := slices.IndexFunc(items, func(it secrets.Item) bool { return it.ID == in.ID })
-			if i < 0 {
-				if value == "" {
-					return secrets.ErrNoSuchItem
-				}
-				put, err := v.Put(it, value)
-				if err != nil {
-					return err
-				}
+			put, err := v.Put(it, value)
+			if err != nil {
+				return nil, err
+			}
+			return func(a *app) {
 				a.secretNotice(NoticePlain, in.Name+" was removed on another computer", "What you typed is saved as a new "+in.Name+". The one removed is under Recently deleted for 30 days.",
 					"secrets: a secret edited here was removed on another computer: what was typed is saved as a new one")
 				a.secretUsedHere(put.ID)
 				a.secretsEdited()
-				return nil
-			}
-			it = items[i]
-			now, err := v.Peek(it.ID)
+			}, nil
+		}
+		it = items[i]
+		now, err := v.Peek(it.ID)
+		if err != nil {
+			return nil, err
+		}
+		if value == in.Was || value == now {
+			value = ""
+		}
+		if value != "" && in.Was != "" && now != in.Was {
+			// Changed on another computer since the form opened: what was
+			// typed is kept beside it, named after this computer, as two
+			// changes made apart are kept (row 6 of
+			// review/secrets-versions.md).
+			beside := secrets.Item{Name: in.Name + " (" + here + ")", User: in.User, Kind: in.Kind}
+			put, err := v.Put(beside, in.Value)
 			if err != nil {
-				return err
+				return nil, err
 			}
-			if value == in.Was || value == now {
-				value = ""
+			return func(a *app) {
+				a.secretNotice(NoticePlain, it.Name+" was changed on another computer", "Both are kept. What you typed is "+beside.Name+".",
+					"secrets: a secret edited here was changed on another computer meanwhile: both are kept")
+				a.secretUsedHere(put.ID)
+				a.secretsEdited()
+			}, nil
+		}
+		if value == "" && it.Name == in.Name && it.User == in.User {
+			// Nothing changed, and nothing is said.
+			return nil, nil
+		}
+		it.Name, it.User = in.Name, in.User
+		if value == "" {
+			if _, err := v.PutDetails(it); err != nil {
+				return nil, err
 			}
-			if value != "" && in.Was != "" && now != in.Was {
-				return a.secretsTypedBeside(v, it, in)
-			}
-			if value == "" && it.Name == in.Name && it.User == in.User {
-				// Nothing changed, and nothing is said.
-				return nil
-			}
-			it.Name, it.User = in.Name, in.User
-			if value == "" {
-				if _, err := v.PutDetails(it); err != nil {
-					return err
-				}
+			return func(a *app) {
 				a.secretNotice(NoticeWorked, it.Name+" changed", "", "secrets: a secret changed")
 				a.secretUsedHere(it.ID)
 				a.secretsEdited()
-				return nil
-			}
+			}, nil
 		}
-		put, err := v.Put(it, value)
-		if err != nil {
-			return err
-		}
+	}
+	put, err := v.Put(it, value)
+	if err != nil {
+		return nil, err
+	}
+	return func(a *app) {
 		if in.ID != "" {
 			a.secretNotice(NoticeWorked, it.Name+" changed", "", "secrets: a secret changed")
 			// Changed here, as the list after a removal asks.
@@ -865,26 +908,7 @@ func (a *app) putSecret(in PutSecret) {
 		}
 		a.secretUsedHere(put.ID, in.ID)
 		a.secretsEdited()
-		return nil
-	})
-}
-
-// secretsTypedBeside keeps what was typed in the form changing it, whose value
-// another computer changed since the form opened, as an item of its own named
-// after this computer, as two changes made apart are kept (row 6 of
-// review/secrets-versions.md): it stays as the other computer left it.
-func (a *app) secretsTypedBeside(v *secrets.Vault, it secrets.Item, in PutSecret) error {
-	here := cmp.Or(a.net.info.DeviceName, "this computer")
-	beside := secrets.Item{Name: in.Name + " (" + here + ")", User: in.User, Kind: in.Kind}
-	put, err := v.Put(beside, in.Value)
-	if err != nil {
-		return err
-	}
-	a.secretNotice(NoticePlain, it.Name+" was changed on another computer", "Both are kept. What you typed is "+beside.Name+".",
-		"secrets: a secret edited here was changed on another computer meanwhile: both are kept")
-	a.secretUsedHere(put.ID)
-	a.secretsEdited()
-	return nil
+	}, nil
 }
 
 // removeSecrets takes secrets out of the vault, and says what went. One

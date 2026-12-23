@@ -19,7 +19,7 @@ func syncPair(t *testing.T) (desk, lap *app) {
 		a.showVault()
 		waitAll(t, "the secrets open", func() bool { return a.st.Secrets.Open }, desk, lap)
 	}
-	desk.handle(PutSecret{Name: "Bank", User: "robin", Kind: secrets.Password, Value: "correct horse"})
+	putNow(t, desk, PutSecret{Name: "Bank", User: "robin", Kind: secrets.Password, Value: "correct horse"})
 	waitAll(t, "the password saved", func() bool { return hasItem(desk, "Bank") }, desk, lap)
 	return desk, lap
 }
@@ -131,6 +131,7 @@ func TestARefusedLaptopSaysSoAndStopsAsking(t *testing.T) {
 		pump(desk, lap)
 		time.Sleep(50 * time.Millisecond)
 	}
+	lap.sync.writes.wg.Wait()
 	lap.sync.local, lap.sync.read = secretsLocal{}, false
 	lap.secretsLook()
 	waitAll(t, "a look", func() bool { return !lap.sync.looking }, desk, lap)
@@ -294,12 +295,13 @@ func TestARemovedComputerLeavesAListToChangeThatEditTicksOff(t *testing.T) {
 		t.Errorf("no line asks for a look: %+v", desk.st.Secrets.Sync.News)
 	}
 	// Kept on disk: a kakel started anew has it.
+	desk.sync.writes.wg.Wait()
 	desk.sync.local, desk.sync.read = secretsLocal{}, false
 	desk.secretsSyncShown()
 	if c := desk.st.Secrets.Sync.Change; c == nil || c.Total != 1 {
 		t.Fatalf("read again, the list is %+v", c)
 	}
-	desk.handle(PutSecret{ID: c.Items[0].ID, Name: "Bank", User: "robin", Kind: secrets.Password, Value: "battery staple"})
+	putNow(t, desk, PutSecret{ID: c.Items[0].ID, Name: "Bank", User: "robin", Kind: secrets.Password, Value: "battery staple"})
 	waitAll(t, "it ticked off, and the list done", func() bool { return desk.st.Secrets.Sync.Change == nil }, desk)
 	if n := lastSaid(desk, "ticked off"); n.Title == "" {
 		t.Errorf("nothing says the list is done: %+v", desk.st.Notices)
@@ -326,7 +328,7 @@ func syncTrio(t *testing.T) (desk, office, lap *app) {
 		a.showVault()
 		waitAll(t, "the secrets open", func() bool { return a.st.Secrets.Open }, all...)
 	}
-	desk.handle(PutSecret{Name: "Bank", User: "robin", Kind: secrets.Password, Value: "correct horse"})
+	putNow(t, desk, PutSecret{Name: "Bank", User: "robin", Kind: secrets.Password, Value: "correct horse"})
 	waitAll(t, "the password saved", func() bool { return hasItem(desk, "Bank") }, all...)
 	turnOn(t, desk, office)
 	laptopHears(t, desk, office)
@@ -523,4 +525,24 @@ func TestTheWindowLogNamesNoSecret(t *testing.T) {
 	if strings.Contains(said.String(), "Mortgage") {
 		t.Errorf("the Window Log names the secret:\n%s", said.String())
 	}
+}
+
+// A look counts what waits in the outbox off the program's goroutine, so a
+// sync that sent it may be taken there first, and the count the look brings
+// is stale. The line doesn't say "Syncing" for ever after: the count asks
+// for a sync, which counts again.
+func TestAStaleCountOfWhatWaitsToGoDoesNotSyncForEver(t *testing.T) {
+	desk, lap := syncedPair(t)
+	waitAll(t, "the laptop to say they are the same", func() bool {
+		lap.secretsLook()
+		return lap.st.Secrets.Sync.Tone == "good"
+	}, desk, lap)
+	waitAll(t, "the look done", func() bool { return !lap.sync.looking }, desk, lap)
+	// As a look that counted one, before the sync that sent it was taken.
+	lap.secretsLooked(lap.net.m, secretsLooked{stand: lap.sync.stand, asks: lap.sync.asks, settled: true, unsent: 1})
+	lap.secretsSyncShown()
+	if lap.st.Secrets.Sync.Tone == "good" {
+		t.Fatal("the stale count says nothing: the test is wrong")
+	}
+	waitAll(t, "the laptop to say they are the same again", func() bool { return lap.st.Secrets.Sync.Tone == "good" }, desk, lap)
 }

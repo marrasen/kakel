@@ -1254,7 +1254,21 @@ func (d *newcomer) holdsSecret(k *kakel, win string) {
 	sw := d.secretsIn(k, win)
 	d.click(k, sw, "#474", secretName, saying(secretName))
 	d.click(k, sw, "#474", "Show", named("button", "Show"))
-	d.needs(k, sw, "#474", "the password's value", saying(secretValue))
+	// Shown in a question of its own, which may be a window of its own:
+	// closed after, so it lies over nothing later.
+	shown, ok := k.anyShows(saying(secretValue), longest)
+	if !ok {
+		d.t.Fatalf("step %d: #474: Show shows no %s", d.n, "value")
+	}
+	d.click(k, shown, "#474", "Done", named("button", "Done"))
+	for end := time.Now().Add(30 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+		if _, still := k.anyShows(saying(secretValue), 0); !still {
+			break
+		}
+		if time.Now().After(end) {
+			d.t.Fatalf("step %d: #474: the value stays shown after Done", d.n)
+		}
+	}
 }
 
 // saysNowhere wants text in no file under dir.

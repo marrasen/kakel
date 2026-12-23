@@ -129,7 +129,7 @@ func TestAnEditOfAPasswordRemovedElsewhereKeepsWhatWasTyped(t *testing.T) {
 	desk.handle(RemoveSecret{ID: itemOf(t, desk, "Bank").ID})
 	waitAll(t, "it gone on the desktop", func() bool { return !hasItem(desk, "Bank") }, desk, lap)
 	waitAll(t, "it gone on the laptop", func() bool { desk.netKickAll(); lap.secretsLook(); return !hasItem(lap, "Bank") }, desk, lap)
-	lap.handle(PutSecret{ID: id, Name: "Bank", User: "robin", Kind: secrets.Password, Value: "typed-just-now", Was: "correct horse"})
+	putNow(t, lap, PutSecret{ID: id, Name: "Bank", User: "robin", Kind: secrets.Password, Value: "typed-just-now", Was: "correct horse"})
 	waitAll(t, "the save answered", func() bool {
 		return lastSaid(lap, "Couldn't save the secret").Title != "" || hasItem(lap, "Bank")
 	}, desk, lap)
@@ -173,6 +173,7 @@ func TestTheListAfterARemovalHasWhatTheRemovedComputerKeptACopyOf(t *testing.T) 
 func TestFirstUseStillAsksAfterARestart(t *testing.T) {
 	_, lap := syncedPair(t)
 	id := itemOf(t, lap, "Bank").ID
+	lap.sync.writes.wg.Wait()
 	lap.sync.local, lap.sync.read = secretsLocal{}, false
 	if _, _, asks := lap.firstUse(id, ""); !asks {
 		t.Error("read again, the password from the desktop no longer asks")
@@ -268,7 +269,7 @@ func TestAnEditOpenWhileThePasswordChangesElsewhereKeepsBothValues(t *testing.T)
 	id := itemOf(t, lap, "Bank").ID
 	// The laptop's user opens Edit on Bank, showing "correct horse".
 	// Meanwhile, on the desktop:
-	desk.handle(PutSecret{ID: itemOf(t, desk, "Bank").ID, Name: "Bank", User: "robin", Kind: secrets.Password, Value: "saved-on-the-desktop"})
+	putNow(t, desk, PutSecret{ID: itemOf(t, desk, "Bank").ID, Name: "Bank", User: "robin", Kind: secrets.Password, Value: "saved-on-the-desktop"})
 	lv, err := lap.vault()
 	if err != nil {
 		t.Fatal(err)
@@ -279,7 +280,7 @@ func TestAnEditOpenWhileThePasswordChangesElsewhereKeepsBothValues(t *testing.T)
 		return v == "saved-on-the-desktop"
 	}, desk, lap)
 	// The laptop's user saves the dialog, with a value typed.
-	lap.handle(PutSecret{ID: id, Name: "Bank", User: "robin", Kind: secrets.Password, Value: "typed-on-the-laptop", Was: "correct horse"})
+	putNow(t, lap, PutSecret{ID: id, Name: "Bank", User: "robin", Kind: secrets.Password, Value: "typed-on-the-laptop", Was: "correct horse"})
 	waitAll(t, "the laptop's value on the desktop", func() bool {
 		desk.secretsLook()
 		dv, _ := desk.vault()

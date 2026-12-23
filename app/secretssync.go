@@ -138,6 +138,11 @@ type secretsSync struct {
 	// SecretsAsk.ID, each with what closes it: once the computer that asked
 	// is let in, refused, or took it back, somewhere else too.
 	asked map[string]context.CancelFunc
+	// writes are those of secrets-sync.json under way.
+	writes localWrites
+	// putting counts the saves of secrets under way, off the program's
+	// goroutine (putSecret).
+	putting int
 	// refusedHere are the computers refused here, by device, until they
 	// are let in somewhere else.
 	refusedHere map[string]bool
@@ -311,7 +316,13 @@ func (a *app) secretsLooked(m *netmember.Member, out secretsLooked) {
 	if others := readersBut(out.stand.Readers, a.net.info.Device); len(others) > 0 {
 		s.had = others
 	}
+	// Counted off the program's goroutine: a sync that sent them may have
+	// been taken here before this, and nothing would count again. So a
+	// count above nothing asks for a sync, which counts after it.
 	a.net.waiting = out.unsent
+	if out.unsent > 0 {
+		a.netKickAll()
+	}
 	switch {
 	case out.settled:
 		s.err = nil

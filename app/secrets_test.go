@@ -73,7 +73,7 @@ func TestTheSecretsStartOnTheUsualKey(t *testing.T) {
 func TestASecretIsKeptAndOnlyItsNameIsShown(t *testing.T) {
 	a, _ := secretsApp(t)
 	startVault(t, a)
-	a.handle(PutSecret{Name: "db", User: "admin", Kind: secrets.Password, Value: "hunter2"})
+	putNow(t, a, PutSecret{Name: "db", User: "admin", Kind: secrets.Password, Value: "hunter2"})
 	items := a.st.Secrets.Items
 	if len(items) != 1 || items[0].Name != "db" || items[0].User != "admin" {
 		t.Fatalf("kept, the items are %+v", items)
@@ -94,7 +94,7 @@ func TestASecretIsKeptAndOnlyItsNameIsShown(t *testing.T) {
 		t.Fatalf("the window in front was shown %+v", got)
 	}
 
-	a.handle(PutSecret{ID: id, Name: "database", User: "admin", Kind: secrets.Password})
+	putNow(t, a, PutSecret{ID: id, Name: "database", User: "admin", Kind: secrets.Password})
 	if got := a.st.Secrets.Items; len(got) != 1 || got[0].Name != "database" || got[0].ID != id {
 		t.Fatalf("renamed, the items are %+v", got)
 	}
@@ -120,7 +120,7 @@ func TestASecretIsTypedIntoTheTerminalUsedLast(t *testing.T) {
 	t.Cleanup(func() { a.remove("p1") })
 	a.lastTerminal = "p1"
 	startVault(t, a)
-	a.handle(PutSecret{Name: "db", Kind: secrets.Password, Value: "hunter2"})
+	putNow(t, a, PutSecret{Name: "db", Kind: secrets.Password, Value: "hunter2"})
 	a.handle(TypeSecret{ID: a.st.Secrets.Items[0].ID})
 	waitFor(t, a, "the secret typed", func() bool { return sess.Sent() == "hunter2" })
 	if a.st.Focus != "p1" {
@@ -137,7 +137,7 @@ func TestASecretIsTypedIntoTheTerminalUsedLast(t *testing.T) {
 func TestEditingASecretSendsItsValue(t *testing.T) {
 	a, _ := secretsApp(t)
 	startVault(t, a)
-	a.handle(PutSecret{Name: "db", Kind: secrets.Password, Value: "hunter2"})
+	putNow(t, a, PutSecret{Name: "db", Kind: secrets.Password, Value: "hunter2"})
 	a.handle(EditSecret{ID: a.st.Secrets.Items[0].ID})
 	waitFor(t, a, "the secret sent", func() bool { return len(a.secretEditing) == 1 })
 	e := a.secretEditing[0]
@@ -153,7 +153,7 @@ func TestEditingASecretSendsItsValue(t *testing.T) {
 func TestLockedSecretsShowNoNames(t *testing.T) {
 	a, _ := secretsApp(t)
 	startVault(t, a)
-	a.handle(PutSecret{Name: "db", Kind: secrets.Password, Value: "hunter2"})
+	putNow(t, a, PutSecret{Name: "db", Kind: secrets.Password, Value: "hunter2"})
 	a.handle(LockSecrets{})
 	if s := a.st.Secrets; s.Open || len(s.Items) != 0 || len(s.Keys) != 0 {
 		t.Fatalf("locked, the secrets read %+v", s)
@@ -170,7 +170,7 @@ func TestLockedSecretsShowNoNames(t *testing.T) {
 func TestAPassphraseOpensTheSecretsWhenTheirKeyIsGone(t *testing.T) {
 	a, keyFile := secretsApp(t)
 	startVault(t, a)
-	a.handle(PutSecret{Name: "db", Kind: secrets.Password, Value: "hunter2"})
+	putNow(t, a, PutSecret{Name: "db", Kind: secrets.Password, Value: "hunter2"})
 	if err := a.secrets.AddPassphrase("correct horse"); err != nil {
 		t.Fatal(err)
 	}
@@ -292,8 +292,8 @@ func TestAKeysSavedPassphraseIsUsedWithoutAsking(t *testing.T) {
 func TestSecretsGoOutToACSVFileAndComeBackIn(t *testing.T) {
 	a, _ := secretsApp(t)
 	startVault(t, a)
-	a.handle(PutSecret{Name: "db", User: "admin", Kind: secrets.Password, Value: "hunter2"})
-	a.handle(PutSecret{Name: "codes", Kind: secrets.Note, Value: "1234\n5678"})
+	putNow(t, a, PutSecret{Name: "db", User: "admin", Kind: secrets.Password, Value: "hunter2"})
+	putNow(t, a, PutSecret{Name: "codes", Kind: secrets.Note, Value: "1234\n5678"})
 	a.handle(ExportSecrets{Path: "~/out.csv"})
 	at := filepath.Join(os.Getenv("HOME"), "out.csv")
 	// Asked first, naming the file, and on Cancel until answered.
@@ -357,7 +357,7 @@ func TestSecretsGoOutToACSVFileAndComeBackIn(t *testing.T) {
 func TestASecretIsTakenOffTheClipboardAtExit(t *testing.T) {
 	a, _ := secretsApp(t)
 	startVault(t, a)
-	a.handle(PutSecret{Name: "db", Kind: secrets.Password, Value: "hunter2"})
+	putNow(t, a, PutSecret{Name: "db", Kind: secrets.Password, Value: "hunter2"})
 	board := ""
 	wasRead, wasWrite := readClipboard, writeClipboard
 	readClipboard = func() (string, error) { return board, nil }
@@ -392,7 +392,7 @@ func TestSeveralSecretsAreRemovedAtOnce(t *testing.T) {
 	a, _ := secretsApp(t)
 	startVault(t, a)
 	for _, name := range []string{"one", "two", "three"} {
-		a.handle(PutSecret{Name: name, Kind: secrets.Password, Value: "x"})
+		putNow(t, a, PutSecret{Name: name, Kind: secrets.Password, Value: "x"})
 	}
 	ids := []string{a.st.Secrets.Items[0].ID, a.st.Secrets.Items[1].ID}
 	a.handle(RemoveSecrets{IDs: ids})
@@ -410,19 +410,19 @@ func TestWhatIsDoneToASecretIsSaid(t *testing.T) {
 	said := func(title string) bool {
 		return slices.ContainsFunc(a.st.Notices, func(n Notice) bool { return n.Title == title })
 	}
-	a.handle(PutSecret{Name: "db", Kind: secrets.Password, Value: "hunter2"})
-	a.handle(PutSecret{Name: "web", Kind: secrets.Password, Value: "swordfish"})
-	a.handle(PutSecret{Name: "mail", Kind: secrets.Password, Value: "letmein"})
+	putNow(t, a, PutSecret{Name: "db", Kind: secrets.Password, Value: "hunter2"})
+	putNow(t, a, PutSecret{Name: "web", Kind: secrets.Password, Value: "swordfish"})
+	putNow(t, a, PutSecret{Name: "mail", Kind: secrets.Password, Value: "letmein"})
 	if !said("db saved") {
 		t.Fatalf("saved, it said %+v", a.st.Notices)
 	}
 	items := a.st.Secrets.Items
-	a.handle(PutSecret{ID: items[0].ID, Name: "database", User: "admin", Kind: secrets.Password})
+	putNow(t, a, PutSecret{ID: items[0].ID, Name: "database", User: "admin", Kind: secrets.Password})
 	if !said("database changed") {
 		t.Fatalf("changed, it said %+v", a.st.Notices)
 	}
 	notices := len(a.st.Notices)
-	a.handle(PutSecret{ID: items[0].ID, Name: "database", User: "admin", Kind: secrets.Password})
+	putNow(t, a, PutSecret{ID: items[0].ID, Name: "database", User: "admin", Kind: secrets.Password})
 	if len(a.st.Notices) != notices {
 		t.Fatalf("changing nothing, it said %+v", a.st.Notices[notices:])
 	}
@@ -532,7 +532,7 @@ func TestSecretsWithNoTimeStayOpen(t *testing.T) {
 func TestASecretKeptHereIsListedAndUsedAsAnyOther(t *testing.T) {
 	a, _ := secretsApp(t)
 	startVault(t, a)
-	a.handle(PutSecret{Name: "db", User: "admin", Kind: secrets.Password, Value: "hunter2"})
+	putNow(t, a, PutSecret{Name: "db", User: "admin", Kind: secrets.Password, Value: "hunter2"})
 	v := a.secrets
 	if got, want := v.HerePath(), filepath.Join(filepath.Dir(a.secretsAt), secrets.HereName); got != want {
 		t.Fatalf("the kept ones are at %q, want %q", got, want)
@@ -556,7 +556,7 @@ func TestASecretKeptHereIsListedAndUsedAsAnyOther(t *testing.T) {
 	if n := a.st.Notices[len(a.st.Notices)-1]; n.Clipboard != "hunter2" {
 		t.Fatalf("copying the kept one said %+v", n)
 	}
-	a.handle(PutSecret{ID: "kept-db", Name: "database", User: "admin", Kind: secrets.Password})
+	putNow(t, a, PutSecret{ID: "kept-db", Name: "database", User: "admin", Kind: secrets.Password})
 	if got := a.st.Secrets.Items; len(got) != 1 || got[0].Name != "database" || !got[0].Here {
 		t.Fatalf("renamed, the items are %+v", got)
 	}
@@ -574,4 +574,11 @@ func TestASecretKeptHereIsListedAndUsedAsAnyOther(t *testing.T) {
 	if got := a.st.Secrets.Items; len(got) != 0 {
 		t.Fatalf("removed, the items are %+v", got)
 	}
+}
+
+// putNow saves in on a, as the window does, and waits for the save to end.
+func putNow(t *testing.T, a *app, in PutSecret) {
+	t.Helper()
+	a.handle(in)
+	waitFor(t, a, "the secret saved", func() bool { return a.sync.putting == 0 })
 }

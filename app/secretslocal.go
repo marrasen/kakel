@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/marrasen/kakel/conf"
 	"github.com/marrasen/kakel/internal/newfile"
@@ -82,20 +83,48 @@ func (a *app) secretsLocalRead() {
 	}
 }
 
-// secretsLocalSave writes the file. A failure is logged: what it holds is
-// for the user's sake, and nothing is lost by it that the vault holds.
+// secretsLocalSave writes the file, off the program's goroutine, which never
+// waits for the disk: what it holds is taken now, and a write taken later
+// goes over it. A failure is logged: what it holds is for the user's sake,
+// and nothing is lost by it that the vault holds.
 func (a *app) secretsLocalSave() {
 	a.secretsLocalRead()
 	path, err := a.secretsLocalPath()
+	var b []byte
 	if err == nil {
-		var b []byte
-		if b, err = json.MarshalIndent(a.sync.local, "", "  "); err == nil {
-			if err = os.MkdirAll(filepath.Dir(path), 0o700); err == nil {
-				err = newfile.Replace(path, b, 0o600)
-			}
-		}
+		b, err = json.MarshalIndent(a.sync.local, "", "  ")
 	}
 	if err != nil {
 		log.Printf("secrets: keep what syncing keeps here: %v", err)
+		return
 	}
+	w := &a.sync.writes
+	w.mu.Lock()
+	w.taken++
+	n := w.taken
+	w.mu.Unlock()
+	w.wg.Go(func() {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if n < w.wrote {
+			// A later one is on the disk already.
+			return
+		}
+		w.wrote = n
+		err := os.MkdirAll(filepath.Dir(path), 0o700)
+		if err == nil {
+			err = newfile.Replace(path, b, 0o600)
+		}
+		if err != nil {
+			log.Printf("secrets: keep what syncing keeps here: %v", err)
+		}
+	})
+}
+
+// localWrites are the writes of the file under way: one at a time, the
+// latest taken last.
+type localWrites struct {
+	mu           sync.Mutex
+	wg           sync.WaitGroup
+	taken, wrote uint64
 }
