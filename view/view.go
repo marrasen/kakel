@@ -3618,10 +3618,16 @@ type sideRow struct {
 	// stood compact at the last layout.
 	headH       *anim.Float
 	headCompact bool
-	// placeX is where each of chips stands along the card, and where the
-	// status switch after them ends, gliding to a new place as the others
-	// come and go; nil for one not placed yet.
-	placeX []*anim.Float
+	// rooms are how much of its room each of chips takes, from 0 to 1:
+	// one that comes grows into its room as it fades in, and one that
+	// goes shrinks out of it, so the others move aside, or close up, and
+	// none lies on another. twin measures a button's width
+	// with its words and without them. connEnd is where the status
+	// switch ended at the last layout, once laid.
+	rooms    []*anim.Float
+	twin     *widget.Button
+	connEnd  float32
+	connLaid bool
 	// conn is a card's status switch, which connects and disconnects;
 	// nil on this computer's card.
 	conn *connSwitch
@@ -3639,6 +3645,9 @@ type sideRow struct {
 	// tagFades fade each tag in and out as it has room there or not.
 	tagEnd   float32
 	tagFades []*anim.Float
+	// tagsAt is where a card's tags start, after the room its buttons
+	// take.
+	tagsAt float32
 	// textX is where a card's name and who and where start, and
 	// nameRoom and subRoom how wide each can be; nameAt and subAt are
 	// where they were drawn, and nameCut and subCut say they were cut,
@@ -3747,7 +3756,7 @@ func (r *sideRow) Children() []gunim.Node {
 		out = append(out, b)
 	}
 	if r.conn != nil {
-		out = append(out, r.conn.sw)
+		out = append(out, r.conn.node)
 	}
 	for _, t := range r.tags {
 		out = append(out, t)

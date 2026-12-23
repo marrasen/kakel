@@ -342,7 +342,8 @@ func TestASavedShareJoinedHasAShareCard(t *testing.T) {
 		t.Errorf("a share of some panes shows the buttons %v", bs)
 	}
 	// A share of Everything has Terminal and Files, as the machine's card
-	// had, and they open on the machine. They fade in.
+	// had, and they open on the machine. They grow into their room as
+	// they fade in.
 	j.Whole = true
 	st.Joined = []app.JoinedShare{j}
 	publish(withDefaults(st))
@@ -350,8 +351,17 @@ func TestASavedShareJoinedHasAShareCard(t *testing.T) {
 	if bs := c.head.buttonsShown(); bs != [4]bool{chipMore: true, chipTerminal: true, chipFiles: true} {
 		t.Fatalf("a share of Everything shows the buttons %v", bs)
 	}
-	if v := c.head.chipFades[chipTerminal].Value(); v <= 0 || v >= 1 {
-		t.Errorf("Terminal is at %v two frames in, not fading in", v)
+	if v := c.head.rooms[chipTerminal].Value(); v <= 0 || v >= 1 {
+		t.Errorf("Terminal's room is %v open two frames in, not opening", v)
+	}
+	faded := false
+	for range 60 {
+		frames(1)
+		v := c.head.chipFades[chipTerminal].Value()
+		faded = faded || v > 0.01 && v < 0.99
+	}
+	if !faded {
+		t.Error("Terminal came in with no fade")
 	}
 	settle()
 	if v := c.head.chipFades[chipFiles].Value(); v < 0.99 {

@@ -222,7 +222,7 @@ type machinePane struct {
 func newMachinePane(w *Window, id string) *machinePane {
 	mp := &machinePane{w: w, id: id, sel: mpMachine, graphs: map[string]*mpGraph{}}
 	mp.conn = newConnSwitch(w, func() (machines.ID, *cardInfo) { return mp.machine, &mp.card }, true)
-	mp.side = widget.NewSidePages(mp.conn.sw)
+	mp.side = widget.NewSidePages(mp.conn.node)
 	mp.side.Label = "Machine"
 	// The profiles are dragged into the order every list of them shows,
 	// among themselves alone, and the machine's places into the order the
@@ -334,7 +334,7 @@ func (mp *machinePane) show(st app.State, u *gunim.UI) {
 	remote := mp.machine != machines.Local && !mp.draft
 	if remote {
 		mp.card = mp.w.cardFor(mp.machine, mp.w.nameOf(mp.machine))
-		mp.conn.sync(u.Now(), u)
+		mp.conn.sync(time.Now(), u)
 	}
 	mp.side.SetFootShown(remote, u)
 	mp.refresh(u)
