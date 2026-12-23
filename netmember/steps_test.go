@@ -13,6 +13,7 @@ import (
 
 	"github.com/marrasen/kakel/internal/keyseal"
 	"github.com/marrasen/kakel/internal/testport"
+	"github.com/marrasen/kakel/internal/unhurried"
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/relay"
 )
@@ -20,6 +21,7 @@ import (
 func TestMain(m *testing.M) {
 	// Never the keyring of the person running the tests.
 	keyseal.Off = true
+	unhurried.Off = true
 	os.Exit(m.Run())
 }
 

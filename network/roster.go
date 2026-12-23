@@ -393,8 +393,12 @@ func Verify(cur *Roster, next SignedRoster) (*Roster, error) {
 	if err := followsSecrets(cur.Secrets, r.Secrets); err != nil {
 		return nil, err
 	}
+	roles := make(map[string]Role, len(cur.Devices))
+	for _, d := range cur.Devices {
+		roles[d.ID] = d.Role
+	}
 	for _, d := range r.Devices {
-		if old, ok := cur.Device(d.ID); ok && old.Role != d.Role {
+		if old, ok := roles[d.ID]; ok && old != d.Role {
 			return nil, ErrRoleChanged
 		}
 	}
@@ -621,28 +625,36 @@ func (r *Roster) check() error {
 			}
 		}
 	}
-	for i, d := range r.Devices {
+	// Looked up, not searched: whoever has an admin key can sign in thousands
+	// of computers, and every kakel checks each version of them.
+	admins := make(map[string]bool, len(r.Admins))
+	for _, a := range r.Admins {
+		admins[string(a)] = true
+	}
+	ids, devices, hosts, boxes := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
+	for _, d := range r.Devices {
 		if err := d.check(); err != nil {
 			return err
 		}
 		if bytes.Equal(d.BoxKey, r.RecoveryBoxKey) {
 			return bad("a device has the recovery box key")
 		}
-		if len(d.Admin) > 0 && !slices.ContainsFunc(r.Admins, func(a ed25519.PublicKey) bool { return bytes.Equal(a, d.Admin) }) {
+		if len(d.Admin) > 0 && !admins[string(d.Admin)] {
 			return bad("a device's admin key is not one of the admins")
 		}
-		for _, e := range r.Devices[:i] {
-			switch {
-			case e.ID == d.ID, IDPrefix(e.ID) == IDPrefix(d.ID):
-				return bad("device ID twice")
-			case bytes.Equal(e.DeviceKey, d.DeviceKey):
-				return bad("device key twice")
-			case bytes.Equal(e.HostKey, d.HostKey):
-				return bad("host key twice")
-			case bytes.Equal(e.BoxKey, d.BoxKey):
-				return bad("box key twice")
-			}
+		// Two IDs that begin alike are one to a certificate.
+		id, device, host, box := IDPrefix(d.ID), string(d.DeviceKey), string(d.HostKey), string(d.BoxKey)
+		switch {
+		case ids[id]:
+			return bad("device ID twice")
+		case devices[device]:
+			return bad("device key twice")
+		case hosts[host]:
+			return bad("host key twice")
+		case boxes[box]:
+			return bad("box key twice")
 		}
+		ids[id], devices[device], hosts[host], boxes[box] = true, true, true, true
 	}
 	for _, rl := range r.Relays {
 		if rl.Address == "" || len(rl.Pin) != sha256.Size {

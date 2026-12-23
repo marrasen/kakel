@@ -23,6 +23,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/marrasen/kakel/internal/unhurried"
 )
 
 // link is os.Link, a variable so a test can be a filesystem without hard
@@ -170,7 +172,7 @@ func writeBeside(path string, body []byte, perm fs.FileMode) (string, error) {
 	}
 	// Flushed before it takes the name, or a machine that stopped here
 	// would leave the name holding an empty file.
-	if err := f.Sync(); err != nil {
+	if err := unhurried.Sync(f); err != nil {
 		return fail(err)
 	}
 	if err := f.Chmod(perm); err != nil {

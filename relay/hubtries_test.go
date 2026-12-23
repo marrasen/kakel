@@ -4,6 +4,7 @@ package relay
 
 import (
 	"crypto/ed25519"
+	"net"
 	"net/netip"
 	"strconv"
 	"sync/atomic"
@@ -47,6 +48,46 @@ func TestHubIsToldOfTheTriesThatLost(t *testing.T) {
 	})
 	if err := asks(n.laptop.key); err != nil {
 		t.Error(err)
+	}
+}
+
+// A caller asked to show where it is stays asked, also with room again: the
+// second datagram of its hello, or one sent again, would else leave the hub a
+// handshake beside the one the caller goes on with, which nobody ends.
+func TestWhoIsAskedToShowItsAddressStaysAsked(t *testing.T) {
+	h := &hub{places: map[netip.Addr]*unfinished{}, asked: map[string]time.Time{}}
+	from := func(port int) *hubPeer {
+		a := &net.UDPAddr{IP: net.IPv4(192, 0, 2, 1), Port: port}
+		return &hubPeer{name: a.String(), addr: a}
+	}
+	h.places[netip.MustParseAddr("192.0.2.1")] = &unfinished{others: mostShakingPer}
+	if !h.crowded(from(1)) {
+		t.Fatal("at a crowded place it isn't asked")
+	}
+	clear(h.places)
+	if !h.crowded(from(1)) {
+		t.Error("with room again, what it sent before is let in")
+	}
+	if h.crowded(from(2)) {
+		t.Error("another caller there is asked too")
+	}
+	h.asked[from(1).name] = time.Now().Add(-hubShake)
+	if h.crowded(from(1)) {
+		t.Error("it is asked for ever")
+	}
+
+	// No more are remembered than mostAsked, those from long ago the first to go.
+	h.shaking.others = mostShaking
+	for port := range mostAsked + 10 {
+		if !h.crowded(from(1000 + port)) {
+			t.Fatal("at a crowded hub it isn't asked")
+		}
+	}
+	if len(h.asked) != mostAsked {
+		t.Errorf("%d are remembered", len(h.asked))
+	}
+	if _, ok := h.asked[from(1).name]; ok {
+		t.Error("one from long ago is remembered still")
 	}
 }
 

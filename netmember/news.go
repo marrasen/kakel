@@ -151,8 +151,9 @@ func (m *Member) usedCode(r *network.Roster) {
 // newKeysOf says whether the version now, signed by signer on was, is a kakel
 // replacing its own keys (ReplaceKeys): its ID before, and after.
 func newKeysOf(was, now *network.Roster, signer ed25519.PublicKey) (old, fresh string, ok bool) {
+	before, after := idsOf(was), idsOf(now)
 	for _, d := range was.Devices {
-		if _, in := now.Device(d.ID); in {
+		if after[d.ID] {
 			continue
 		}
 		if old != "" || len(d.Admin) == 0 || !bytes.Equal(d.Admin, signer) {
@@ -161,7 +162,7 @@ func newKeysOf(was, now *network.Roster, signer ed25519.PublicKey) (old, fresh s
 		old = d.ID
 	}
 	for _, d := range now.Devices {
-		if _, in := was.Device(d.ID); in {
+		if before[d.ID] {
 			continue
 		}
 		if fresh != "" || d.Role != network.RoleAdmin {
@@ -170,6 +171,16 @@ func newKeysOf(was, now *network.Roster, signer ed25519.PublicKey) (old, fresh s
 		fresh = d.ID
 	}
 	return old, fresh, old != "" && fresh != ""
+}
+
+// idsOf are the IDs of r's kakels, to look up: a stolen computer can sign in
+// thousands of them.
+func idsOf(r *network.Roster) map[string]bool {
+	ids := make(map[string]bool, len(r.Devices))
+	for _, d := range r.Devices {
+		ids[d.ID] = true
+	}
+	return ids
 }
 
 // sameKakels is, by the ID a kakel had in one of rs before it replaced its
@@ -258,13 +269,14 @@ func news(was, now, from *network.Roster, signer ed25519.PublicKey, same map[str
 			}
 		})
 	}
+	before, after := idsOf(was), idsOf(now)
 	for _, d := range was.Devices {
-		if _, in := now.Device(d.ID); !in && !keys {
+		if !after[d.ID] && !keys {
 			say(NewsRemoved, func(n *News) { n.Device = d })
 		}
 	}
 	for _, d := range now.Devices {
-		if _, in := was.Device(d.ID); !in {
+		if !before[d.ID] {
 			kind := NewsLetIn
 			if keys {
 				kind = NewsKeys

@@ -15,27 +15,27 @@ import (
 // as its tab comes to the front, it takes its ID again and says so, and
 // the file manager is mounted there anew, as it was.
 type filesView struct {
-	v       *paneView
-	id      gunim.ID
-	folders uint32
+	v     *paneView
+	id    gunim.ID
+	shows uint32
 }
 
 // filesPlaces counts the places made, for their IDs.
 var filesPlaces atomic.Int64
 
-func newFilesView(v *paneView, folders uint32) *filesView {
+func newFilesView(v *paneView, shows uint32) *filesView {
 	id := gunim.ID("kakel-files-place-" + strconv.FormatInt(filesPlaces.Add(1), 10))
-	return &filesView{v: v, id: id, folders: folders}
+	return &filesView{v: v, id: id, shows: shows}
 }
 
 // Layout implements [gunim.Node]: the file manager fills the place.
 func (h *filesView) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Children) geom.Size {
 	if u := f.UI(); u != nil && u.Presence(h) != gunim.Exiting && u.Mounted(h.id) != h {
 		if err := u.SetID(h, h.id); err == nil {
-			pane, folders, id := h.v.id, h.folders, h.id
+			pane, shows, id := h.v.id, h.shows, h.id
 			u.After(0, func(u *gunim.UI) {
 				if u.Mounted(id) == h {
-					u.Send(h.v.w.p, FilesPlaced{Pane: pane, Folders: folders, At: id})
+					u.Send(h.v.w.p, FilesPlaced{Pane: pane, Shows: shows, At: id})
 				}
 			})
 		}

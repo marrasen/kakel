@@ -351,7 +351,7 @@ func serveE2E(a *app) {
 		// while ago: a page sliding in, drawn where it started, reads the
 		// same twice and seems to stand still, and a click there misses
 		// it once it has moved on. A shot draws a frame now first.
-		if _, err := c.Shot(ctx); err != nil && !errors.Is(err, gunim.ErrNoPixels) {
+		if _, err := shotOf(ctx, c); err != nil && !errors.Is(err, gunim.ErrNoPixels) {
 			reply(w, nil, err)
 			return
 		}
@@ -385,7 +385,7 @@ func serveE2E(a *app) {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 		defer cancel()
-		shot, err := c.Shot(ctx)
+		shot, err := shotOf(ctx, c)
 		if err != nil {
 			reply(w, nil, err)
 			return

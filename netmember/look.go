@@ -527,6 +527,12 @@ func (m *Member) pastOf(held []network.SignedRoster, rs []*network.Roster) past 
 	top, since := rs[len(rs)-1], map[string]int{}
 	// setBy is who had each address go where it goes.
 	setBy := map[string]SheetBy{}
+	// A stolen computer can have thousands come and go: these are looked up,
+	// not searched.
+	still := idsOf(top)
+	for _, p := range top.Phones {
+		still[p.ID] = true
+	}
 	for i := 1; i < len(rs); i++ {
 		by := m.signerLine(rs[i-1], held[i].Signer, out.letIn, same)
 		if m.Told().Recovering {
@@ -539,14 +545,11 @@ func (m *Member) pastOf(held []network.SignedRoster, rs []*network.Roster) past 
 			out.off = nil
 		}
 		took := func(id string, w SheetRow) {
-			if _, in := top.Device(id); in || !by.At.IsZero() && Now().Sub(by.At) > offLately {
-				return
-			}
-			if _, in := top.Phone(id); in {
+			if still[id] || !by.At.IsZero() && Now().Sub(by.At) > offLately {
 				return
 			}
 			w.ID, w.LetIn, w.Off = id, out.letIn[id], by
-			out.off = slices.DeleteFunc(out.off, func(x SheetRow) bool { return x.ID == id })
+			// Its row from an earlier time goes at the end: see lastOfEach.
 			if !by.ByCode {
 				out.off = append(out.off, w)
 			}
@@ -656,8 +659,27 @@ func (m *Member) pastOf(held []network.SignedRoster, rs []*network.Roster) past 
 			}
 		}
 	}
+	out.off = lastOfEach(out.off)
 	slices.SortStableFunc(out.off, func(a, b SheetRow) int { return since[a.ID] - since[b.ID] })
 	return out
+}
+
+// lastOfEach is rows with only the last one of each kakel and phone, which can
+// be let in and taken off again many times.
+func lastOfEach(rows []SheetRow) []SheetRow {
+	seen := map[string]bool{}
+	var kept []SheetRow
+	for _, w := range slices.Backward(rows) {
+		if w.Kind == SheetKakel || w.Kind == SheetPhone {
+			if seen[w.ID] {
+				continue
+			}
+			seen[w.ID] = true
+		}
+		kept = append(kept, w)
+	}
+	slices.Reverse(kept)
+	return kept
 }
 
 // joinedAt is the index in rs of the first version with this kakel in it, 0 for

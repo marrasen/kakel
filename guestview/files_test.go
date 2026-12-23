@@ -441,6 +441,38 @@ func TestASlowFilesChannelStillShowsTheFolder(t *testing.T) {
 	r.listed("f1", "/sub", "/a.txt")
 }
 
+// A folder shared no more and shared again before the page has drawn, as
+// on a busy computer, is shown again: the page never saw it go, so it has
+// the place it had all along, and the file manager is a new one.
+func TestAFolderSharedAgainBeforeTheNextFrameIsShown(t *testing.T) {
+	r := newFilesRig(t, guestconn.FilesLook, filesPaneAt("f1", ""))
+	p := r.mounted("f1")
+	r.listed("f1", "/sub", "/a.txt")
+
+	// No frame is drawn while the flow hears both.
+	hears := func(what string, ok func() bool) {
+		t.Helper()
+		for end := time.Now().Add(20 * time.Second); ; time.Sleep(time.Millisecond) {
+			var is bool
+			r.read(func() { is = ok() })
+			if is {
+				return
+			}
+			if time.Now().After(end) {
+				t.Fatalf("waited for %s", what)
+			}
+		}
+	}
+	r.share(guestconn.FilesNone)
+	hears("the file manager to be let go of", func() bool { return r.f.files.hub == nil })
+	r.share(guestconn.FilesLook)
+	hears("another one to be made", func() bool { return r.f.files.panes["f1"] != nil })
+	if q := r.mounted("f1"); q == p {
+		t.Fatal("the file manager that went is back")
+	}
+	r.listed("f1", "/sub", "/a.txt")
+}
+
 // A files channel that could not be had is asked for again, each new
 // reason logged, and meanwhile the file manager says why it shows
 // nothing.

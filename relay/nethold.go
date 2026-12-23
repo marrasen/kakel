@@ -220,9 +220,14 @@ const mostDropped = 1 << 20
 // keptRun is the droppedRun of gone, which followed version after, up to the
 // last that lets in one of left, nil when it comes to more than mostDropped.
 func keptRun(after uint64, gone []*network.Roster, signed []network.SignedRoster, left []leftOut) *droppedRun {
+	// Looked up, not searched: there can be thousands of both.
+	out := make(map[string]bool, len(left))
+	for _, l := range left {
+		out[l.Device] = true
+	}
 	end := 0
 	for i, r := range gone {
-		if slices.ContainsFunc(left, func(l leftOut) bool { _, in := r.Device(l.Device); return in }) {
+		if slices.ContainsFunc(r.Devices, func(d network.Device) bool { return out[d.ID] }) {
 			end = i + 1
 		}
 	}

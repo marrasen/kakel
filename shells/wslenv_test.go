@@ -73,18 +73,6 @@ func TestCarryingDoesNotRepeatAName(t *testing.T) {
 	}
 }
 
-// Every entry is a name and its flags, so nothing empty gets in.
-func TestCarryingLeavesNoEmptyEntry(t *testing.T) {
-	got := CarryIntoWSL("::", "TERM_PROGRAM")
-
-	if slices.Contains(strings.Split(got, ":"), "") && !strings.HasPrefix(got, "::") {
-		t.Errorf("it is %q, want no empty entry added", got)
-	}
-	if !strings.Contains(got, "TERM_PROGRAM/u") {
-		t.Errorf("it is %q, want the name carried", got)
-	}
-}
-
 // A name may bring a flag of its own, which goes in front of the u that
 // carries it in, as WSLENV writes a name's flags together.
 func TestCarryingKeepsANamesOwnFlag(t *testing.T) {

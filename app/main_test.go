@@ -9,6 +9,7 @@ import (
 
 	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/internal/testport"
+	"github.com/marrasen/kakel/internal/unhurried"
 )
 
 // The tests run in a home of their own, so a test that writes a
@@ -30,7 +31,10 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	joinAskEvery = 20 * time.Millisecond
+	// Well under the ten a second that a hub lets one kakel ask for: more, and
+	// where the other takes some seconds to join, letting it in is refused.
+	joinAskEvery = 200 * time.Millisecond
+	unhurried.Off = true
 	pickHubPort = testHubPort
 	testhome.Main(m)
 }

@@ -55,9 +55,7 @@ func netEnds(a *app) {
 	a.hubClose()
 	if a.net.stop != nil {
 		// Its last step goes on to its end, and may write its files.
-		a.net.stop()
-		a.net.mu.Lock()
-		a.net.mu.Unlock() //nolint:staticcheck // only waited for
+		netStops(a)
 	}
 }
 

@@ -33,12 +33,26 @@ func addrOf(r *network.Roster, key string) (network.PhoneAddr, bool) {
 	return network.PhoneAddr{}, false
 }
 
+// addrsOf are the addresses of r by their key, the first of each.
+func addrsOf(r *network.Roster) map[string]network.PhoneAddr {
+	all := make(map[string]network.PhoneAddr, len(r.PhoneAddrs))
+	for _, a := range r.PhoneAddrs {
+		key := addrKey(a)
+		if _, had := all[key]; !had {
+			all[key] = a
+		}
+	}
+	return all
+}
+
 // addrsNews says what is different in the addresses of now from was. who says
 // each with its signer.
 func addrsNews(was, now *network.Roster, hubs bool, say func(kind NewsKind, fill func(n *News))) {
 	var in, off, changed, before, carried, carriedWas []network.PhoneAddr
+	// There can be thousands: they are looked up, not searched.
+	old, fresh := addrsOf(was), addrsOf(now)
 	for _, a := range was.PhoneAddrs {
-		b, still := addrOf(now, addrKey(a))
+		b, still := fresh[addrKey(a)]
 		switch {
 		case !still:
 			off = append(off, a)
@@ -50,7 +64,7 @@ func addrsNews(was, now *network.Roster, hubs bool, say func(kind NewsKind, fill
 		}
 	}
 	for _, a := range now.PhoneAddrs {
-		if _, had := addrOf(was, addrKey(a)); !had {
+		if _, had := old[addrKey(a)]; !had {
 			in = append(in, a)
 		}
 	}
