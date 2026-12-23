@@ -247,6 +247,8 @@ type settling struct {
 	// wrote are the versions made here from the vault file in this settling,
 	// by record (secretsNotes.Wrote).
 	wrote map[string]wroteNote
+	// first are the items marked by settling.unmarked, by record.
+	first map[string]string
 	// hidden are the records this computer keeps out of the vault file, by
 	// ID, each with the version it was then: one an item kept on this
 	// computer only was, and one whose item kept here was removed here
@@ -285,6 +287,9 @@ type wroteNote struct {
 	Mark  string `json:"mark"`
 	Sum   string `json:"sum"`
 	Saves uint64 `json:"saves"`
+	// Item is the item of the file, where the file has no mark on it yet: one
+	// synced for the first time (settling.unmarked).
+	Item string `json:"item,omitempty"`
 }
 
 // mostJump is the most a jump of the clock counts of the 30 days that a removed
@@ -352,13 +357,14 @@ func (m *Member) settleSecrets(u Unlocked, f SecretsFile) (SecretsReport, error)
 	}
 	st := &settling{m: m, r: r, dring: dring, ring: ring, newest: ring[0], now: Now().UnixMilli(), rep: &rep,
 		recs: map[string]*secretRec{}, final: map[string]network.SecretVersion{}, notes: notes, saves: view.Saves,
-		wrote: map[string]wroteNote{}}
+		wrote: map[string]wroteNote{}, first: map[string]string{}}
 	if err := st.load(); err != nil {
 		return rep, err
 	}
 	// Row 26: what this computer keeps out of the file, by record.
 	var change secrets.SyncChange
 	st.hidden = hiddenOf(view, r.Network)
+	st.unmarked(&view)
 	// One file, one record per item: what another device of this network
 	// marked in the file is taken here too.
 	theirs := st.adopt(&view)
@@ -538,6 +544,14 @@ func (m *Member) settleSecrets(u Unlocked, f SecretsFile) (SecretsReport, error)
 		claimed[id] = true
 	}
 
+	// So is which record an item synced for the first time becomes: an edit
+	// that comes between is of that record, and it isn't put in the file as
+	// another item, with the value from before the edit.
+	for id, mk := range newMarks {
+		end := st.final[id]
+		st.wrote[id] = wroteNote{Local: end.V, Line: slices.Clone(end.Line[:min(len(end.Line), markFrom)]),
+			Sum: sumOf(items[mk.Item]), Saves: view.Saves, Item: mk.Item}
+	}
 	// What is made here from the file is noted before the store has it, so
 	// that a stop, or another save of the file, before the file says so,
 	// doesn't make it an edit made apart (settling.local).
@@ -655,6 +669,30 @@ func (m *Member) settleSecrets(u Unlocked, f SecretsFile) (SecretsReport, error)
 	}
 	m.sayOut(out, behind, &rep)
 	return rep, nil
+}
+
+// unmarked puts in view the marks that a settling before this one had for items
+// synced for the first time and couldn't write in the file, as the user saved
+// it meanwhile or a stop came between (wroteNote.Item). Without them each such
+// item would become a second record, and its first one another item, with the
+// value from before the save. A record the store never got leaves nothing
+// behind, and the item is made one anew.
+func (st *settling) unmarked(view *secrets.SyncView) {
+	items, records := map[string]bool{}, map[string]bool{}
+	for _, mk := range view.State.Marks {
+		items[mk.Item], records[mk.Record] = true, true
+	}
+	for _, id := range slices.Sorted(maps.Keys(st.notes.Wrote)) {
+		w := st.notes.Wrote[id]
+		if w.Item == "" || st.recs[id] == nil || st.saves < w.Saves || items[w.Item] || records[id] ||
+			!slices.ContainsFunc(view.Items, func(it secrets.Export) bool { return it.ID == w.Item }) {
+			continue
+		}
+		view.State.Marks = append(view.State.Marks, secrets.SyncMark{Item: w.Item, Record: id, Version: w.Local,
+			From: slices.Clone(w.Line), Sum: w.Sum})
+		items[w.Item], records[id] = true, true
+		st.first[id] = w.Item
+	}
 }
 
 // order is ids as they are written: each item of its own, by splitFrom, before
@@ -1151,7 +1189,7 @@ func (st *settling) local(mk secrets.SyncMark, items map[string]secrets.Export, 
 	}
 	note := func(v network.SecretVersion, sum string) *network.SecretVersion {
 		st.wrote[mk.Record] = wroteNote{Local: v.V, Line: slices.Clone(v.Line[:min(len(v.Line), markFrom)]), Mark: mk.Version,
-			Sum: sum, Saves: st.saves}
+			Sum: sum, Saves: st.saves, Item: st.first[mk.Record]}
 		return &v
 	}
 	if mk.Removed != 0 {
@@ -1177,6 +1215,11 @@ func (st *settling) local(mk secrets.SyncMark, items map[string]secrets.Export, 
 	if sumOf(it) != sum {
 		v := onBase()
 		v.Gone, v.GoneAt, v.Item = false, 0, secretOf(it, baseItem)
+		if st.first[mk.Record] == it.ID && baseItem != nil && baseItem.Name == network.SecretNamedAfter(it.Name, name) {
+			// The record was named after this computer (row 24), which the
+			// file doesn't say yet: it isn't a name the user typed.
+			v.Item.Name = baseItem.Name
+		}
 		return note(v, sumOf(it))
 	}
 	if base != nil || st.seen(sr, on) {
