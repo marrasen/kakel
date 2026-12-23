@@ -334,7 +334,7 @@ func (mp *machinePane) show(st app.State, u *gunim.UI) {
 	remote := mp.machine != machines.Local && !mp.draft
 	if remote {
 		mp.card = mp.w.cardFor(mp.machine, mp.w.nameOf(mp.machine))
-		mp.conn.sync(time.Now(), u)
+		mp.conn.sync(u.Now(), u)
 	}
 	mp.side.SetFootShown(remote, u)
 	mp.refresh(u)

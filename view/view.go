@@ -3618,6 +3618,10 @@ type sideRow struct {
 	// stood compact at the last layout.
 	headH       *anim.Float
 	headCompact bool
+	// placeX is where each of chips stands along the card, and where the
+	// status switch after them ends, gliding to a new place as the others
+	// come and go; nil for one not placed yet.
+	placeX []*anim.Float
 	// conn is a card's status switch, which connects and disconnects;
 	// nil on this computer's card.
 	conn *connSwitch

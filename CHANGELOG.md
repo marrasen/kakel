@@ -105,6 +105,12 @@ older kakel lacks the hub's door key.
 
 ### Fixed
 
+- **Open Window, clicked just as a kakel connects, no longer disconnects it.**
+  On a narrow Machines pane, the buttons that come with the connection moved the
+  status switch to where **Open Window** stood, and a click meant for **Open
+  Window** asked to disconnect. The buttons now glide to their new places, and
+  the switch takes no click for a moment after it moves or its state changes.
+  (#560)
 - **A file browser connects again by itself.** When the connection to its server
   or kakel dropped, it said "Open its files again to connect again", and stayed
   that way, also after `F5`. Now kakel connects again and the folder comes back.

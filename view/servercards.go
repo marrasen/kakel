@@ -4,6 +4,7 @@ import (
 	"hash/fnv"
 	"image/color"
 	"maps"
+	"math"
 	"os"
 	"os/user"
 	"slices"
@@ -1171,6 +1172,9 @@ func (r *sideRow) layoutCard(c gunim.Constraints, f gunim.Frame, kids gunim.Chil
 	// The status switch, when the machine has one: laid out with what
 	// it says now, as short as room asks.
 	var conn gunim.Child
+	// connAt is where the switch goes, and connW how wide it is laid
+	var connAt geom.Point
+	var connW float32
 	if r.conn != nil {
 		conn = kids.At(2 + len(r.chips))
 		r.conn.short, r.conn.sw.Bare = false, compact
@@ -1178,6 +1182,11 @@ func (r *sideRow) layoutCard(c gunim.Constraints, f gunim.Frame, kids gunim.Chil
 	}
 	// This computer has no connection to make: no switch.
 	local := r.conn == nil
+	// Where each button stood, to glide from: one that had no place comes in where it stands
+	was := make([]bool, len(r.chips))
+	for i := range r.chips {
+		was[i] = i < len(r.chipRects) && !r.chipRects[i].Empty()
+	}
 	if len(r.chipRects) != len(r.chips) {
 		r.chipRects = make([]geom.Rect, len(r.chips))
 	}
@@ -1198,6 +1207,8 @@ func (r *sideRow) layoutCard(c gunim.Constraints, f gunim.Frame, kids gunim.Chil
 			}
 		}
 	}
+	// A card turning into a line, or back, is laid anew at once
+	flipped := r.headH != nil && r.headCompact != compact
 	h := r.cardHeight(f, compact, place, local)
 	badge := float32(cardBadge)
 	if compact {
@@ -1213,7 +1224,7 @@ func (r *sideRow) layoutCard(c gunim.Constraints, f gunim.Frame, kids gunim.Chil
 				}
 				s = conn.Layout(gunim.Constraints{Max: geom.Sz(c.Max.W, cardChipHeight)})
 				x -= s.W
-				conn.Place(geom.Pt(x, (h-s.H)/2))
+				connAt, connW = geom.Pt(x, (h-s.H)/2), s.W
 				x -= cardChipGap
 				continue
 			}
@@ -1295,12 +1306,63 @@ func (r *sideRow) layoutCard(c gunim.Constraints, f gunim.Frame, kids gunim.Chil
 		}
 		r.tagEnd = c.Max.W - cardPad
 		if !local {
-			conn.Place(geom.Pt(c.Max.W-cardPad-cs.W, y+(cardChipHeight-cs.H)/2))
+			connAt, connW = geom.Pt(c.Max.W-cardPad-cs.W, y+(cardChipHeight-cs.H)/2), cs.W
 			r.tagEnd -= cs.W + cardChipGap
 		}
 	}
+	// The buttons glide to their places, and the switch too: one that
+	// moves takes no click for a moment, as one meant for what stood
+	// there before would end the connection. One that comes fades in
+	// moving with the one before it in its row, so neither crosses the
+	// other.
+	sw := len(r.chips)
+	type item struct {
+		at    geom.Point
+		shown bool
+	}
+	items := make([]item, sw+1)
+	for i, rc := range r.chipRects {
+		items[i] = item{rc.Min, !rc.Empty()}
+	}
+	items[sw] = item{connAt, !local}
+	from := make([]*float32, len(items))
 	for i := range r.chips {
+		if !items[i].shown || was[i] || flipped {
+			continue
+		}
+		before := -1
+		for j, o := range items {
+			if j == i || !o.shown || j < sw && !was[j] || j >= len(r.placeX) || r.placeX[j] == nil ||
+				math.Abs(float64(o.at.Y-items[i].at.Y)) > cardChipHeight/2 || o.at.X >= items[i].at.X {
+				continue
+			}
+			if before < 0 || o.at.X > items[before].at.X {
+				before = j
+			}
+		}
+		if before >= 0 {
+			// As far from its place as that one is from its own
+			x := items[i].at.X + r.placeX[before].Value() - items[before].at.X
+			if before == sw {
+				x -= connW
+			}
+			from[i] = &x
+		}
+	}
+	for i := range r.chips {
+		if rc := r.chipRects[i]; !rc.Empty() {
+			x, _ := r.glideTo(i, rc.Min.X, from[i], !was[i] || flipped, f)
+			r.chipRects[i] = rc.Add(geom.Pt(x-rc.Min.X, 0))
+		}
 		kids.At(2 + i).Place(r.chipRects[i].Min)
+	}
+	if !local {
+		// By its end, where its switch is: its words widen it by itself, and move nothing under a pointer
+		end, moved := r.glideTo(sw, connAt.X+connW, nil, flipped, f)
+		if moved {
+			r.conn.hold(f.Now)
+		}
+		conn.Place(geom.Pt(end-connW, connAt.Y))
 	}
 	// A share's tags, along the bottom after its buttons, where it has
 	// any; none on a compact card.
@@ -1346,6 +1408,44 @@ func (r *sideRow) layoutCard(c gunim.Constraints, f gunim.Frame, kids gunim.Chil
 		}
 	}
 	return geom.Sz(c.Max.W, h)
+}
+
+// glideTo is where the item i of the card's buttons, the status switch
+// after the last of them, stands now on its way to x: gliding there from
+// from, where that is set, as one that comes in moving with another;
+// there at once where jump says; or else gliding there from where it
+// stood. moved says x is a new place for one placed before, half a pixel
+// or more from where it was going.
+func (r *sideRow) glideTo(i int, x float32, from *float32, jump bool, f gunim.Frame) (at float32, moved bool) {
+	for len(r.placeX) <= i {
+		r.placeX = append(r.placeX, nil)
+	}
+	place := r.placeX[i]
+	switch {
+	case place == nil && from == nil:
+		place = anim.NewFloat(x)
+		r.placeX[i] = place
+		r.Add(place)
+	case from != nil:
+		if place == nil {
+			place = anim.NewFloat(*from)
+			r.placeX[i] = place
+			r.Add(place)
+		}
+		place.Jump(*from)
+		place.Animate(x, widget.Settle.Get(f.Theme))
+		f.RedrawAt(f.Now)
+	case place.Target() == x:
+	case jump:
+		moved = true
+		place.Jump(x)
+	default:
+		// The last of a width's spring, a hair a frame, moves nothing a pointer would miss
+		moved = math.Abs(float64(place.Target()-x)) >= 0.5
+		place.Animate(x, widget.Settle.Get(f.Theme))
+		f.RedrawAt(f.Now)
+	}
+	return place.Value(), moved
 }
 
 // cardHeight is a card's header's height: a line when compact, else

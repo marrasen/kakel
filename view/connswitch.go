@@ -32,6 +32,12 @@ type connSwitch struct {
 	// click does not undo it at once.
 	short bool
 	acted time.Time
+	// state is the state it said at the last sync, once it has said one,
+	// and heldTill when it takes clicks again after that changed or the
+	// switch moved: a click then was meant for what stood there before.
+	state    cardState
+	synced   bool
+	heldTill time.Time
 	// graph is the traffic beside the pane's switch, nil on a card's;
 	// rate turns rated's totals into speeds.
 	graph *widget.LiveGraph
@@ -81,6 +87,10 @@ func (c *connSwitch) sync(now time.Time, u *gunim.UI) {
 		c.shareSwitch(info, now, u)
 		return
 	}
+	if c.synced && info.state != c.state {
+		c.hold(now)
+	}
+	c.state, c.synced = info.state, true
 	words, _ := pillFor(info, now, nil)
 	if c.short && info.state == cardConnected && !info.silent && info.rtt > 0 {
 		words = roundTrip(info.rtt)
@@ -129,10 +139,21 @@ func (c *connSwitch) machine() machines.ID {
 // would connect and then cancel.
 const actGap = 600 * time.Millisecond
 
+// switchSoon is how long after the switch moved, or its state changed,
+// it takes no click: it came there, or to say that, by itself, and a
+// click then was meant for what stood there before, as Open Window,
+// which the switch may come to stand on as a kakel connects.
+const switchSoon = 700 * time.Millisecond
+
+// hold has the switch take no click for switchSoon from now.
+func (c *connSwitch) hold(now time.Time) {
+	c.heldTill = now.Add(switchSoon)
+}
+
 // act does what flipping the switch does in the machine's state.
 func (c *connSwitch) act(u *gunim.UI) gunim.Intent {
 	m, card := c.of()
-	if card == nil || time.Since(c.acted) < actGap {
+	if card == nil || time.Since(c.acted) < actGap || u.Now().Before(c.heldTill) {
 		return nil
 	}
 	c.acted = time.Now()
