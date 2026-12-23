@@ -698,11 +698,23 @@ func (w *Window) confirmRemoveSecret(it app.SecretItem, u *gunim.UI) {
 	if said := removeWords([]app.SecretItem{it}, w.vault.Sync); said != "" {
 		d.Body = widget.NewLabel(said)
 	}
+	if isSSHKey(it) {
+		said := "This can't be undone."
+		if s := removeWords([]app.SecretItem{it}, w.vault.Sync); s != "" {
+			said = s
+		}
+		d.Body = widget.NewLabel(said + " " + keyFilesStay)
+	}
 	d.SetButtons("Remove", "Cancel")
 	d.Danger = true
 	d.OnAccept, d.OnDismiss = widget.Sends(app.RemoveSecret{ID: it.ID}), widget.Sends(app.DialogClosed{})
 	w.openDialog(d, u)
 }
+
+// keyFilesStay is what removing an SSH key leaves: the key files, on this
+// computer and the others, which kakel never removes. One a computer made from
+// a passphrase it saved for its own file is removed there too.
+const keyFilesStay = "Key files stay where they are, on each computer: kakel no longer signs in with the key from your secrets."
 
 // confirmRemoveSecrets asks before removing several secrets at once.
 func (w *Window) confirmRemoveSecrets(items []app.SecretItem, u *gunim.UI) {
@@ -717,6 +729,9 @@ func (w *Window) confirmRemoveSecrets(items []app.SecretItem, u *gunim.UI) {
 		body = strings.Join(names, ", ") + ". Without its network admin key, this kakel can no longer add kakels to your network. This can't be undone."
 	} else if said := removeWords(items, w.vault.Sync); said != "" {
 		body = strings.Join(names, ", ") + ". " + said
+	}
+	if slices.ContainsFunc(items, isSSHKey) {
+		body += " " + keyFilesStay
 	}
 	d.Body = widget.NewLabel(body)
 	d.SetButtons("Remove "+strconv.Itoa(len(items)), "Cancel")

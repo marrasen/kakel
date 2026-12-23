@@ -894,7 +894,17 @@ func (v *Vault) VaultKeySecret(id string) (string, error) {
 // the user has renamed goes on opening the key it was saved for.
 // ErrNoSuchItem means the vault holds none for that file, which is the
 // ordinary answer for every key the user never saved one for.
+//
+// A key file whose key the secrets keep as an SSH key, a passphrase saved for
+// it made one by the settling or the key added, is answered by that key's
+// passphrase: found by the file's public key, which it says without its
+// passphrase, in the clear in OpenSSH's format or in the .pub beside it.
 func (v *Vault) PassphraseFor(keyFile string) (string, error) {
+	// Read before the lock: the file is the caller's, on whatever disk.
+	var pub ssh.PublicKey
+	if keyFile != "" {
+		pub = publicOfKeyFile(keyFile)
+	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if v.data == nil {
@@ -917,6 +927,16 @@ func (v *Vault) PassphraseFor(keyFile string) (string, error) {
 	for _, e := range v.all() {
 		if e.File == keyFile {
 			return e.Value, nil
+		}
+	}
+	if pub != nil {
+		for _, e := range v.all() {
+			if e.Kind != SSHKey || e.Public == "" {
+				continue
+			}
+			if pk, _, _, _, err := ssh.ParseAuthorizedKey([]byte(e.Public)); err == nil && bytes.Equal(pk.Marshal(), pub.Marshal()) {
+				return e.Value, nil
+			}
 		}
 	}
 	return "", ErrNoSuchItem
@@ -1246,6 +1266,9 @@ func (v *Vault) AddKey(signer ssh.Signer, keyFile string) error {
 	want := Fingerprint(signer.PublicKey())
 	if slices.ContainsFunc(v.file.Slots, func(s slot) bool { return s.Fingerprint == want }) {
 		return fmt.Errorf("secrets: %s already unlocks the secrets", want)
+	}
+	if _, ok := v.syncedKeyOf(signer.PublicKey()); ok {
+		return ErrKeySynced
 	}
 	s, err := wrapFor(signer, v.data, keyFile)
 	if err != nil {

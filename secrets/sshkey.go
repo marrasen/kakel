@@ -54,6 +54,15 @@ var (
 	// ErrSyncedKey says an SSH key that was synced is kept here only by
 	// the sync.
 	ErrSyncedKey = errors.New("that key was synced: keep it on this computer only while syncing is on")
+	// ErrNotAKeyFile says the path names something other than a regular
+	// file, which isn't read.
+	ErrNotAKeyFile = errors.New("that isn't a file a key is kept in")
+	// ErrKeyFileSlow says a key file didn't answer in time, as on a disk
+	// that hangs: it isn't waited for.
+	ErrKeyFileSlow = errors.New("the key file didn't answer in time")
+	// ErrKeySynced says a key is an SSH key of the secrets that syncs, so
+	// it is on the user's other computers, and may not unlock them.
+	ErrKeySynced = errors.New("that key is an SSH key in your secrets, which go to your other computers, so it would let each of them open these secrets")
 	// ErrKeyCarried says the key is one kakel carries for another of the
 	// user's computers (CarriedKey).
 	ErrKeyCarried = errors.New("kakel carries this key for another of your computers, so it never leaves this one")
@@ -161,6 +170,14 @@ func RelockKey(raw []byte, pass, newPass, comment string) ([]byte, error) {
 
 // ReadKeyFile reads the key file at path, as it is, up to MostKeyFile.
 func ReadKeyFile(path string) ([]byte, error) {
+	// A regular file alone: a pipe, a device or a socket may never answer.
+	fi, err := os.Stat(path)
+	if err != nil {
+		return nil, bare(err)
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, ErrNotAKeyFile
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, bare(err)
@@ -203,6 +220,53 @@ func (v *Vault) keptAs(pub ssh.PublicKey, but string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// SyncedKeyOf is the name of the SSH key of the secrets with the public key
+// pub that syncs, not kept on this computer only, and whether there is one:
+// such a key may not unlock them.
+func (v *Vault) SyncedKeyOf(pub ssh.PublicKey) (string, bool) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.data == nil {
+		return "", false
+	}
+	return v.syncedKeyOf(pub)
+}
+
+// syncedKeyOf is SyncedKeyOf. The caller holds v.mu.
+func (v *Vault) syncedKeyOf(pub ssh.PublicKey) (string, bool) {
+	for _, e := range v.items {
+		if e.Kind != SSHKey || e.Public == "" {
+			continue
+		}
+		if pk, _, _, _, err := ssh.ParseAuthorizedKey([]byte(e.Public)); err == nil && bytes.Equal(pk.Marshal(), pub.Marshal()) {
+			return e.Name, true
+		}
+	}
+	return "", false
+}
+
+// publicOfKeyFile is the public key of the key file at path, read without its
+// passphrase: from the key where it isn't locked, from the clear header of
+// OpenSSH's format, or from the .pub beside it. nil where none says, or the
+// file isn't a regular one.
+func publicOfKeyFile(path string) ssh.PublicKey {
+	if b, err := ReadKeyFile(path); err == nil {
+		s, err := ssh.ParsePrivateKey(b)
+		if err == nil {
+			return s.PublicKey()
+		}
+		if m, ok := errors.AsType[*ssh.PassphraseMissingError](err); ok && m.PublicKey != nil {
+			return m.PublicKey
+		}
+	}
+	if b, err := os.ReadFile(path + ".pub"); err == nil {
+		if pk, _, _, _, err := ssh.ParseAuthorizedKey(b); err == nil {
+			return pk
+		}
+	}
+	return nil
 }
 
 // publicLine is pk as authorized_keys writes it.
@@ -612,13 +676,13 @@ func (v *Vault) AdoptKeyFiles(skip map[string]bool) (adopted int, out []NotAdopt
 	was := slices.Clone(v.items)
 	now := v.now()
 	for _, m := range ready {
-		if why := v.adoptRefused(m); why != nil {
-			out = append(out, NotAdopted{ID: m.was.ID, Why: why})
-			continue
-		}
 		at := slices.IndexFunc(v.items, func(x entry) bool { return x.ID == m.was.ID })
 		// Only where it is as it was read: else it waits for the next.
 		if at < 0 || v.items[at].Kind != Passphrase || v.items[at].File != m.was.File || v.items[at].Value != m.was.Value {
+			continue
+		}
+		if why := v.adoptRefused(m); why != nil {
+			out = append(out, NotAdopted{ID: m.was.ID, Why: why})
 			continue
 		}
 		e := v.items[at]
@@ -681,8 +745,42 @@ func (v *Vault) adoptRefused(m keyToAdopt) error {
 	return nil
 }
 
+// KeyFileWait is how long a key file a passphrase names has to be read before
+// a settling, and AdoptsWait how long all of them have: one on a disk that
+// hangs is left, and so are those after the time is up, for the next.
+var (
+	KeyFileWait = 2 * time.Second
+	AdoptsWait  = 5 * time.Second
+)
+
+// readKey reads a key file: ReadKeyFile, but where a test waits for ever.
+var readKey = ReadKeyFile
+
+// readKeyFileWithin is ReadKeyFile, waited for until d at most: a read that
+// doesn't end by then is left to end by itself, and ErrKeyFileSlow said.
+func readKeyFileWithin(path string, d time.Duration) ([]byte, error) {
+	type read struct {
+		raw []byte
+		err error
+	}
+	done := make(chan read, 1)
+	go func() {
+		raw, err := readKey(path)
+		done <- read{raw, err}
+	}()
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case r := <-done:
+		return r.raw, r.err
+	case <-t.C:
+		return nil, ErrKeyFileSlow
+	}
+}
+
 // keyFilesToAdopt reads and opens the file of each passphrase of a key file,
-// but those skip names, with no lock held, as each may take a moment.
+// but those skip names, with no lock held, as each may take a moment: each
+// within KeyFileWait, and all within AdoptsWait.
 func (v *Vault) keyFilesToAdopt(skip map[string]bool) (ready []keyToAdopt, out []NotAdopted, err error) {
 	v.mu.Lock()
 	if v.data == nil {
@@ -700,8 +798,14 @@ func (v *Vault) keyFilesToAdopt(skip map[string]bool) (ready []keyToAdopt, out [
 		}
 	}
 	v.mu.Unlock()
+	end := time.Now().Add(AdoptsWait)
 	for _, e := range them {
-		raw, err := ReadKeyFile(e.File)
+		left := time.Until(end)
+		if left <= 0 {
+			// The rest wait for the next settling.
+			break
+		}
+		raw, err := readKeyFileWithin(e.File, min(left, KeyFileWait))
 		if err != nil {
 			out = append(out, NotAdopted{ID: e.ID, Why: fmt.Errorf("the key file doesn't read: %w", err)})
 			continue

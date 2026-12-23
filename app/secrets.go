@@ -1450,7 +1450,33 @@ func (a *app) addSecretsKey() {
 // chooseKeyToAdd asks which of spare to add, warns about it when
 // there is reason to, and adds it. It runs on a goroutine of its own.
 func (a *app) chooseKeyToAdd(v *secrets.Vault, spare []string) {
-	q := Ask{Title: "Add Secrets Key", Text: "Choose the key that opens the secrets too, such as another machine's.", Choose: keyChoices(v, spare)}
+	// A key that is an SSH key of the secrets that syncs is on the other
+	// computers: it isn't offered, and the question says so (#516).
+	text := "Choose the key that opens the secrets too, such as another machine's."
+	var synced []string
+	spare = slices.DeleteFunc(slices.Clone(spare), func(k string) bool {
+		pk := remote.PublicOfKeyFile(k)
+		if pk == nil {
+			return false
+		}
+		name, ok := v.SyncedKeyOf(pk)
+		if ok {
+			synced = append(synced, name)
+		}
+		return ok
+	})
+	if len(synced) > 0 {
+		text += " Not offered: " + wordsAnd(synced) + ", an SSH key in your secrets that goes to your other computers. It would let each of them open these secrets."
+		if len(synced) > 1 {
+			text = "Choose the key that opens the secrets too, such as another machine's. Not offered: " + wordsAnd(synced) +
+				", SSH keys in your secrets that go to your other computers. They would let each of them open these secrets."
+		}
+	}
+	if len(spare) == 0 {
+		a.notify("No key to add", text, "")
+		return
+	}
+	q := Ask{Title: "Add Secrets Key", Text: text, Choose: keyChoices(v, spare)}
 	ans, err := a.ask(a.ctx, q)
 	if err != nil || !ans.Yes {
 		return

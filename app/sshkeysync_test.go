@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -503,5 +504,180 @@ func TestAnIncomingKeyThatUnlocksTheseSecretsIsKeptAndSaidSo(t *testing.T) {
 	heldNow(t, desk, 1, lap)
 	if err := signsIn(t, desk, srv); err != nil {
 		t.Errorf("the desktop doesn't sign in: %v", err)
+	}
+}
+
+// Add SSH Key with Keep on this computer only ticked keeps the key here, also
+// where the secrets keep a passphrase for that file: the two become one item,
+// moved out of the vault file in the same step, and never synced.
+func TestKeepHereHoldsWhereAPassphraseIsSavedForTheFile(t *testing.T) {
+	desk, lap := syncedPair(t)
+	other, _, _ := keyAt(t, "ed25519", false, "")
+	desk.handle(AddSSHKey{Path: other, Here: true})
+	if it := keyItem(t, desk, "id_ed25519", lap); !it.Here {
+		t.Fatalf("with nothing saved, it isn't kept here: %+v", it)
+	}
+	at, raw, _ := keyAt(t, "ecdsa384", false, "saved")
+	v, _ := desk.vault()
+	// No settling meanwhile: one would make the passphrase an SSH key that
+	// syncs before the user adds it (the sync takes no look while one runs).
+	waitAll(t, "no settling", func() bool { return !desk.sync.looking }, desk, lap)
+	desk.sync.looking = true
+	if _, err := v.Put(secrets.Item{Name: "work key", Kind: secrets.Passphrase, File: at}, "saved"); err != nil {
+		t.Fatal(err)
+	}
+	desk.handle(AddSSHKey{Path: at, Here: true})
+	waitAll(t, "the key kept here", func() bool {
+		return hasItem(desk, "work key") && itemOf(t, desk, "work key").Kind == secrets.SSHKey
+	}, desk, lap)
+	desk.sync.looking = false
+	if desk.sync.again {
+		desk.sync.again = false
+		desk.secretsLook()
+	}
+	if it := itemOf(t, desk, "work key"); !it.Here {
+		t.Errorf("Keep on this computer only was ticked, and the key syncs: %+v", it)
+	}
+	keys := 0
+	for _, it := range desk.st.Secrets.Items {
+		if it.Kind == secrets.SSHKey || it.Kind == secrets.Passphrase {
+			keys++
+		}
+	}
+	if keys != 2 {
+		t.Errorf("%d keys and passphrases, not the two keys: %+v", keys, desk.st.Secrets.Items)
+	}
+	// A password after it reaches the laptop: the sync ran, and took no key.
+	putNow(t, desk, PutSecret{Name: "After", User: "robin", Kind: secrets.Password, Value: "a"})
+	waitAll(t, "the password on the laptop", func() bool { lap.secretsLook(); return hasItem(lap, "After") }, desk, lap)
+	if hasItem(lap, "work key") || hasItem(lap, "id_ed25519") {
+		t.Error("a key kept here is on the laptop")
+	}
+	b, _ := os.ReadFile(v.Path())
+	if bytes.Contains(b, []byte("saved")) || bytes.Contains(b, raw) {
+		t.Error("the vault file holds the key or its passphrase as text")
+	}
+}
+
+// Copy and Type of an SSH key give its passphrase, and say so; one with no
+// passphrase says it has none, and copies nothing.
+func TestCopyOfAnSSHKeyGivesItsPassphraseOrSaysItHasNone(t *testing.T) {
+	a, _ := secretsApp(t)
+	startVault(t, a)
+	at, _, _ := keyAt(t, "ed25519", false, "")
+	a.handle(AddSSHKey{Path: at})
+	it := keyItem(t, a, "id_ed25519")
+	n := len(a.st.Notices)
+	a.handle(CopySecret{ID: it.ID})
+	waitFor(t, a, "it said", func() bool { return len(a.st.Notices) > n })
+	if got := a.st.Notices[len(a.st.Notices)-1]; got.Title != "id_ed25519 has no passphrase" || got.Clipboard != "" {
+		t.Errorf("with no passphrase, Copy says %q and copies %q", got.Title, got.Clipboard)
+	}
+	locked, _, _ := keyAt(t, "ecdsa256", false, "words")
+	a.handle(AddSSHKey{Path: locked, Passphrase: "words"})
+	it = keyItem(t, a, "id_ecdsa256")
+	n = len(a.st.Notices)
+	a.handle(CopySecret{ID: it.ID})
+	waitFor(t, a, "it said", func() bool { return len(a.st.Notices) > n })
+	if got := a.st.Notices[len(a.st.Notices)-1]; got.Title != "Passphrase of id_ecdsa256 copied" || got.Clipboard != "words" {
+		t.Errorf("Copy says %q and copies %q", got.Title, got.Clipboard)
+	}
+}
+
+// Show of an SSH key with no passphrase says it has none, and what that means;
+// never that nothing is saved.
+func TestShowOfAnSSHKeyWithNoPassphraseSaysItHasNone(t *testing.T) {
+	a, _ := secretsApp(t)
+	startVault(t, a)
+	at, _, _ := keyAt(t, "ed25519", false, "")
+	a.handle(AddSSHKey{Path: at})
+	it := keyItem(t, a, "id_ed25519")
+	a.handle(RevealSecret{ID: it.ID})
+	if q := waitAsk(t, "id_ed25519", a); q.Text != sshKeyNoPassphrase {
+		t.Errorf("Show says %q", q.Text)
+	}
+}
+
+// The question that turns syncing on counts only the SSH keys that would go:
+// a passphrase whose key file isn't there stays one, and isn't counted.
+func TestTheTurnOnQuestionCountsOnlyTheKeysThatGo(t *testing.T) {
+	desk, lap := syncPair(t)
+	home := filepath.Dir(desk.secretsAt)
+	gone := filepath.Join(home, ".ssh", "id_old")
+	if _, err := os.Stat(gone); err == nil {
+		t.Fatal("the file is there")
+	}
+	v, _ := desk.vault()
+	if _, err := v.Put(secrets.Item{Name: "id_old", Kind: secrets.Passphrase, File: gone}, "old words"); err != nil {
+		t.Fatal(err)
+	}
+	desk.showVault()
+	desk.handle(SecretsSyncOn{})
+	q := answerAsk(t, "Keep passwords, notes and SSH keys the same?", AskAnswered{Yes: true}, desk, lap)
+	if at := slices.IndexFunc(q.Facts, func(f AskFact) bool { return f.Label == "Go too" }); at >= 0 {
+		t.Errorf("the question says %q go too, and none does", q.Facts[at].Name)
+	}
+	waitAll(t, "syncing on, and why it stays", func() bool {
+		desk.showVault()
+		return desk.st.Secrets.Sync.Syncs && itemOf(t, desk, "id_old").Trouble != ""
+	}, desk, lap)
+	if it := itemOf(t, desk, "id_old"); it.Kind != secrets.Passphrase {
+		t.Errorf("it became %+v", it)
+	}
+}
+
+// A key another kakel carried here is refused as an SSH key: where the
+// carried keys really are, in their own vault.
+func TestAKeyCarriedHereIsRefused(t *testing.T) {
+	desk, _ := syncedPair(t)
+	_, _, s := keyAt(t, "ecdsa256", false, "")
+	keys := []carriedPub{{pub: s.PublicKey(), comment: "robin@cabin"}}
+	desk.net.carry.keys.Store(&keys)
+	if err := desk.refuseKey(s.PublicKey()); !errors.Is(err, secrets.ErrKeyCarried) {
+		t.Errorf("a carried key: %v", err)
+	}
+}
+
+// A key file whose passphrase the secrets keep, with the secrets locked (by
+// the timer, say), asks for the secrets to be unlocked and takes the
+// passphrase from them. Once the settling has made that passphrase an SSH key
+// its file is cleared, so the key file is found by its public key, and its
+// hint, kept while the secrets are locked, by the key's fingerprint (#516).
+func TestAKeyFileOpensFromLockedSecretsOnceItsPassphraseIsAnSSHKey(t *testing.T) {
+	a, keyFile := secretsApp(t)
+	a.settings = mustSettings(t)
+	startVault(t, a)
+	locked := filepath.Join(filepath.Dir(keyFile), "id_work")
+	raw, _ := sshtest.KeyFile{Kind: "ed25519", Pass: "s3cret"}.Make(t)
+	if err := os.WriteFile(locked, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.secrets.Put(secrets.Item{Name: "id_work", Kind: secrets.Passphrase, File: locked}, "s3cret"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.secrets.AddPassphrase("correct horse"); err != nil {
+		t.Fatal(err)
+	}
+	// What the settling does while syncing is on (adoptKeyFiles).
+	if n, out, err := a.secrets.AdoptKeyFiles(nil); err != nil || n != 1 {
+		t.Fatalf("adopted %d, %+v, %v", n, out, err)
+	}
+	a.showVault()
+	if p := a.passphraseInHand(locked); p != "s3cret" {
+		t.Errorf("with the secrets open, the passphrase saved for %s is no longer found: %q", locked, p)
+	}
+	a.handle(LockSecrets{})
+	a.ring.Lock()
+	if err := os.Rename(keyFile, keyFile+".gone"); err != nil {
+		t.Fatal(err)
+	}
+	got := make(chan string, 1)
+	go func() {
+		p, _ := newAsker(a, "srv").keeping(&signIns{}).Passphrase(t.Context(), remote.LockedKey{Path: locked})
+		got <- p
+	}()
+	answer(t, a, "Unlock your secrets", true, "correct horse")
+	if p := await(t, a, got); p != "s3cret" {
+		t.Fatalf("the key was unlocked with %q", p)
 	}
 }

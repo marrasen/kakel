@@ -123,6 +123,19 @@ func New(t testing.TB) *Server {
 // real sshd holds one of each type. They are added before it serves.
 func NewWithKeys(t testing.TB, more ...ssh.Signer) *Server {
 	t.Helper()
+	return newServer(t, 0, more...)
+}
+
+// NewWithTries is New hanging up on a client after tries keys or passwords
+// it refused, as an sshd with MaxAuthTries does. OpenSSH's own is 6.
+func NewWithTries(t testing.TB, tries int) *Server {
+	t.Helper()
+	return newServer(t, tries)
+}
+
+// newServer starts one, with tries as its MaxAuthTries: 0 for x/crypto's 6.
+func newServer(t testing.TB, tries int, more ...ssh.Signer) *Server {
+	t.Helper()
 
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -140,6 +153,7 @@ func NewWithKeys(t testing.TB, more ...ssh.Signer) *Server {
 		answer:  make(chan struct{}),
 	}
 	s.cfg = &ssh.ServerConfig{
+		MaxAuthTries: tries,
 		// What a server says on the way in, which is how one that signs
 		// people in through a browser sends the link. Empty unless a
 		// test asks for one.

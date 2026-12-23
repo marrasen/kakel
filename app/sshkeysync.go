@@ -76,6 +76,11 @@ type heldKeys struct {
 	// SSH Key runs.
 	answer KeyForm
 	adding bool
+	// queued are the SSH keys to add after the one that runs.
+	queued []AddSSHKey
+	// slots are the fingerprints of the keys that unlock the secrets, as
+	// the keys held were looked at with them.
+	slots string
 }
 
 // heldKey is a key held, and the sum of the file and passphrase it was opened
@@ -89,9 +94,15 @@ type heldKey struct {
 var errNetworkKey = errors.New("this is kakel's own key for your network. It never leaves this computer")
 
 // refuseKey says why pk may not be an SSH key item here, nil where it may:
-// the network's admin keys, and the device and host keys of its kakels, this
-// one's among them. It may be called on any goroutine.
+// the keys other kakels carried here, the network's admin keys, and the
+// device and host keys of its kakels, this one's among them. It may be called
+// on any goroutine.
 func (a *app) refuseKey(pk ssh.PublicKey) error {
+	// A key another kakel carried here, in the vault of carried keys: of
+	// any type.
+	if _, ok := a.carriedKey(pk); ok {
+		return secrets.ErrKeyCarried
+	}
 	m := a.net.cur.Load()
 	if m == nil {
 		return nil
@@ -133,12 +144,21 @@ func (a *app) sshKeysShown(v *secrets.Vault, open bool) {
 		if len(h.loaded) > 0 || len(a.ring.Held()) > 0 {
 			a.ring.ForgetHeld()
 		}
-		h.loaded, h.why, h.tried = nil, nil, nil
+		h.loaded, h.why, h.tried, h.slots = nil, nil, nil, ""
 		return
 	}
 	keys, err := v.SSHKeys()
 	if err != nil {
 		return
+	}
+	// The keys that unlock the secrets changed: each key is looked at again,
+	// as one of them may be one now (#516).
+	var slots []string
+	for _, k := range v.Keys() {
+		slots = append(slots, k.Fingerprint)
+	}
+	if now := strings.Join(slots, " "); now != h.slots {
+		h.slots, h.loaded = now, nil
 	}
 	want := map[string]string{}
 	for _, k := range keys {
@@ -159,6 +179,9 @@ func (a *app) sshKeysShown(v *secrets.Vault, open bool) {
 	}
 	h.loading = true
 	was := maps.Clone(h.loaded)
+	// A connection starting meanwhile waits for these a little: just after
+	// an unlock it would otherwise go without them (#516).
+	loaded := a.ring.Loading()
 	go func() {
 		now, why := map[string]heldKey{}, map[string]string{}
 		for _, k := range keys {
@@ -187,6 +210,7 @@ func (a *app) sshKeysShown(v *secrets.Vault, open bool) {
 			if a.secrets != v || v.Locked() {
 				a.ring.ForgetHeld()
 				h.loaded = nil
+				loaded()
 				return
 			}
 			for _, name := range a.ring.Held() {
@@ -207,6 +231,7 @@ func (a *app) sshKeysShown(v *secrets.Vault, open bool) {
 				}
 			}
 			h.loaded, h.why = now, why
+			loaded()
 			if h.again {
 				h.again = false
 				a.sshKeysShown(v, !v.Locked())
@@ -266,6 +291,10 @@ func stayWords(err error) string {
 		return "It doesn't open its key file, so it stays on this computer."
 	case errors.Is(err, os.ErrNotExist):
 		return "Its key file isn't there, so it stays on this computer."
+	case errors.Is(err, secrets.ErrKeyFileSlow):
+		return "Its key file didn't answer in time, so it stays on this computer for now."
+	case errors.Is(err, secrets.ErrNotAKeyFile):
+		return "What it names isn't a key file, so it stays on this computer."
 	case errors.Is(err, secrets.ErrKeyUnlocksSecrets), errors.Is(err, errNetworkKey), errors.Is(err, secrets.ErrKeyCarried):
 		return "Its key never leaves this computer."
 	case errors.Is(err, secrets.ErrSecurityKey):
@@ -328,6 +357,8 @@ func keyPath(typed string) (string, error) {
 func (a *app) addSSHKey(in AddSSHKey) {
 	const title, logged = "Couldn't add the SSH key", "Couldn't add an SSH key"
 	if a.heldKeys.adding {
+		// After the one that runs: one at a time, none lost.
+		a.heldKeys.queued = append(a.heldKeys.queued, in)
 		return
 	}
 	at, err := keyPath(in.Path)
@@ -341,6 +372,11 @@ func (a *app) addSSHKey(in AddSSHKey) {
 			it, pass, err := addSSHKeyOff(v, at, in.Passphrase, in.Here)
 			a.toLoop(func() {
 				a.heldKeys.adding = false
+				if q := a.heldKeys.queued; len(q) > 0 {
+					next := q[0]
+					a.heldKeys.queued = q[1:]
+					defer a.addSSHKey(next)
+				}
 				if err != nil {
 					a.keyFormFailed(in.Seq, title, err, false, logged)
 				} else {
@@ -591,7 +627,7 @@ func keyFormWords(err error, writing bool) string {
 
 // keyErrors are the errors of an SSH key whose own words say it plainly, and
 // name nothing of it.
-var keyErrors = []error{secrets.ErrNotAKey, secrets.ErrSecurityKey, secrets.ErrKeyPassphrase, secrets.ErrKeyNoPassphrase,
+var keyErrors = []error{secrets.ErrNotAKeyFile, secrets.ErrKeyFileSlow, secrets.ErrNotAKey, secrets.ErrSecurityKey, secrets.ErrKeyPassphrase, secrets.ErrKeyNoPassphrase,
 	secrets.ErrKeyTooLarge, secrets.ErrKeyUnlocksSecrets, secrets.ErrKeyCarried, errNetworkKey, secrets.ErrLocked,
 	secrets.ErrSyncedKey, secrets.ErrNotAnSSHKey}
 

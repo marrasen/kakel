@@ -428,3 +428,16 @@ func TestASyncedSSHKeyHoldsItsKeyFile(t *testing.T) {
 		t.Errorf("the largest SSH key that syncs doesn't fit: %v", err)
 	}
 }
+
+// A password or a note never holds a key file: a record with one is refused.
+func TestAPasswordOrANoteWithAKeyFileIsRefused(t *testing.T) {
+	for _, kind := range []string{"password", "note"} {
+		it := SecretItem{Kind: kind, Name: "Bank", Value: "v", Key: []byte("-----BEGIN OPENSSH PRIVATE KEY-----")}
+		if err := it.Check(); !errors.Is(err, ErrMalformed) {
+			t.Errorf("a %s with a key file: %v", kind, err)
+		}
+	}
+	if err := (SecretItem{Kind: "totp", Name: "Bank", Key: []byte("x")}).Check(); err != nil {
+		t.Errorf("a kind this kakel doesn't know, with a key: %v", err)
+	}
+}

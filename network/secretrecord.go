@@ -169,6 +169,10 @@ func (it SecretItem) Check() error {
 		return bad("text")
 	case it.Kind == KindSSHKey && (len(it.Key) == 0 || len(it.Key) > MostSecretKey):
 		return bad("key file")
+	case (it.Kind == "password" || it.Kind == "note") && len(it.Key) > 0:
+		// A key on a kind that has none: a kind this kakel doesn't know
+		// may have one, and is passed on as it came.
+		return bad("key file on a password or a note")
 	}
 	for _, l := range it.Logins {
 		if l == "" || len(l) > MostSecretLogin || !utf8.ValidString(l) {

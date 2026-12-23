@@ -352,6 +352,26 @@ func connect(ctx context.Context, to reach, via *Conn, cfg Config) (*Conn, error
 		}
 	}
 	client, dialErr := dial(ctx, to, addr, cfg.User, a.next, hostKey, bannerOf(ctx, cfg), cfg.Saying, shared)
+	// Hung up on for too many keys refused, with keys still to offer: made
+	// again, with those, a bounded number of times. A password is not asked
+	// for while there are keys left.
+	for again := 0; dialErr != nil && tooManyTries(dialErr) && ctx.Err() == nil && ask.reason() == nil; again++ {
+		if !a.keysLeft() || again == maxAgain {
+			dialErr = fmt.Errorf("%w: %w", errTooManyTries, dialErr)
+			break
+		}
+		tried := a.triedCount()
+		saySo(cfg.Saying, fmt.Sprintf("it hung up after refusing %d keys, so this connects again to offer the rest", tried))
+		a.again()
+		client, dialErr = dial(ctx, to, addr, cfg.User, a.next, hostKey, bannerOf(ctx, cfg), cfg.Saying, shared)
+		if dialErr != nil && a.triedCount() == tried {
+			// Nothing new was offered: connecting again would do the same.
+			break
+		}
+	}
+	if dialErr == nil {
+		a.noteWorked()
+	}
 	if dialErr != nil {
 		a.close()
 		// What the user said, when they said anything: "the dialog was

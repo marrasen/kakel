@@ -746,7 +746,7 @@ func (q asker) Passphrase(ctx context.Context, key remote.LockedKey) (string, er
 		}
 		// Kept in the secrets, which are locked: they are asked to open
 		// first, and the passphrase comes from them.
-		if q.unlockFor(ctx, hintOf("key", key.Path), AskFact{Label: "Saved for", Name: keyName(key.Path), Note: keyNote(key.Path)}) {
+		if q.unlockFor(ctx, keyHints(key.Path), AskFact{Label: "Saved for", Name: keyName(key.Path), Note: keyNote(key.Path)}) {
 			if pass := q.inHand(ctx, func() string { return q.a.passphraseInHand(key.Path) }); pass != "" {
 				return pass, nil
 			}
@@ -848,7 +848,7 @@ func (q asker) password(ctx context.Context, user, host, said string) (string, e
 			if pass != "" {
 				return pass, nil
 			}
-			if !refused && q.unlockFor(ctx, hintOf("login", login), AskFact{Label: "Saved for", Name: login, Note: "its password"}) {
+			if !refused && q.unlockFor(ctx, []string{hintOf("login", login)}, AskFact{Label: "Saved for", Name: login, Note: "its password"}) {
 				if pass, _ := q.savedPassword(ctx, login); pass != "" {
 					return pass, nil
 				}

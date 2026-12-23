@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -37,6 +38,16 @@ type Ring struct {
 	// until one is. It belongs here for the same reason the keys do: it
 	// is learned once and spares every connection after it.
 	agentTrouble error
+
+	// worked is the key that last let each login in, by its SHA256
+	// fingerprint, so the next connection offers it first. Kept in memory
+	// on this computer only, and kept when the ring locks: it names a key,
+	// and opens nothing.
+	worked map[string]string
+
+	// loading is closed when the keys from the secrets, being opened now,
+	// are held: nil while none are being opened.
+	loading chan struct{}
 }
 
 // NewRing returns an empty ring.
@@ -321,4 +332,129 @@ func (r *Ring) Lock() {
 	defer r.mu.Unlock()
 	clear(r.signers)
 	r.agentTrouble = nil
+}
+
+// Worked is the fingerprint of the key that last let login (user@host:port)
+// in, or "" when none is noted.
+func (r *Ring) Worked(login string) string {
+	if r == nil {
+		return ""
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.worked[login]
+}
+
+// NoteWorked notes the key, by fingerprint, that let login in just now.
+func (r *Ring) NoteWorked(login, fingerprint string) {
+	if r == nil || fingerprint == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.worked == nil {
+		r.worked = map[string]string{}
+	}
+	r.worked[login] = fingerprint
+}
+
+// Loading says the keys from the secrets are being opened, to be held: a
+// connection starting meanwhile waits for them a little (WaitLoaded). done
+// says they are, however it went; calling it again does nothing.
+func (r *Ring) Loading() (done func()) {
+	if r == nil {
+		return func() {}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.loading == nil {
+		r.loading = make(chan struct{})
+	}
+	ch := r.loading
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			r.mu.Lock()
+			if r.loading == ch {
+				r.loading = nil
+			}
+			r.mu.Unlock()
+			close(ch)
+		})
+	}
+}
+
+// LoadingWait is how long a connection waits for the keys from the secrets
+// being opened as it starts: just after the secrets were unlocked, it would
+// otherwise go without them, and ask for a passphrase they hold.
+const LoadingWait = 2 * time.Second
+
+// WaitLoaded waits until the keys being opened are held, for at most
+// patience, and reports whether it waited for nothing.
+func (r *Ring) WaitLoaded(ctx context.Context, patience time.Duration) bool {
+	if r == nil {
+		return true
+	}
+	r.mu.Lock()
+	ch := r.loading
+	r.mu.Unlock()
+	if ch == nil {
+		return true
+	}
+	t := time.NewTimer(patience)
+	defer t.Stop()
+	select {
+	case <-ch:
+		return true
+	case <-t.C:
+	case <-ctx.Done():
+	}
+	return false
+}
+
+// HeldSigners are the keys Hold keeps, in a stable order, each once.
+func (r *Ring) HeldSigners() []ssh.Signer {
+	return r.signersWhere(func(p string) bool { return strings.HasPrefix(p, HeldPrefix) })
+}
+
+// FileSigners are the key files unlocked, in a stable order, each once.
+func (r *Ring) FileSigners() []ssh.Signer {
+	return r.signersWhere(func(p string) bool { return !strings.HasPrefix(p, HeldPrefix) })
+}
+
+// signer is the key file at path, unlocked, or nil.
+func (r *Ring) signer(path string) ssh.Signer {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.signers[path]
+}
+
+// signersWhere are the keys whose names keep says to, in the order of their
+// names, each key once.
+func (r *Ring) signersWhere(keep func(name string) bool) []ssh.Signer {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var names []string
+	for p := range r.signers {
+		if keep(p) {
+			names = append(names, p)
+		}
+	}
+	sort.Strings(names)
+	var out []ssh.Signer
+	seen := map[string]bool{}
+	for _, p := range names {
+		b := string(r.signers[p].PublicKey().Marshal())
+		if !seen[b] {
+			seen[b] = true
+			out = append(out, r.signers[p])
+		}
+	}
+	return out
 }

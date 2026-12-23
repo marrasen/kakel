@@ -1,6 +1,7 @@
 package view
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/marrasen/gunim"
@@ -146,6 +147,13 @@ func (w *Window) addSSHKeyDialog(st app.Secrets, u *gunim.UI) {
 	if st.Sync.Shown {
 		here = widget.NewCheckbox("Keep on this computer only")
 		form.Add("", here)
+	}
+	// The first SSH key, where nothing syncs, makes the vault file one an
+	// older kakel refuses (review/ssh-keys-sync.md): said before it is.
+	if !st.Sync.On && !slices.ContainsFunc(st.Items, isSSHKey) {
+		older := faintLabel("Once your secrets hold an SSH key, an older kakel on this computer can't open them.")
+		older.Size = widget.CaptionSize
+		form.Add("", older)
 	}
 	d := widget.NewDialog("Add SSH Key")
 	d.SetButtons("Add", "Cancel")

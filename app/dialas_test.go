@@ -194,7 +194,7 @@ func TestAConnectionThatAsksNothingDoesNotOpenTheSecrets(t *testing.T) {
 	a, _ := agentApp(t)
 	q := newAsker(a, "x").keeping(&signIns{})
 	ctx := context.WithValue(t.Context(), noAsking{}, true)
-	if q.unlockFor(ctx, "hint", AskFact{}) {
+	if q.unlockFor(ctx, []string{"hint"}, AskFact{}) {
 		t.Fatal("the secrets were opened")
 	}
 	if len(a.st.Asks) > 0 {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -363,5 +364,181 @@ func TestAnExportReadBackKeepsTheKeyFile(t *testing.T) {
 	key, pass, _ := w.SSHKeyOf(items[0].ID)
 	if !bytes.Equal(key, raw) || pass != "pem pass" {
 		t.Fatal("the file or its passphrase changed")
+	}
+}
+
+// A synced SSH key isn't made a key that unlocks the secrets: its private half
+// is on every other computer. One kept on this computer only may be.
+func TestASyncedSSHKeyIsntMadeAWayIn(t *testing.T) {
+	v, _, _, _ := aVaultHere(t)
+	raw, s := sshtest.KeyFile{Kind: "ed25519", Pass: "p"}.Make(t)
+	if _, err := v.PutSSHKey(Item{Name: "id_work"}, raw, "p"); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.AddKey(s, "/home/robin/.ssh/id_work"); !errors.Is(err, ErrKeySynced) {
+		t.Fatalf("an SSH key the secrets sync was made a key that unlocks them: %v", err)
+	}
+	here, hs := sshtest.KeyFile{Kind: "ed25519"}.Make(t)
+	if _, err := v.PutSSHKey(Item{Name: "id_here", Here: true}, here, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.AddKey(hs, "/home/robin/.ssh/id_here"); err != nil {
+		t.Errorf("a key kept here: %v", err)
+	}
+}
+
+// A key in the secrets already isn't kept twice: added again, or as a
+// passphrase of its file becoming one, it is said under which name.
+func TestAKeyIsNeverKeptTwice(t *testing.T) {
+	v, _, _ := aVault(t)
+	raw, _ := sshtest.KeyFile{Kind: "ed25519", Pass: "p"}.Make(t)
+	if _, err := v.PutSSHKey(Item{Name: "work"}, raw, "p"); err != nil {
+		t.Fatal(err)
+	}
+	var kept *KeyKeptError
+	if _, err := v.PutSSHKey(Item{Name: "again"}, raw, "p"); !errors.As(err, &kept) || kept.Name != "work" {
+		t.Fatalf("added again: %v", err)
+	}
+	at := filepath.Join(t.TempDir(), "id_work")
+	if err := os.WriteFile(at, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p, err := v.Put(Item{Name: "id_work", Kind: Passphrase, File: at}, "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.PutSSHKey(Item{ID: p.ID, Name: "id_work"}, raw, "p"); !errors.As(err, &kept) {
+		t.Errorf("its passphrase made one: %v", err)
+	}
+	if n, out, err := v.AdoptKeyFiles(nil); err != nil || n != 0 || len(out) != 1 || !errors.As(out[0].Why, &kept) {
+		t.Errorf("adopted %d, %+v, %v", n, out, err)
+	}
+	// Changed in place, it is the same item: no refusal.
+	items, _ := v.Items()
+	id := items[slices.IndexFunc(items, func(it Item) bool { return it.Name == "work" })].ID
+	sum, _ := v.SSHKeySum(id)
+	if _, err := v.ChangeKeyPassphrase(id, sum, "q"); err != nil {
+		t.Errorf("a new passphrase: %v", err)
+	}
+}
+
+// A passphrase of a key file made an SSH key kept on this computer only moves
+// out of the vault file in the same step: the vault file never holds it as an
+// SSH key, which would sync.
+func TestAPassphraseMadeAKeyKeptHereLeavesTheVaultFile(t *testing.T) {
+	v, key, path, here := aVaultHere(t)
+	raw, _ := sshtest.KeyFile{Kind: "ecdsa256", Pass: "p"}.Make(t)
+	at := filepath.Join(t.TempDir(), "id_work")
+	if err := os.WriteFile(at, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p, err := v.Put(Item{Name: "id_work", Kind: Passphrase, File: at}, "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := v.PutSSHKey(Item{ID: p.ID, Name: "id_work", Here: true}, raw, "p")
+	if err != nil || !got.Here || got.ID == p.ID {
+		t.Fatalf("%+v, %v", got, err)
+	}
+	items, _ := v.Items()
+	if len(items) != 1 || !items[0].Here || items[0].Kind != SSHKey {
+		t.Errorf("items %+v", items)
+	}
+	w := openAgain(t, path, here, key)
+	if wi, _ := w.Items(); len(wi) != 1 || !wi[0].Here {
+		t.Errorf("read again: %+v", wi)
+	}
+}
+
+// An SSH key never synced is kept here while syncing is off; one synced is
+// kept here only by the sync.
+func TestAnSSHKeyNeverSyncedIsKeptHere(t *testing.T) {
+	v, _, _, _ := aVaultHere(t)
+	raw, _ := sshtest.KeyFile{Kind: "ed25519"}.Make(t)
+	it, err := v.PutSSHKey(Item{Name: "work"}, raw, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := v.KeepKeyHere(it.ID)
+	if err != nil || !got.Here {
+		t.Fatalf("%+v, %v", got, err)
+	}
+	other, _ := sshtest.KeyFile{Kind: "ecdsa256"}.Make(t)
+	it, err = v.PutSSHKey(Item{Name: "synced"}, other, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := v.SyncedView("net", "dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := view.State
+	st.Marks = append(st.Marks, SyncMark{Item: it.ID, Record: "r", Version: "v"})
+	if err := v.ApplySync(view.Saves, SyncChange{State: st}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.KeepKeyHere(it.ID); !errors.Is(err, ErrSyncedKey) {
+		t.Errorf("a synced key: %v", err)
+	}
+}
+
+// What AdoptKeyFiles would do is said, and nothing done.
+func TestKeyFilesToAdoptChangesNothing(t *testing.T) {
+	v, _, _ := aVault(t)
+	raw, _ := sshtest.KeyFile{Kind: "ed25519", Pass: "p"}.Make(t)
+	dir := t.TempDir()
+	at := filepath.Join(dir, "id_work")
+	if err := os.WriteFile(at, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range []Item{{Name: "id_work", Kind: Passphrase, File: at}, {Name: "id_gone", Kind: Passphrase, File: filepath.Join(dir, "id_gone")}} {
+		if _, err := v.Put(it, "p"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n, out, err := v.KeyFilesToAdopt(nil)
+	if err != nil || n != 1 || len(out) != 1 {
+		t.Fatalf("%d, %+v, %v", n, out, err)
+	}
+	items, _ := v.Items()
+	for _, it := range items {
+		if it.Kind != Passphrase {
+			t.Errorf("%+v changed", it)
+		}
+	}
+}
+
+// A key file whose passphrase was made an SSH key is still answered by
+// PassphraseFor: by its public key, as the item has no file now. So is the
+// same key's file on another computer, where the key came by sync.
+func TestPassphraseForFindsTheSSHKeyOfTheFile(t *testing.T) {
+	v, _, _ := aVault(t)
+	raw, _ := sshtest.KeyFile{Kind: "ed25519", Pass: "s3cret"}.Make(t)
+	at := filepath.Join(t.TempDir(), "id_work")
+	if err := os.WriteFile(at, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.Put(Item{Name: "id_work", Kind: Passphrase, File: at}, "s3cret"); err != nil {
+		t.Fatal(err)
+	}
+	if n, _, err := v.AdoptKeyFiles(nil); err != nil || n != 1 {
+		t.Fatalf("adopted %d: %v", n, err)
+	}
+	if p, err := v.PassphraseFor(at); err != nil || p != "s3cret" {
+		t.Fatalf("PassphraseFor the file made an SSH key: %q, %v", p, err)
+	}
+	elsewhere := filepath.Join(t.TempDir(), "id_laptop")
+	if err := os.WriteFile(elsewhere, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := v.PassphraseFor(elsewhere); err != nil || p != "s3cret" {
+		t.Fatalf("PassphraseFor the same key in another file: %q, %v", p, err)
+	}
+	other, _ := sshtest.KeyFile{Kind: "ed25519", Pass: "s3cret"}.Make(t)
+	if err := os.WriteFile(elsewhere, other, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.PassphraseFor(elsewhere); !errors.Is(err, ErrNoSuchItem) {
+		t.Fatalf("another key's file was answered: %v", err)
 	}
 }
