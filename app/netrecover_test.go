@@ -184,7 +184,7 @@ func TestAServerIsBackOnceTheRecoveryIsSigned(t *testing.T) {
 	}
 	w.die(t)
 	a := w.fresh(t)
-	a.handle(NetworkRecover{Code: w.sheet})
+	a.handle(NetworkRecover{Passphrase: recoverPass, Code: w.sheet})
 	waitAll(t, "the hub that recovers", func() bool { return a.hub.srv != nil }, a, w.box)
 	asked := make(chan struct{})
 	go func() {

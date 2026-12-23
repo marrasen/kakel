@@ -10,8 +10,8 @@ import (
 	"time"
 )
 
-// busy is what Windows says of a file another process has open.
-var busy = errors.New("the process cannot access the file because it is being used by another process")
+// errBusy is what Windows says of a file another process has open.
+var errBusy = errors.New("the process cannot access the file because it is being used by another process")
 
 // failing makes the first n calls of a file's read and rename fail as
 // Windows does while another process has it open, and quickens the tries.
@@ -28,7 +28,7 @@ func failing(t *testing.T, n int) {
 		r := reads
 		mu.Unlock()
 		if r <= n {
-			return nil, busy
+			return nil, errBusy
 		}
 		return wasRead(path)
 	}
@@ -38,7 +38,7 @@ func failing(t *testing.T, n int) {
 		r := renames
 		mu.Unlock()
 		if r <= n {
-			return busy
+			return errBusy
 		}
 		return wasRename(from, to)
 	}
@@ -60,13 +60,13 @@ func TestAFileHeldOpenForLongerIsAnError(t *testing.T) {
 	failing(t, 100)
 	path := filepath.Join(t.TempDir(), "notes.json")
 	err := Replace(path, []byte("one"), 0o600)
-	if !errors.Is(err, busy) {
+	if !errors.Is(err, errBusy) {
 		t.Errorf("a replace refused every time: %v", err)
 	}
 	if left, _ := filepath.Glob(filepath.Join(filepath.Dir(path), "*")); len(left) != 0 {
 		t.Errorf("a replace that failed left %v", left)
 	}
-	if _, err := ReadShared(path); !errors.Is(err, busy) {
+	if _, err := ReadShared(path); !errors.Is(err, errBusy) {
 		t.Errorf("a read refused every time: %v", err)
 	}
 }
