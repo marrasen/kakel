@@ -115,6 +115,9 @@ older kakel lacks the hub's door key.
   without you; a click it takes no notice of makes no sound. A click means what
   the switch said as you pressed it. You can still undo your own **Connect** at
   once. Cards no longer turn into lines for a moment as the window narrows. (#560)
+- **A guest sees your shared folder again.** Where you stopped sharing its files
+  and shared them again at once, a guest whose page was busy could be left with
+  an empty Files pane.
 - **A file browser connects again by itself.** When the connection to its server
   or kakel dropped, it said "Open its files again to connect again", and stayed
   that way, also after `F5`. Now kakel connects again and the folder comes back.

@@ -249,6 +249,9 @@ func TestTakingOverAWindowOffersKeysOnly(t *testing.T) {
 	}
 	defer a.close()
 
+	if len(a.ladder) == 0 {
+		t.Fatal("it would try nothing, not even a key")
+	}
 	for _, r := range a.ladder {
 		if r.method != methodPublicKey {
 			t.Errorf("it would try %q, which is %s and not a key", r.what, r.method)

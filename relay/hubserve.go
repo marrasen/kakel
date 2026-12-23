@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -52,6 +53,8 @@ const (
 	// another's address takes no place of theirs.
 	mostShaking    = 32
 	mostShakingPer = 4
+	// mostAsked is how many callers asked to show it are remembered.
+	mostAsked = 256
 	// mostShown is how many handshakes of callers who have shown that may
 	// be unfinished, and mostShownPer how many from one place: more wait
 	// their turn. They take none of mostHubConns' places.
@@ -92,6 +95,9 @@ type hub struct {
 	places  map[netip.Addr]*unfinished
 	sites   map[netip.Addr]int
 	callers map[string]int
+	// asked are the callers asked to show where they are, and when: they
+	// stay asked for hubShake.
+	asked map[string]time.Time
 	// askWithin is the constant, shorter in a test.
 	askWithin time.Duration
 }
@@ -183,7 +189,7 @@ func (s *NetworkServer) followDoorLocked(newest *network.Roster) {
 // WireGuard's private key.
 func newHub(s *NetworkServer, w *relayWG, bind *hubBind, at netip.AddrPort, secret []byte) (*hub, error) {
 	h := &hub{s: s, wg: w, bind: bind, addr: net.UDPAddrFromAddrPort(at), streams: make(chan net.Conn), done: make(chan struct{}), taken: make(chan struct{}),
-		reopen: make(chan error, 1), conns: map[string][]*hubConn{}, places: map[netip.Addr]*unfinished{}, sites: map[netip.Addr]int{}, callers: map[string]int{}, askWithin: askWithin}
+		reopen: make(chan error, 1), conns: map[string][]*hubConn{}, places: map[netip.Addr]*unfinished{}, sites: map[netip.Addr]int{}, callers: map[string]int{}, asked: map[string]time.Time{}, askWithin: askWithin}
 	// A hub that lost its memory answers a connection it doesn't know with
 	// a token made from this key, so the kakel sees at once that it has to
 	// connect again. It is made from WireGuard's key, as that one stays
@@ -287,6 +293,11 @@ func (h *hub) mayShakeLocked(at netip.Addr) bool {
 }
 
 // crowded reports whether the caller at a first has to show it is there.
+//
+// One that was asked to stays asked, also with room again: its hello is of
+// two datagrams, which may be sent again too, and it goes on with the answer
+// to the first. Let in with a later one, it would leave a second handshake
+// here that it knows nothing of, and never ends.
 func (h *hub) crowded(a net.Addr) bool {
 	p := hubPeerOf(a)
 	if p == nil {
@@ -295,7 +306,20 @@ func (h *hub) crowded(a net.Addr) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	by := h.places[placeOf(p.addr.AddrPort().Addr())]
-	return h.shaking.others >= mostShaking || by != nil && by.others >= mostShakingPer
+	now := time.Now()
+	if at, ok := h.asked[p.name]; ok && now.Sub(at) < hubShake {
+		return true
+	}
+	if h.shaking.others < mostShaking && (by == nil || by.others < mostShakingPer) {
+		return false
+	}
+	if len(h.asked) >= mostAsked {
+		maps.DeleteFunc(h.asked, func(_ string, at time.Time) bool { return now.Sub(at) >= hubShake })
+	}
+	if len(h.asked) < mostAsked {
+		h.asked[p.name] = now
+	}
+	return true
 }
 
 // room reports whether p's first datagram is let in: there is room for one

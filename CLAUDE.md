@@ -29,3 +29,15 @@ before pushing it, not only `./widget`.
 Before calling UI work done, look at it moving, not only at a still:
 screenshots on a private Xvfb (`view/shots_test.go`, `kakel -shot`),
 never on the desktop's own display.
+
+## Waiting for CI
+
+Checks runs by itself on every push to a pull request. The Windows run
+(`gh workflow run windows.yml --ref <branch>`) takes longer, so start it
+once: when the work is done, reviewed and green in Checks, last before
+the merge. Not at every push. Run it again only after fixing what it
+found. A change that can't behave otherwise on Windows (docs, wording,
+tests of pure logic) needs none; Nightly runs the suite there too.
+
+A test that fails on code that didn't touch it is a bug to fix or to
+write an issue about, not to run again until it passes.

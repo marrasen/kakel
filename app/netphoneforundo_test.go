@@ -63,11 +63,16 @@ func (c cutPhone) homeAddrs() int { return c.addrsOn(c.proxy.to, c.homePin) }
 func again(t *testing.T, a *app) *app {
 	t.Helper()
 	noRests(t)
-	a.net.stop()
-	// What a was in the middle of ends, or is over.
-	a.net.mu.Lock()
-	defer a.net.mu.Unlock()
+	netStops(a)
 	return beside(t, a)
+}
+
+// netStops has a use its network no more, and what it was in the middle of
+// end: a step told to stop may be sending still.
+func netStops(a *app) {
+	a.net.stop()
+	a.net.mu.Lock()
+	a.net.mu.Unlock() //nolint:staticcheck // only waited for
 }
 
 // noRests has a note read from the disk be taken back with no wait.
@@ -100,6 +105,9 @@ func (c cutPhone) leaveNoted(t *testing.T) {
 		return a.net.busy == "" && strings.Contains(a.st.Network.Problem, "ouldn't take back yet what the phone was to open")
 	})
 	a.handle(NetworkPhoneDone{})
+	// Closed, it may try to take them back once more. One still trying would
+	// reach Home once that is back.
+	waitFor(t, a, "no try under way", func() bool { return !a.net.phoneFor.taking })
 	if c.homeAddrs() != 2 {
 		t.Fatalf("Home has %d addresses", c.homeAddrs())
 	}
@@ -221,7 +229,7 @@ func (p phoneTest) newPhone(t *testing.T, name string) error {
 func TestALateRemovalLeavesWhatAnotherPhoneUses(t *testing.T) {
 	c := startCutFirst(t, false)
 	c.leaveNoted(t)
-	c.a.net.stop()
+	netStops(c.a)
 	c.proxy.setCut(false)
 	if err := c.newPhone(t, "pixel"); err != nil {
 		t.Fatal(err)
@@ -243,7 +251,7 @@ func TestALateRemovalLeavesWhatAnotherPhoneUses(t *testing.T) {
 func TestALateRemovalLeavesAnAddressChangedSince(t *testing.T) {
 	c := startCutFirst(t, false)
 	c.leaveNoted(t)
-	c.a.net.stop()
+	netStops(c.a)
 	c.proxy.setCut(false)
 	if err := c.m.SyncAll(t.Context()); err != nil {
 		t.Fatal(err)

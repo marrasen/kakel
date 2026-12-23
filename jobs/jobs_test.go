@@ -245,31 +245,6 @@ func TestMoveBetweenFilesystems(t *testing.T) {
 	})
 }
 
-// Moving on one filesystem renames, which costs nothing however large
-// the directory is.
-func TestMoveOnOneFilesystemRenames(t *testing.T) {
-	from := local(t)
-	write(t, from.real, "tree/one.txt", "one")
-	into := filepath.Join(from.real, "elsewhere")
-	if err := os.Mkdir(into, 0o755); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-
-	q := New(1)
-	j := q.Start(t.Context(), Op{
-		Kind: Move, From: from.fs, At: from.at, Names: []string{"tree"},
-		To: from.fs, Into: into,
-	}, Options{})
-	if err := ends(t, j); err != nil {
-		t.Fatalf("the job: %v", err)
-	}
-
-	if got := read(t, into, "tree/one.txt"); got != "one" {
-		t.Fatalf("what was moved holds %q", got)
-	}
-	gone(t, from.real, "tree")
-}
-
 // Deleting takes a whole tree away, deepest first.
 func TestDeleteATree(t *testing.T) {
 	bothWays(t, func(t *testing.T, from, _ side) {

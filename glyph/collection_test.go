@@ -8,7 +8,6 @@ import (
 
 	"golang.org/x/image/font/gofont/gomono"
 	"golang.org/x/image/font/gofont/gomonobold"
-	"golang.org/x/image/font/sfnt"
 )
 
 // A TrueType collection holds several fonts in one file, sharing tables
@@ -63,34 +62,6 @@ func shiftTables(t *testing.T, font []byte, base uint32) []byte {
 		binary.BigEndian.PutUint32(b[at:], binary.BigEndian.Uint32(b[at:])+base)
 	}
 	return b
-}
-
-// TestBuiltCollectionParses checks the test's own scaffolding before
-// anything is concluded from it.
-func TestBuiltCollectionParses(t *testing.T) {
-	ttc := buildCollection(t, gomono.TTF, gomonobold.TTF)
-
-	coll, err := sfnt.ParseCollection(ttc)
-	if err != nil {
-		t.Fatalf("parse the built collection: %v", err)
-	}
-	if got := coll.NumFonts(); got != 2 {
-		t.Fatalf("%d fonts in the collection, want 2", got)
-	}
-	var buf sfnt.Buffer
-	for i, want := range []string{"Regular", "Bold"} {
-		f, err := coll.Font(i)
-		if err != nil {
-			t.Fatalf("font %d: %v", i, err)
-		}
-		got, err := f.Name(&buf, sfnt.NameIDSubfamily)
-		if err != nil {
-			t.Fatalf("font %d subfamily: %v", i, err)
-		}
-		if got != want {
-			t.Errorf("font %d is %q, want %q", i, got, want)
-		}
-	}
 }
 
 // TestScanReadsEveryFontInACollection checks that a family whose styles

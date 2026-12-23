@@ -210,6 +210,10 @@ func olderFirst(t *testing.T, h *hubHome) (stop func()) {
 // said what to do about the first. With that one alone, the words say that
 // the sheet does it, and it does.
 func TestAVersionTurnedDownBarsNoRemoval(t *testing.T) {
+	// The hub that is gone is asked many times over, and says nothing.
+	was, silent := answerWithin, readSilent
+	t.Cleanup(func() { answerWithin, readSilent = was, silent })
+	answerWithin, readSilent = 3*time.Second, 3*time.Second
 	t.Run("a hub beside it", func(t *testing.T) {
 		h := newHubHome(t)
 		olderFirst(t, h)

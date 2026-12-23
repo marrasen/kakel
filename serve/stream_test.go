@@ -117,14 +117,28 @@ func TestWhatIsTakenMakesRoom(t *testing.T) {
 	go func() { _ = s.run(&out) }()
 	defer s.stop()
 	within(t, "the first", 20*time.Second, func() bool { return out.n() > 0 })
+	// most is the highest that how much may be on its way has been. A trip
+	// shorter than any before lowers it, at times below what is on its way:
+	// what went before then is not called back.
+	most := 0
+	look := func() (onWay, room int) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		most = max(most, s.mostLocked())
+		return s.onWay, s.roomLocked()
+	}
 	for range 20 {
 		was := out.n()
+		look()
 		s.taken(tookEvery)
-		within(t, "more being sent", 20*time.Second, func() bool { return out.n() > was })
-		s.mu.Lock()
-		onWay, most := s.onWay, s.mostLocked()
-		s.mu.Unlock()
-		if onWay > most {
+		within(t, "more being sent", 20*time.Second, func() bool {
+			// With no room yet, the client goes on taking, as it does.
+			if _, room := look(); room == 0 {
+				s.taken(tookEvery)
+			}
+			return out.n() > was
+		})
+		if onWay, _ := look(); onWay > most {
 			t.Fatalf("%d bytes on their way, over the %d that may be", onWay, most)
 		}
 	}
