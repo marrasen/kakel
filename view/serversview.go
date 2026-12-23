@@ -225,6 +225,9 @@ func (p *serversPane) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Chil
 		f.RedrawAt(f.Now)
 	}
 	rx := railWidth * p.railIn.Value()
+	// The cards go compact by the width they will have once the rail
+	// has slid where it goes, not for the frames it is on its way.
+	cards.coming = rx - railWidth*p.railIn.Target()
 	footH := p.foot.height(f.Theme)
 	foot.Layout(gunim.Tight(geom.Sz(c.Max.W, syncStripHeight.Get(f.Theme))))
 	foot.Place(geom.Pt(0, c.Max.H-footH))
