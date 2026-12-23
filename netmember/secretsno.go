@@ -49,15 +49,22 @@ func (m *Member) RefuseSecrets(ctx context.Context, a SecretsAsk) error {
 }
 
 // SecretsRefused says which computer refused this one's question to be let in,
-// by its device ID, while it asks: ok is false while none did.
+// by its device ID, while it asks: ok is false while none did. Only a computer
+// that reads the secrets is asked, and so only its no counts: all one needs
+// to write a refusal is in the asker's own record, which every kakel of the
+// network reads.
 func (m *Member) SecretsRefused() (device string, ok bool) {
 	i := m.Told()
 	if i.SecretsAsk == nil {
 		return "", false
 	}
+	r, err := m.Roster()
+	if err != nil {
+		return "", false
+	}
 	no := i.SecretsAsk.refusal(i.Network, i.Device)
 	for id, b := range m.devices() {
-		if slices.Contains(b.SecretsNo, no) {
+		if _, reads := r.Secrets.Reader(id); reads && slices.Contains(b.SecretsNo, no) {
 			return id, true
 		}
 	}

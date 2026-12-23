@@ -468,12 +468,9 @@ func (w *Window) secretForm(kind secrets.Kind, old *app.SecretItem, was string, 
 		return ""
 	}
 	d.OnAccept = func(u *gunim.UI) gunim.Intent {
-		v := text()
-		if old != nil && v == was {
-			// Unchanged: kept as it is, not written again.
-			v = ""
-		}
-		return app.PutSecret{ID: id, Name: strings.TrimSpace(name.Text()), User: strings.TrimSpace(user.Text()), Kind: kind, Value: v}
+		// With the value the form opened with: one unchanged isn't written
+		// again, and one changed somewhere else meanwhile is kept beside.
+		return app.PutSecret{ID: id, Name: strings.TrimSpace(name.Text()), User: strings.TrimSpace(user.Text()), Kind: kind, Value: text(), Was: was}
 	}
 	d.OnDismiss = widget.Sends(app.DialogClosed{})
 	w.openDialog(d, u)

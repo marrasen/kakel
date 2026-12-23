@@ -1048,7 +1048,7 @@ func (a *app) netRefresh(ctx context.Context, m *netmember.Member, c *relay.Netw
 		if a.net.m != m {
 			return
 		}
-		a.net.waiting = waiting
+		a.netWaiting(waiting)
 		if gone {
 			a.netRemoved(m)
 			return
@@ -1174,7 +1174,7 @@ func (a *app) netLocal(m *netmember.Member) {
 			a.netRemoved(m)
 			return
 		}
-		a.net.waiting = waiting
+		a.netWaiting(waiting)
 		a.netKnows(r, names)
 	}
 }
@@ -1236,7 +1236,7 @@ func (a *app) netMend(ctx context.Context, m *netmember.Member, rl network.Relay
 		if a.net.m != m {
 			return
 		}
-		a.net.waiting = waiting
+		a.netWaiting(waiting)
 		a.showNetwork()
 	}
 }

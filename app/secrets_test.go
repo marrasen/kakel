@@ -565,7 +565,12 @@ func TestASecretKeptHereIsListedAndUsedAsAnyOther(t *testing.T) {
 		t.Fatal("locked, the kept one is still listed")
 	}
 	a.handle(RemoveSecret{ID: "kept-db"})
-	waitFor(t, a, "the secrets open again", func() bool { return a.st.Secrets.Open })
+	// Unlocked on a goroutine of its own, as the ring's key doesn't open
+	// them: a read of the files may show them open a moment before the
+	// removal that waited for it.
+	waitFor(t, a, "the kept one removed", func() bool {
+		return a.st.Secrets.Open && lastSaid(a, "database removed").Title != ""
+	})
 	if got := a.st.Secrets.Items; len(got) != 0 {
 		t.Fatalf("removed, the items are %+v", got)
 	}

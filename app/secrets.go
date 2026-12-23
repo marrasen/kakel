@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -113,10 +114,15 @@ type (
 	DismissSecretsNotice struct{}
 	// PutSecret keeps a secret: a new one when ID is empty. An empty
 	// Value on a change keeps the value saved.
+	//
+	// Value "" keeps the value as it is. Was is the value an edit's form
+	// opened with: a Value equal to it is kept as it is too, and where the
+	// saved value is no longer Was, as another computer changed it
+	// meanwhile, the one typed is kept beside it, never over it.
 	PutSecret struct {
 		ID, Name, User string
 		Kind           secrets.Kind
-		Value          string
+		Value, Was     string
 	}
 	// RemoveSecret takes a secret out of the vault, and RemoveSecrets
 	// several at once.
@@ -792,10 +798,14 @@ func (a *app) showSecretsPane(then func(id string)) {
 	})
 }
 
-// putSecret keeps a new secret, or changes one.
+// putSecret keeps a new secret, or changes one. Nothing typed is lost: a
+// change to one removed somewhere else meanwhile is saved as a new one, and
+// a value changed somewhere else since the form opened is kept beside what
+// was typed (secretsTypedBeside).
 func (a *app) putSecret(in PutSecret) {
 	a.withSecrets("Couldn't save the secret", func(v *secrets.Vault) error {
 		it := secrets.Item{Name: in.Name, User: in.User, Kind: in.Kind}
+		value := in.Value
 		if in.ID != "" {
 			items, err := v.Items()
 			if err != nil {
@@ -803,24 +813,45 @@ func (a *app) putSecret(in PutSecret) {
 			}
 			i := slices.IndexFunc(items, func(it secrets.Item) bool { return it.ID == in.ID })
 			if i < 0 {
-				return secrets.ErrNoSuchItem
+				if value == "" {
+					return secrets.ErrNoSuchItem
+				}
+				put, err := v.Put(it, value)
+				if err != nil {
+					return err
+				}
+				a.notify(in.Name+" was removed on another computer", "What you typed is saved as a new "+in.Name+". The one removed is under Recently deleted for 30 days.", "")
+				a.secretUsedHere(put.ID)
+				a.secretsEdited()
+				return nil
 			}
 			it = items[i]
-			if in.Value == "" && it.Name == in.Name && it.User == in.User {
+			now, err := v.Peek(it.ID)
+			if err != nil {
+				return err
+			}
+			if value == in.Was || value == now {
+				value = ""
+			}
+			if value != "" && in.Was != "" && now != in.Was {
+				return a.secretsTypedBeside(v, it, in)
+			}
+			if value == "" && it.Name == in.Name && it.User == in.User {
 				// Nothing changed, and nothing is said.
 				return nil
 			}
 			it.Name, it.User = in.Name, in.User
-			if in.Value == "" {
+			if value == "" {
 				if _, err := v.PutDetails(it); err != nil {
 					return err
 				}
 				a.worked(it.Name+" changed", "", "")
+				a.secretUsedHere(it.ID)
 				a.secretsEdited()
 				return nil
 			}
 		}
-		put, err := v.Put(it, in.Value)
+		put, err := v.Put(it, value)
 		if err != nil {
 			return err
 		}
@@ -835,6 +866,23 @@ func (a *app) putSecret(in PutSecret) {
 		a.secretsEdited()
 		return nil
 	})
+}
+
+// secretsTypedBeside keeps what was typed in the form changing it, whose value
+// another computer changed since the form opened, as an item of its own named
+// after this computer, as two changes made apart are kept (row 6 of
+// review/secrets-versions.md): it stays as the other computer left it.
+func (a *app) secretsTypedBeside(v *secrets.Vault, it secrets.Item, in PutSecret) error {
+	here := cmp.Or(a.net.info.DeviceName, "this computer")
+	beside := secrets.Item{Name: in.Name + " (" + here + ")", User: in.User, Kind: in.Kind}
+	put, err := v.Put(beside, in.Value)
+	if err != nil {
+		return err
+	}
+	a.notify(it.Name+" was changed on another computer", "Both are kept. What you typed is "+beside.Name+".", "")
+	a.secretUsedHere(put.ID)
+	a.secretsEdited()
+	return nil
 }
 
 // removeSecrets takes secrets out of the vault, and says what went. One
@@ -944,7 +992,7 @@ func (a *app) typeSecret(id, into string) {
 	if into == "" {
 		into = a.lastTerminal
 	}
-	if name, from, asks := a.firstUse(id); asks {
+	if name, from, asks := a.firstUse(id, ""); asks {
 		// Typed into a terminal, it goes to where that terminal is: asked
 		// first, as any first use of a synced password here.
 		where := a.titleOf(into)
@@ -957,7 +1005,7 @@ func (a *app) typeSecret(id, into string) {
 				return
 			}
 			a.toLoop(func() {
-				a.secretUsedHere(id)
+				a.secretUsedAt(id, "", false)
 				a.typeSecret(id, into)
 			})
 		}()

@@ -59,6 +59,7 @@ func (a *app) keepSecretHere(id string, othersKeep bool) {
 					// It moved, also where the settling after failed: that
 					// is logged, and tried again with the next look.
 					a.worked(name+" is kept on this computer only", "", "")
+					a.netKickAll()
 				default:
 					a.failed("Couldn't keep "+name+" on this computer only", secretsWhy(err))
 				}
@@ -88,6 +89,7 @@ func (a *app) letSecretSync(id string) {
 				switch {
 				case err == nil, errors.Is(err, netmember.ErrSyncAfter):
 					a.worked(name+" syncs with your other computers", "", "")
+					a.netKickAll()
 				default:
 					a.failed("Couldn't sync "+name, secretsWhy(err))
 				}
@@ -151,6 +153,9 @@ func (a *app) removeSynced(v *secrets.Vault, ids []string, done func(gone []stri
 			gone = append(gone, it.Name)
 		}
 		a.toLoop(func() {
+			// Its settling may have sent other changes, made meanwhile,
+			// with it: all go now.
+			a.netKickAll()
 			done(gone, err)
 			a.showVault()
 			a.secretsLook()
@@ -216,9 +221,10 @@ func (a *app) putSecretBack(record string) {
 				} else {
 					body := ""
 					if len(others) > 0 {
-						body = "On " + wordsAnd(others) + " too."
+						body = "It goes back on " + wordsAnd(others) + " too."
 					}
 					a.worked(name+" is back", body, "")
+					a.netKickAll()
 				}
 				a.showVault()
 				a.recentlyDeleted()

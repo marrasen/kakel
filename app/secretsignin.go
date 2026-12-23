@@ -74,19 +74,6 @@ func (a *app) vaultInHand() *secrets.Vault {
 	return v
 }
 
-// passwordInHand is the password the secrets keep for login, or "".
-func (a *app) passwordInHand(login string) string {
-	v := a.vaultInHand()
-	if v == nil {
-		return ""
-	}
-	pass, err := v.PasswordFor(login)
-	if err != nil {
-		return ""
-	}
-	return pass
-}
-
 // offered are the saved secrets a question offers, passwords and
 // passphrases, by name.
 func (a *app) offered() []secrets.Item {
@@ -141,8 +128,8 @@ func (q asker) askSecret(ctx context.Context, ask Ask, keep string, about signIn
 				id := items[i].ID
 				var name, from string
 				var asks bool
-				q.inHand(ctx, func() string { name, from, asks = q.a.firstUse(id); return "" })
-				if asks && !q.firstUseYes(ctx, id, name, cmp.Or(about.login, about.file), from) {
+				q.inHand(ctx, func() string { name, from, asks = q.a.firstUse(id, about.login); return "" })
+				if asks && !q.firstUseYes(ctx, id, name, cmp.Or(about.login, about.file), about.login, from) {
 					ask.Text = "That saved password wasn't used. Type it, or pick another."
 					continue
 				}

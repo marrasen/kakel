@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/marrasen/kakel/secrets"
 )
@@ -121,6 +122,20 @@ func TestARefusedLaptopSaysSoAndStopsAsking(t *testing.T) {
 	}, desk, lap)
 	if s := lap.st.Secrets.Sync; s.On || s.Tone != "unsure" || hasItem(lap, "Bank") {
 		t.Errorf("refused, the laptop says %+v, and has the password: %v", s, hasItem(lap, "Bank"))
+	}
+	// Its question taken back, it still says so, also read again after a
+	// restart.
+	waitAll(t, "the question taken back", func() bool { lap.secretsLook(); return lap.net.m.Told().SecretsAsk == nil }, desk, lap)
+	for range 5 {
+		lap.secretsLook()
+		pump(desk, lap)
+		time.Sleep(50 * time.Millisecond)
+	}
+	lap.sync.local, lap.sync.read = secretsLocal{}, false
+	lap.secretsLook()
+	waitAll(t, "a look", func() bool { return !lap.sync.looking }, desk, lap)
+	if line := lap.st.Secrets.Sync.Line; !strings.Contains(line, " refused.") {
+		t.Errorf("a while after, the laptop says %q", line)
 	}
 }
 
@@ -239,7 +254,7 @@ func TestTheWrongWordsPickedRefuseTheLaptop(t *testing.T) {
 func TestAPasswordFromAnotherComputerAsksBeforeItsFirstUseHere(t *testing.T) {
 	_, lap := syncedPair(t)
 	id := itemOf(t, lap, "Bank").ID
-	if _, _, asks := lap.firstUse(id); !asks {
+	if _, _, asks := lap.firstUse(id, ""); !asks {
 		t.Fatal("the password from the desktop doesn't ask before its first use")
 	}
 	lap.handle(TypeSecret{ID: id, Into: "p1"})
@@ -247,14 +262,14 @@ func TestAPasswordFromAnotherComputerAsksBeforeItsFirstUseHere(t *testing.T) {
 	if q.Yes != "Connect" || !q.Careful || len(q.Facts) == 0 || q.Facts[0].Label != "Goes to" {
 		t.Errorf("the question is %+v", q)
 	}
-	if _, _, asks := lap.firstUse(id); !asks {
+	if _, _, asks := lap.firstUse(id, ""); !asks {
 		t.Error("a no let it be used")
 	}
 	lap.handle(TypeSecret{ID: id, Into: "p1"})
 	answerAsk(t, "Use the password Bank on this computer?", AskAnswered{Yes: true}, lap)
-	waitAll(t, "it used", func() bool { _, _, asks := lap.firstUse(id); return !asks }, lap)
+	waitAll(t, "it used", func() bool { _, _, asks := lap.firstUse(id, ""); return !asks }, lap)
 	// What the desktop made there never asks.
-	if _, _, asks := lap.firstUse("nothing like it"); asks {
+	if _, _, asks := lap.firstUse("nothing like it", ""); asks {
 		t.Error("an unknown item asks")
 	}
 }

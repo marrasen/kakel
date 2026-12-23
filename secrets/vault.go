@@ -881,28 +881,36 @@ func (v *Vault) PassphraseFor(keyFile string) (string, error) {
 // PasswordFor is the secret that signs in at login, user@host, as the
 // item's Logins name it. ErrNoSuchItem means none does.
 func (v *Vault) PasswordFor(login string) (string, error) {
+	_, value, err := v.LoginFor(login)
+	return value, err
+}
+
+// LoginFor is the item that signs in at login, user@host, as its Logins
+// name it, with its secret: the one PasswordFor gives. ErrNoSuchItem means
+// none does.
+func (v *Vault) LoginFor(login string) (Item, string, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if v.data == nil {
-		return "", ErrLocked
+		return Item{}, "", ErrLocked
 	}
 	if login == "" {
-		return "", ErrNoSuchItem
+		return Item{}, "", ErrNoSuchItem
 	}
 	// Another window may have saved it a moment ago.
 	done, err := v.lockFiles()
 	if err != nil {
-		return "", err
+		return Item{}, "", err
 	}
 	defer done()
 	v.refresh()
 	v.touch()
 	for _, e := range v.all() {
 		if slices.ContainsFunc(e.Logins, func(l string) bool { return SameLogin(l, login) }) {
-			return e.Value, nil
+			return e.Item, e.Value, nil
 		}
 	}
-	return "", ErrNoSuchItem
+	return Item{}, "", ErrNoSuchItem
 }
 
 // SameLogin reports whether two logins, user@host or user@host:port,

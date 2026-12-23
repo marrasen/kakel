@@ -29,11 +29,21 @@ type secretsLocal struct {
 	// Mine are the items made or used here since syncing was turned on,
 	// by item ID: none of them asks.
 	Mine map[string]bool `json:"mine,omitempty"`
+	// Places are the logins, user@host[:port], that another computer
+	// added to a synced password and that weren't used here yet, by item
+	// ID, and PlaceFrom the computer that added them where known: a
+	// sign-in at one asks first, also where the password was used here
+	// before (secretsfirst.go).
+	Places    map[string][]string `json:"places,omitempty"`
+	PlaceFrom map[string]string   `json:"placeFrom,omitempty"`
 	// Change is what a computer removed could read, to change, nil for
 	// none (secretschange.go). Shows counts the times the user asked to
 	// see it.
 	Change *changeList `json:"change,omitempty"`
-	Shows  uint64      `json:"shows,omitempty"`
+	// Refused is the kakel that refused this one's question to be let in,
+	// by device ID, until the switch is turned on again or it is let in.
+	Refused string `json:"refused,omitempty"`
+	Shows   uint64 `json:"shows,omitempty"`
 }
 
 // secretsLocalPath is where the file is.
