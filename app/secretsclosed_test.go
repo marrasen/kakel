@@ -2,10 +2,11 @@ package app
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/marrasen/kakel/internal/newfile"
 	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/network"
@@ -252,9 +254,7 @@ func TestAPasswordWhoseNoteWasLostAsksAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A note half written as kakel quit: what is on the disk can't be read.
-	if err := os.WriteFile(path, []byte(`{"version":1,"synced":true,"items":{"`+id), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	putUsedFile(t, lap, []byte(`{"version":1,"synced":true,"items":{"`+id))
 	if _, _, asks := lap.firstUse(id, ""); !asks {
 		t.Error("with the notes file unreadable, Bank asks nothing")
 	}
@@ -265,21 +265,141 @@ func TestAPasswordWhoseNoteWasLostAsksAgain(t *testing.T) {
 	if _, _, asks := lap.firstUse(id, "robin@10.0.0.9"); !asks {
 		t.Error("begun again, the file lets Bank go at a login never said yes to")
 	}
-	// A disk that takes nothing: the folder can't be written.
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
+	// A disk that takes nothing: every write of the file fails.
+	putUsedFile(t, lap, []byte(`{"version":1,"synced":true}`))
+	was := newfile.Step
+	t.Cleanup(func() { newfile.Step = was })
+	newfile.Step = func(at string) error {
+		if at == path {
+			return errors.New("the disk is full")
+		}
+		return was(at)
 	}
-	if err := os.WriteFile(path, []byte(`{"version":1,"synced":true}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	dir := filepath.Dir(path)
-	if err := os.Chmod(dir, 0o500); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 	lap.usedAt(id)
+	newfile.Step = was
 	if _, _, asks := lap.firstUse(id, ""); !asks {
 		t.Error("a note the disk didn't take lets Bank go")
+	}
+}
+
+// A notes file that can't be read for the moment, as another process holds
+// it, is an error: it isn't begun again, and every note it holds stays.
+func TestANotesFileThatCantBeReadKeepsItsNotes(t *testing.T) {
+	desk, lap := syncedPair(t)
+	_ = desk
+	bank := itemOf(t, lap, "Bank").ID
+	path, err := lap.secretsUsedPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	lap.usedAt(bank, "robin@10.0.0.9")
+	was := readUsedFile
+	t.Cleanup(func() { readUsedFile = was })
+	readUsedFile = func(at string) ([]byte, error) {
+		if at == path {
+			// As Windows says it, past the tries again.
+			return nil, fmt.Errorf("open %s: the process cannot access the file because it is being used by another process", at)
+		}
+		return was(at)
+	}
+	if err := lap.noteUsed(func(u *secretsUsed) { u.Own = map[string]bool{"other": true} }); err == nil {
+		t.Error("a note over a file that couldn't be read says it was written")
+	}
+	if _, _, asks := lap.firstUse(bank, "robin@10.0.0.9"); !asks {
+		t.Error("with the file unreadable, Bank asks nothing")
+	}
+	readUsedFile = was
+	if _, _, asks := lap.firstUse(bank, "robin@10.0.0.9"); asks {
+		t.Error("the yes to Bank was lost to a file that couldn't be read for a moment")
+	}
+}
+
+// A read and a write of the notes file at once, in this kakel and with the
+// file held open elsewhere for moments as a virus scanner holds it, all go
+// through: on Windows none fails as the other has the file open.
+func TestTheNotesFileReadAndWrittenAtOnceLosesNothing(t *testing.T) {
+	desk, lap := syncedPair(t)
+	_ = desk
+	path, err := lap.secretsUsedPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	lap.usedAt("first")
+	stop := make(chan struct{})
+	var held sync.WaitGroup
+	held.Go(func() {
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if f, err := os.Open(path); err == nil {
+				time.Sleep(time.Millisecond)
+				_ = f.Close()
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
+	const n = 40
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Go(func() {
+			if err := lap.noteUsed(func(u *secretsUsed) {
+				if u.Items == nil {
+					u.Items = map[string][]string{}
+				}
+				u.Items["n-"+itoa(i)] = []string{}
+			}); err != nil {
+				t.Errorf("note %d: %v", i, err)
+			}
+		})
+		wg.Go(func() {
+			if _, err := lap.secretsUsedNow(); err != nil {
+				t.Errorf("a read as the file was written: %v", err)
+			}
+		})
+	}
+	wg.Wait()
+	close(stop)
+	held.Wait()
+	u, err := lap.secretsUsedNow()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range n {
+		if _, ok := u.Items["n-"+itoa(i)]; !ok {
+			t.Errorf("note %d is not on the disk", i)
+		}
+	}
+	if _, ok := u.Items["first"]; !ok {
+		t.Error("the note before is not on the disk")
+	}
+}
+
+// putUsedFile puts raw at a's secrets-used.json the way the app writes it:
+// under its lock, as no read of this kakel has it open.
+func putUsedFile(t *testing.T, a *app, raw []byte) {
+	t.Helper()
+	path, err := a.secretsUsedPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	usedMu.Lock()
+	defer usedMu.Unlock()
+	unlock, err := lockUsed(path + ".lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	r, err := newfile.Prepare(path, raw, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	usedFile.Lock()
+	defer usedFile.Unlock()
+	if err := r.Put(); err != nil {
+		t.Fatal(err)
 	}
 }
 

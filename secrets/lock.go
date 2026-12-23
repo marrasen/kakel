@@ -33,12 +33,12 @@ import (
 // disk has no such locks, or the folder can't be written, which no write could
 // then either, kakel goes on without it, and logs that once.
 
-// lockWait is how long a read or a change waits for another kakel's. None
-// holds the lock for longer than its writes take.
-var lockWait = 10 * time.Second
+// LockWait is how long a read or a change waits for another kakel's. None
+// holds the lock for longer than its writes take. A test shortens it.
+var LockWait = 10 * time.Second
 
 // ErrBusy says that another kakel on this computer held the secrets for
-// longer than lockWait.
+// longer than LockWait.
 var ErrBusy = errors.New("secrets: another kakel on this computer is busy with the secrets")
 
 // lockName is the lock file of the vault file at path.
@@ -69,7 +69,7 @@ func (v *Vault) lockFiles() (func(), error) {
 	if err != nil {
 		return v.withoutLock(path, err)
 	}
-	by := time.Now().Add(lockWait)
+	by := time.Now().Add(LockWait)
 	open, waited := v.data != nil, false
 	for pause := time.Millisecond; ; pause = min(2*pause, 20*time.Millisecond) {
 		ok, err := filelock.Try(f)
@@ -92,7 +92,7 @@ func (v *Vault) lockFiles() (func(), error) {
 			return nil, fmt.Errorf("secrets: lock the secrets: %w", err)
 		case !time.Now().Before(by):
 			_ = f.Close()
-			log.Printf("secrets: %s was held by another process for over %v: nothing is read or written", path, lockWait)
+			log.Printf("secrets: %s was held by another process for over %v: nothing is read or written", path, LockWait)
 			return nil, ErrBusy
 		}
 		// Not all at one moment, so none waits for ever. A vault that is

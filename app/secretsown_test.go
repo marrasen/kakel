@@ -116,14 +116,8 @@ func TestAnOwnPasswordAsksForWhatAnotherComputerChanged(t *testing.T) {
 func asAfterAStart(t *testing.T, a *app) {
 	t.Helper()
 	a.sync.writes.wg.Wait()
-	path, err := a.secretsUsedPath()
-	if err != nil {
-		t.Fatal(err)
-	}
 	b, _ := json.Marshal(secretsUsed{Version: secretsUsedVersion, Items: map[string][]string{"saved-here-before": {"me@192.168.1.5"}}})
-	if err := os.WriteFile(path, b, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	putUsedFile(t, a, b)
 	a.sync.local, a.sync.read = secretsLocal{}, false
 	a.sync.stand = netmember.SecretsStand{}
 }
@@ -268,9 +262,7 @@ func TestAYesHoldsWhileThisKakelRunsWithANewerKakelsFile(t *testing.T) {
 	id := itemOf(t, lap, "Bank").ID
 	up, _ := lap.secretsUsedPath()
 	newer := []byte(`{"version":2,"synced":true,"what":"a newer kakel's"}`)
-	if err := os.WriteFile(up, newer, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	putUsedFile(t, lap, newer)
 	if _, _, asks := lap.firstUse(id, "robin@10.0.0.9"); !asks {
 		t.Error("with a newer kakel's file, Bank asks nothing")
 	}

@@ -40,6 +40,13 @@ import (
 // beside the window, or KAKEL_ALONE=1) each keep what the other noted. One
 // written by a newer kakel is left as it is: what is said yes to here holds
 // while this kakel runs (held).
+//
+// A read and a write in this kakel wait for each other (usedFile), only for
+// as long as the read, or the rename that puts the new file in place, takes:
+// the program's goroutine reads it before a first use. Each is tried again
+// for a moment where another process has the file open, as Windows refuses
+// then (newfile.ReadShared). Only a file that reads and doesn't parse is
+// begun again: one that can't be read is an error, and its notes stay.
 
 // secretsUsedName is the file's name.
 const secretsUsedName = "secrets-used.json"
@@ -66,13 +73,22 @@ type secretsUsed struct {
 // errUsedNewer says the file is a newer kakel's.
 var errUsedNewer = errors.New("written by a newer kakel")
 
+// errUsedBroken says the file reads, and what it holds can't be read: it is
+// begun again.
+var errUsedBroken = errors.New("what it holds can't be read")
+
 var (
 	// usedMu keeps one change of the file at a time in this kakel; the
 	// file's lock keeps out another kakel's.
 	usedMu sync.Mutex
-	// held is, by the file's path, what was noted in this kakel since it
-	// started: where the file is a newer kakel's, it is what holds.
-	held = map[string]*secretsUsed{}
+	// usedFile keeps a read of the file in this kakel from meeting the
+	// rename of a write: on Windows the one makes the other fail.
+	usedFile sync.RWMutex
+	// heldMu guards held, which is, by the file's path, what was noted in
+	// this kakel since it started: where the file is a newer kakel's, it is
+	// what holds.
+	heldMu sync.Mutex
+	held   = map[string]*secretsUsed{}
 )
 
 // secretsUsedPath is where the file is, beside secrets-sync.json.
@@ -94,8 +110,8 @@ func (a *app) secretsUsedNow() (secretsUsed, error) {
 	}
 	u, err := readUsed(path)
 	if errors.Is(err, errUsedNewer) {
-		usedMu.Lock()
-		defer usedMu.Unlock()
+		heldMu.Lock()
+		defer heldMu.Unlock()
 		out := heldAt(path).clone()
 		out.Synced = true
 		return out, err
@@ -103,9 +119,12 @@ func (a *app) secretsUsedNow() (secretsUsed, error) {
 	return u, err
 }
 
-// readUsed reads the file at path.
+// readUsed reads the file at path, as no write of this kakel puts another in
+// its place, and tried again while another process has it open.
 func readUsed(path string) (secretsUsed, error) {
-	b, err := os.ReadFile(path)
+	usedFile.RLock()
+	b, err := readUsedFile(path)
+	usedFile.RUnlock()
 	if errors.Is(err, fs.ErrNotExist) {
 		return secretsUsed{Version: secretsUsedVersion}, nil
 	}
@@ -114,18 +133,37 @@ func readUsed(path string) (secretsUsed, error) {
 	}
 	var u secretsUsed
 	if err := json.Unmarshal(b, &u); err != nil {
-		return secretsUsed{}, fmt.Errorf("%s: %w", path, err)
+		return secretsUsed{}, fmt.Errorf("%s: %w: %w", path, errUsedBroken, err)
 	}
 	if u.Version > secretsUsedVersion {
 		return secretsUsed{}, fmt.Errorf("%s is of version %d: %w", path, u.Version, errUsedNewer)
 	}
 	if u.Version != secretsUsedVersion {
-		return secretsUsed{}, fmt.Errorf("%s is of version %d, which this kakel can't read", path, u.Version)
+		return secretsUsed{}, fmt.Errorf("%s is of version %d, which this kakel can't read: %w", path, u.Version, errUsedBroken)
 	}
 	return u, nil
 }
 
-// heldAt is what this kakel noted of the file at path. Call with usedMu.
+// readUsedFile is newfile.ReadShared: a test makes it fail.
+var readUsedFile = newfile.ReadShared
+
+// writeUsed puts u at path in place of what is there: written beside it
+// first, and then renamed onto it as no read of this kakel has it open.
+func writeUsed(path string, u secretsUsed) error {
+	b, err := json.MarshalIndent(u, "", "  ")
+	if err != nil {
+		return err
+	}
+	r, err := newfile.Prepare(path, b, 0o600)
+	if err != nil {
+		return err
+	}
+	usedFile.Lock()
+	defer usedFile.Unlock()
+	return r.Put()
+}
+
+// heldAt is what this kakel noted of the file at path. Call with heldMu.
 func heldAt(path string) *secretsUsed {
 	h := held[path]
 	if h == nil {
@@ -155,9 +193,10 @@ func (u secretsUsed) clone() secretsUsed {
 
 // noteUsed changes the file by change, under its lock, from what is on the
 // disk now, and writes it before it returns. It may run on any goroutine. A
-// file that can't be read is begun again, as nothing noted but that syncing
-// is on: what it held asks again. A newer kakel's is left as it is, and the
-// change holds while this kakel runs.
+// file that reads and doesn't parse is begun again, as nothing noted but that
+// syncing is on: what it held asks again. One that can't be read is an error,
+// and is left as it is. A newer kakel's is left as it is, and the change
+// holds while this kakel runs.
 func (a *app) noteUsed(change func(*secretsUsed)) error {
 	usedMu.Lock()
 	defer usedMu.Unlock()
@@ -165,7 +204,9 @@ func (a *app) noteUsed(change func(*secretsUsed)) error {
 	if err != nil {
 		return err
 	}
+	heldMu.Lock()
 	change(heldAt(path))
+	heldMu.Unlock()
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
@@ -178,18 +219,14 @@ func (a *app) noteUsed(change func(*secretsUsed)) error {
 	switch {
 	case errors.Is(err, errUsedNewer):
 		return nil
-	case errors.Is(err, fs.ErrPermission):
-		return err
-	case err != nil:
+	case errors.Is(err, errUsedBroken):
 		log.Printf("secrets: %v: begun again, and every synced password asks before its next use", err)
 		u = secretsUsed{Version: secretsUsedVersion, Synced: true}
-	}
-	change(&u)
-	b, err := json.MarshalIndent(u, "", "  ")
-	if err != nil {
+	case err != nil:
 		return err
 	}
-	return newfile.Replace(path, b, 0o600)
+	change(&u)
+	return writeUsed(path, u)
 }
 
 // usedLockWait is how long a write waits for another kakel's.

@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/marrasen/kakel/internal/newfile"
 )
 
 // Items kept on this computer only (review/secrets-versions.md, "Kept on
@@ -264,7 +266,8 @@ func (v *Vault) loadHere() {
 // readHere reads and opens the file of the items kept here, and returns the
 // nonce it was sealed with too: no two writes have the same one.
 func (v *Vault) readHere() (hereContents, []byte, error) {
-	raw, err := os.ReadFile(v.herePath)
+	// Tried again while another process has it open (newfile.ReadShared).
+	raw, err := newfile.ReadShared(v.herePath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return hereContents{}, nil, err
@@ -382,7 +385,7 @@ func (v *Vault) hereUsable() error {
 		return ErrHereUnread
 	}
 	aside := v.herePath + ".unreadable-" + strconv.FormatInt(v.now().UnixMilli(), 10)
-	if err := os.Rename(v.herePath, aside); err != nil {
+	if err := newfile.Rename(v.herePath, aside); err != nil {
 		return fmt.Errorf("secrets: set aside %s, which these secrets don't open: %w", v.herePath, err)
 	}
 	log.Printf("secrets: %s, which these secrets don't open, is set aside as %s", v.herePath, aside)

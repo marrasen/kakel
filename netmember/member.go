@@ -475,11 +475,6 @@ func (m *Member) Save() error {
 // own first, so two kakels on one folder don't mix theirs.
 func WriteWhole(path string, body []byte) error { return writeWhole(path, body) }
 
-// busyTries are the waits before a file that another process has open is
-// tried again: on Windows it can't be replaced while it is read, nor opened
-// in the moment it is replaced.
-var busyTries = []time.Duration{0, 5 * time.Millisecond, 20 * time.Millisecond, 50 * time.Millisecond, 100 * time.Millisecond, 250 * time.Millisecond, 500 * time.Millisecond}
-
 // rename is os.Rename, and readFile os.ReadFile; tests make them fail.
 var (
 	rename   = os.Rename
@@ -487,28 +482,22 @@ var (
 )
 
 // replaceFile puts the file at from in place of the one at to, tried again
-// for a second while it can't be.
-func replaceFile(from, to string) (err error) {
-	for _, wait := range busyTries {
-		time.Sleep(wait)
-		if err = rename(from, to); err == nil || errors.Is(err, fs.ErrNotExist) {
-			return err
-		}
-	}
-	return err
+// for a second while it can't be: on Windows it can't be replaced while it
+// is read (newfile.Again).
+func replaceFile(from, to string) error {
+	return newfile.Again(func() error { return rename(from, to) })
 }
 
 // readShared reads a file that another process may replace meanwhile, tried
 // again for a second while it can't be. One that isn't there is said at
 // once.
 func readShared(path string) (b []byte, err error) {
-	for _, wait := range busyTries {
-		time.Sleep(wait)
-		if b, err = readFile(path); err == nil || errors.Is(err, fs.ErrNotExist) {
-			return b, err
-		}
-	}
-	return nil, err
+	err = newfile.Again(func() error {
+		var err error
+		b, err = readFile(path)
+		return err
+	})
+	return b, err
 }
 
 // writeWhole is WriteWhole.

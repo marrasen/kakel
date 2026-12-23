@@ -21,6 +21,7 @@ import (
 	"github.com/marrasen/gunim/geom"
 	"github.com/marrasen/gunim/gunimtest"
 
+	"github.com/marrasen/kakel/internal/filelock"
 	"github.com/marrasen/kakel/internal/sessiontest"
 	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/remote"
@@ -59,6 +60,55 @@ func startVault(t *testing.T, a *app) {
 	a.handle(ShowSecrets{})
 	answer(t, a, "No secrets yet", true)
 	waitFor(t, a, "the secrets pane", func() bool { return a.kindOfPane(a.st.Focus) == KindSecrets })
+}
+
+// A list read while another kakel held the secrets too long is what was read
+// before: it is read again by itself once they are free, with no pane asking.
+func TestAListReadAsTheSecretsWereBusyIsReadAgainOnceTheyAreFree(t *testing.T) {
+	a, keyFile := secretsApp(t)
+	startVault(t, a)
+	// No pane looks at the files each second.
+	a.handle(ClosePane{Pane: a.st.Focus})
+	waitFor(t, a, "the pane closed", func() bool {
+		return !a.vaultRead.running && !slices.ContainsFunc(a.st.Panes, func(p Pane) bool { return p.Kind == KindSecrets })
+	})
+	raw, err := os.ReadFile(keyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := ssh.ParsePrivateKey(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := secrets.Open(a.secretsAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := other.Unlock([]ssh.Signer{key}); err != nil {
+		t.Fatal(err)
+	}
+	// Another kakel on the same secrets adds one, and then holds them.
+	if _, err := other.Put(secrets.Item{Name: "Pool", Kind: secrets.Password}, "p"); err != nil {
+		t.Fatal(err)
+	}
+	wasWait, wasAgain := secrets.LockWait, vaultReadAgain
+	secrets.LockWait, vaultReadAgain = 50*time.Millisecond, 100*time.Millisecond
+	t.Cleanup(func() { secrets.LockWait, vaultReadAgain = wasWait, wasAgain })
+	lock, err := os.OpenFile(filepath.Join(filepath.Dir(a.secretsAt), "."+filepath.Base(a.secretsAt)+".lock"), os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Close() }()
+	if ok, err := filelock.Try(lock); !ok || err != nil {
+		t.Skipf("no locks on this disk: %v", err)
+	}
+	a.readVault(a.secrets)
+	waitFor(t, a, "the read while the secrets are held", func() bool { return !a.vaultRead.running && a.vaultRead.soon })
+	if hasItem(a, "Pool") {
+		t.Fatal("Pool is listed while the other kakel held the secrets")
+	}
+	_ = filelock.Unlock(lock)
+	waitFor(t, a, "Pool listed once the secrets are free", func() bool { return hasItem(a, "Pool") })
 }
 
 func TestTheSecretsStartOnTheUsualKey(t *testing.T) {

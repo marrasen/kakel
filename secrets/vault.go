@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"slices"
 	"strings"
@@ -195,6 +196,9 @@ type Vault struct {
 
 	mu   sync.Mutex
 	file *file
+	// unread says the last look at the files didn't read them, as another
+	// process held them: what was read before stands (Unread).
+	unread bool
 	// data is the key the contents are sealed with, and nil while the
 	// vault is locked. Its presence is what "unlocked" means.
 	data  []byte
@@ -567,6 +571,11 @@ func (v *Vault) refresh() {
 	// file says (settleMoves).
 	defer v.refreshHere()
 	f, err := readFile(v.path)
+	// Unread where the disk didn't give it, as another process had it open
+	// past the tries again: not where it isn't there, nor where what it
+	// holds can't be read, which another look doesn't mend.
+	var pe *fs.PathError
+	v.unread = errors.As(err, &pe) && !errors.Is(err, os.ErrNotExist)
 	if err != nil {
 		return
 	}
@@ -701,8 +710,20 @@ func (v *Vault) Items() ([]Item, error) {
 		v.refresh()
 	} else if errors.Is(err, ErrLocked) {
 		return nil, err
+	} else {
+		v.unread = true
 	}
 	return v.sortedItems(), nil
+}
+
+// Unread says the list Items gave last is what was read before, as the files
+// couldn't be read then: another kakel held them too long, or another
+// process had the vault file open. It is read again with the next look at
+// the files that reads them.
+func (v *Vault) Unread() bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.unread
 }
 
 // ItemsAt are the items, as Items reads them, with the count of saves of the

@@ -71,7 +71,8 @@ func (a *app) secretsLocalRead() {
 		log.Printf("secrets: read what syncing keeps here: %v", err)
 		return
 	}
-	b, err := os.ReadFile(path)
+	// Tried again while another kakel has it open (newfile.ReadShared).
+	b, err := newfile.ReadShared(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return
 	}

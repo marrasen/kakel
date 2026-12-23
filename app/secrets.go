@@ -711,6 +711,12 @@ func (a *app) publishVault() {
 	}
 	opened := s.Open && !a.st.Secrets.Open
 	a.st.Secrets = s
+	if s.Open && v.Unread() {
+		// What was read before, as the files were busy: read again once
+		// they are free, whether the pane shows or not, as sign-ins, the
+		// palette and the launcher list it too.
+		a.readVaultSoon(v)
+	}
 	a.secretsPrune(s.Items)
 	a.secretsSyncShown()
 	if opened {
@@ -722,9 +728,30 @@ func (a *app) publishVault() {
 
 // vaultReading is a read of the secrets' files off the program's goroutine:
 // one at a time, and again once it is done where another was asked for
-// meanwhile.
+// meanwhile. soon is a read asked for in a moment (readVaultSoon).
 type vaultReading struct {
-	running, again bool
+	running, again, soon bool
+}
+
+// vaultReadAgain is how long a list read from memory, as the files were
+// busy, waits before the files are read again.
+var vaultReadAgain = time.Second
+
+// readVaultSoon reads v's files again in a moment, once: what was published
+// is what was read before, as another kakel or process held them.
+func (a *app) readVaultSoon(v *secrets.Vault) {
+	if a.vaultRead.soon {
+		return
+	}
+	a.vaultRead.soon = true
+	time.AfterFunc(vaultReadAgain, func() {
+		a.toLoop(func() {
+			a.vaultRead.soon = false
+			if a.secrets == v && a.st.Secrets.Open {
+				a.readVault(v)
+			}
+		})
+	})
 }
 
 // readVault reads v's files again on a goroutine of its own, and then
