@@ -1,13 +1,15 @@
 // Command splittest runs packages' tests in several processes at once,
-// each with its share of one package's.
+// each with a few of one package's. A process that is done makes way for the
+// next few, so none of them decides how long it all takes, except a test that
+// is long by itself.
 //
 //	go run ./internal/splittest ./app
 //
 // It is for packages whose tests wait more than they work, and can't run
 // in parallel in one process as they set what the process shares: its
 // environment, its clipboard. As with go test, only the output of a
-// process that failed is shown. No result is remembered: every test runs
-// each time.
+// process that failed is shown, and at the end which took longest. No result
+// is remembered: every test runs each time.
 package main
 
 import (
@@ -37,19 +39,22 @@ func main() {
 // program that runs them.
 type pkg struct{ path, dir, bin string }
 
-// part is a share of pkg's tests, the i-th of n.
+// part is some of pkg's tests, for one process.
 type part struct {
 	pkg
-	i, n  int
 	names []string
 }
 
+// mostTogether is how many tests one process runs. Fewer would start more
+// processes, and more would have a slow few hold up the rest at the end.
+const mostTogether = 6
+
 func run() error {
-	n := flag.Int("n", 8, "how many processes to run each package's tests in")
+	n := flag.Int("n", 8, "how many processes to run at once")
 	timeout := flag.Duration("timeout", 10*time.Minute, "how long each process may take")
 	only := flag.String("run", "", "run only the tests whose names match this")
 	skip := flag.String("skip", "", "leave out the tests whose names match this")
-	slow := flag.String("slow", "", "deal out the tests whose names match this first, so no two share a process or machine that needn't")
+	slow := flag.String("slow", "", "start the tests whose names match this first, each in a process of its own, and share them out between machines")
 	machine := flag.String("machine", "1/1", "which share of the tests to run here, of how many: 2/3 is the second of three")
 	flag.Parse()
 	var share, shares int
@@ -76,7 +81,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	var parts []part
+	var long, parts []part
 	for _, p := range pkgs {
 		list := exec.Command(p.bin, "-test.list", ".")
 		list.Dir = p.dir
@@ -96,35 +101,48 @@ func run() error {
 			// Fewer tests than machines.
 			continue
 		}
-		here := split(machines[share-1], *n)
-		for i, names := range here {
-			parts = append(parts, part{p, i + 1, len(here), names})
+		alone, rest := machines[share-1], []string(nil)
+		if at := slices.IndexFunc(alone, func(name string) bool { return *slow == "" || !slowOnes.MatchString(name) }); at >= 0 {
+			alone, rest = alone[:at], alone[at:]
+		}
+		for _, name := range alone {
+			long = append(long, part{p, []string{name}})
+		}
+		for _, names := range split(rest, (len(rest)+mostTogether-1)/mostTogether) {
+			parts = append(parts, part{p, names})
 		}
 	}
+	parts = append(long, parts...)
 
 	failed := 0
+	var took []string
 	var mu sync.Mutex
 	var all sync.WaitGroup
+	free := make(chan struct{}, *n)
 	for _, p := range parts {
+		free <- struct{}{}
 		all.Go(func() {
+			defer func() { <-free }()
 			cmd := exec.Command(p.bin, "-test.paniconexit0", "-test.timeout", timeout.String(), "-test.run", pattern(p.names))
 			cmd.Dir = p.dir
 			began := time.Now()
 			out, err := cmd.CombinedOutput()
-			took := time.Since(began).Seconds()
+			secs := time.Since(began).Seconds()
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
 				failed++
-				fmt.Printf("%s\nFAIL\t%s part %d of %d\t%.3fs\t%v\n", out, p.path, p.i, p.n, took, err)
-				return
+				fmt.Printf("%s\nFAIL\t%s\t%.3fs\t%v\t%s\n", out, p.path, secs, err, strings.Join(p.names, " "))
 			}
-			fmt.Printf("ok  \t%s part %d of %d, %d tests\t%.3fs\n", p.path, p.i, p.n, len(p.names), took)
+			took = append(took, fmt.Sprintf("%8.1fs\t%s\t%s", secs, p.path, strings.Join(p.names, " ")))
 		})
 	}
 	all.Wait()
+	slices.Sort(took)
+	slices.Reverse(took)
+	fmt.Printf("%d processes, %d at once. The slowest:\n%s\n", len(parts), *n, strings.Join(took[:min(20, len(took))], "\n"))
 	if failed > 0 {
-		return fmt.Errorf("%d of %d parts failed", failed, len(parts))
+		return fmt.Errorf("%d of %d processes failed", failed, len(parts))
 	}
 	return nil
 }

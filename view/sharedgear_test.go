@@ -135,6 +135,42 @@ func TestTheShareOfferTicks(t *testing.T) {
 	if win.ask == nil {
 		t.Fatal("the offer did not open")
 	}
+	boxes := func() (labels []string, ticked []bool, first geom.Rect) {
+		var walk func(n *access.Node)
+		walk = func(n *access.Node) {
+			if n.Role == access.RoleCheckbox {
+				if len(labels) == 0 {
+					first = n.Bounds
+				}
+				labels = append(labels, n.Name)
+				ticked = append(ticked, n.State&access.StateChecked != 0)
+			}
+			for _, k := range n.Children {
+				walk(k)
+			}
+		}
+		walk(lastWindow.Access().Root)
+		return labels, ticked, first
+	}
+	labels, ticked, first := boxes()
+	if !slices.Equal(labels, shareOffer().Ticks) || !slices.Equal(ticked, []bool{true, true}) {
+		t.Fatalf("the offer opened with the boxes %q, ticked %v", labels, ticked)
+	}
+	click(first.Center(), gi.ButtonPrimary)
+	settle()
+	if _, ticked, _ = boxes(); !slices.Equal(ticked, []bool{false, true}) {
+		t.Fatalf("with the first box clicked, the ticks are %v", ticked)
+	}
+	share := gearNamed(shareOffer().Yes)
+	if share == nil {
+		t.Fatal("the offer has no button to share")
+	}
+	drainIntents()
+	click(share.Bounds.Center(), gi.ButtonPrimary)
+	in, ok := nextIntent(t).(app.AskAnswered)
+	if !ok || in.ID != 7 || !in.Yes || !slices.Equal(in.Answers, []string{"", "yes"}) {
+		t.Fatalf("Share Ticked answered %#v", in)
+	}
 }
 
 // shareOffer is the question a kakel asks once its network is made.

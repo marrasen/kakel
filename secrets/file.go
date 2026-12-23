@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 
 	"github.com/marrasen/kakel/internal/newfile"
+	"github.com/marrasen/kakel/internal/unhurried"
 )
 
 // Name is what the vault file is called inside kakel's directory.
@@ -131,7 +132,7 @@ func writeRaw(path string, raw []byte) error {
 	}
 	// Flushed before the rename, or a crash can leave the new name
 	// pointing at an empty file.
-	if err := tmp.Sync(); err != nil {
+	if err := unhurried.Sync(tmp); err != nil {
 		return fmt.Errorf("secrets: write %s: %w",
 			path, errors.Join(err, tmp.Close(), os.Remove(name)))
 	}

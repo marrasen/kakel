@@ -137,6 +137,7 @@ func TestAStopAtAnyWriteLosesNothing(t *testing.T) {
 	for _, c := range stopCases() {
 		for _, where := range []string{"network", "vault"} {
 			t.Run(c.name+" "+where, func(t *testing.T) {
+				t.Parallel()
 				for n := 0; n < 200; n++ {
 					p := newSecretsPlay(t)
 					p.letInAll()
@@ -145,7 +146,7 @@ func TestAStopAtAnyWriteLosesNothing(t *testing.T) {
 					if where == "vault" {
 						dir = filepath.Dir(p.files[who].path)
 					}
-					stopped, _ := stopAfter(dir, n, nil, do)
+					stopped, _ := stopAtWrite(who, dir, n, do)
 					p.reopen(who)
 					if stopped && strings.HasPrefix(c.name, "let go") {
 						// The click didn't take: the user clicks again.

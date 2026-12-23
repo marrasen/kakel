@@ -106,6 +106,12 @@ func stopAfter(dir string, n int, others []ed25519.PrivateKey, do func() error) 
 	return (&stopper{dir: dir, others: others, left: n}).run(do)
 }
 
+// stopAtWrite is stopAfter for m, whose files are in dir, with only m's own
+// requests as steps, so tests that run side by side don't stop each other.
+func stopAtWrite(m *Member, dir string, n int, do func() error) (bool, error) {
+	return (&stopper{dir: dir, key: m.Keys.Device, left: n}).run(do)
+}
+
 func (s *stopper) run(do func() error) (bool, error) {
 	stopNow.Lock()
 	stopped[s] = true

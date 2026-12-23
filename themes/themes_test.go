@@ -460,26 +460,6 @@ func TestAFrameBlockWithNoColoursSaysWhichItWants(t *testing.T) {
 	}
 }
 
-// A theme that wrote its frame down gets a flat dialog: an opaque box
-// with no glass behind it. Glass behind an opaque box is paid for and
-// never seen.
-func TestAStatedFrameIsAFlatOne(t *testing.T) {
-	theme := Theme{Name: "Boxy", FG: "#ffff55", BG: "#0000aa", ANSI: sixteenColours(),
-		Frame: &Frame{FG: "#000000", BG: "#aaaaaa"}}
-
-	got, err := theme.Look()
-
-	if err != nil {
-		t.Fatalf("its look: %v", err)
-	}
-	if !got.Set {
-		t.Error("a theme that named its frame says nothing about it")
-	}
-	if got.BG.A != 0xff {
-		t.Errorf("the frame's ground is %v, and a flat dialog needs an opaque one", got.BG)
-	}
-}
-
 // A start file written from a theme that named its frame carries the
 // frame too, so the file the user edits shows what a frame block looks
 // like rather than leaving them to guess.

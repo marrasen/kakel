@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 
+	"github.com/marrasen/kakel/internal/unhurried"
 	"github.com/marrasen/kakel/network"
 )
 
@@ -194,7 +195,7 @@ func writeWhole(path string, body []byte) error {
 		_ = tmp.Close()
 		return err
 	}
-	if err := tmp.Sync(); err != nil {
+	if err := unhurried.Sync(tmp); err != nil {
 		_ = tmp.Close()
 		return err
 	}
@@ -208,7 +209,7 @@ func writeWhole(path string, body []byte) error {
 	// else a power cut could bring the old file back, without what was
 	// added to the new one since.
 	if d, err := os.Open(filepath.Dir(path)); err == nil {
-		_ = d.Sync()
+		_ = unhurried.Sync(d)
 		_ = d.Close()
 	}
 	return nil
@@ -394,7 +395,7 @@ func (rs *records) add(lines []logLine) error {
 	}
 	_, err := rs.file.Write(body.Bytes())
 	if err == nil {
-		err = rs.file.Sync()
+		err = unhurried.Sync(rs.file)
 	}
 	if err != nil {
 		if rs.file.Truncate(int64(rs.logBytes)) != nil {

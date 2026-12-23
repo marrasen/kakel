@@ -65,6 +65,10 @@ type State struct {
 	Files   guestconn.FilesMay
 	Folder  string
 	Folders uint32
+	// Shows counts the times the folder came to be shown in the Files panes:
+	// each has file managers of its own, and so a place of its own for each.
+	// The page may miss that the folder was gone in between.
+	Shows uint32
 	// Room is how large the host's panes are laid out, their bars with
 	// them, and Cell a terminal's cell there, in the host's logical
 	// pixels: zero where the host has not said.
