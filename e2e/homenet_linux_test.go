@@ -199,7 +199,11 @@ func (n *homeNet) addLAN(name, wan, prefix string) {
 	n.ip(&netns{}, "link set wan-"+name+" master net0 up")
 	n.ip(l.router, "addr add "+wan+"/24 dev wan")
 	n.ip(l.router, "link set wan up")
-	n.ip(l.router, "link add lan type bridge")
+	// An address of its own, which stays: a bridge given none takes the
+	// lowest of what is plugged in, so a computer that came in at home
+	// could change the router's, and kakel takes that for another network
+	// (#507). Each router's is its own, as a café's has to be.
+	n.ip(l.router, fmt.Sprintf("link add lan address 02:00:00:00:00:%02x type bridge", len(n.lans)+1))
 	n.ip(l.router, fmt.Sprintf("addr add %s/%d dev lan", gw, l.net.Bits()))
 	n.ip(l.router, "link set lan up")
 	n.must("turn on the router's forwarding", n.in(l.router, func() error {
