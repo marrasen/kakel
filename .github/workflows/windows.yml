@@ -6,6 +6,10 @@
 # change that may behave otherwise there:
 #
 #   gh workflow run windows.yml --ref main
+#
+# Once for a branch, when it is done and Checks is green, and again only for
+# a fix of what it found. It takes longer than Checks, so running it at
+# every push has every push wait for it.
 name: Windows
 
 on:
