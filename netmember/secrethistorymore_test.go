@@ -3,6 +3,7 @@ package netmember
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -606,6 +607,43 @@ func TestAJoinElsewhereKeepsTheEarlierValuesOnlyHere(t *testing.T) {
 		kept, _ := p.item(m, name)
 		if !slices.ContainsFunc(kept.History, func(e secrets.Earlier) bool { return e.Value == "only the laptop's" }) {
 			t.Errorf("%s lost the passphrase the laptop gave: %d earlier values", m.Info.DeviceName, len(kept.History))
+		}
+	}
+}
+
+// Row 38: a stop in an item's first settling, after its pages and before its
+// record, leaves pages of a record nobody has; the item becomes a record
+// anew. Forget History reaches the values in those pages too, on every
+// computer.
+func TestForgetReachesPagesAStopLeftWithNoRecord(t *testing.T) {
+	dirs := func(p *secretsPlay) []string {
+		return []string{filepath.Dir(p.laptop.Dir), filepath.Dir(p.files[p.laptop].path)}
+	}
+	for n := 0; n < 40; n++ {
+		p := newSecretsPlay(t)
+		p.letInAll()
+		gh := p.put(p.laptop, "GitHub", "one")
+		p.change(p.laptop, "GitHub", "two")
+		stopped := false
+		for _, dir := range dirs(p) {
+			s, _ := stopAfter(dir, n, nil, func() error {
+				_, err := p.laptop.SettleSecrets(p.u(p.laptop), p.vault(p.laptop))
+				return err
+			})
+			stopped = stopped || s
+		}
+		p.reopen(p.laptop)
+		p.round()
+		p.must(p.vault(p.laptop).ForgetHistory(gh.ID))
+		p.round()
+		p.round()
+		for _, m := range p.all() {
+			if slices.Contains(p.historyValues(m), "one") {
+				t.Errorf("stopped at write %d, %s still holds the forgotten value", n, m.Info.DeviceName)
+			}
+		}
+		if !stopped {
+			break
 		}
 	}
 }

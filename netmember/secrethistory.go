@@ -425,6 +425,10 @@ func (st *settling) planHistory(hist map[string]*histOf, items map[string]secret
 	// Pages of no record here, written before a record that a stop then
 	// kept from the store (its item became a record anew): what is
 	// forgotten anywhere is forgotten in them too, and nothing else changes.
+	// They are written as their set fills them, as any record's are, where
+	// they aren't so already: a computer that had one of them only wrote
+	// the tombstone in a page of its own, and the page that holds the value
+	// is written over too.
 	for _, id := range slices.Sorted(maps.Keys(hist)) {
 		h := hist[id]
 		if _, settled := st.final[id]; settled || !orphan(id) || h.waits {
@@ -436,9 +440,7 @@ func (st *settling) planHistory(hist map[string]*histOf, items map[string]secret
 				gone = append(gone, network.Tombstone(e.ID, st.now))
 			}
 		}
-		if len(gone) > 0 {
-			plan.sets[id] = network.JoinHistory(h.set, gone)
-		}
+		plan.sets[id] = network.JoinHistory(h.set, gone)
 	}
 	return plan
 }

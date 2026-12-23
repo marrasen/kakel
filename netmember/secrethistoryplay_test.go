@@ -124,6 +124,15 @@ func playHistory(t *testing.T, seed int64, steps int) {
 			for _, v := range removedValues(t, p, k.m) {
 				have[v] += " " + k.m.Info.DeviceName + ":removed"
 			}
+			held, _ := k.m.Store.RecordsOf(network.KindSecret)
+			for _, sl := range held {
+				c := heldOf(t, p, k.m, sl.ID)
+				for _, e := range c.ver.History {
+					if e.Item != nil {
+						have[e.Item.Value] += fmt.Sprintf(" %s:page of %s", k.m.Info.DeviceName, c.ver.Of)
+					}
+				}
+			}
 		}
 		if name := os.Getenv("KAKEL_HISTORY_ITEM"); name != "" {
 			for _, k := range ks {
@@ -543,6 +552,9 @@ func playHistory(t *testing.T, seed int64, steps int) {
 		for _, v := range removedValues(t, p, k.m) {
 			have[v] = true
 		}
+		for _, v := range removedEarlier(t, p, k.m) {
+			have[v] = true
+		}
 	}
 	for v := range typed {
 		if !have[v] {
@@ -648,4 +660,32 @@ func playHistory(t *testing.T, seed int64, steps int) {
 			t.Errorf("a name is in the log")
 		}
 	}
+}
+
+// removedEarlier are the earlier values of the items in m's Recently deleted,
+// in their pages, which Restore brings back with them: also those that were
+// only on a computer that had the removal before it sent them.
+func removedEarlier(t *testing.T, p *secretsPlay, m *Member) []string {
+	t.Helper()
+	held, err := m.Store.RecordsOf(network.KindSecret)
+	p.must(err)
+	removed := map[string]bool{}
+	for _, sl := range held {
+		if c := heldOf(t, p, m, sl.ID); c.is == copyOpen && c.ver.Gone && c.ver.Item != nil {
+			removed[sl.ID] = true
+		}
+	}
+	var out []string
+	for _, sl := range held {
+		c := heldOf(t, p, m, sl.ID)
+		if c.is != copyOpen || !removed[c.ver.Of] {
+			continue
+		}
+		for _, e := range c.ver.History {
+			if e.Item != nil {
+				out = append(out, e.Item.Value)
+			}
+		}
+	}
+	return out
 }
