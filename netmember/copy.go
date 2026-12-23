@@ -156,6 +156,7 @@ func (m *Member) handCopy(ctx context.Context, r *network.Roster, h relay.HubSho
 	if err != nil {
 		return fmt.Errorf("hand the new hub this kakel's copy of the network: %w", err)
 	}
+	m.hubStarting(&h)
 	log.Printf("network: the hub at %s recovers the network with the recovery sheet: this kakel handed it its copy", h.At)
 	return nil
 }

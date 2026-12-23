@@ -170,6 +170,40 @@ func TestRecoverWithTheSheetAlone(t *testing.T) {
 	}
 }
 
+// A server that handed over its copy goes to the new hub as soon as that is
+// signed, and not once it looks for a new hub the next time, which its user
+// waited up to half a minute for.
+func TestAServerIsBackOnceTheRecoveryIsSigned(t *testing.T) {
+	w := loseAll(t)
+	for _, st := range w.box.net.stays {
+		// It looks for a new hub by itself no more, only when told to below.
+		st.searched.Store(time.Now().Add(time.Hour).UnixNano())
+	}
+	w.die(t)
+	a := w.fresh(t)
+	a.handle(NetworkRecover{Code: w.sheet})
+	waitAll(t, "the hub that recovers", func() bool { return a.hub.srv != nil }, a, w.box)
+	asked := make(chan struct{})
+	go func() {
+		defer close(asked)
+		w.box.netAskNewHubs(w.box.net.ctx, w.box.net.m)
+	}()
+	waitAll(t, "all of the server's copy", func() bool {
+		select {
+		case <-asked:
+		default:
+			return false
+		}
+		r := a.st.Network.Recover
+		return r.Kakels == 1 && r.From[0].Done
+	}, a, w.box)
+	w.signs(t, a, w.box)
+	waitAll(t, "the server at the new hub", func() bool {
+		w.box.showNetwork()
+		return sameRoster(a, w.box) && w.box.st.Network.Reached
+	}, a, w.box)
+}
+
 // Nobody is left but a backup file: that and the code bring the network back.
 func TestRecoverWithTheBackupAlone(t *testing.T) {
 	w := loseAll(t)
