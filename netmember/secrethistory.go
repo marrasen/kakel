@@ -180,6 +180,8 @@ type historyPlan struct {
 	// removed is what the state keeps of removed items' own history
 	// (secrets.SyncState.Removed).
 	removed []secrets.RemovedHistory
+	// forgotten are the IDs of earlier values forgotten anywhere.
+	forgotten map[string]bool
 }
 
 // keptForgot are the IDs of the earlier values each item kept on this
@@ -240,6 +242,7 @@ func (st *settling) planHistory(hist map[string]*histOf, items map[string]secret
 	// wherever it is, and an item that became another record, by Let sync or
 	// a join, takes its history there: forgotten in one, it is in all.
 	forgotten := map[string]bool{}
+	plan.forgotten = forgotten
 	for _, h := range hist {
 		for _, e := range h.set {
 			if e.Gone {
@@ -608,7 +611,11 @@ func earlierToSync(e secrets.Earlier) network.SecretEarlier {
 	if len(it.Key) == 0 {
 		it.Key = nil
 	}
-	return network.SecretEarlier{ID: e.ID, At: millis(e.At), By: e.By, From: e.From, Item: it}
+	out := network.SecretEarlier{ID: e.ID, At: millis(e.At), By: e.By, From: e.From, Item: it}
+	for _, f := range e.Changed {
+		out.Changed = append(out.Changed, string(f))
+	}
+	return out
 }
 
 // earlierFromSync is the page's earlier value e as the file holds it.
@@ -622,6 +629,9 @@ func earlierFromSync(e network.SecretEarlier) secrets.Earlier {
 		out.Logins, out.Key = slices.Clone(it.Logins), bytes.Clone(it.Key)
 		if len(out.Key) == 0 {
 			out.Key = nil
+		}
+		for _, f := range e.Changed {
+			out.Changed = append(out.Changed, secrets.Field(f))
 		}
 	}
 	return out

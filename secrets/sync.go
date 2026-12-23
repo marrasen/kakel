@@ -128,6 +128,7 @@ func (v *Vault) SyncedView(network, device string) (SyncView, error) {
 	for _, e := range v.here {
 		k := e.Was
 		k.Item, k.From, k.Forgot = e.ID, slices.Clone(k.From), slices.Clone(e.Forgot)
+		k.Key = SameKey(Export(e.entry))
 		out.Kept = append(out.Kept, k)
 	}
 	out.Gone = slices.Clone(v.hereGone)
@@ -167,6 +168,19 @@ type SyncChange struct {
 	// synced record are noted in Gone. Unhide are records whose notes in
 	// Gone go.
 	RemoveHere, Unhide []string
+	// JoinHere are earlier values of items joined on another computer with
+	// an item kept here, the same SSH key with the same passphrase: they go
+	// in that item's History, and never leave this computer. Written before
+	// the vault file, like a move: a stop between loses none.
+	JoinHere []JoinHere
+}
+
+// JoinHere is what an item kept here, by its ID Into, takes of a copy joined
+// with it (SyncChange.JoinHere).
+type JoinHere struct {
+	Into    string
+	History []Earlier
+	Forgot  []string
 }
 
 // ApplySync writes c, when the file is as it was when saves was read
@@ -197,7 +211,7 @@ func (v *Vault) ApplySync(saves uint64, c SyncChange) error {
 			return errors.New("secrets: a synced item that can't be kept here")
 		}
 	}
-	moves := len(c.KeepHere) > 0 || len(c.LetGo) > 0
+	moves := len(c.KeepHere) > 0 || len(c.LetGo) > 0 || len(c.JoinHere) > 0
 	here := moves || len(c.RemoveHere) > 0 || len(c.Unhide) > 0
 	if here {
 		if err := v.hereUsable(); err != nil {
@@ -242,6 +256,17 @@ func (v *Vault) ApplySync(saves uint64, c SyncChange) error {
 			return errors.New("secrets: the secrets have an item by that ID already")
 		}
 		v.here[h].Leaving = true
+	}
+	for _, j := range c.JoinHere {
+		h := v.hereAt(j.Into)
+		if h < 0 {
+			undo()
+			return ErrNoSuchItem
+		}
+		// A note that a value stays on another computer means nothing in
+		// an item that never syncs.
+		from := slices.DeleteFunc(slices.Clone(j.History), func(e Earlier) bool { return e.Elsewhere })
+		v.here[h].History, v.here[h].Forgot = JoinEarlier(v.here[h].History, v.here[h].Forgot, from, j.Forgot)
 	}
 	if moves {
 		// Said first: a stop after this leaves the item where the vault

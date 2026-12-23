@@ -265,6 +265,7 @@ type historyRow struct {
 	when, detail   *widget.Label
 	value, more    *widget.Label
 	valueAt        *widget.Fold
+	detailAt       *widget.Fold
 	showAt, hideAt *widget.Fold
 	copyB, put     *widget.Button
 	buttons        []*widget.Button
@@ -292,7 +293,9 @@ func newHistoryRow(item, earlier string) *historyRow {
 	r.copyB = small(icon.Copy, "Copy", app.CopyEarlierValue{ID: item, Earlier: earlier})
 	r.put = small(icon.Undo2, "Put Back", app.PutEarlierBack{ID: item, Earlier: earlier})
 	r.buttons = []*widget.Button{show, hide, r.copyB, r.put}
-	text := widget.Column(r.when, r.detail)
+	// Folded away where what changed isn't known: no empty line.
+	r.detailAt = widget.NewFold(r.detail, false)
+	text := widget.Column(r.when, r.detailAt)
 	text.Cross = widget.CrossStretch
 	acts := widget.Row(r.showAt, r.hideAt, r.copyB, r.put)
 	acts.Cross, acts.Gap = widget.CrossCenter, settingsButtons
@@ -310,7 +313,13 @@ func newHistoryRow(item, earlier string) *historyRow {
 
 func (r *historyRow) show(st app.SecretHistory, e app.SecretEarlier, u *gunim.UI) {
 	r.when.Text = earlierWhen(e, time.Now())
-	r.detail.Text = earlierDetail(st, e)
+	if d := earlierDetail(st, e); d != "" {
+		r.detail.Text = d
+		r.detailAt.SetOpen(true, u)
+	} else {
+		// The words stay as it folds away.
+		r.detailAt.SetOpen(false, u)
+	}
 	if e.Shown {
 		// Kept as it folds away, so the value goes with it.
 		r.value.Text, r.more.Text = earlierValue(e), earlierMore(e)
@@ -375,13 +384,10 @@ func earlierWhen(e app.SecretEarlier, now time.Time) string {
 
 // earlierDetail says what the change that replaced e changed, and, where
 // it changed them, what the item was named, who it was for and what it was:
-// "Name and notes changed, was named Work mail". With nothing said of the
-// change, it was the value.
+// "Name and notes changed, was named Work mail". Where that isn't known, as
+// of a value from before kakel noted it, it says nothing: no guess.
 func earlierDetail(st app.SecretHistory, e app.SecretEarlier) string {
 	changed := e.Changed
-	if len(changed) == 0 {
-		changed = []secrets.Field{secrets.FieldValue}
-	}
 	var what []string
 	for _, f := range changed {
 		if w := fieldWord(f, e.Kind); w != "" {
@@ -389,7 +395,7 @@ func earlierDetail(st app.SecretHistory, e app.SecretEarlier) string {
 		}
 	}
 	if len(what) == 0 {
-		what = []string{fieldWord(secrets.FieldValue, e.Kind)}
+		return ""
 	}
 	s := joinWords(what) + " changed"
 	var was []string
@@ -426,6 +432,8 @@ func fieldWord(f secrets.Field, k secrets.Kind) string {
 			return "text"
 		}
 		return "password"
+	case secrets.FieldPassphrase:
+		return "passphrase"
 	case secrets.FieldKind:
 		return "kind"
 	case secrets.FieldName:
@@ -479,17 +487,19 @@ func earlierValue(e app.SecretEarlier) string {
 }
 
 // earlierMore is what Show shows of an earlier value beside the value itself:
-// its notes and its places to sign in, where the change changed them.
+// its notes and its places to sign in, where the change changed them. Where
+// what it changed isn't known, those it had.
 func earlierMore(e app.SecretEarlier) string {
 	var parts []string
-	if slices.Contains(e.Changed, secrets.FieldNotes) {
+	unknown := len(e.Changed) == 0
+	if unknown && e.Notes != "" || slices.Contains(e.Changed, secrets.FieldNotes) {
 		if e.Notes == "" {
 			parts = append(parts, "It had no notes.")
 		} else {
 			parts = append(parts, "Notes: "+e.Notes)
 		}
 	}
-	if slices.Contains(e.Changed, secrets.FieldLogins) {
+	if unknown && len(e.Logins) > 0 || slices.Contains(e.Changed, secrets.FieldLogins) {
 		if len(e.Logins) == 0 {
 			parts = append(parts, "It signed in nowhere.")
 		} else {

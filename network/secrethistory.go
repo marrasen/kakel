@@ -53,7 +53,15 @@ type SecretEarlier struct {
 	Here bool `json:"here,omitzero"`
 	// Item is the item as it was, whole. A tombstone has none.
 	Item *SecretItem `json:"item,omitempty"`
+	// Changed are the fields the change that replaced it changed, as the
+	// kakel that made the change noted them (secrets.Field): none where
+	// that isn't known.
+	Changed []string `json:"changed,omitempty"`
 }
+
+// mostChanged is the most fields an earlier value says changed, and
+// mostField the longest name of one.
+const mostChanged, mostField = 16, 16
 
 // ValidEarlierID reports whether s is an earlier value's ID: 16 hex digits.
 func ValidEarlierID(s string) bool {
@@ -120,6 +128,13 @@ func (e SecretEarlier) Check() error {
 		return bad("earlier value both here and sent")
 	case !e.Gone && !e.Here && e.Item == nil:
 		return bad("earlier value with no item")
+	case len(e.Changed) > 0 && e.Item == nil, len(e.Changed) > mostChanged:
+		return bad("earlier value's changed fields")
+	}
+	for _, f := range e.Changed {
+		if f == "" || len(f) > mostField || !utf8.ValidString(f) {
+			return bad("earlier value's changed field")
+		}
 	}
 	if e.Item != nil {
 		return e.Item.Check()

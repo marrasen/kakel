@@ -106,6 +106,10 @@ type Kept struct {
 	// was kept (#517). Those made while it was kept were never in a page.
 	// Not written in the file: the item's own Forgot is.
 	Forgot []string `json:"forgot,omitempty"`
+	// Key is the item's SameKey, as SyncedView gives it: which SSH key with
+	// which passphrase it is, so a copy joined on another computer can be
+	// joined with it here. Never written.
+	Key string `json:"-"`
 }
 
 // HereGone is the synced record of an item kept here that Remove took from

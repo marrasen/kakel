@@ -2475,15 +2475,18 @@ and forgotten as the secrets lock.
 
 Each item keeps every value it had, until you forget them. **History** in a
 row's ⋯ menu lists them, the newest first, each with when and on which
-computer it was replaced, and what changed: *Password changed*, *Name and
-notes changed, was named Work mail*, *User changed, was for robin*. It works
-with syncing off too. Each window has a History of its own.
+computer it was replaced, and what the change changed: *Password changed*,
+*Name and notes changed, was named Work mail*, *User changed, was for robin*.
+A new passphrase on an SSH key says *Passphrase changed*: it is the same
+key. Of a value kept before kakel noted what changed, the row says nothing
+of it. It works with syncing off too.
 
 - **Show** folds the value open under its row, and **Hide** folds it away.
   **Copy** puts it on the clipboard for 30 seconds, as Copy of the item does.
   For an SSH key, they show and copy its passphrase. Where the notes or the
-  places to sign in changed, Show shows what they were too. Back, the lock or
-  closing the window hides every value again.
+  places to sign in changed, Show shows what they were too. Back, the lock,
+  or closing the Secrets tab or moving it to another window hides every
+  value again.
 - **Put Back** makes the item as it was then: every field, and for an SSH key
   the key and its passphrase together. That is a change too, so what it
   replaces goes into History. An earlier passphrase of a key file that has
@@ -2497,7 +2500,8 @@ with syncing off too. Each window has a History of its own.
 - Every field counts: a new name, user or note keeps the item as it was. A
   save that changes nothing keeps nothing. Syncing, and kakel naming an item
   after its computer, as *GitHub (robin-laptop)*, keep nothing either.
-- Two changes made apart on two computers are both in History on both.
+- Two changes made apart on two computers are both in History on both, each
+  saying what it changed.
 - An item under **Recently deleted** keeps its history, and **Put Back**
   brings it back with it. Removed for good, it goes with the item.
 - **An item kept on this computer only** keeps its history on this computer

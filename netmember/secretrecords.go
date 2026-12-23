@@ -17,7 +17,6 @@ import (
 
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/secrets"
-	"golang.org/x/crypto/ssh"
 )
 
 // The records of the synced secrets (review/secrets-versions.md). Each synced
@@ -644,10 +643,10 @@ func (m *Member) settleSecrets(u Unlocked, f SecretsFile) (SecretsReport, error)
 
 	// The file.
 	behind := map[string]bool{}
-	// carry are the items of records joined on another computer, by the ID
-	// of the item here that is the same key, which takes their earlier
-	// values (row 49).
-	carry := map[string][]secrets.Export{}
+	// joined are the items of records joined on another computer (row 49),
+	// by record, with their marks.
+	var joined []secrets.Export
+	var joinedMark []secrets.SyncMark
 	change.State = secrets.SyncState{Network: r.Network, Device: m.Info.Device, Removed: plan.removed}
 	for _, id := range slices.Sorted(maps.Keys(st.final)) {
 		end := st.final[id]
@@ -670,22 +669,16 @@ func (m *Member) settleSecrets(u Unlocked, f SecretsFile) (SecretsReport, error)
 			continue
 		}
 		if end.Gone || end.Item == nil || !vaultKind(end.Item.Kind) {
-			if marked && has && end.Joined && (len(it.History) > 0 || len(it.Forgot) > 0) {
-				// Joined on another computer: its pages keep only their
-				// tombstones, so its earlier values go to the key that
-				// stays, which has also those not sent yet. With none
-				// here yet, it stays an item of its own, not synced,
-				// and is joined again once that key is.
-				if twin := twinKey(items, it); twin != "" {
-					carry[twin] = append(carry[twin], it)
-				} else {
-					log.Printf("network: the synced secret %s was joined with another key that isn't here yet: it stays, to be joined again", id)
-					continue
-				}
+			if marked && has && end.Joined {
+				// Joined on another computer: where it goes is told once
+				// the file's other items are known, below.
+				joined = append(joined, it)
+				joinedMark = append(joinedMark, mk)
+				continue
 			}
 			if marked && has {
 				change.Remove = append(change.Remove, it.ID)
-				if mk.Removed == 0 && !end.Joined {
+				if mk.Removed == 0 {
 					rep.Removed++
 				}
 			}
@@ -733,21 +726,8 @@ func (m *Member) settleSecrets(u Unlocked, f SecretsFile) (SecretsReport, error)
 		change.State.Marks = append(change.State.Marks, secrets.SyncMark{Item: put.ID, Record: id, Version: end.V,
 			From: slices.Clone(end.Line[:min(len(end.Line), markFrom)]), Sum: sumOf(put)})
 	}
-	for _, twin := range slices.Sorted(maps.Keys(carry)) {
-		at := slices.IndexFunc(change.Put, func(e secrets.Export) bool { return e.ID == twin })
-		put := items[twin]
-		if at >= 0 {
-			put = change.Put[at]
-		}
-		for _, from := range carry[twin] {
-			put.History, put.Forgot = joinCarried(put, from)
-		}
-		if at >= 0 {
-			change.Put[at] = put
-		} else {
-			change.Put = append(change.Put, put)
-		}
-	}
+	m.placeJoined(&change, joinedFrom{items: items, joined: joined, marks: joinedMark, view: view, final: st.final,
+		forgotten: plan.forgotten, network: r.Network})
 	for id := range waiting {
 		if mk, ok := marks[id]; ok {
 			change.State.Marks = append(change.State.Marks, mk)
@@ -2026,50 +2006,125 @@ func (m *Member) RestoreSecret(u Unlocked, f SecretsFile, record string) (Secret
 	return more, err
 }
 
-// twinKey is the ID of the item in the vault file that is the SSH key it is,
-// with the same passphrase, the lowest ID of them, "" for none.
-func twinKey(items map[string]secrets.Export, it secrets.Export) string {
-	if it.Kind != secrets.SSHKey || it.Public == "" {
-		return ""
-	}
-	pub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(it.Public))
-	if err != nil {
-		return ""
-	}
-	twin := ""
-	for id, e := range items {
-		if id == it.ID || e.Here || e.Kind != secrets.SSHKey || e.Value != it.Value || e.Public == "" || twin != "" && id > twin {
-			continue
-		}
-		if p, _, _, _, err := ssh.ParseAuthorizedKey([]byte(e.Public)); err == nil && bytes.Equal(p.Marshal(), pub.Marshal()) {
-			twin = id
-		}
-	}
-	return twin
+// joinedFrom is what placeJoined goes by.
+type joinedFrom struct {
+	// items are the vault file's items as the settling read them, and joined
+	// those of records joined on another computer, with their marks.
+	items  map[string]secrets.Export
+	joined []secrets.Export
+	marks  []secrets.SyncMark
+	view   secrets.SyncView
+	// final are the records as they end, and forgotten the IDs of earlier
+	// values forgotten anywhere (historyPlan.forgotten).
+	final     map[string]network.SecretVersion
+	forgotten map[string]bool
+	network   string
 }
 
-// joinCarried is the earlier values of to and from, each once, the oldest
-// first, but those either forgot, and the IDs both forgot.
-func joinCarried(to, from secrets.Export) ([]secrets.Earlier, []string) {
-	forgot := slices.Clone(to.Forgot)
-	for _, id := range from.Forgot {
-		if !slices.Contains(forgot, id) {
-			forgot = append(forgot, id)
-		}
+// placeJoined tells where each item of a record joined on another computer
+// goes (row 49). Its record is a marker, and its pages keep only their
+// tombstones: what it was lives on in the key that stays, the same SSH key
+// with the same passphrase. Its earlier values go with it there, also those
+// this computer hadn't sent yet, but for those forgotten anywhere. The key
+// that stays is the first of these there is:
+//
+//   - an item of the vault file as this settling leaves it, not one that goes:
+//     with three copies, the other that goes in the same settling is never it;
+//   - an item kept on this computer only, which takes the earlier values here
+//     and never sends them;
+//   - a record the file doesn't hold, as it is kept or removed here: the copy
+//     is kept on this computer only too, where it has earlier values, and
+//     goes where it has none.
+//
+// With none of those, the key that stays hasn't come here yet: the copy stays
+// an item of its own, not synced, and is joined again once it has come. It
+// can't go round for ever: the others hold the key that stays, so it comes,
+// and where it was removed, nothing joins the copy again. While the file of
+// the items kept here doesn't read, the copy keeps its mark and waits, as the
+// key that stays may be kept there.
+func (m *Member) placeJoined(change *secrets.SyncChange, in joinedFrom) {
+	if len(in.joined) == 0 {
+		return
 	}
-	var out []secrets.Earlier
-	for _, e := range slices.Concat(to.History, from.History) {
-		if slices.Contains(forgot, e.ID) {
-			continue
-		}
-		if at := slices.IndexFunc(out, func(o secrets.Earlier) bool { return o.ID == e.ID }); at >= 0 {
-			if out[at].Elsewhere && !e.Elsewhere {
-				out[at] = e
+	final := maps.Clone(in.items)
+	for _, id := range change.Remove {
+		delete(final, id)
+	}
+	for _, it := range in.joined {
+		delete(final, it.ID)
+	}
+	for _, put := range change.Put {
+		final[put.ID] = put
+	}
+	here := map[string]string{}
+	if in.view.Here && !in.view.HereUnread {
+		for _, k := range in.view.Kept {
+			if at, ok := here[k.Key]; k.Key != "" && (!ok || k.Item < at) {
+				here[k.Key] = k.Item
 			}
+		}
+	}
+	held := map[string]bool{}
+	for _, end := range in.final {
+		if end.Gone || end.Item == nil {
 			continue
 		}
-		out = append(out, e)
+		if key := secrets.SameKey(exportOf(end.Item)); key != "" {
+			held[key] = true
+		}
 	}
-	slices.SortStableFunc(out, func(a, b secrets.Earlier) int { return cmp.Or(a.At.Compare(b.At), strings.Compare(a.ID, b.ID)) })
-	return out, forgot
+	unforgotten := func(h []secrets.Earlier) []secrets.Earlier {
+		return slices.DeleteFunc(slices.Clone(h), func(e secrets.Earlier) bool { return in.forgotten[e.ID] })
+	}
+	carry := map[string][]secrets.Export{}
+	for i, it := range in.joined {
+		key := secrets.SameKey(it)
+		carries := len(it.History) > 0 || len(it.Forgot) > 0
+		twin := ""
+		for id, e := range final {
+			if key != "" && (twin == "" || id < twin) && secrets.SameKey(e) == key {
+				twin = id
+			}
+		}
+		switch {
+		case twin != "":
+			if carries {
+				carry[twin] = append(carry[twin], it)
+			}
+			change.Remove = append(change.Remove, it.ID)
+		case key != "" && here[key] != "":
+			if carries {
+				change.JoinHere = append(change.JoinHere, secrets.JoinHere{Into: here[key], History: unforgotten(it.History), Forgot: slices.Clone(it.Forgot)})
+			}
+			change.Remove = append(change.Remove, it.ID)
+		case in.view.HereUnread:
+			change.State.Marks = append(change.State.Marks, in.marks[i])
+		case key != "" && held[key]:
+			if carries && in.view.Here {
+				change.KeepHere = append(change.KeepHere, secrets.Keep{Item: it.ID, To: newItemID(), Was: secrets.Kept{Network: in.network}})
+				log.Printf("network: a synced secret was joined with another key that is kept or removed on this computer only: it is kept on this computer only too")
+			} else {
+				change.Remove = append(change.Remove, it.ID)
+			}
+		default:
+			log.Printf("network: a synced secret was joined with another key that isn't here yet: it stays, to be joined again")
+			final[it.ID] = it
+		}
+	}
+	for _, twin := range slices.Sorted(maps.Keys(carry)) {
+		at := slices.IndexFunc(change.Put, func(e secrets.Export) bool { return e.ID == twin })
+		put := final[twin]
+		if at >= 0 {
+			put = change.Put[at]
+		}
+		put.History = unforgotten(put.History)
+		for _, from := range carry[twin] {
+			put.History, put.Forgot = secrets.JoinEarlier(put.History, put.Forgot, unforgotten(from.History), from.Forgot)
+		}
+		if at >= 0 {
+			change.Put[at] = put
+		} else {
+			change.Put = append(change.Put, put)
+		}
+	}
 }

@@ -9,16 +9,28 @@ case does with the history, and name its test.
 
 - **History…** in the row's ⋯ menu opens a page, as Recently deleted does:
   the item's earlier values, newest first. Each row says when it was replaced,
-  on which computer, and which fields changed against the value after it
+  on which computer, and which fields the change that replaced it changed
   (*Password changed*, *Name and notes changed, was named GitHub*, *User
   changed, was for robin*): the earlier user, name or notes where that is
-  what changed. Each has **Show**, **Copy** and **Put Back**; a screen reader
-  hears which row each belongs to.
-- **Each window has its own History**, as it has its own page. Back, the
-  lock, a closed tab or window, and History opened again each clear the
-  values shown. Copy answered after the lock copies nothing. An item removed
-  while its History is open (maybe on another computer) closes it, with a
-  notice that says so.
+  what changed. An SSH key locked anew, the same key, says *Passphrase
+  changed*; another key says *Key and passphrase changed*. Each has **Show**,
+  **Copy** and **Put Back**; a screen reader hears which row each belongs to.
+- **What changed is noted as the change is made**, kept with the earlier
+  value and synced with it: two changes made apart each say their own, as a
+  row worked out from the one above it could say what neither changed.
+  kakel's own renames are no change. Where it isn't known, as of a value
+  kept before this, or the copy a split leaves (row 6), the row says nothing
+  of it, and Show shows its notes and places as they were
+  (`TestTwoChangesApartSayWhatEachChanged`, `TestKakelsOwnRenameIsntAChange`,
+  `TestANewPassphraseIsntANewKey`).
+- **History goes with the Secrets tab.** Back, the lock, the tab closed or
+  moved to another window, and History opened again each clear the values
+  shown. Copy answered after the lock copies nothing. An item removed while
+  its History is open (maybe on another computer) closes it, with a notice
+  that says so. An item kept on this computer only, or an SSH key joined
+  with another copy of it, isn't removed: History follows it, and says
+  nothing (`TestATabMovedAwayTakesItsHistoryWithIt`,
+  `TestHistoryFollowsKeepHere`, `TestHistoryOfAJoinedKeyFollowsTheKeyThatStays`).
 - **Put Back is greyed**, with the reason, on an earlier passphrase of a key
   file that became an SSH key: a passphrase alone can't go back on a key.
 - **Put Back** is a change too: what it replaces goes in the history.
@@ -137,7 +149,14 @@ them.
   stay. Row 13, an item that comes back after it: the history the computer
   that brings it back holds in its file, less what was forgotten anywhere.
 - **Row 49**, two SSH keys joined (`ssh-keys-sync.md`): the kept one has both
-  histories; the other's record ends as a version marked joined.
+  histories; the other's record ends as a version marked joined. A computer
+  that has the join from another gives the key that stays the earlier values
+  its copy has only here: the key in its vault file as the settling leaves
+  it, never another copy that goes in the same settling; else the key kept
+  on this computer only, where they stay; else, where it kept or removed the
+  key that stays here, its copy is kept here too, with them. Only where the
+  key that stays hasn't come yet is the copy left an item of its own, to be
+  joined again once it has: it can't go round, as the others hold that key.
 - **Row 24**, the first time: the file's history goes into new pages. Two
   that are joined have both histories.
 - **Row 27**, a backup of the vault file: its history joins the pages; what

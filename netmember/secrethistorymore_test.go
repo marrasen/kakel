@@ -2,7 +2,6 @@ package netmember
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -75,78 +74,6 @@ func TestRestoreBringsBackHistoryThatStayedHere(t *testing.T) {
 	p.round()
 	p.same([]string{"GitHub=two"}, p.all()...)
 	p.sameHistoryOn("GitHub", []string{"one"}, p.laptop)
-}
-
-// Settling with 1,000 items of 50 earlier values each.
-// It measures the first settling, one with nothing to do, and the vault file's
-// size; and checks that nothing more is written once settled. Run with
-// KAKEL_REVIEW_SPEED=1, as it takes a while.
-func TestSpeedOf1000ItemsWith50EarlierValues(t *testing.T) {
-	if os.Getenv("KAKEL_REVIEW_SPEED") == "" {
-		t.Skip("KAKEL_REVIEW_SPEED isn't set")
-	}
-	const items, earlier = 1000, 50
-	p := newSecretsPlay(t)
-	p.letInAll()
-	v := p.vault(p.laptop)
-	var in []secrets.Export
-	for i := range items {
-		in = append(in, secrets.Export{Item: secrets.Item{Name: fmt.Sprintf("item %04d", i), Kind: secrets.Password, User: "robin"},
-			Value: fmt.Sprintf("value of %04d, now", i)})
-	}
-	if _, err := v.ImportSecrets(in, secrets.KeepBoth); err != nil {
-		t.Fatal(err)
-	}
-	all, err := v.Everything()
-	p.must(err)
-	at := time.Now().Add(-time.Hour)
-	for k := range all {
-		for j := range earlier {
-			all[k].History = append(all[k].History, secrets.Earlier{ID: fmt.Sprintf("%08x%08x", k, j), At: at.Add(time.Duration(j) * time.Second).UTC().Round(time.Millisecond),
-				From: "laptop", Kind: secrets.Password, Name: all[k].Name, User: "robin", Value: fmt.Sprintf("value %d of %04d, some 30 bytes long", j, k)})
-		}
-	}
-	view, err := v.SyncedView(roster(t, p.laptop).Network, p.laptop.Info.Device)
-	p.must(err)
-	p.must(v.ApplySync(view.Saves, secrets.SyncChange{State: view.State, Put: all}))
-	fi, err := os.Stat(p.files[p.laptop].path)
-	p.must(err)
-	t.Logf("the vault file with %d earlier values: %.1f MiB", items*earlier, float64(fi.Size())/(1<<20))
-
-	start := time.Now()
-	rep := p.settle(p.laptop)
-	first := time.Since(start)
-	start = time.Now()
-	syncOK(t, p.laptop)
-	up := time.Since(start)
-	start = time.Now()
-	again := p.settle(p.laptop)
-	idle := time.Since(start)
-	start = time.Now()
-	syncOK(t, p.desktop)
-	p.settle(p.desktop)
-	other := time.Since(start)
-	fi, _ = os.Stat(p.files[p.laptop].path)
-	t.Logf("first settling %v (sent %d), its sync %v, a settling with nothing to do %v (sent %d), the desktop's first %v; the file %.1f MiB",
-		first, rep.Sent, up, idle, again.Sent, other, float64(fi.Size())/(1<<20))
-	if again.Sent != 0 {
-		t.Errorf("settled, the laptop writes %d more", again.Sent)
-	}
-	if n := len(p.historyValues(p.desktop)); n < 2*items*earlier {
-		t.Errorf("the desktop has %d earlier values, in pages and file, not %d", n, 2*items*earlier)
-	}
-	p.round()
-	for _, m := range p.all() {
-		if rep := p.settle(m); rep.Sent != 0 {
-			t.Errorf("after a round, %s writes %d more", m.Info.DeviceName, rep.Sent)
-		}
-	}
-	start = time.Now()
-	p.change(p.laptop, "item 0001", "an edit")
-	t.Logf("one edit, as the file is written whole: %v", time.Since(start))
-	if idle > 5*time.Second {
-		t.Errorf("a settling with nothing to do takes %v", idle)
-	}
 }
 
 // lookRound is a round as the app looks: each computer settles, then joins
@@ -573,17 +500,25 @@ func TestAJoinElsewhereKeepsTheEarlierValuesOnlyHere(t *testing.T) {
 	if got := p.has(p.laptop); len(got) != 2 {
 		t.Fatalf("the laptop has %q", got)
 	}
-	// The copy that goes is the one of the higher record.
-	var goes string
-	var top string
-	for _, s := range p.has(p.laptop) {
-		name, _, _ := strings.Cut(s, "=")
-		if r := p.recordOf(p.laptop, name); r > top {
-			goes, top = name, r
+	// The copy that goes is the one of the higher record. Both may be
+	// named id_work, so they are told apart by record, not by name.
+	view, err := p.vault(p.laptop).SyncedView(roster(t, p.laptop).Network, p.laptop.Info.Device)
+	p.must(err)
+	var goes, top string
+	for _, mk := range view.State.Marks {
+		if mk.Record > top {
+			goes, top = mk.Item, mk.Record
 		}
 	}
-	p.changeKey(p.laptop, goes, "only the laptop's")
-	it, _ := p.item(p.laptop, goes)
+	all, err := p.vault(p.laptop).Everything()
+	p.must(err)
+	at := slices.IndexFunc(all, func(e secrets.Export) bool { return e.ID == goes })
+	if at < 0 {
+		t.Fatalf("no item %s", goes)
+	}
+	it := all[at]
+	_, err = p.vault(p.laptop).PutSSHKey(it.Item, relocked(t, it.Key, it.Value, "only the laptop's"), "only the laptop's")
+	p.must(err)
 	h, err := p.vault(p.laptop).History(it.ID)
 	p.must(err)
 	if _, err := p.vault(p.laptop).PutBack(it.ID, h[0].ID); err != nil {

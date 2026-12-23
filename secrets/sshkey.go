@@ -1040,3 +1040,28 @@ func (v *Vault) JoinSameKeys() (int, error) {
 	}
 	return len(gone), nil
 }
+
+// SameKey tells one SSH key with one passphrase from every other: two copies of
+// a key with the same passphrase have the same, whatever their names or the
+// bytes their key files are locked in. It is "" for an item that isn't an SSH
+// key, or whose key doesn't read.
+func SameKey(e Export) string {
+	if e.Kind != SSHKey {
+		return ""
+	}
+	var pk ssh.PublicKey
+	if e.Public != "" {
+		pk, _, _, _, _ = ssh.ParseAuthorizedKey([]byte(e.Public))
+	}
+	if pk == nil {
+		var err error
+		if pk, err = KeyPublic(e.Key, e.Value); err != nil {
+			return ""
+		}
+	}
+	h := sha256.New()
+	_, _ = h.Write(pk.Marshal())
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(e.Value))
+	return hex.EncodeToString(h.Sum(nil))
+}

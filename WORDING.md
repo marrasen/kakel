@@ -241,7 +241,10 @@ never "versions" or "old passwords". Each has **Show**, **Hide**, **Copy** and
 "clear". The tick as an item kept here syncs again is *Send its earlier values
 too*. A row says what changed as *Password changed*, *Name and notes changed,
 was named Work mail*, *User changed, was for robin*: the field, and what it
-was where that is a name, a user or a kind. Asking, one is *Its earlier value
+was where that is a name, a user or a kind. An SSH key's new passphrase is
+*Passphrase changed*, as the key is the same; another key is *Key and
+passphrase changed*. Where what changed isn't known, the row says nothing,
+never a guess. Asking, one is *Its earlier value
 goes*, more *Its 3 earlier values go*.
 
 A secrets file that another kakel holds is **busy**: *Your secrets are busy in

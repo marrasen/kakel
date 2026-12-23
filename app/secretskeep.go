@@ -56,11 +56,17 @@ func (a *app) keepSecretHere(id string, othersKeep bool) {
 		if err != nil {
 			return err
 		}
+		if a.keepingHere == nil {
+			a.keepingHere = map[string]bool{}
+		}
+		a.keepingHere[id] = true
 		go func() {
-			_, _, err := m.KeepSecretHere(u, a.syncFile(v), id, othersKeep)
+			to, _, err := m.KeepSecretHere(u, a.syncFile(v), id, othersKeep)
 			a.toLoop(func() {
+				delete(a.keepingHere, id)
 				switch {
 				case err == nil, errors.Is(err, netmember.ErrSyncAfter):
+					a.historyFollows(id, to)
 					// It moved, also where the settling after failed: that
 					// is logged, and tried again with the next look.
 					a.secretNotice(NoticeWorked, name+" is kept on this computer only", "", "secrets: a secret is kept on this computer only")

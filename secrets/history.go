@@ -2,11 +2,13 @@ package secrets
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"os"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -48,26 +50,41 @@ type Earlier struct {
 	// where, so that Forget History here forgets it there too. It isn't
 	// shown, and has nothing to show.
 	Elsewhere bool `json:"elsewhere,omitempty"`
-	// Changed are the fields the value that replaced it changed, as History
-	// gives it: never written.
-	Changed []Field `json:"-"`
+	// Changed are the fields the change that replaced it changed, noted as
+	// it was made, and synced with it: a change made apart on another
+	// computer has its own. None says that it isn't known: an earlier value
+	// from before they were noted, or one kept of a copy split off.
+	Changed []Field `json:"changed,omitempty"`
 }
 
 // Field is a field of an item, as History says which changed.
 type Field string
 
 // The fields History tells apart. FieldValue is the password, the note's
-// text, or an SSH key's key and passphrase, which are one.
+// text, or an SSH key's key and passphrase, which are one: FieldPassphrase is
+// an SSH key locked anew, the same key with another passphrase.
 const (
-	FieldValue  Field = "value"
-	FieldKind   Field = "kind"
-	FieldName   Field = "name"
-	FieldUser   Field = "user"
-	FieldURL    Field = "url"
-	FieldNotes  Field = "notes"
-	FieldLogins Field = "logins"
-	FieldFile   Field = "file"
+	FieldValue      Field = "value"
+	FieldPassphrase Field = "passphrase"
+	FieldKind       Field = "kind"
+	FieldName       Field = "name"
+	FieldUser       Field = "user"
+	FieldURL        Field = "url"
+	FieldNotes      Field = "notes"
+	FieldLogins     Field = "logins"
+	FieldFile       Field = "file"
 )
+
+// sameKey reports whether two SSH key files, each with its passphrase, hold
+// one key.
+func sameKey(a []byte, aPass string, b []byte, bPass string) bool {
+	pa, err := KeyPublic(a, aPass)
+	if err != nil {
+		return false
+	}
+	pb, err := KeyPublic(b, bPass)
+	return err == nil && bytes.Equal(pa.Marshal(), pb.Marshal())
+}
 
 // changedFields are the fields that differ between a, earlier, and b, which
 // replaced it.
@@ -79,7 +96,11 @@ func changedFields(a, b Earlier) []Field {
 		}
 	}
 	add(FieldKind, a.Kind != b.Kind)
-	add(FieldValue, a.Value != b.Value || !bytes.Equal(a.Key, b.Key))
+	if value := a.Value != b.Value || !bytes.Equal(a.Key, b.Key); value && a.Kind == SSHKey && b.Kind == SSHKey && sameKey(a.Key, a.Value, b.Key, b.Value) {
+		add(FieldPassphrase, true)
+	} else {
+		add(FieldValue, value)
+	}
 	add(FieldName, a.Name != b.Name)
 	add(FieldUser, a.User != b.User)
 	add(FieldURL, a.URL != b.URL)
@@ -158,6 +179,11 @@ func (v *Vault) changed(old, next entry) (entry, error) {
 	if err != nil {
 		return entry{}, err
 	}
+	now, err := earlierOf(next, time.Time{}, "")
+	if err != nil {
+		return entry{}, err
+	}
+	e.Changed = changedFields(e, now)
 	next.History = append(slices.Clip(slices.Clone(old.History)), e)
 	return next, nil
 }
@@ -190,19 +216,7 @@ func (v *Vault) History(id string) ([]Earlier, error) {
 	}
 	for _, e := range v.all() {
 		if e.ID == id {
-			out := newestFirst(slices.DeleteFunc(slices.Clone(e.History), func(h Earlier) bool { return h.Elsewhere }))
-			now, err := earlierOf(e, time.Time{}, "")
-			if err != nil {
-				return nil, err
-			}
-			for i := range out {
-				next := now
-				if i > 0 {
-					next = out[i-1]
-				}
-				out[i].Changed = changedFields(out[i], next)
-			}
-			return out, nil
+			return newestFirst(slices.DeleteFunc(slices.Clone(e.History), func(h Earlier) bool { return h.Elsewhere })), nil
 		}
 	}
 	return nil, ErrNoSuchItem
@@ -380,4 +394,31 @@ func cloneHistory(h []Earlier) []Earlier {
 		out[i].Logins, out[i].Key = slices.Clone(out[i].Logins), bytes.Clone(out[i].Key)
 	}
 	return out
+}
+
+// JoinEarlier is the earlier values of two copies of one item made one: each
+// once, the oldest first, but those either forgot, and the IDs both forgot. A
+// value stands in for a note that it stays on another computer (Elsewhere).
+func JoinEarlier(to []Earlier, toForgot []string, from []Earlier, fromForgot []string) ([]Earlier, []string) {
+	forgot := slices.Clone(toForgot)
+	for _, id := range fromForgot {
+		if !slices.Contains(forgot, id) {
+			forgot = append(forgot, id)
+		}
+	}
+	var out []Earlier
+	for _, e := range slices.Concat(to, from) {
+		if slices.Contains(forgot, e.ID) {
+			continue
+		}
+		if at := slices.IndexFunc(out, func(o Earlier) bool { return o.ID == e.ID }); at >= 0 {
+			if out[at].Elsewhere && !e.Elsewhere {
+				out[at] = e
+			}
+			continue
+		}
+		out = append(out, e)
+	}
+	slices.SortStableFunc(out, func(a, b Earlier) int { return cmp.Or(a.At.Compare(b.At), strings.Compare(a.ID, b.ID)) })
+	return out, forgot
 }

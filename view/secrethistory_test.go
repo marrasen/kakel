@@ -29,7 +29,7 @@ func hsEarlier(n int, shown bool) []app.SecretEarlier {
 			from = ssDesktop
 		}
 		out = append(out, app.SecretEarlier{ID: fmt.Sprintf("e%03d", i), At: hsAt.Add(-time.Duration(i) * 26 * time.Hour),
-			From: from, Name: "GitHub", User: "robin", Kind: secrets.Password})
+			From: from, Name: "GitHub", User: "robin", Kind: secrets.Password, Changed: []secrets.Field{secrets.FieldValue}})
 	}
 	if shown && n > 0 {
 		out[0].Shown, out[0].Value = true, "made-up-old-password"

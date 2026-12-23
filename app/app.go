@@ -962,6 +962,10 @@ type app struct {
 	hubAsked bool
 	// history is the History page's (#517).
 	history map[int]*secretHistory
+	// keepingHere are the IDs of items on their way to be kept on this
+	// computer only: a History open on one follows it to its new ID, and
+	// doesn't say it was removed meanwhile.
+	keepingHere map[string]bool
 	// copied is the last secret put on the clipboard, and copiedAt when.
 	copied   string
 	copiedAt time.Time
@@ -1974,6 +1978,9 @@ func (a *app) publish() {
 }
 
 func (a *app) handle(in gunim.Intent) {
+	// A History page goes with its window's Secrets tab, however that
+	// goes: closed, or moved to another window.
+	defer a.historiesGone()
 	if a.handleTab(in) || a.handleOverview(in) || a.handleServers(in) || a.handleSharing(in) || a.handleNetwork(in) || a.handleShared(in) || a.handleSecretsSync(in) || a.secretsHistoryIntent(in) {
 		return
 	}

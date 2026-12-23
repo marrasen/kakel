@@ -140,8 +140,11 @@ more of `~/.ssh` than it does today:
   as it does over a removal (rows 8 and 9): the key comes back with it, and
   is joined again at the next settling, the edit kept. A computer that has
   the join from another gives the key that stays the earlier values its copy
-  has only here, not sent yet. What was forgotten of either key stays
-  forgotten.
+  has only here, not sent yet: never to a third copy that goes in the same
+  settling; to the key kept on this computer only, where that is the one
+  that stays, and they never leave it. A copy whose key that stays is kept
+  or was removed here is kept here too. What was forgotten of either key
+  stays forgotten, also on a computer that was away for the join.
 - **Slow disks**: the settling reads each file only where it is a regular
   file, 2 seconds each and 5 in all, off the window's goroutine. A file that
   doesn't answer stays a passphrase for now, and the settling goes on.

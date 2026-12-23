@@ -125,11 +125,18 @@ func TestPutBackIsntOfferedWhereItCantWork(t *testing.T) {
 // and notes", "Key and passphrase"), and the user only where it changed.
 func TestEachRowSaysWhatChanged(t *testing.T) {
 	st := app.SecretHistory{ID: "GitHub", Name: "GitHub", Kind: secrets.Password}
-	valueOnly := app.SecretEarlier{ID: "a", Name: "GitHub", User: "robin", Kind: secrets.Password}
+	valueOnly := app.SecretEarlier{ID: "a", Name: "GitHub", User: "robin", Kind: secrets.Password, Changed: []secrets.Field{secrets.FieldValue}}
 	if d := earlierDetail(st, valueOnly); !strings.Contains(strings.ToLower(d), "password") {
 		t.Errorf("a password changed alone, the row says %q", d)
 	}
-	sameUser := app.SecretEarlier{ID: "b", Name: "GitHub", User: "robin", Kind: secrets.Password}
+	if d := earlierDetail(st, app.SecretEarlier{ID: "c", Name: "GitHub", Kind: secrets.Password}); d != "" {
+		t.Errorf("what changed isn't known, and the row says %q", d)
+	}
+	pass := app.SecretEarlier{ID: "d", Name: "GitHub", Kind: secrets.SSHKey, Changed: []secrets.Field{secrets.FieldPassphrase}}
+	if d := earlierDetail(st, pass); d != "Passphrase changed" {
+		t.Errorf("an SSH key locked anew, the row says %q", d)
+	}
+	sameUser := app.SecretEarlier{ID: "b", Name: "GitHub", User: "robin", Kind: secrets.Password, Changed: []secrets.Field{secrets.FieldValue}}
 	if d := earlierDetail(st, sameUser); strings.Contains(d, "robin") && !strings.Contains(strings.ToLower(d), "user") {
 		t.Errorf("the user unchanged, the row says %q, as though it changed", d)
 	}

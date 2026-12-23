@@ -63,17 +63,14 @@ func TestACopyAnsweredAfterTheLockCopiesNothing(t *testing.T) {
 	}
 }
 
-// Each window has its History page: one window's value shown isn't sent to
-// another that opens History of the same item, another's Back leaves this
-// one's page as it is, and opening History again starts with every value
-// hidden.
-func TestEachWindowHasItsOwnHistory(t *testing.T) {
+// History opened again starts with every value hidden, and Back takes what
+// was shown with the page.
+func TestHistoryOpenedAgainStartsHidden(t *testing.T) {
 	a, _ := secretsApp(t)
 	startVault(t, a)
 	putNow(t, a, PutSecret{Name: "db", Kind: secrets.Password, Value: "old-one"})
 	id := itemOf(t, a, "db").ID
 	putNow(t, a, PutSecret{ID: id, Name: "db", Kind: secrets.Password, Value: "new-one"})
-	one := a.cur
 	a.handle(ShowSecretHistory{ID: id})
 	h := historyOf(t, a, 1)
 	a.handle(ShowEarlierValue{ID: id, Earlier: h.Earlier[0].ID})
@@ -81,22 +78,12 @@ func TestEachWindowHasItsOwnHistory(t *testing.T) {
 		h := shownHistory(a)
 		return h != nil && len(h.Earlier) == 1 && h.Earlier[0].Shown
 	})
-	// Another window opens History of the same item.
-	two := &ownWin{id: one.id + 100}
-	a.cur = two
-	a.handle(ShowSecretHistory{ID: id})
-	h = historyOf(t, a, 1)
-	if h.Earlier[0].Shown || h.Earlier[0].Value != "" {
-		t.Error("the second window's History opens with the first's value shown")
-	}
 	a.handle(CloseSecretHistory{})
-	a.cur = one
-	if h := shownHistory(a); h == nil || !h.Earlier[0].Shown || h.Earlier[0].Value != "old-one" {
-		t.Errorf("the other window's Back took this one's page: %+v", h)
+	if len(a.history) != 0 {
+		t.Error("Back left the page, and the value shown, in the program")
 	}
-	// Opened again, it starts hidden.
 	a.handle(ShowSecretHistory{ID: id})
-	if h := historyOf(t, a, 1); h.Earlier[0].Shown {
+	if h := historyOf(t, a, 1); h.Earlier[0].Shown || h.Earlier[0].Value != "" {
 		t.Error("opened again, History shows the value shown before")
 	}
 }

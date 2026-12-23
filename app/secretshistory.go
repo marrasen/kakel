@@ -90,7 +90,10 @@ type (
 // secretHistory is a window's History page: the item it shows, the earlier
 // values shown, and the read of them that runs.
 type secretHistory struct {
-	id, name       string
+	id, name string
+	// fingerprint is its SSH key's, "" for another kind: a key that goes
+	// as it is joined with another the same goes on in that one.
+	fingerprint    string
 	shown          map[string]bool
 	reading, again bool
 	read           bool
@@ -128,6 +131,28 @@ func (a *app) closeHistory(win int) {
 	a.publishHistory()
 }
 
+// historyFollows shows, on each History page open on the item from, the item
+// to: the same item under a new ID, as kept on this computer only, or the key
+// a copy was joined with. What was shown is hidden.
+func (a *app) historyFollows(from, to string) {
+	v := a.secrets
+	for win, h := range a.history {
+		if h.id != from {
+			continue
+		}
+		h.id, h.read = to, false
+		if slices.ContainsFunc(a.st.Secrets.Items, func(it SecretItem) bool { return it.ID == to }) {
+			h.name = a.secretName(to)
+		}
+		clear(h.shown)
+		clear(h.values)
+		if v != nil {
+			a.readHistory(v, win)
+		}
+	}
+	a.publishHistory()
+}
+
 // historiesGone forgets the History pages of windows with no Secrets tab
 // left: the tab, or the window, closed.
 func (a *app) historiesGone() {
@@ -149,6 +174,11 @@ func (a *app) showSecretHistory(win int, id string) {
 			a.history = map[int]*secretHistory{}
 		}
 		a.history[win] = &secretHistory{id: id, name: a.secretName(id), shown: map[string]bool{}}
+		for _, it := range a.st.Secrets.Items {
+			if it.ID == id {
+				a.history[win].fingerprint = it.Fingerprint
+			}
+		}
 		a.publishHistory()
 		a.readHistory(v, win)
 		return nil
@@ -167,12 +197,33 @@ func (a *app) readHistory(v *secrets.Vault, win int) {
 		return
 	}
 	h.reading = true
-	id := h.id
+	id, fingerprint := h.id, h.fingerprint
 	go func() {
 		got, err := v.History(id)
+		joined := ""
+		if errors.Is(err, secrets.ErrNoSuchItem) && fingerprint != "" {
+			// Joined with another copy of its key (JoinSameKeys): the
+			// one that stays has its earlier values.
+			items, _ := v.ItemsRead()
+			for _, it := range items {
+				if it.ID != id && secretItem(it).Fingerprint == fingerprint && (joined == "" || it.ID < joined) {
+					joined = it.ID
+				}
+			}
+		}
 		a.toLoop(func() {
 			h.reading = false
 			if a.history[win] != h || a.secrets != v || v.Locked() {
+				return
+			}
+			switch {
+			case joined != "":
+				log.Printf("secrets: an item whose History was open was joined with another copy of its key: History shows that one")
+				a.historyFollows(id, joined)
+				return
+			case errors.Is(err, secrets.ErrNoSuchItem) && a.keepingHere[id]:
+				// On its way to this computer's own file: History
+				// follows it there.
 				return
 			}
 			if errors.Is(err, secrets.ErrNoSuchItem) {
@@ -235,10 +286,13 @@ func (a *app) publishHistory() {
 		for _, e := range h.earlier {
 			if v, ok := h.values[e.ID]; ok && h.shown[e.ID] {
 				e.Shown, e.Value = true, v.Value
-				if slices.Contains(e.Changed, secrets.FieldNotes) {
+				// Where what changed isn't known, both go: the
+				// page shows those it had.
+				unknown := len(e.Changed) == 0
+				if unknown || slices.Contains(e.Changed, secrets.FieldNotes) {
 					e.Notes = v.Notes
 				}
-				if slices.Contains(e.Changed, secrets.FieldLogins) {
+				if unknown || slices.Contains(e.Changed, secrets.FieldLogins) {
 					e.Logins = slices.Clone(v.Logins)
 				}
 			}

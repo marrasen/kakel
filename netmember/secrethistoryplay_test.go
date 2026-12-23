@@ -174,11 +174,14 @@ func playHistory(t *testing.T, seed int64, steps int) {
 		return fmt.Sprintf("%s-%d-%d-%x", what, seed, n, rnd.Uint32())
 	}
 	// A settling is as the app's look: the SSH keys the same are joined
-	// after it (secrets.Vault.JoinSameKeys).
+	// after it (secrets.Vault.JoinSameKeys). Not always at once: the user
+	// may act between the two, as Keep here on a copy not joined yet.
 	settle := func(k *histKakel) {
 		if !k.locked {
 			_, _ = k.m.SettleSecrets(p.u(k.m), p.vault(k.m))
-			_, _ = p.vault(k.m).JoinSameKeys()
+			if rnd.Intn(4) != 0 {
+				_, _ = p.vault(k.m).JoinSameKeys()
+			}
 		}
 	}
 	// ahead is how far the clock has gone on, as weeks pass.
@@ -295,14 +298,36 @@ func playHistory(t *testing.T, seed int64, steps int) {
 				names = append(names, name)
 				typed[pass] = true
 			}
-		case r >= 26 && r < 27 && !k.locked:
+		case r >= 26 && r < 28 && !k.locked:
 			// The same key and passphrase twice: two passphrases set apart
 			// leave two items of one key (row 6), and giving one the
 			// other's passphrase makes them the same, joined at the next
 			// settling.
-			// Or one key file made an SSH key on two computers, each
-			// before it has the other's.
-			it, ok := pick(func(e secrets.Export) bool { return e.Kind == secrets.SSHKey && !e.Here && e.Public != "" })
+			// Or one key file made an SSH key on two computers, or on all
+			// three, each before it has the others'. Or, of two copies of
+			// one key and passphrase not joined yet, one kept here: the
+			// join elsewhere then finds the key that stays kept here.
+			key := func(e secrets.Export) bool { return e.Kind == secrets.SSHKey && !e.Here && e.Public != "" }
+			// One with another copy first, where there is one: the same
+			// passphrase to keep one here, another to make them the same.
+			it, ok := pick(func(e secrets.Export) bool {
+				return key(e) && slices.ContainsFunc(all, func(o secrets.Export) bool { return o.ID != e.ID && key(o) && o.Public == e.Public })
+			})
+			if !ok {
+				it, ok = pick(key)
+			}
+			if same, two := pick(func(e secrets.Export) bool {
+				return ok && e.Kind == secrets.SSHKey && !e.Here && e.ID != it.ID && e.Public == it.Public && e.Value == it.Value
+			}); two && rnd.Intn(2) == 0 {
+				keep := []secrets.Export{it, same}[rnd.Intn(2)]
+				othersKeep := rnd.Intn(2) == 0
+				what = fmt.Sprintf("a copy of a key not joined yet kept here (the others keep theirs: %v)", othersKeep)
+				if _, _, err := k.m.KeepSecretHere(p.u(k.m), p.vault(k.m), keep.ID, othersKeep); err == nil {
+					base, _, _ := strings.Cut(keep.Name, " (")
+					keptNames[base] = true
+				}
+				break
+			}
 			other, twice := pick(func(e secrets.Export) bool {
 				return e.Kind == secrets.SSHKey && !e.Here && e.ID != it.ID && e.Public == it.Public && e.Value != it.Value
 			})
@@ -311,22 +336,56 @@ func playHistory(t *testing.T, seed int64, steps int) {
 				if _, err := p.vault(k.m).PutSSHKey(other.Item, relocked(t, other.Key, other.Value, it.Value), it.Value); err != nil {
 					t.Fatalf("seed %d, step %d: %v", seed, step, err)
 				}
+				if rnd.Intn(2) == 0 {
+					// And one of the two kept here before they are joined:
+					// the others join them, and the key that stays may be
+					// the one kept here.
+					keep := []secrets.Export{it, other}[rnd.Intn(2)]
+					othersKeep := rnd.Intn(2) == 0
+					what += fmt.Sprintf(", and a copy kept here (the others keep theirs: %v)", othersKeep)
+					if _, _, err := k.m.KeepSecretHere(p.u(k.m), p.vault(k.m), keep.ID, othersKeep); err == nil {
+						base, _, _ := strings.Cut(keep.Name, " (")
+						keptNames[base] = true
+					}
+				}
 				break
 			}
-			o := ks[rnd.Intn(len(ks))]
-			if o == k || o.locked {
+			on := []*histKakel{k}
+			if rnd.Intn(2) == 0 {
+				what = "an SSH key made on every computer"
+				for _, o := range ks {
+					if o != k && !o.locked {
+						on = append(on, o)
+					}
+				}
+			} else if o := ks[rnd.Intn(len(ks))]; o != k && !o.locked {
+				what = "an SSH key made on two computers"
+				on = append(on, o)
+			}
+			if len(on) < 2 {
+				what = "nothing"
 				break
 			}
-			what = "an SSH key made on two computers"
+			// Each with a passphrase of its own, at times: copies of one
+			// key that stay apart (row 6) until made the same, as above.
+			own := rnd.Intn(2) == 0
+			if own {
+				what += ", each with its own passphrase"
+			}
 			pass, name := fresh("pass"), fresh("key")
 			file := keyFile(t, pass)
-			for _, on := range []*histKakel{k, o} {
-				if _, err := p.vault(on.m).PutSSHKey(secrets.Item{Name: name}, file, pass); err == nil {
-					typed[pass] = true
+			for _, on := range on {
+				put, with := file, pass
+				if own && on != k {
+					with = fresh("pass")
+					put = relocked(t, file, pass, with)
+				}
+				if _, err := p.vault(on.m).PutSSHKey(secrets.Item{Name: name}, put, with); err == nil {
+					typed[with] = true
 				}
 			}
 			names = append(names, name)
-		case r >= 27 && r < 29 && !k.locked:
+		case r >= 28 && r < 29 && !k.locked:
 			it, ok := pick(func(e secrets.Export) bool { return e.Kind == secrets.SSHKey })
 			if !ok {
 				break
@@ -437,8 +496,23 @@ func playHistory(t *testing.T, seed int64, steps int) {
 			if !ok {
 				break
 			}
+			// A copy of an SSH key with another copy here not joined yet
+			// first, where there is one: the join elsewhere then finds
+			// the key that stays kept here.
+			if twin, two := pick(func(e secrets.Export) bool {
+				return e.Kind == secrets.SSHKey && !e.Here && e.Public != "" && slices.ContainsFunc(all, func(o secrets.Export) bool {
+					return o.ID != e.ID && o.Kind == secrets.SSHKey && !o.Here && o.Public == e.Public && o.Value == e.Value
+				})
+			}); two {
+				it = twin
+			}
 			othersKeep := rnd.Intn(2) == 0
 			what = fmt.Sprintf("kept here (the others keep theirs: %v)", othersKeep)
+			if it.Kind == secrets.SSHKey && slices.ContainsFunc(all, func(o secrets.Export) bool {
+				return o.ID != it.ID && o.Kind == secrets.SSHKey && !o.Here && o.Public == it.Public && o.Value == it.Value
+			}) {
+				what = "a copy of a key not joined yet " + what
+			}
 			if _, _, err := k.m.KeepSecretHere(p.u(k.m), p.vault(k.m), it.ID, othersKeep); err == nil {
 				base, _, _ := strings.Cut(it.Name, " (")
 				keptNames[base] = true
@@ -646,6 +720,27 @@ func playHistory(t *testing.T, seed int64, steps int) {
 	for _, k := range ks[1:] {
 		if got := synced(k.m); !slices.Equal(got, want) {
 			t.Errorf("seed %d: %s has %q,\nnot %q as %s", seed, k.m.Info.DeviceName, got, want, ks[0].m.Info.DeviceName)
+			// What each holds of the items that differ, to tell why.
+			for _, line := range got {
+				if slices.Contains(want, line) {
+					continue
+				}
+				name, _, _ := strings.Cut(line, "=")
+				for _, o := range ks {
+					all, err := p.vault(o.m).Everything()
+					p.must(err)
+					for _, e := range all {
+						if e.Name != name {
+							continue
+						}
+						var h []string
+						for _, x := range e.History {
+							h = append(h, fmt.Sprintf("%s %q elsewhere=%v from=%s", x.ID, x.Value, x.Elsewhere, x.From))
+						}
+						t.Logf("%s: %s (%s) history %v forgot %v record %s", o.m.Info.DeviceName, name, e.ID, h, e.Forgot, p.recordOf(o.m, name))
+					}
+				}
+			}
 		}
 	}
 	// Nothing secret is logged.
