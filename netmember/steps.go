@@ -966,7 +966,7 @@ func (m *Member) approved(ctx context.Context) (in, refused bool, err error) {
 			}
 		}
 		m.Change(func(i *Info) { i.Joining = nil })
-		return m.Save()
+		return m.saveLocked()
 	}); err != nil {
 		return false, false, err
 	}

@@ -65,6 +65,18 @@ func (m *Member) isOurs() error {
 // ours runs do while m's folder is locked and its own: no other kakel takes it away or
 // puts another in its place meanwhile. With ErrNotOurs do isn't run.
 func (m *Member) ours(do func() error) error {
+	return m.locked(func() error {
+		if err := m.isOurs(); err != nil {
+			return err
+		}
+		return do()
+	})
+}
+
+// locked runs do while m's folder is locked: no other kakel on the folder changes
+// member.json, takes the folder away or puts another in its place meanwhile. With
+// the folder gone it is ErrNotOurs, and do isn't run.
+func (m *Member) locked(do func() error) error {
 	path := filepath.Join(m.Dir, folderLock)
 	for end := time.Now().Add(folderWait); ; time.Sleep(5 * time.Millisecond) {
 		f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
@@ -81,15 +93,13 @@ func (m *Member) ours(do func() error) error {
 			mine, merr := f.Stat()
 			now, nerr := os.Stat(path)
 			if merr != nil || nerr != nil || !os.SameFile(mine, now) {
+				_ = filelock.Unlock(f)
 				_ = f.Close()
 				continue
 			}
 		}
 		if ok || errors.Is(err, filelock.ErrUnsupported) {
 			defer func() { _ = filelock.Unlock(f); _ = f.Close() }()
-			if err := m.isOurs(); err != nil {
-				return err
-			}
 			return do()
 		}
 		_ = f.Close()
@@ -116,13 +126,35 @@ func (m *Member) Leave() error {
 	})
 	switch {
 	case errors.Is(err, ErrNotOurs):
-		if there(filepath.Join(m.Dir, memberFile)) {
-			return err
-		}
 		// Taken away already. What something wrote there since, as it went, goes.
-		return removeFolder(m.Dir)
+		return removeLeftovers(m.Dir)
 	case err != nil && there(filepath.Join(m.Dir, memberFile)):
 		return err
+	}
+	return removeFolder(gone)
+}
+
+// removeLeftovers removes what is in dir, the place of a folder that was taken away,
+// as something wrote there as it went. Never by its name: a newer join or membership
+// may settle there at any moment (settle), and would go with it. It is moved out of
+// the place in one step first, and put back where it turns out to be such a one
+// (ErrNotOurs). One that can't be moved stays, for settle to take away.
+func removeLeftovers(dir string) error {
+	if there(filepath.Join(dir, memberFile)) {
+		return ErrNotOurs
+	}
+	if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	gone := goneFolder(dir)
+	if gone == dir {
+		return nil
+	}
+	if there(filepath.Join(gone, memberFile)) {
+		if err := os.Rename(gone, dir); err != nil {
+			return fmt.Errorf("a newer copy of the network took the place of the one left as it was taken away, and couldn't be put back from %s: %w", gone, err)
+		}
+		return ErrNotOurs
 	}
 	return removeFolder(gone)
 }
