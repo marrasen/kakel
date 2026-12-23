@@ -433,7 +433,7 @@ func (a *app) removalGo(rm *removal, code *network.RecoveryCode, rekey bool) {
 // in any more, only the sheet opens what there was, and no syncing ends.
 func (a *app) removalEndsSyncing(rm *removal, then func()) {
 	q := Ask{
-		Title: "Turn off syncing for passwords and notes?",
+		Title: "Turn off syncing for passwords, notes and SSH keys?",
 		Text: "A server can't keep it on when it uses the recovery sheet. Syncing ends in the whole network, and each laptop and desktop keeps the copies it has. " +
 			"What only a removed computer has is lost.",
 		Yes: "Turn Off", No: "Cancel", Danger: true, Wide: true,
@@ -445,7 +445,7 @@ func (a *app) removalEndsSyncing(rm *removal, then func()) {
 		}
 		q.Facts = []AskFact{{Label: "Synced by", Name: wordsAnd(names)}}
 	} else {
-		q.Title = "Lose the old synced passwords and notes?"
+		q.Title = "Lose the old synced passwords, notes and SSH keys?"
 		q.Text = "No computer syncs them now, and only your recovery sheet still opens the old ones. A server can't carry them over to the new sheet, so they are lost for good. " +
 			"To keep them, cancel, and use the sheet on a laptop or desktop. Each computer keeps the copies it has."
 		q.Yes = "Lose Them"
@@ -546,7 +546,7 @@ func nobodyAsk(why error) Ask {
 		todo = "To have this computer open them, cancel, try again, and unlock your secrets."
 	}
 	return Ask{
-		Title: "Go on without your synced passwords and notes?",
+		Title: "Go on without your synced passwords, notes and SSH keys?",
 		Text: "No computer that stays may open them, and this one can't be let in, as " + strings.TrimSuffix(why.Error(), ".") + ". " +
 			"Each computer keeps the copies it has, and the rest waits for your new recovery sheet, which still opens it. " + todo,
 		Yes: "Go On Without", No: "Cancel", Danger: true, Wide: true,

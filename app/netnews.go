@@ -333,9 +333,9 @@ func (a *app) newsWords(n netmember.News) (title, body string) {
 		title, undo = netw+" has a new recovery sheet", "look at who else is in it"
 		body = "The old one no longer works. "
 	case netmember.NewsSecrets:
-		title, undo = name()+" may open your synced passwords and notes now", "change the passwords that matter"
+		title, undo = name()+" may open your synced passwords, notes and SSH keys now", "change the passwords that matter"
 	case netmember.NewsSecretsOff:
-		title, undo = name()+" may no longer open your synced passwords and notes", "look at who else is in it"
+		title, undo = name()+" may no longer open your synced passwords, notes and SSH keys", "look at who else is in it"
 		body = "It keeps those it has. "
 	case netmember.NewsOther:
 		title, undo = netw+" was changed by a newer kakel", "look at who else is in it"

@@ -202,8 +202,8 @@ type NetworkState struct {
 	// Offer this computer's SSH stands.
 	PhoneMap NetPhoneMap
 	OfferSSH NetOfferSSH
-	// Secrets is how syncing the passwords and notes stands, as Settings ›
-	// Network shows it under Passwords and notes.
+	// Secrets is how syncing the passwords, notes and SSH keys stands, as Settings ›
+	// Network shows it under Passwords, notes and SSH keys.
 	Secrets SecretsSync
 }
 
@@ -311,7 +311,7 @@ type netHere struct {
 	// kakel holds its control socket on one relay or more.
 	online  map[string]bool
 	reached bool
-	// secretsWaiting counts, for each relay, the synced passwords and notes
+	// secretsWaiting counts, for each relay, the synced passwords, notes and SSH keys
 	// waiting to go to it, as the last count found.
 	secretsWaiting map[string]netmember.SecretsOwed
 	keysHow        string

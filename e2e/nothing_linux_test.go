@@ -1144,7 +1144,7 @@ func (d *newcomer) holdsMachine(k *kakel) bool {
 }
 
 // syncSwitch is the switch that syncs the secrets.
-const syncSwitch = "Keep passwords and notes the same on my laptops and desktops"
+const syncSwitch = "Keep passwords, notes and SSH keys the same on my laptops and desktops"
 
 // Stage secret, "Syncing secrets". The laptop and the workstation get
 // the desktop's password; the cabin, a server, none of it.
@@ -1230,7 +1230,7 @@ func (d *newcomer) givesSecrets(l *kakel, lw, name string, byWords bool) {
 		d.click(k, win, at, "Allow", named("button", "Allow"))
 	}
 	// The desktop says that it gets them, and never that it doesn't.
-	gets, no := saying(name+" gets your passwords and notes"), saying(name+" doesn't get your secrets")
+	gets, no := saying(name+" gets your passwords, notes and SSH keys"), saying(name+" doesn't get your secrets")
 	for end := time.Now().Add(longest); ; time.Sleep(200 * time.Millisecond) {
 		if _, ok := k.anyShows(no, 0); ok {
 			d.t.Fatalf("step %d: %s: the desktop says that %s doesn't get the passwords", d.n, at, name)

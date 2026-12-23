@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// What a vault keeps of the passwords and notes it syncs with the user's other
+// What a vault keeps of the passwords, notes and SSH keys it syncs with the user's other
 // computers (review/secrets-versions.md, "The vault file"). The file is the
 // truth on each computer: the items are in it as ever, and beside them, sealed
 // with the rest, for each network and device, which version of which synced

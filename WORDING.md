@@ -203,12 +203,12 @@ out: the secrets kept on this computer only can't be read. Import the file
 again once they can*. A settling that holds records back says *1 waits until
 the secrets kept on this computer only can be read*.
 
-### Synced passwords and notes
+### Synced passwords, notes and SSH keys
 
-The passwords and notes in Secrets are **synced**, or **kept the same**, on the
+The passwords, notes and SSH keys in Secrets are **synced**, or **kept the same**, on the
 user's laptops and desktops; never "shared", which is for windows and
-machines. The switch is *Keep passwords and notes the same on my laptops and
-desktops*, in Secrets and in Settings › Network under **Passwords and notes**.
+machines. The switch is *Keep passwords, notes and SSH keys the same on my laptops and
+desktops*, in Secrets and in Settings › Network under **Passwords, notes and SSH keys**.
 A computer that has them **gives** them to one that **asks**: *Give
 robin-laptop your secrets?*, with **Allow** and **Refuse**, Refuse the default.
 It is **let in** then. A server **can't read them**. The lines under the switch
@@ -225,6 +225,14 @@ computer only** (above), and **Sync with my laptops and desktops** lets it sync
 again. A password from another computer is **used here for the first time**
 only after *Use the password nas on this computer?*. After a removal, the
 passwords to change are **ticked off**.
+
+An **SSH key** in Secrets is its key file and its passphrase, kept as one:
+**Add SSH Key**, **Save as File…**, and Edit for a new passphrase. What Copy,
+Type and Show give is its passphrase, and they say so: *Passphrase of id_work
+copied*. A key with none says *id_work has no passphrase*, and copies nothing.
+A key kakel doesn't sign with **doesn't sign in here**, and its Edit says what
+puts that right, in plain ink, as Edit itself doesn't. A key added twice is *in
+your secrets already, as id_work*.
 
 A secrets file that another kakel holds is **busy**: *Your secrets are busy in
 another kakel. Try again in a moment.* It never says "on this computer": on a

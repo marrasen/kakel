@@ -171,7 +171,7 @@ type contents struct {
 
 	Entries []entry `json:"entries"`
 
-	// Synced is what this vault keeps of syncing its passwords and notes
+	// Synced is what this vault keeps of syncing its passwords, notes and SSH keys
 	// with the user's other computers (sync.go).
 	Synced []SyncState `json:"synced,omitempty"`
 

@@ -338,10 +338,10 @@ func TestWhatCantBeAnSSHKeyIsSaidPlainly(t *testing.T) {
 		says string
 	}{
 		{AddSSHKey{Path: at, Passphrase: "wrong"}, "That passphrase doesn't open the key."},
-		{AddSSHKey{Path: at}, "That key has a passphrase: type it."},
+		{AddSSHKey{Path: at}, "That key has a passphrase. Type it."},
 		{AddSSHKey{Path: vaultKey}, "This key unlocks the secrets, so it can't be kept in them."},
 		{AddSSHKey{Path: sk}, "kakel can't sign with a security key by itself. Keep using it through your SSH agent."},
-		{AddSSHKey{Path: filepath.Join(t.TempDir(), "none")}, "doesn't read"},
+		{AddSSHKey{Path: filepath.Join(t.TempDir(), "none")}, "There is no file there."},
 	} {
 		n := len(a.st.Notices)
 		a.handle(c.in)
@@ -381,7 +381,7 @@ func TestSaveAsFileWritesTheKeyAndNeverOverAFile(t *testing.T) {
 	n := len(a.st.Notices)
 	a.handle(SaveSSHKeyAs{ID: it.ID, Path: at})
 	waitFor(t, a, "said", func() bool { return len(a.st.Notices) > n })
-	if got := a.st.Notices[len(a.st.Notices)-1]; got.Title != "Couldn't save the key file" || !strings.Contains(got.Body, "not written over") {
+	if got := a.st.Notices[len(a.st.Notices)-1]; got.Title != "Couldn't save the key file" || !strings.Contains(got.Body, "never writes over one") {
 		t.Errorf("over a file: %+v", got)
 	}
 	if b, _ := os.ReadFile(at); !bytes.Equal(b, raw) {
@@ -484,7 +484,7 @@ func TestAnIncomingKeyThatUnlocksTheseSecretsIsKeptAndSaidSo(t *testing.T) {
 	unlocks := keyTrouble(secrets.ErrKeyUnlocksSecrets)
 	waitAll(t, "it said", func() bool {
 		lap.showVault()
-		return itemOf(t, lap, "id_ed25519").Trouble == unlocks && lap.st.Secrets.HereTrouble == unlocks
+		return itemOf(t, lap, "id_ed25519").Trouble == unlocks && lap.st.Secrets.KeyTrouble == unlocks
 	}, desk, lap)
 	if len(lap.ring.Held()) != 0 {
 		t.Errorf("the laptop holds %v", lap.ring.Held())

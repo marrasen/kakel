@@ -127,13 +127,27 @@ func (a *app) secretsCouldRead(name string) {
 	a.secretsSyncShown()
 	// What was removed, it could read too: listed once Recently deleted is.
 	a.recentlyDeleted()
-	n := len(c.Items)
-	what := "your passwords and notes"
-	if n > 0 {
-		what = "your " + words.ManyOf(n, "password and note", "passwords and notes")
+	// The SSH keys first: one takes the most to change (#516).
+	n, keys := len(c.Items), 0
+	for _, it := range c.Items {
+		if at := slices.IndexFunc(a.st.Secrets.Items, func(x SecretItem) bool { return x.ID == it.ID }); at >= 0 && a.st.Secrets.Items[at].Kind == secrets.SSHKey {
+			keys++
+		}
+	}
+	what, change := "your passwords, notes and SSH keys", "Change the important ones."
+	switch {
+	case keys > 0 && n > keys:
+		what = "your " + words.Count(keys, "SSH key") + ", and " + words.ManyOf(n-keys, "password or note", "passwords and notes")
+	case keys > 0:
+		what = "your " + words.Count(keys, "SSH key")
+	case n > 0:
+		what = "your " + words.ManyOf(n, "password, note or SSH key", "passwords, notes and SSH keys")
+	}
+	if keys > 0 {
+		change = "Replace the SSH keys first: make new ones, and take the old ones off your servers. Then change the important passwords."
 	}
 	q := Ask{Title: name + " is removed from " + netName(a.net.info), Yes: "Show", No: "Close", Wide: true,
-		Text: "It could read " + what + ". Change the important ones.\n\nSecrets keeps the list until you are done."}
+		Text: "It could read " + what + ". " + change + "\n\nSecrets keeps the list until you are done."}
 	go func() {
 		ans, err := a.ask(a.ctx, q)
 		if err != nil || !ans.Yes {

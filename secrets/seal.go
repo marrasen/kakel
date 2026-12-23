@@ -1,4 +1,4 @@
-// Package secrets keeps passwords and notes in a file that only a
+// Package secrets keeps passwords, notes and SSH keys in a file that only a
 // private key opens.
 //
 // The key is one of the SSH keys the window already unlocks to reach a

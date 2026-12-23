@@ -165,7 +165,7 @@ func (m *Member) settleSecretsLocked(u Unlocked, f SecretsFile) (SecretsReport, 
 			continue
 		}
 		if err != nil && !errors.Is(err, ErrSecretsOff) && !errors.Is(err, ErrNotReader) {
-			log.Printf("network: settling the synced passwords and notes: %v", err)
+			log.Printf("network: settling the synced passwords, notes and SSH keys: %v", err)
 		}
 		return rep, err
 	}
@@ -313,12 +313,12 @@ func (m *Member) secretsNotes() (secretsNotes, error) {
 	n = secretsNotes{}
 	var parts map[string]json.RawMessage
 	if json.Unmarshal(raw, &parts) != nil {
-		log.Printf("network: the notes of the synced passwords and notes don't read, and are started anew")
+		log.Printf("network: the notes of the synced passwords, notes and SSH keys don't read, and are started anew")
 		return n, nil
 	}
 	for part, into := range map[string]any{"tick": &n.Tick, "gone": &n.Gone, "wrote": &n.Wrote} {
 		if v, ok := parts[part]; ok && json.Unmarshal(v, into) != nil {
-			log.Printf("network: the notes of the synced passwords and notes don't read (%s): what does is kept", part)
+			log.Printf("network: the notes of the synced passwords, notes and SSH keys don't read (%s): what does is kept", part)
 		}
 	}
 	return n, nil
@@ -1282,7 +1282,7 @@ func (st *settling) behind(waiting map[string]bool) bool {
 	}
 	unread, err := st.m.Store.SecretsUnread()
 	if err != nil {
-		log.Printf("network: read which synced passwords and notes the hub holds can't be read yet: %v: new items wait", err)
+		log.Printf("network: read which synced passwords, notes and SSH keys the hub holds can't be read yet: %v: new items wait", err)
 		return true
 	}
 	for id, at := range unread {
@@ -1761,7 +1761,7 @@ func (m *Member) RecentlyDeleted(u Unlocked, f SecretsFile) ([]DeletedSecret, er
 	defer m.secretsMu.Unlock()
 	out, err := m.recentlyDeleted(u, f)
 	if err != nil && !errors.Is(err, ErrSecretsOff) && !errors.Is(err, ErrNotReader) {
-		log.Printf("network: listing the synced passwords and notes removed: %v", err)
+		log.Printf("network: listing the synced passwords, notes and SSH keys removed: %v", err)
 	}
 	return out, err
 }

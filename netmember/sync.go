@@ -270,7 +270,7 @@ func (m *Member) WaitingFor(addr string) int {
 	return len(recordIDs(slices.DeleteFunc(out, func(sl network.Sealed) bool { return m.aside[addr][sl.ID].edit })))
 }
 
-// SecretsOwed is what a relay owes of the synced passwords and notes
+// SecretsOwed is what a relay owes of the synced passwords, notes and SSH keys
 // (network.KindSecret), by record: Waiting, those whose edits wait for it,
 // and Aside, those it won't take (push.go), which wait too, and may never go.
 type SecretsOwed struct{ Waiting, Aside []string }
@@ -982,7 +982,7 @@ func (s *syncer) readSecret(sl network.Sealed) {
 func (s *syncer) noteUnread(full bool) {
 	was, err := s.m.Store.SecretsUnread()
 	if err != nil {
-		log.Printf("network: read which synced passwords and notes the hub holds can't be read yet: %v", err)
+		log.Printf("network: read which synced passwords, notes and SSH keys the hub holds can't be read yet: %v", err)
 		return
 	}
 	now := make(map[string]int64, len(s.unread))
@@ -1005,7 +1005,7 @@ func (s *syncer) noteUnread(full bool) {
 		return
 	}
 	if err := s.m.Store.PutSecretsUnread(now); err != nil {
-		log.Printf("network: note the synced passwords and notes the hub holds that can't be read yet: %v", err)
+		log.Printf("network: note the synced passwords, notes and SSH keys the hub holds that can't be read yet: %v", err)
 	}
 }
 

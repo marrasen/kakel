@@ -182,7 +182,7 @@ func ssShots() []ssShot {
 		{name: "01-secrets-off", st: ssSecrets(app.SecretsSync{Line: ssOff}, plain)},
 		{name: "02-network-off", st: ssNetwork(app.SecretsSync{Line: ssOff}, true)},
 		{name: "03-turn-on-question", st: ssSecrets(app.SecretsSync{Line: ssOff}, plain), then: ssAsk(app.Ask{
-			Title: "Keep passwords and notes the same?", Yes: "Turn On", Wide: true,
+			Title: "Keep passwords, notes and SSH keys the same?", Yes: "Turn On", Wide: true,
 			Text: "What you save, change or remove on one then comes to the others.",
 			Facts: []app.AskFact{{Label: "Gets them", Name: ssLaptop, Note: "Turn this on there too, then say yes here."},
 				{Label: "Can't read them", Name: "cabin", Note: "It is a server."},
@@ -192,12 +192,12 @@ func ssShots() []ssShot {
 		{name: "06-laptop-waits", st: ssSecrets(app.SecretsSync{On: true, Line: "Waiting for your yes on robin-desktop. Its secrets must be unlocked.", Tone: "busy"}, plain)},
 		{name: "07-give-question", st: ssSecrets(app.SecretsSync{On: true, Syncs: true, Line: "Only this computer has them so far. Turn this on in Secrets on robin-laptop too."}, ssItems(true, nil)), then: ssAsk(app.Ask{
 			Title: "Give robin-laptop your secrets?", Yes: "Allow", No: "Refuse", Careful: true, Wide: true,
-			Text: "It gets your 26 passwords and notes, and this computer gets those saved there.\n\nIf you didn't just do this on robin-laptop, choose Refuse, and remove it from your network."})},
+			Text: "It gets your 26 passwords, notes and SSH keys, and this computer gets those saved there.\n\nIf you didn't just do this on robin-laptop, choose Refuse, and remove it from your network."})},
 		{name: "08-laptop-after-a-no", st: ssSecrets(app.SecretsSync{Line: "robin-desktop refused. Turn this on to ask again.", Tone: "unsure"}, plain)},
 		{name: "09-shows-words", st: ssSecrets(app.SecretsSync{On: true, Line: "Waiting for your yes on robin-desktop. Pick these words there:", Tone: "busy", Words: "anchor lemon quiet stone"}, plain)},
 		{name: "10-pick-words", st: ssSecrets(app.SecretsSync{On: true, Syncs: true, Line: "Only this computer has them so far. Turn this on in Secrets on robin-laptop too."}, ssItems(true, nil)), then: ssAsk(app.Ask{
 			Title: "Give robin-laptop your secrets?", Yes: "Allow", No: "Refuse", Careful: true,
-			Text:  "It gets your 26 passwords and notes, and this computer gets those saved there. Which four words does robin-laptop show? If it shows others, choose Refuse: somebody else may be asking in its name.",
+			Text:  "It gets your 26 passwords, notes and SSH keys, and this computer gets those saved there. Which four words does robin-laptop show? If it shows others, choose Refuse: somebody else may be asking in its name.",
 			Words: []string{"window maple seven harbour", "anchor lemon quiet stone", "paper river candle north"}})},
 		{name: "11-first-merge", st: ssSecrets(merged, twice)},
 		{name: "12-kept-twice-in-the-list", st: ssSecrets(merged, twice), then: func(w *Window, u *gunim.UI) {
@@ -244,12 +244,12 @@ func ssShots() []ssShot {
 			Facts: []app.AskFact{{Label: "Goes to", Name: "admin@10.0.0.30", Note: "Away from home, this can be somebody else's computer."},
 				{Label: "Saved on", Name: ssDesktop}}})},
 		{name: "25-after-a-computer-is-removed", st: ssNetwork(alone, false), then: ssAsk(app.Ask{Title: "robin-laptop is removed from Home", Yes: "Show", No: "Close", Wide: true,
-			Text: "It could read your 26 passwords and notes. Change the important ones.\n\nSecrets keeps the list until you are done."})},
+			Text: "It could read your 26 passwords, notes and SSH keys. Change the important ones.\n\nSecrets keeps the list until you are done."})},
 		{name: "26-change-these", st: ssSecrets(later, synced), then: func(w *Window, u *gunim.UI) { ssClick(w.secrets.strip.news[2].button) }},
 		{name: "27-change-these-later", st: ssSecrets(later, synced)},
 		{name: "28-turn-off-question", st: ssSecrets(on, synced), then: ssAsk(app.Ask{
 			Title: "Turn it off on this computer?", Yes: "Turn Off", Wide: true,
-			Text: "Your 26 passwords and notes stay here, and robin-laptop keeps its copies. What you change on one no longer reaches the other."})},
+			Text: "Your 26 passwords, notes and SSH keys stay here, and robin-laptop keeps its copies. What you change on one no longer reaches the other."})},
 		{name: "30-cant-reach-the-others", st: ssSecrets(away, synced)},
 		{name: "31-network-trouble", st: ssNetwork(away, true), high: 960},
 		{name: "33-ssh-keys", st: ssSecrets(on, withKeys(synced)), then: func(w *Window, u *gunim.UI) {

@@ -245,7 +245,7 @@ func TestTheSheetOnAServerAsksToEndSyncing(t *testing.T) {
 	name := box.kakelCalled(thief)
 	removeClick(t, box, thief)
 	q := sheetListed(t, box, desk, lap)
-	const title = "Turn off syncing for passwords and notes?"
+	const title = "Turn off syncing for passwords, notes and SSH keys?"
 	ask := func() Ask {
 		box.handle(asIs(removing(box), desk.st.Network.Code, nil, nil))
 		waitAll(t, "the question about syncing", func() bool { return askedTo(box, title).ID != 0 }, all...)
@@ -290,7 +290,7 @@ func TestTheSheetOnAServerSaysWhatIsLost(t *testing.T) {
 	removeClick(t, box, nas.net.info.Device)
 	sheetListed(t, box, desk, nas)
 	box.handle(asIs(removing(box), desk.st.Network.Code, nil, nil))
-	const title = "Lose the old synced passwords and notes?"
+	const title = "Lose the old synced passwords, notes and SSH keys?"
 	waitAll(t, "the question", func() bool { return askedTo(box, title).ID != 0 }, desk, box, nas)
 	if a := askedTo(box, title); len(a.Facts) != 0 || !strings.Contains(a.Text, "lost for good") || strings.Contains(a.Text, "Syncing ends") || !a.Danger {
 		t.Errorf("it asks %+v", a)
@@ -323,7 +323,7 @@ func TestTheSheetsListSaysWhoLosesTheSecrets(t *testing.T) {
 	id := desk.net.info.Device
 	rows := lap.sheetRows(look, "", netmember.Now())
 	for i, r := range rows {
-		if says := strings.Contains(r.Detail, "It loses your synced passwords and notes"); says != (r.ID == id) || says && (i != 0 || !r.Ticked || r.Fixed) {
+		if says := strings.Contains(r.Detail, "It loses your synced passwords, notes and SSH keys"); says != (r.ID == id) || says && (i != 0 || !r.Ticked || r.Fixed) {
 			t.Errorf("row %d says %+v", i, r)
 		}
 	}
@@ -377,7 +377,7 @@ func TestTheSheetLetsItsOwnComputerIn(t *testing.T) {
 			for _, yes := range []bool{false, true} {
 				waitAll(t, "the question that unlocks", func() bool { return other().ID != 0 }, desk, lap)
 				desk.handle(AskAnswered{ID: other().ID})
-				const title = "Go on without your synced passwords and notes?"
+				const title = "Go on without your synced passwords, notes and SSH keys?"
 				waitAll(t, "the question whether to go on", func() bool { return askedTo(desk, title).ID != 0 }, desk, lap)
 				a := askedTo(desk, title)
 				if !a.Danger || !strings.Contains(a.Text, "No computer that stays may open them") {
@@ -445,7 +445,7 @@ func TestTheSheetSaysTrulyWhyNobodyIsLetIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	desk.handle(asIs(q, desk.st.Network.Code, nil, nil))
-	const title = "Go on without your synced passwords and notes?"
+	const title = "Go on without your synced passwords, notes and SSH keys?"
 	waitAll(t, "the question whether to go on", func() bool { return askedTo(desk, title).ID != 0 }, desk, lap)
 	if a := askedTo(desk, title); !v.Locked() && strings.Contains(a.Text, "its own secrets aren't open") {
 		t.Errorf("the secrets are open, and it says: %s", a.Text)

@@ -96,7 +96,7 @@ func (m *Member) changeYeses(f func(was secretsYeses) secretsYeses) (was secrets
 	}
 	m.sweepOf(secretsYesFile)
 	if err := writeWhole(filepath.Join(m.Dir, secretsYesFile), b); err != nil {
-		return nil, fmt.Errorf("keep what you agreed to for the synced passwords and notes: %w", err)
+		return nil, fmt.Errorf("keep what you agreed to for the synced passwords, notes and SSH keys: %w", err)
 	}
 	return was, nil
 }

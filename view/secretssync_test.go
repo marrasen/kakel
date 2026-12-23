@@ -358,7 +358,7 @@ func TestAMarkStaysOnARowWhoseWhereChanges(t *testing.T) {
 // didn't let in.
 func giveAsk() app.Ask {
 	return app.Ask{ID: 7, Title: "Give robin-laptop your secrets?", Yes: "Allow", No: "Refuse", Careful: true,
-		Text:  "It gets your 26 passwords and notes. Which four words does robin-laptop show? If it shows others, choose Refuse: somebody else may be asking in its name.",
+		Text:  "It gets your 26 passwords, notes and SSH keys. Which four words does robin-laptop show? If it shows others, choose Refuse: somebody else may be asking in its name.",
 		Words: []string{"window maple seven harbour", "anchor lemon quiet stone", "paper river candle north"}}
 }
 
@@ -407,7 +407,7 @@ func TestTheGiveQuestionAnswersWithTheWordsPicked(t *testing.T) {
 	}
 }
 
-// Settings › Network lists the other kakels under Passwords and notes, each
+// Settings › Network lists the other kakels under Passwords, notes and SSH keys, each
 // with what it says; the line under the switch stays out while they say it.
 func TestTheNetworkPageListsEachKakelUnderPasswordsAndNotes(t *testing.T) {
 	win, _, publish := windowStageOf(t, geom.Sz(1000, 960))

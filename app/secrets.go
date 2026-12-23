@@ -61,6 +61,12 @@ type Secrets struct {
 	// (DismissSecretsNotice).
 	HereTrouble string
 	HereDismiss bool
+	// KeyTrouble says over the list what the user must do of an SSH key, as
+	// one that unlocks these secrets came from another computer: a line of
+	// its own, beside HereTrouble.
+	KeyTrouble string
+	// KeyForm answers the last SSH key form a window sent.
+	KeyForm KeyForm
 	// Sync is how syncing them with the other laptops and desktops stands.
 	Sync SecretsSync
 }
@@ -677,7 +683,7 @@ const vaultSettles = time.Second
 // secretsSame reports whether two readings of the vault show the same.
 func secretsSame(x, y Secrets) bool {
 	return x.Exists == y.Exists && x.Open == y.Open && x.Passphrase == y.Passphrase && x.LockAfter == y.LockAfter &&
-		x.HereTrouble == y.HereTrouble && x.HereDismiss == y.HereDismiss &&
+		x.HereTrouble == y.HereTrouble && x.HereDismiss == y.HereDismiss && x.KeyTrouble == y.KeyTrouble &&
 		slices.EqualFunc(x.Items, y.Items, func(a, b SecretItem) bool {
 			return a.ID == b.ID && a.Name == b.Name && a.User == b.User && a.File == b.File && a.Kind == b.Kind &&
 				a.Here == b.Here && slices.Equal(a.Logins, b.Logins) && a.Fingerprint == b.Fingerprint && a.Sum == b.Sum &&
@@ -722,8 +728,8 @@ func (a *app) publishVault() {
 		// A key that unlocks these secrets, come from another computer, is
 		// said over the list too, until it is out of the slots (#516).
 		unlocks := keyTrouble(secrets.ErrKeyUnlocksSecrets)
-		if s.HereTrouble == "" && slices.ContainsFunc(s.Items, func(it SecretItem) bool { return it.Trouble == unlocks }) {
-			s.HereTrouble, s.HereDismiss = unlocks, false
+		if slices.ContainsFunc(s.Items, func(it SecretItem) bool { return it.Trouble == unlocks }) {
+			s.KeyTrouble = unlocks
 		}
 		for _, k := range v.Keys() {
 			key := secretKey(k)
@@ -1109,7 +1115,17 @@ func (a *app) copySecret(id string) {
 			a.notify("A phone's key isn't copied", phoneKeyKept, "")
 			return
 		}
-		a.post(Notice{Title: it.Name + " copied",
+		title := it.Name + " copied"
+		if it.Kind == secrets.SSHKey {
+			// An SSH key's passphrase is what is copied: said so, and where
+			// it has none, nothing is.
+			if value == "" {
+				a.notify(it.Name+" has no passphrase", sshKeyNoPassphrase+" There is nothing to copy.", "")
+				return
+			}
+			title = "Passphrase of " + it.Name + " copied"
+		}
+		a.post(Notice{Title: title,
 			Body: fmt.Sprintf("The clipboard clears in %d seconds.", ClipboardHolds), Clipboard: value, Forget: true,
 			logged: "secrets: a secret copied"})
 		a.copied, a.copiedAt = value, time.Now()
@@ -1172,6 +1188,10 @@ func (a *app) typeSecret(id, into string) {
 			a.notify("A phone's key isn't typed", phoneKeyKept, "")
 			return
 		}
+		if it.Kind == secrets.SSHKey && value == "" {
+			a.notify(it.Name+" has no passphrase", sshKeyNoPassphrase+" There is nothing to type.", "")
+			return
+		}
 		sh := a.shells.Get(into)
 		if sh == nil || a.kindOfPane(into) != KindTerminal {
 			a.notify("No terminal to type into", "Click into a terminal first, then type the secret from here.", "")
@@ -1186,6 +1206,9 @@ func (a *app) typeSecret(id, into string) {
 		a.focusRaised(into)
 	})
 }
+
+// sshKeyNoPassphrase says of an SSH key with no passphrase what that means.
+const sshKeyNoPassphrase = "This key has no passphrase: anybody who has its file can use it."
 
 // adminKeyKept says why a network admin key is neither typed nor
 // edited: kakel made it, and the roster names it.
@@ -1260,13 +1283,19 @@ func (a *app) revealSecret(id string) {
 			a.notify("A phone's key isn't shown", phoneKeyKept, "")
 			return
 		}
-		if value == "" {
+		title := it.Name
+		switch {
+		case it.Kind == secrets.SSHKey && value == "":
+			value = sshKeyNoPassphrase
+		case it.Kind == secrets.SSHKey:
+			title = "Passphrase of " + it.Name
+		case value == "":
 			value = "Nothing is saved under this name."
 		}
 		// As it was written: a recovery code in columns is read wrong
 		// when rewrapped to fit.
 		go func() {
-			_, _ = a.ask(a.ctx, Ask{Title: it.Name, Text: value, Yes: "Done", Plain: true, Preformatted: true})
+			_, _ = a.ask(a.ctx, Ask{Title: title, Text: value, Yes: "Done", Plain: true, Preformatted: true})
 		}()
 	})
 }

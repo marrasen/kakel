@@ -381,6 +381,9 @@ type Window struct {
 	// and secretEditSeen the last secret it sent to change.
 	viewedSeen     uint64
 	secretEditSeen uint64
+	// keyForm is the SSH key form waiting for the program's answer, or
+	// open again with why it couldn't be done (keyFormAnswered).
+	keyForm *keyForm
 	// dialog is the dialog open over the window, which keeps the
 	// keyboard until it starts to leave. beforeDialog had the keyboard
 	// as it opened, in the pane beforeDialogIn, and takes it back as it
@@ -2553,6 +2556,7 @@ func (w *Window) Update(st app.State, u *gunim.UI) {
 	w.offerFolderUndos(u)
 	w.vault = st.Secrets
 	w.showSecretEdits(st.Secrets, u)
+	w.keyFormAnswered(st.Secrets.KeyForm, u)
 	w.useWhenOpen(u)
 	w.noteFocus(st.Focus)
 	if w.walk != nil {

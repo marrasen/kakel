@@ -18,14 +18,14 @@ import (
 	"github.com/marrasen/kakel/words"
 )
 
-// Syncing the passwords and notes (#474), as the Secrets pane and Settings ›
+// Syncing the passwords, notes and SSH keys (#474), as the Secrets pane and Settings ›
 // Network show it: the switch, a line of how it stands, the words to pick on
 // the other computer while this one asks, and lines that ask for a look. In
 // the pane, Recently deleted and the list of what a computer removed could
 // read are pages that slide in over the list, with Back.
 
 // syncSwitchLabel is what the switch is called, in the pane and in Settings.
-const syncSwitchLabel = "Keep passwords and notes the same on my laptops and desktops"
+const syncSwitchLabel = "Keep passwords, notes and SSH keys the same on my laptops and desktops"
 
 // syncStripPad is the room round the switch over the list, in line with the
 // bars.
@@ -528,6 +528,12 @@ func (p *secretsPane) moreItems(it app.SecretItem, ok bool) []widget.MenuItem {
 	if ok && isSSHKey(it) {
 		items = append(items, widget.MenuItem{Label: "Save as File…", Icon: icon.Save})
 	}
+	// While in a network with syncing off, an SSH key, or a passphrase of a
+	// key file, which would become one and go as syncing is turned on, is
+	// kept here first: nothing has gone, so nothing is asked.
+	if ok && p.st.Sync.Shown && !p.st.Sync.Syncs && !it.Here && (isSSHKey(it) || it.File != "") {
+		items = append(items, widget.MenuItem{Label: "Keep on this computer only", Icon: icon.Monitor, Break: true})
+	}
 	switch {
 	case ok && it.Here && p.st.Sync.Syncs:
 		items = append(items, widget.MenuItem{Label: "Sync with my laptops and desktops", Icon: icon.RefreshCw, Break: true})
@@ -576,6 +582,8 @@ func (p *secretsPane) newMore() *widget.MenuButton {
 			return app.LetSecretSync{ID: it.ID}
 		case "Keep on this computer only…":
 			p.w.keepHereDialog(it, p.st.Sync.Others, u)
+		case "Keep on this computer only":
+			return app.KeepSSHKeyHere{ID: it.ID}
 		case "Save as File…":
 			p.w.saveSSHKeyDialog(it, u)
 		case "Remove…":
@@ -690,7 +698,7 @@ func removeWords(items []app.SecretItem, sy app.SecretsSync) string {
 	return ""
 }
 
-// syncKakels is the list under Passwords and notes in Settings › Network:
+// syncKakels is the list under Passwords, notes and SSH keys in Settings › Network:
 // each other kakel, and how it stands with the secrets.
 type syncKakels struct {
 	sw   *syncSwitch
@@ -700,7 +708,7 @@ type syncKakels struct {
 
 func newSyncKakels() *syncKakels {
 	s := &syncKakels{sw: newSyncSwitch(), list: widget.NewList()}
-	s.fold = widget.NewFold(section("Passwords and notes", "Those in Secrets, and the SSH keys kept there with their passphrases.",
+	s.fold = widget.NewFold(section("Passwords, notes and SSH keys", "Those in Secrets. Each SSH key goes with its passphrase.",
 		s.sw.node, s.list), false)
 	return s
 }

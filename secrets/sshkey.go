@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"log"
 	"os"
 	"slices"
 	"strings"
@@ -49,6 +51,9 @@ var (
 	ErrKeyTooLarge = errors.New("that file is too large to be a private SSH key")
 	// ErrKeyUnlocksSecrets says the key is one that unlocks these secrets.
 	ErrKeyUnlocksSecrets = errors.New("this key unlocks the secrets, so it can't be kept in them")
+	// ErrSyncedKey says an SSH key that was synced is kept here only by
+	// the sync.
+	ErrSyncedKey = errors.New("that key was synced: keep it on this computer only while syncing is on")
 	// ErrKeyCarried says the key is one kakel carries for another of the
 	// user's computers (CarriedKey).
 	ErrKeyCarried = errors.New("kakel carries this key for another of your computers, so it never leaves this one")
@@ -158,17 +163,46 @@ func RelockKey(raw []byte, pass, newPass, comment string) ([]byte, error) {
 func ReadKeyFile(path string) ([]byte, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return nil, bare(err)
 	}
 	defer func() { _ = f.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(f, MostKeyFile+1))
 	if err != nil {
-		return nil, err
+		return nil, bare(err)
 	}
 	if len(raw) > MostKeyFile {
 		return nil, ErrKeyTooLarge
 	}
 	return raw, nil
+}
+
+// bare is err without the path a *fs.PathError names: what went wrong alone,
+// which may be logged.
+func bare(err error) error {
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		return pe.Err
+	}
+	return err
+}
+
+// KeyKeptError says a key is in the secrets already, under Name.
+type KeyKeptError struct{ Name string }
+
+func (e *KeyKeptError) Error() string { return "that key is in your secrets already, as " + e.Name }
+
+// keptAs is the name of an SSH key of the secrets with the public key pub,
+// but for the item but, and whether there is one. The caller holds v.mu.
+func (v *Vault) keptAs(pub ssh.PublicKey, but string) (string, bool) {
+	for _, e := range v.all() {
+		if e.Kind != SSHKey || e.ID == but || e.Public == "" {
+			continue
+		}
+		if pk, _, _, _, err := ssh.ParseAuthorizedKey([]byte(e.Public)); err == nil && bytes.Equal(pk.Marshal(), pub.Marshal()) {
+			return e.Name, true
+		}
+	}
+	return "", false
 }
 
 // publicLine is pk as authorized_keys writes it.
@@ -289,6 +323,18 @@ func (v *Vault) putSSHKey(it Item, key []byte, pass string, ok func() error) (It
 	if strings.TrimSpace(it.Name) == "" {
 		return Item{}, errors.New("secrets: an item needs a name")
 	}
+	// A key added, or a passphrase made one, that is in the secrets already
+	// under another item: never kept twice. A key changed in place, one of
+	// two kept twice as they were changed apart among them, may be.
+	adding := it.ID == ""
+	if !adding {
+		if at := slices.IndexFunc(v.all(), func(x entry) bool { return x.ID == it.ID }); at >= 0 && v.all()[at].Kind == Passphrase {
+			adding = true
+		}
+	}
+	if name, ok := v.keptAs(pub, it.ID); adding && ok {
+		return Item{}, &KeyKeptError{Name: name}
+	}
 	now := v.now()
 	it.Kind, it.File, it.User, it.URL, it.Logins = SSHKey, "", "", "", nil
 	it.Public, it.Changed = publicLine(pub), now
@@ -326,6 +372,12 @@ func (v *Vault) putSSHKey(it Item, key []byte, pass string, ok func() error) (It
 			return Item{}, ErrNotAnSSHKey
 		}
 		e.Made = v.items[at].Made
+		if it.Here {
+			// A passphrase kept in the vault file made an SSH key kept on
+			// this computer only: moved, in the same step, so nothing
+			// between sends it.
+			return v.moveKeyHere(at, e)
+		}
 	}
 	was := slices.Clone(v.items)
 	if at < 0 {
@@ -338,6 +390,76 @@ func (v *Vault) putSSHKey(it Item, key []byte, pass string, ok func() error) (It
 		return Item{}, err
 	}
 	return e.Item, nil
+}
+
+// moveKeyHere puts e, the item at at in the vault file made an SSH key, among
+// the items kept on this computer only, with an ID of its own: the file of
+// those first, saying it moves, then the vault file without it, as a move by
+// Keep on this computer only goes. A stop between leaves it where the vault
+// file says (settleMoves). The caller holds v.mu and the lock on the files.
+func (v *Vault) moveKeyHere(at int, e entry) (Item, error) {
+	if err := v.hereUsable(); err != nil {
+		return Item{}, err
+	}
+	to, err := newID()
+	if err != nil {
+		return Item{}, err
+	}
+	from := v.items[at].ID
+	wasItems, wasHere := slices.Clone(v.items), cloneHere(v.here)
+	e.ID, e.Here, e.Logins = to, false, nil
+	v.here = append(v.here, hereEntry{entry: e, Moving: from})
+	if err := v.saveHere(); err != nil {
+		v.here = wasHere
+		return Item{}, err
+	}
+	v.items = slices.Delete(v.items, at, at+1)
+	if err := v.save(); err != nil {
+		v.items, v.here = wasItems, wasHere
+		if err := v.saveHere(); err != nil {
+			log.Printf("secrets: write the secrets kept on this computer only: %v", err)
+		}
+		return Item{}, err
+	}
+	v.here[len(v.here)-1].Moving = ""
+	if err := v.saveHere(); err != nil {
+		// Read again, it is where the vault file says: here.
+		log.Printf("secrets: write the secrets kept on this computer only: %v", err)
+	}
+	v.noteHere()
+	e.Here = true
+	return e.Item, nil
+}
+
+// KeepKeyHere keeps the SSH key id, which was never synced, on this computer
+// only: moved out of the vault file as Add SSH Key with Keep on this computer
+// only puts one. One synced, which another computer has, is kept here only by
+// the sync (ApplySync), which can say what becomes of the others' copies.
+func (v *Vault) KeepKeyHere(id string) (Item, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.data == nil {
+		return Item{}, ErrLocked
+	}
+	done, err := v.lockFiles()
+	if err != nil {
+		return Item{}, err
+	}
+	defer done()
+	v.refresh()
+	at := slices.IndexFunc(v.items, func(x entry) bool { return x.ID == id && x.Kind != VaultKey })
+	switch {
+	case at < 0:
+		return Item{}, ErrNoSuchItem
+	case v.items[at].Kind != SSHKey:
+		return Item{}, ErrNotAnSSHKey
+	}
+	for _, st := range v.synced {
+		if slices.ContainsFunc(st.Marks, func(m SyncMark) bool { return m.Item == id }) {
+			return Item{}, ErrSyncedKey
+		}
+	}
+	return v.moveKeyHere(at, v.items[at])
 }
 
 // SSHKeyOf is the key file and the passphrase of the SSH key id, which the
@@ -472,47 +594,9 @@ type NotAdopted struct {
 // it isn't refused here. The file is only read. Those that stay passphrases
 // are said, with why. Nothing is read but the files the passphrases name.
 func (v *Vault) AdoptKeyFiles(skip map[string]bool) (adopted int, out []NotAdopted, err error) {
-	v.mu.Lock()
-	if v.data == nil {
-		v.mu.Unlock()
-		return 0, nil, ErrLocked
-	}
-	var them []entry
-	if done, err := v.lockFiles(); err == nil {
-		v.refresh()
-		done()
-	}
-	for _, e := range v.items {
-		if e.Kind == Passphrase && e.File != "" && !skip[e.ID] {
-			them = append(them, e)
-		}
-	}
-	v.mu.Unlock()
-	if len(them) == 0 {
-		return 0, nil, nil
-	}
-	// Opened with no lock held: each may take a moment.
-	type made struct {
-		was entry
-		key []byte
-		pub ssh.PublicKey
-	}
-	var ready []made
-	for _, e := range them {
-		raw, err := ReadKeyFile(e.File)
-		if err != nil {
-			out = append(out, NotAdopted{ID: e.ID, Why: fmt.Errorf("the key file doesn't read: %w", errors.Unwrap(err))})
-			continue
-		}
-		s, err := OpenKey(raw, e.Value)
-		if err != nil {
-			out = append(out, NotAdopted{ID: e.ID, Why: err})
-			continue
-		}
-		ready = append(ready, made{was: e, key: raw, pub: s.PublicKey()})
-	}
-	if len(ready) == 0 {
-		return 0, out, nil
+	ready, out, err := v.keyFilesToAdopt(skip)
+	if err != nil || len(ready) == 0 {
+		return 0, out, err
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -528,7 +612,7 @@ func (v *Vault) AdoptKeyFiles(skip map[string]bool) (adopted int, out []NotAdopt
 	was := slices.Clone(v.items)
 	now := v.now()
 	for _, m := range ready {
-		if why := v.refused(m.pub); why != nil {
+		if why := v.adoptRefused(m); why != nil {
 			out = append(out, NotAdopted{ID: m.was.ID, Why: why})
 			continue
 		}
@@ -551,6 +635,85 @@ func (v *Vault) AdoptKeyFiles(skip map[string]bool) (adopted int, out []NotAdopt
 		return 0, out, err
 	}
 	return adopted, out, nil
+}
+
+// KeyFilesToAdopt is what AdoptKeyFiles would do now, and does nothing: how
+// many passphrases of key files would become SSH keys, and which would stay
+// passphrases, and why. Each file is read and opened as AdoptKeyFiles reads
+// it, so it may take a moment: call it off the program's goroutine.
+func (v *Vault) KeyFilesToAdopt(skip map[string]bool) (n int, out []NotAdopted, err error) {
+	ready, out, err := v.keyFilesToAdopt(skip)
+	if err != nil {
+		return 0, out, err
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.data == nil {
+		return 0, out, ErrLocked
+	}
+	for _, m := range ready {
+		if why := v.adoptRefused(m); why != nil {
+			out = append(out, NotAdopted{ID: m.was.ID, Why: why})
+			continue
+		}
+		n++
+	}
+	return n, out, nil
+}
+
+// keyToAdopt is a passphrase of a key file, with the file it opens.
+type keyToAdopt struct {
+	was entry
+	key []byte
+	pub ssh.PublicKey
+}
+
+// adoptRefused says why m may not become an SSH key, nil where it may: it is
+// refused here, or its key is one of the secrets' already. The caller holds
+// v.mu.
+func (v *Vault) adoptRefused(m keyToAdopt) error {
+	if why := v.refused(m.pub); why != nil {
+		return why
+	}
+	if name, ok := v.keptAs(m.pub, m.was.ID); ok {
+		return &KeyKeptError{Name: name}
+	}
+	return nil
+}
+
+// keyFilesToAdopt reads and opens the file of each passphrase of a key file,
+// but those skip names, with no lock held, as each may take a moment.
+func (v *Vault) keyFilesToAdopt(skip map[string]bool) (ready []keyToAdopt, out []NotAdopted, err error) {
+	v.mu.Lock()
+	if v.data == nil {
+		v.mu.Unlock()
+		return nil, nil, ErrLocked
+	}
+	var them []entry
+	if done, err := v.lockFiles(); err == nil {
+		v.refresh()
+		done()
+	}
+	for _, e := range v.items {
+		if e.Kind == Passphrase && e.File != "" && !skip[e.ID] {
+			them = append(them, e)
+		}
+	}
+	v.mu.Unlock()
+	for _, e := range them {
+		raw, err := ReadKeyFile(e.File)
+		if err != nil {
+			out = append(out, NotAdopted{ID: e.ID, Why: fmt.Errorf("the key file doesn't read: %w", err)})
+			continue
+		}
+		s, err := OpenKey(raw, e.Value)
+		if err != nil {
+			out = append(out, NotAdopted{ID: e.ID, Why: err})
+			continue
+		}
+		ready = append(ready, keyToAdopt{was: e, key: raw, pub: s.PublicKey()})
+	}
+	return ready, out, nil
 }
 
 // putHereEntry adds e, new, to the items kept on this computer only. The

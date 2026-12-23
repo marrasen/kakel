@@ -64,6 +64,11 @@ type secretsPane struct {
 	// still is, folding in beside it then.
 	hereOK     *widget.Button
 	hereOKFold *widget.Fold
+	// keyTrouble says what to do of an SSH key, as one that unlocks these
+	// secrets came from another computer: a line of its own, under
+	// hereTrouble, so neither hides the other.
+	keyTrouble     *widget.Label
+	keyTroubleFold *widget.Fold
 	// Syncing (#474): the switch and its lines over the list, the row's
 	// menu, Recently deleted in the header, and the pages that slide in over
 	// the list. page names the page shown, "" for the list; twice says the
@@ -138,6 +143,9 @@ func newSecretsPane(w *Window) *secretsPane {
 	trouble := widget.Row(p.hereTrouble, p.hereOKFold).Grow(p.hereTrouble, 1)
 	trouble.Cross, trouble.Gap = widget.CrossCenter, secretsTroubleGap
 	p.hereTroubleFold = widget.NewFold(under(trouble, secretsTroublePad), false)
+	p.keyTrouble = widget.NewLabel("")
+	p.keyTrouble.Fades, p.keyTrouble.Color, p.keyTrouble.Size = true, widget.FieldErrorInk, widget.CaptionSize
+	p.keyTroubleFold = widget.NewFold(under(p.keyTrouble, secretsTroublePad), false)
 	p.find = widget.NewTextField()
 	p.find.Placeholder, p.find.Icon, p.find.Clearable = "Search", icon.Search, true
 	p.find.OnChange = func(_ string, u *gunim.UI) gunim.Intent { p.show(p.st, u); return nil }
@@ -221,7 +229,7 @@ func newSecretsPane(w *Window) *secretsPane {
 	p.more = p.newMore()
 	p.recent = button(icon.History, "Recently deleted")
 	p.recent.OnClick = func(u *gunim.UI) gunim.Intent { p.openDeleted(u); return nil }
-	p.col = widget.Column(p.head, p.strip.fold, p.hereTroubleFold, p.find, p.table, p.act, p.opens, p.keys).Grow(p.table, 3).Grow(p.keys, 1)
+	p.col = widget.Column(p.head, p.strip.fold, p.hereTroubleFold, p.keyTroubleFold, p.find, p.table, p.act, p.opens, p.keys).Grow(p.table, 3).Grow(p.keys, 1)
 	p.col.Cross, p.col.Gap = widget.CrossStretch, noGap
 	p.deleted, p.change = newDeletedPage(p), newChangePage(p)
 	p.pages = widget.NewPages(p.col)
@@ -250,7 +258,7 @@ func (p *secretsPane) show(st app.Secrets, u *gunim.UI) {
 	for _, it := range st.Items {
 		k := secretKey(it)
 		p.byID[k] = it
-		if finding != "" && !strings.Contains(strings.ToLower(it.Name+" "+secretFor(it)), finding) {
+		if finding != "" && !strings.Contains(strings.ToLower(it.Name+" "+secretFor(it)+" "+kindWords(it)), finding) {
 			continue
 		}
 		if p.twice && !slices.Contains(st.Sync.Twice, it.ID) {
@@ -275,6 +283,11 @@ func (p *secretsPane) show(st app.Secrets, u *gunim.UI) {
 		// Kept as the line folds away, as its words are.
 		p.hereOKFold.SetOpen(st.HereDismiss, u)
 	}
+	if st.KeyTrouble != "" {
+		// Kept as it folds away, so the words go with it.
+		p.keyTrouble.Text = st.KeyTrouble
+	}
+	p.keyTroubleFold.SetOpen(st.Open && st.KeyTrouble != "", u)
 	clear(p.keyNames)
 	var slots []widget.Key
 	for _, k := range st.Keys {
@@ -940,6 +953,18 @@ func secretKey(it app.SecretItem) widget.Key {
 		return widget.Key(it.ID + "\x00here")
 	}
 	return widget.Key(it.ID)
+}
+
+// kindWords is what kind of secret it is, as the list says it and a search
+// finds it.
+func kindWords(it app.SecretItem) string {
+	switch {
+	case isSSHKey(it):
+		return "SSH key " + it.KeyType
+	case it.File != "":
+		return "key passphrase"
+	}
+	return string(it.Kind)
 }
 
 // secretWhere is where a secret is kept, as the list shows it: said only

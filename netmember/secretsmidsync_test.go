@@ -391,7 +391,7 @@ func TestNotesThatPartlyDontReadKeepTheRest(t *testing.T) {
 	p.must(p.laptop.Store.PutSecretsNotes([]byte("{not json")))
 	p.round()
 	log.SetOutput(os.Stderr)
-	if !strings.Contains(said.String(), "the notes of the synced passwords and notes don't read, and are started anew") {
+	if !strings.Contains(said.String(), "the notes of the synced passwords, notes and SSH keys don't read, and are started anew") {
 		t.Errorf("notes that don't read aren't logged: %s", said.String())
 	}
 	p.nowhereBut("kept-here-secret", p.desktop, p.third)

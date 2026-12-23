@@ -1823,7 +1823,8 @@ is made once, when you click **Create** in step 6. Nothing is made before that.
    keeps your passwords, and the key that adds and removes computers. This
    step is left out when you have secrets already.
 6. **Share.** Whether your other computers may use this one, and which of your
-   saved machines they get. Passwords and key files stay on this computer.
+   saved machines they get. Sharing sends none of your passwords or key files:
+   those reach your other laptops and desktops only if you sync them in Secrets.
    With Everything on already your other computers can use this one, and the
    step says so: turn it off in the Sharing pane if they shouldn't.
    Click **Create**.
@@ -2343,12 +2344,12 @@ replace each key: make a new key, put its public key where the old one
 is (GitHub, your servers), and take the old one off. The removed kakel
 may have kept a copy.
 
-### Passwords and notes on all your laptops and desktops
+### Passwords, notes and SSH keys on all your laptops and desktops
 
-The passwords and notes in Secrets can be the same on your laptops and
-desktops. It is off until you turn it on: the switch **Keep passwords and notes
+The passwords, notes and SSH keys in Secrets can be the same on your laptops and
+desktops. It is off until you turn it on: the switch **Keep passwords, notes and SSH keys
 the same on my laptops and desktops** is at the top of Secrets, and in Settings ›
-Network under **Passwords and notes**. SSH keys kept in Secrets go too, each
+Network under **Passwords, notes and SSH keys**. SSH keys kept in Secrets go too, each
 with its passphrase (see [SSH keys in Secrets](#ssh-keys-in-secrets)). Your
 servers carry them sealed, and can't read them.
 
@@ -2418,7 +2419,7 @@ does; the Window Log says why.
   could read too, and what was deleted since the first: what you changed with
   **Edit** is ticked off again, as that one could read the new password; what
   you ticked yourself stays ticked.
-- **Turning it off** on a computer leaves its passwords and notes there, and
+- **Turning it off** on a computer leaves its passwords, notes and SSH keys there, and
   the others keep their copies. What you change on one no longer reaches the
   other.
 
@@ -2922,7 +2923,7 @@ only with the old sheet: save a new one.
    A backup file needs only the code: open it there.
    On a computer with no secrets yet, choose their passphrase on the same
    page, typed twice: they keep the network's new key, and your synced
-   passwords and notes once they are back. Secrets that are there but locked
+   passwords, notes and SSH keys once they are back. Secrets that are there but locked
    are unlocked when you click **Next**.
 2. This computer takes the place of the lost hub, on the same port. On your
    router, forward that UDP port to this computer. The page says to which
