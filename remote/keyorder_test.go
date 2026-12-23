@@ -461,3 +461,30 @@ func TestAKeyUnlockedAlreadyGoesBeforeANamedKeyThatAsks(t *testing.T) {
 		t.Fatalf("asked for the passphrase of %v, with a key that lets in unlocked already", keys)
 	}
 }
+
+// noKeysAgent is an agent that runs and holds no key, as Windows' own does
+// until one is added: its answer is a nil list, as x/crypto's client gives.
+type noKeysAgent struct{ agent.Agent }
+
+func (noKeysAgent) Signers() ([]ssh.Signer, error) { return nil, nil }
+
+// An agent that holds nothing has no key left to offer once it has said so,
+// though its answer is nil.
+func TestAnEmptyAgentHasNoKeysLeftToOffer(t *testing.T) {
+	cfg := testConfig(t, sshtest.New(t))
+	cfg.Ask, cfg.NoAgent, cfg.agent = nil, false, func() (io.Closer, agent.Agent, error) {
+		return closerFunc(func() error { return nil }), noKeysAgent{agent.NewKeyring()}, nil
+	}
+	a, err := authMethods(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(a.close)
+	if !a.agentLeft() {
+		t.Fatal("an agent not asked yet is said to have no key left")
+	}
+	climbed(t, a)
+	if a.agentLeft() {
+		t.Error("an agent that holds no key is said to have one left")
+	}
+}

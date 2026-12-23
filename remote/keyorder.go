@@ -123,9 +123,9 @@ func (a *auth) keysLeft() bool {
 // hasn't been asked about yet may.
 func (a *auth) agentLeft() bool {
 	a.mu.Lock()
-	keys := a.agentKeys
+	keys, asked := a.agentKeys, a.agentAsked
 	a.mu.Unlock()
-	return keys == nil || a.unoffered(keys)
+	return !asked || a.unoffered(keys)
 }
 
 // othersLeft says whether a way in that isn't a key, which the server takes,

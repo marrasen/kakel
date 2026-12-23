@@ -104,9 +104,11 @@ type auth struct {
 	// pastKeys says a way in that isn't a key was tried: a password, or
 	// what the server asks.
 	pastKeys bool
-	// agentKeys are the keys the agent said it holds, once it has: nil
-	// before. Guarded by mu.
-	agentKeys []ssh.Signer
+	// agentKeys are the keys the agent said it holds, and agentAsked says
+	// it was asked: an agent that holds none, or failed to say, has no key
+	// left to offer. Guarded by mu.
+	agentKeys  []ssh.Signer
+	agentAsked bool
 }
 
 // rung is one thing to try: a protocol method name, and how to build it
@@ -624,6 +626,9 @@ func authMethods(ctx context.Context, cfg Config) (*auth, error) {
 					a.holdTheAgentTo(agentListing, "to say what keys it holds", "", true)
 					saySo(cfg.Saying, "asking the SSH agent what keys it holds")
 					got, err := agentSigners()
+					a.mu.Lock()
+					a.agentKeys, a.agentAsked = got, true
+					a.mu.Unlock()
 					if err != nil {
 						// Said as well as returned: x/crypto keeps only
 						// the last attempt's error, so this one would be
@@ -641,9 +646,6 @@ func authMethods(ctx context.Context, cfg Config) (*auth, error) {
 						}
 						return nil, fmt.Errorf("remote: read the SSH agent: %w", err)
 					}
-					a.mu.Lock()
-					a.agentKeys = got
-					a.mu.Unlock()
 					got = a.offer(got)
 					saySo(cfg.Saying, fmt.Sprintf(
 						"the agent holds %d keys not offered yet, and they are being offered", len(got)))
