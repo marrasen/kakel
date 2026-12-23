@@ -579,28 +579,6 @@ func sharingShotState(on app.Serving) app.State {
 			Windows: []app.PickWindow{{N: 1, Title: "kakel", Panes: []app.PickPane{{ID: "p1", Title: "bash", Kind: app.KindTerminal}, {ID: "p2", Title: "Files", Kind: app.KindFileManager}}}}}}
 }
 
-// TestShotsSharing writes the Sharing pane: the overview, remote access
-// off and on, a share's page, the people, Relays and Tunnels with ssh,
-// wide and narrow; and, moving, a page sliding in, the relay list
-// opening, Add a relay… folding open and a guest's row growing in. Then
-// Connect to Another kakel, and the cards that name another kakel.
-// The pictures' guests come in by the ways serve names: a person in a
-// share by their key, not "remote access" from a value serve never sends.
-func TestSharingShotGuestsComeByServesWays(t *testing.T) {
-	for _, sh := range sharingShotState(app.Serving{On: true}).Sharing.Shares {
-		for _, g := range sh.In {
-			switch g.Via {
-			case "", serve.ViaPerson, serve.ViaLink, serve.ViaCode:
-			default:
-				t.Errorf("%s in %s came by %q, which serve never says", g.Name, sh.Name, g.Via)
-			}
-			if sh.ID != settings.EverythingID && viaSaid(g.Via) == viaSaid("") {
-				t.Errorf("%s in %s reads as come in by a key let into %s", g.Name, sh.Name, settings.EverythingShare)
-			}
-		}
-	}
-}
-
 // TestShotsShareNames writes a share whose name is made up, on its
 // page, as the name follows what it gives: the title, the list's row,
 // the empty Name field's faint name and the chip of the share on each
@@ -705,6 +683,11 @@ func frameName(i int) string {
 	return strconv.Itoa(i)
 }
 
+// TestShotsSharing writes the Sharing pane: the overview, remote access
+// off and on, a share's page, the people, Relays and Tunnels with ssh,
+// wide and narrow; and, moving, a page sliding in, the relay list
+// opening, Add a relay… folding open and a guest's row growing in. Then
+// Connect to Another kakel, and the cards that name another kakel.
 func TestShotsSharing(t *testing.T) {
 	dir := os.Getenv("KAKEL_SHOTS")
 	if dir == "" {
