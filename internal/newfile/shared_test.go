@@ -79,9 +79,10 @@ func TestAFileThatIsntThereIsSaidAtOnce(t *testing.T) {
 	}
 }
 
-// Readers and writers of one file at once, with it held open elsewhere for
-// moments as a virus scanner holds it: on Windows the refusals pass, and
-// each read is one whole file or another.
+// Writers of one file that take turns, as those of each of kakel's files do
+// under its lock, a reader at the same time, which waits for nobody, and the
+// file held open elsewhere for moments, as a virus scanner holds it: on
+// Windows the refusals pass, and each read is one whole file or another.
 func TestAFileReadAndReplacedAtOnceIsAlwaysWhole(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "notes.json")
 	if err := Replace(path, []byte("0000"), 0o600); err != nil {
@@ -89,6 +90,7 @@ func TestAFileReadAndReplacedAtOnceIsAlwaysWhole(t *testing.T) {
 	}
 	stop := make(chan struct{})
 	var holder, wg sync.WaitGroup
+	var turn sync.Mutex
 	holder.Go(func() {
 		for {
 			select {
@@ -107,27 +109,30 @@ func TestAFileReadAndReplacedAtOnceIsAlwaysWhole(t *testing.T) {
 		wg.Go(func() {
 			for j := range 25 {
 				body := []byte{byte('a' + i), byte('a' + j%26), byte('a' + i), byte('a' + j%26)}
-				if err := Replace(path, body, 0o600); err != nil {
+				turn.Lock()
+				err := Replace(path, body, 0o600)
+				turn.Unlock()
+				if err != nil {
 					t.Errorf("writer %d: %v", i, err)
 					return
 				}
 			}
 		})
-		wg.Go(func() {
-			for range 50 {
-				b, err := ReadShared(path)
-				if err != nil {
-					t.Errorf("reader %d: %v", i, err)
-					return
-				}
-				if len(b) != 4 || b[0] != b[2] || b[1] != b[3] {
-					t.Errorf("reader %d read half a file: %q", i, b)
-					return
-				}
-				time.Sleep(time.Millisecond)
-			}
-		})
 	}
+	wg.Go(func() {
+		for range 100 {
+			b, err := ReadShared(path)
+			if err != nil {
+				t.Errorf("the reader: %v", err)
+				return
+			}
+			if len(b) != 4 || b[0] != b[2] || b[1] != b[3] {
+				t.Errorf("read half a file: %q", b)
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	})
 	wg.Wait()
 	close(stop)
 	holder.Wait()
