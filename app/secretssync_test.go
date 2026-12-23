@@ -90,8 +90,8 @@ func TestAPasswordSavedOnTheDesktopComesToTheLaptopOnceItSaysYes(t *testing.T) {
 		t.Errorf("the question is %+v", q)
 	}
 	ans := AskAnswered{ID: q.ID, Yes: true}
-	if len(q.Pick) > 0 {
-		ans.Picked = lap.st.Secrets.Sync.Words
+	if len(q.Words) > 0 {
+		ans.Answers = []string{lap.st.Secrets.Sync.Words}
 	}
 	desk.handle(ans)
 	t.Cleanup(func() {
@@ -201,8 +201,8 @@ func syncedPair(t *testing.T) (desk, lap *app) {
 	lap.handle(SecretsSyncOn{})
 	q := waitAsk(t, "Give "+lap.net.info.DeviceName+" your secrets?", desk, lap)
 	ans := AskAnswered{ID: q.ID, Yes: true}
-	if len(q.Pick) > 0 {
-		ans.Picked = lap.st.Secrets.Sync.Words
+	if len(q.Words) > 0 {
+		ans.Answers = []string{lap.st.Secrets.Sync.Words}
 	}
 	desk.handle(ans)
 	waitAll(t, "the password on the laptop", func() bool { return hasItem(lap, "Bank") }, desk, lap)
@@ -216,7 +216,7 @@ func TestTheWrongWordsPickedRefuseTheLaptop(t *testing.T) {
 	laptopHears(t, desk, lap)
 	lap.handle(SecretsSyncOn{})
 	q := waitAsk(t, "Give "+lap.net.info.DeviceName+" your secrets?", desk, lap)
-	if len(q.Pick) == 0 {
+	if len(q.Words) == 0 {
 		// The desktop let the laptop into the network, so it knows it and
 		// asks no words: asked as by one it didn't let in, as a workstation
 		// the laptop let in, it does.
@@ -229,7 +229,7 @@ func TestTheWrongWordsPickedRefuseTheLaptop(t *testing.T) {
 		desk.secretsGiveAsk(desk.net.m, ask, "unknown")
 		waitAll(t, "the question with words", func() bool {
 			for _, x := range desk.st.Asks {
-				if len(x.Pick) > 0 {
+				if len(x.Words) > 0 {
 					q = x
 					return true
 				}
@@ -237,11 +237,11 @@ func TestTheWrongWordsPickedRefuseTheLaptop(t *testing.T) {
 			return false
 		}, desk, lap)
 	}
-	if len(q.Pick) != 3 || !slices.Contains(q.Pick, lap.st.Secrets.Sync.Words) || q.PickNote == "" {
+	if len(q.Words) != 3 || !slices.Contains(q.Words, lap.st.Secrets.Sync.Words) || !strings.Contains(q.Text, "If it shows others, choose Refuse") || q.Yes != "Allow" && q.Yes != "" {
 		t.Fatalf("the question is %+v, and the laptop shows %q", q, lap.st.Secrets.Sync.Words)
 	}
-	wrong := q.Pick[slices.IndexFunc(q.Pick, func(p string) bool { return p != lap.st.Secrets.Sync.Words })]
-	desk.handle(AskAnswered{ID: q.ID, Yes: true, Picked: wrong})
+	wrong := q.Words[slices.IndexFunc(q.Words, func(p string) bool { return p != lap.st.Secrets.Sync.Words })]
+	desk.handle(AskAnswered{ID: q.ID, Yes: true, Answers: []string{wrong}})
 	waitAll(t, "the desktop to say so", func() bool {
 		return lastSaid(desk, "doesn't get your secrets").Title != ""
 	}, desk, lap)

@@ -1324,32 +1324,6 @@ func askDialogMore(q app.Ask, from gunim.Node) (*widget.Dialog, *askMore) {
 			form.Add("", shown)
 		}
 	}
-	// Answers to pick one of, each a round button, the note under them.
-	var pick *widget.RadioGroup
-	if len(q.Pick) > 0 {
-		items := make([]widget.RadioItem, len(q.Pick))
-		for i, p := range q.Pick {
-			items[i] = widget.RadioItem{Label: p}
-		}
-		pick = widget.NewRadioGroup(items...)
-		parts := []gunim.Node{pick}
-		if q.PickNote != "" {
-			parts = append(parts, widget.NewLabel(q.PickNote))
-		}
-		if q.Wide {
-			// In line with the words over them, as they are.
-			col := widget.Column(append([]gunim.Node{above}, parts...)...)
-			if above == nil {
-				col = widget.Column(parts...)
-			}
-			col.Cross, col.Gap = widget.CrossStretch, widget.FormGap
-			above = col
-		} else {
-			for _, n := range parts {
-				form.Add("", n)
-			}
-		}
-	}
 	for _, line := range q.Small {
 		l := widget.NewLabel(line)
 		l.Size, l.Color = widget.CaptionSize, look.Faint
@@ -1480,9 +1454,6 @@ func askDialogMore(q app.Ask, from gunim.Node) (*widget.Dialog, *askMore) {
 			answers = append(answers, strconv.Itoa(saved.Selected()-1))
 		}
 		ans := app.AskAnswered{ID: id, Yes: true, Answers: answers}
-		if pick != nil {
-			ans.Picked = q.Pick[pick.Selected()]
-		}
 		if more != nil {
 			ans = more.answer(ans)
 		}

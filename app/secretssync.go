@@ -973,14 +973,17 @@ func (a *app) secretsGiveAsk(m *netmember.Member, ask netmember.SecretsAsk, key 
 		if ask.Known {
 			q.Text = gets + "\n\nIf you didn't just do this on " + name + ", choose Refuse, and remove it from your network."
 		} else {
+			// A button for each set, as the join asks: nothing is picked
+			// as it opens, the right one is the yes, and Refuse has the
+			// keyboard.
 			right = ask.Words()
 			sets, err := wordSets(right)
 			if err != nil {
 				a.toLoop(func() { a.failed("Couldn't ask about "+name, err.Error()) })
 				return
 			}
-			q.Text = gets + " Which words does " + name + " show?"
-			q.Pick, q.PickNote = sets, "If it shows others, choose Refuse: somebody else may be asking in its name."
+			q.Text = gets + " Which four words does " + name + " show? If it shows others, choose Refuse: somebody else may be asking in its name."
+			q.Words, q.Wide = sets, false
 		}
 		if ask.Another {
 			q.Text += "\n\nIt showed another key before. If you did not just do this, remove it."
@@ -999,7 +1002,7 @@ func (a *app) secretsGiveAsk(m *netmember.Member, ask netmember.SecretsAsk, key 
 				// Gone with its window, or kakel: asked again at the next
 				// look.
 				delete(a.sync.asked, key)
-			case right == "" || ans.Picked == right:
+			case right == "" || len(ans.Answers) > 0 && ans.Answers[len(ans.Answers)-1] == right:
 				a.secretsGive(m, ask, name)
 			default:
 				a.failed(name+" doesn't get your secrets", "Those are not the words it showed. If you didn't pick them by mistake, remove it from your network.")

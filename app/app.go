@@ -694,8 +694,6 @@ type (
 		ID      uint64
 		Yes     bool
 		Answers []string
-		// Picked is the answer of Ask.Pick picked, "" for none.
-		Picked string
 		// Later is what the field of Ask.Later holds, and Rows are the IDs
 		// of the rows ticked in the part that is open (AskPart).
 		Later string

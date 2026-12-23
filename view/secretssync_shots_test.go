@@ -177,10 +177,9 @@ func ssShots() []ssShot {
 		{name: "08-laptop-after-a-no", st: ssSecrets(app.SecretsSync{Line: "robin-desktop refused. Turn this on to ask again.", Tone: "unsure"}, plain)},
 		{name: "09-shows-words", st: ssSecrets(app.SecretsSync{On: true, Line: "Waiting for your yes on robin-desktop. Pick these words there:", Tone: "busy", Words: "anchor lemon quiet stone"}, plain)},
 		{name: "10-pick-words", st: ssSecrets(app.SecretsSync{On: true, Syncs: true, Line: "Only this computer has them so far. Turn this on in Secrets on robin-laptop too."}, ssItems(true, nil)), then: ssAsk(app.Ask{
-			Title: "Give robin-laptop your secrets?", Yes: "Allow", No: "Refuse", Careful: true, Wide: true,
-			Text:     "It gets your 26 passwords and notes, and this computer gets those saved there. Which words does robin-laptop show?",
-			Pick:     []string{"window maple seven harbour", "anchor lemon quiet stone", "paper river candle north"},
-			PickNote: "If it shows others, choose Refuse: somebody else may be asking in its name."})},
+			Title: "Give robin-laptop your secrets?", Yes: "Allow", No: "Refuse", Careful: true,
+			Text:  "It gets your 26 passwords and notes, and this computer gets those saved there. Which four words does robin-laptop show? If it shows others, choose Refuse: somebody else may be asking in its name.",
+			Words: []string{"window maple seven harbour", "anchor lemon quiet stone", "paper river candle north"}})},
 		{name: "11-first-merge", st: ssSecrets(merged, twice)},
 		{name: "12-kept-twice-in-the-list", st: ssSecrets(merged, twice), then: func(w *Window, u *gunim.UI) {
 			ssClick(w.secrets.strip.news[1].button)

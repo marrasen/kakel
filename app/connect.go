@@ -50,11 +50,6 @@ type Ask struct {
 	// Leave It beside Replace: Tab reaches it before the others, so Tab
 	// then Enter does what Enter alone does.
 	FirstIsSafe bool
-	// Pick are answers to pick one of, a round button each, over one another
-	// under Text, answered in AskAnswered.Picked; PickNote is a line under
-	// them. Nothing is picked as it opens.
-	Pick     []string
-	PickNote string
 	// Ticks are boxes to tick, one a line, each ticked as it opens
 	// where Ticked says so; answered after the choice, each by "yes"
 	// when ticked and "" when not, before Also.

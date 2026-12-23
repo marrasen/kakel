@@ -1,12 +1,15 @@
 package view
 
 import (
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/marrasen/gunim"
+	"github.com/marrasen/gunim/access"
 	"github.com/marrasen/gunim/geom"
+	gi "github.com/marrasen/gunim/input"
 	"github.com/marrasen/gunim/widget"
 
 	"github.com/marrasen/kakel/app"
@@ -128,6 +131,22 @@ func TestWhileItAsksTheWordsShowUnderTheLine(t *testing.T) {
 	if s.line.marks.Page() != gunim.Node(s.line.spin) {
 		t.Error("the line doesn't turn while it waits")
 	}
+	if !accessSays("anchor lemon quiet stone") {
+		t.Error("a screen reader doesn't get the words")
+	}
+}
+
+// accessSays reports whether a screen reader gets text, in a node of the last
+// window's.
+func accessSays(text string) bool {
+	var walk func(n *access.Node) bool
+	walk = func(n *access.Node) bool {
+		if strings.Contains(n.Name, text) || strings.Contains(n.Value, text) {
+			return true
+		}
+		return slices.ContainsFunc(n.Children, walk)
+	}
+	return walk(lastWindow.Access().Root)
 }
 
 // Show on "kept twice" lists only the items kept twice, and its line says
@@ -303,29 +322,56 @@ func TestAMarkStaysOnARowWhoseWhereChanges(t *testing.T) {
 	}
 }
 
+// giveAsk is the question that gives the secrets to a computer the desktop
+// didn't let in.
+func giveAsk() app.Ask {
+	return app.Ask{ID: 7, Title: "Give robin-laptop your secrets?", Yes: "Allow", No: "Refuse", Careful: true,
+		Text:  "It gets your 26 passwords and notes. Which four words does robin-laptop show? If it shows others, choose Refuse: somebody else may be asking in its name.",
+		Words: []string{"window maple seven harbour", "anchor lemon quiet stone", "paper river candle north"}}
+}
+
 // The question that gives the secrets to a computer the desktop didn't let in
-// lists three sets of words to pick from, and answers with the one picked.
+// has a button for each set of words, which a screen reader reads, and none
+// picked as it opens: Refuse has the keyboard, so Enter and Escape refuse,
+// and the set picked is the answer.
 func TestTheGiveQuestionAnswersWithTheWordsPicked(t *testing.T) {
-	win, _, publish := windowStageOf(t, geom.Sz(1000, 760))
-	publish(ssSecrets(ssOn(), ssItems(true, nil))())
-	settle()
-	q := app.Ask{ID: 7, Title: "Give robin-laptop your secrets?", Yes: "Allow", No: "Refuse", Careful: true, Wide: true,
-		Text: "It gets your 26 passwords and notes. Which words does robin-laptop show?",
-		Pick: []string{"window maple seven harbour", "anchor lemon quiet stone", "paper river candle north"}, PickNote: "If it shows others, choose Refuse."}
-	d, _ := askDialogMore(q, win)
-	win.openDialog(d, lastUI)
-	settle()
-	pick := nodeOf[*widget.RadioGroup](d.Body)
-	if pick == nil || len(pick.Items()) != 3 {
-		t.Fatal("no words to pick")
-	}
-	pick.SetSelected(1, lastUI)
-	ans, ok := d.OnAccept(lastUI).(app.AskAnswered)
-	if !ok || !ans.Yes || ans.Picked != "anchor lemon quiet stone" {
-		t.Errorf("Allow answers %+v", ans)
-	}
-	if !d.Careful {
-		t.Error("Enter allows: Refuse must be the default")
+	for how, c := range map[string]struct {
+		keys []gi.KeyPress
+		want app.AskAnswered
+	}{
+		"Enter":  {[]gi.KeyPress{{Key: gi.KeyEnter}}, app.AskAnswered{ID: 7}},
+		"Escape": {[]gi.KeyPress{{Key: gi.KeyEscape}}, app.AskAnswered{ID: 7}},
+		"Tab, Tab, Enter": {[]gi.KeyPress{{Key: gi.KeyTab}, {Key: gi.KeyTab}, {Key: gi.KeyEnter}},
+			app.AskAnswered{ID: 7, Yes: true, Answers: []string{"anchor lemon quiet stone"}}},
+	} {
+		t.Run(how, func(t *testing.T) {
+			_, _, publish := windowStageOf(t, geom.Sz(1000, 760))
+			st := ssSecrets(ssOn(), ssItems(true, nil))()
+			st.Asks = []app.Ask{giveAsk()}
+			publish(st)
+			settle()
+			drain()
+			for _, words := range giveAsk().Words {
+				if gearNamed(words) == nil {
+					t.Errorf("a screen reader doesn't get %q", words)
+				}
+			}
+			if got := focusedName(); got != "Refuse" {
+				t.Fatalf("the keyboard is at %q", got)
+			}
+			for _, k := range c.keys {
+				lastWindow.Input(k)
+				frames(1)
+				lastWindow.Input(gi.KeyRelease{Key: k.Key})
+				frames(1)
+			}
+			settle()
+			got := stepIntents()
+			i := slices.IndexFunc(got, func(in any) bool { _, ok := in.(app.AskAnswered); return ok })
+			if i < 0 || !reflect.DeepEqual(got[i], c.want) {
+				t.Errorf("it answers %+v", got)
+			}
+		})
 	}
 }
 

@@ -1193,19 +1193,29 @@ func (d *newcomer) givesSecrets(l *kakel, lw, name string) {
 	if !ok {
 		d.t.Fatalf("step %d: not built yet: %s: the desktop doesn't ask whether to give %s the passwords", d.n, at, name)
 	}
-	if words := k.findAll(win, func(n node) bool { return n.shown() && fourWords.MatchString(n.Name) }); len(words) > 0 {
-		var right string
-		for _, n := range words {
-			if len(l.findAll(lsw, func(m node) bool { return m.shown() && m.Name == n.Name })) > 0 {
-				right = n.Name
+	// The desktop didn't let the laptop in, so it asks which four words the
+	// laptop shows: a button each for three sets, none picked, and Refuse
+	// with the keyboard. The laptop's set is the yes.
+	d.needs(k, win, at, "Refuse", named("button", "Refuse"))
+	right := d.needs(l, lsw, at, name+"'s four words", func(n node) bool { return n.shown() && fourWords.MatchString(n.Name) }).Name
+	var seen []string
+	for end := time.Now().Add(30 * time.Second); len(seen) < 3 && time.Now().Before(end); time.Sleep(200 * time.Millisecond) {
+		seen = seen[:0]
+		for _, n := range k.findAll(win, func(n node) bool { return n.shown() && fourWords.MatchString(n.Name) && n.Role == "button" }) {
+			if !slices.Contains(seen, n.Name) {
+				seen = append(seen, n.Name)
 			}
 		}
-		if right == "" {
-			d.t.Fatalf("step %d: the desktop shows none of %s's words (%s)", d.n, name, at)
-		}
-		d.click(k, win, at, name+"'s words", func(n node) bool { return n.shown() && n.Name == right })
 	}
-	d.click(k, win, at, "Allow", named("button", "Allow"))
+	if len(seen) != 3 || !slices.Contains(seen, right) {
+		d.t.Fatalf("step %d: %s: the desktop offers the sets %q, and %s shows %q: want three, one of them its", d.n, at, seen, name, right)
+	}
+	// A click in the first moment after a question came picks nothing.
+	time.Sleep(time.Second)
+	d.click(k, win, at, name+"'s words", named("button", right))
+	if _, ok := k.anyShows(saying(name+" doesn't get your secrets"), 3*time.Second); ok {
+		d.t.Fatalf("step %d: %s: the desktop says that %s doesn't get the passwords, though its words were picked", d.n, at, name)
+	}
 }
 
 // secretsIn opens Secrets in window win of k, unlocked, and is the
