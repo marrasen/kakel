@@ -43,6 +43,7 @@ var columns = map[string][]string{
 	"file":     {"file"},
 	"logins":   {"logins"},
 	"here":     {"here"},
+	"key":      {"key"},
 }
 
 // ErrNothingToRead says a file has no column an import could use.
@@ -113,6 +114,23 @@ func rowOf(at map[string]int, row []string) (Export, bool) {
 		return strings.TrimSpace(row[i])
 	}
 	password, notes := get("password"), get("notes")
+	if Kind(strings.ToLower(get("kind"))) == SSHKey {
+		// The key file as it was written, not trimmed: it is the file's
+		// bytes. Its passphrase may be empty.
+		key := ""
+		if i, ok := at["key"]; ok && i >= 0 && i < len(row) {
+			key = row[i]
+		}
+		if strings.TrimSpace(key) == "" {
+			return Export{}, false
+		}
+		e := Export{Item: Item{Name: get("name"), Kind: SSHKey, Notes: notes, Here: strings.EqualFold(get("here"), "yes")},
+			Value: password, Key: []byte(key)}
+		if e.Name == "" {
+			e.Name = "SSH key"
+		}
+		return e, true
+	}
 	e := Export{Item: Item{
 		Name: get("name"),
 		User: get("username"),
@@ -172,7 +190,7 @@ func rowOf(at map[string]int, row []string) (Export, bool) {
 // explain.
 func kindOf(said string) Kind {
 	switch k := Kind(strings.ToLower(strings.TrimSpace(said))); k {
-	case Password, Note, Passphrase, NetworkAdminKey, PhoneKey, VaultKey:
+	case Password, Note, Passphrase, SSHKey, NetworkAdminKey, PhoneKey, VaultKey:
 		return k
 	}
 	return ""
@@ -207,6 +225,9 @@ func (v *Vault) Import(in []Export, dup Duplicates) (added, skipped int, err err
 type Imported struct {
 	// Added counts the secrets put in, and Skipped those left as they were.
 	Added, Skipped int
+	// Refused counts the SSH keys left out as they can't be kept here: not
+	// a key kakel reads, or one refused (Vault.Refused).
+	Refused int
 	// NotKept counts the secrets the file says are kept on this computer
 	// only that were left out, as there was nowhere here to keep them:
 	// NotKeptWhy says why (ErrHereUnread, or ErrNoHere).
@@ -268,6 +289,10 @@ func (v *Vault) ImportSecrets(in []Export, dup Duplicates) (Imported, error) {
 			return err
 		}
 		it := e.Item
+		it.Public = ""
+		if e.Kind != Passphrase {
+			it.File = ""
+		}
 		it.ID, it.Made, it.Changed, it.Here = id, now, now, false
 		if it.Kind == "" {
 			it.Kind = Password
@@ -282,11 +307,12 @@ func (v *Vault) ImportSecrets(in []Export, dup Duplicates) (Imported, error) {
 			r.Skipped++
 			return nil
 		}
+		in := withPublic(entry{Item: it, Value: e.Value, Key: e.Key})
 		if here {
-			v.here = append(v.here, hereEntry{entry: entry{Item: it, Value: e.Value}})
+			v.here = append(v.here, hereEntry{entry: in})
 			inHere = true
 		} else {
-			v.items = append(v.items, entry{Item: it, Value: e.Value})
+			v.items = append(v.items, in)
 			inVault = true
 		}
 		r.Added++
@@ -305,13 +331,28 @@ func (v *Vault) ImportSecrets(in []Export, dup Duplicates) (Imported, error) {
 		if e.Notes != "" {
 			it.Notes = e.Notes
 		}
-		return entry{Item: it, Value: e.Value}
+		return withPublic(entry{Item: it, Value: e.Value, Key: e.Key})
 	}
 	for _, e := range in {
 		if strings.TrimSpace(e.Name) == "" || e.Kind.OfNetwork() {
 			continue
 		}
-		here := e.Here && (e.Kind == "" || e.Kind == Password || e.Kind == Note)
+		if e.Kind == SSHKey {
+			// A key kakel reads, and may keep: its public key is read
+			// from the file, never from the row.
+			pk, err := KeyPublic(e.Key, e.Value)
+			if err == nil {
+				err = v.refused(pk)
+			}
+			if err != nil {
+				r.Refused++
+				continue
+			}
+			e.Public = publicLine(pk)
+		} else {
+			e.Key = nil
+		}
+		here := e.Here && (e.Kind == "" || KeptHereKind(e.Kind))
 		if here && !hereOK() {
 			r.NotKept++
 			continue
@@ -359,7 +400,7 @@ func (v *Vault) ImportSecrets(in []Export, dup Duplicates) (Imported, error) {
 	}
 	if r.Added == 0 {
 		undo()
-		return Imported{Skipped: r.Skipped, NotKept: r.NotKept, NotKeptWhy: r.NotKeptWhy}, nil
+		return Imported{Skipped: r.Skipped, Refused: r.Refused, NotKept: r.NotKept, NotKeptWhy: r.NotKeptWhy}, nil
 	}
 	if inHere {
 		if err := v.saveHere(); err != nil {
@@ -396,6 +437,10 @@ func sameSecret(held, coming Item) bool {
 	if !strings.EqualFold(held.Name, coming.Name) ||
 		!strings.EqualFold(held.User, coming.User) || held.Kind != kind {
 		return false
+	}
+	if kind == SSHKey {
+		// The same key: one by the same name with another key is another.
+		return held.Public == coming.Public
 	}
 	if kind == Passphrase {
 		// And the key it opens. A passphrase is named after the file it

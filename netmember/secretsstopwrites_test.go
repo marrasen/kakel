@@ -126,6 +126,38 @@ func stopCases() []stopCase {
 			it, _ := p.item(p.laptop, "X")
 			return p.laptop, func() error { _, err := p.laptop.RemoveSecret(p.u(p.laptop), p.vault(p.laptop), it.ID); return err }, []string{"desk", "lap"}
 		}},
+		{"ssh key: row 6 three passphrases apart", func(p *secretsPlay) (*Member, func() error, []string) {
+			p.putKey(p.laptop, "K", "zero")
+			p.round()
+			p.changeKey(p.laptop, "K", "lap")
+			p.changeKey(p.desktop, "K", "desk")
+			p.round(p.laptop)
+			p.round(p.desktop)
+			p.changeKey(p.third, "K", "third")
+			syncOK(p.t, p.third)
+			return p.third, settleOf(p, p.third), []string{"lap", "desk", "third"}
+		}},
+		{"ssh key: keep here, others remove", func(p *secretsPlay) (*Member, func() error, []string) {
+			p.putKey(p.laptop, "K", "lap")
+			p.put(p.laptop, "Y", "other")
+			p.round()
+			p.changeKey(p.laptop, "K", "lap-2")
+			it, _ := p.item(p.laptop, "K")
+			return p.laptop, func() error {
+				_, _, err := p.laptop.KeepSecretHere(p.u(p.laptop), p.vault(p.laptop), it.ID, false)
+				return err
+			}, []string{"lap-2", "other"}
+		}},
+		{"ssh key: remove with a new passphrase apart waiting", func(p *secretsPlay) (*Member, func() error, []string) {
+			p.putKey(p.laptop, "K", "zero")
+			p.round()
+			p.changeKey(p.desktop, "K", "desk")
+			p.round(p.desktop)
+			p.changeKey(p.laptop, "K", "lap")
+			syncOK(p.t, p.laptop)
+			it, _ := p.item(p.laptop, "K")
+			return p.laptop, func() error { _, err := p.laptop.RemoveSecret(p.u(p.laptop), p.vault(p.laptop), it.ID); return err }, []string{"desk", "lap"}
+		}},
 	}
 }
 
@@ -154,6 +186,7 @@ func TestAStopAtAnyWriteLosesNothing(t *testing.T) {
 					}
 					p.round()
 					p.round()
+					p.pairsHold(nil, p.all()...)
 					for _, m := range p.all() {
 						for _, v := range want {
 							if !p.anywhere(m, v) {

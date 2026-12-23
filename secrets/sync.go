@@ -192,9 +192,9 @@ func (v *Vault) ApplySync(saves uint64, c SyncChange) error {
 		case at < 0 || v.items[at].Kind == VaultKey:
 			undo()
 			return ErrNoSuchItem
-		case v.items[at].Kind != Password && v.items[at].Kind != Note:
+		case !KeptHereKind(v.items[at].Kind):
 			undo()
-			return errors.New("secrets: only a password or a note is kept on this computer only")
+			return errors.New("secrets: only a password, a note or an SSH key is kept on this computer only")
 		case k.To == "" || inVault(k.To) >= 0 || v.hereAt(k.To) >= 0:
 			undo()
 			return errors.New("secrets: an item kept on this computer only needs an ID of its own")
@@ -262,10 +262,12 @@ func (v *Vault) ApplySync(saves uint64, c SyncChange) error {
 		}
 		e.Logins = slices.Clone(e.Logins)
 		e.Here = false
+		// An SSH key's public key is worked out here, from its key: never
+		// taken from the record.
 		if at < 0 {
-			v.items = append(v.items, entry(e))
+			v.items = append(v.items, withPublic(entry(e)))
 		} else {
-			v.items[at] = entry(e)
+			v.items[at] = withPublic(entry(e))
 		}
 	}
 	v.items = slices.DeleteFunc(v.items, func(x entry) bool { return x.Kind != VaultKey && slices.Contains(c.Remove, x.ID) })

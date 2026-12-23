@@ -102,6 +102,8 @@ func playSecrets(t *testing.T, seed int64, steps int) {
 		return out
 	}
 	typed := map[string]bool{}
+	// pubOf is the public key of the SSH key each passphrase came with.
+	pubOf := map[string]string{}
 	var names []string
 	n := 0
 	removedOne := false
@@ -172,6 +174,21 @@ func playSecrets(t *testing.T, seed int64, steps int) {
 		all, _ := p.vault(k.m).Everything()
 		what := "nothing"
 		switch r := rnd.Intn(26); {
+		case r < 4 && !k.locked && rnd.Intn(3) == 0:
+			// An SSH key: its passphrase is the value followed, and goes
+			// with its key file wherever it goes.
+			what = "a new SSH key"
+			name, value := fresh("name"), fresh("value")
+			raw := keyFile(t, value)
+			if it, err := p.vault(k.m).PutSSHKey(secrets.Item{Name: name}, raw, value); err == nil {
+				names = append(names, name)
+				typed[value] = true
+				pubOf[value] = it.Public
+				k.unsent = append(k.unsent, value)
+			}
+			if rnd.Intn(2) == 0 {
+				settle(k)
+			}
 		case r < 4 && !k.locked:
 			what = "a new item"
 			name, value := fresh("name"), fresh("value")
@@ -187,7 +204,19 @@ func playSecrets(t *testing.T, seed int64, steps int) {
 			what = "an edit"
 			it := all[rnd.Intn(len(all))]
 			value := fresh("value")
-			if _, err := p.vault(k.m).Put(it.Item, value); err == nil {
+			put := func() error { _, err := p.vault(k.m).Put(it.Item, value); return err }
+			if it.Kind == secrets.SSHKey {
+				// A new passphrase, and the file locked anew with it.
+				what = "a new passphrase"
+				put = func() error {
+					_, err := p.vault(k.m).PutSSHKey(it.Item, relocked(t, it.Key, it.Value, value), value)
+					if err == nil {
+						pubOf[value] = it.Public
+					}
+					return err
+				}
+			}
+			if err := put(); err == nil {
 				// Typed over here: the user saw it go.
 				delete(typed, it.Value)
 				typed[value] = true
@@ -454,6 +483,8 @@ func playSecrets(t *testing.T, seed int64, steps int) {
 		}
 	}
 	leaked(steps, true)
+	// Each SSH key opens with its passphrase, and is the key it came with.
+	p.pairsHold(pubOf, members()...)
 	// Each has the same, but for the items kept on one computer only.
 	synced := func(m *Member) []string {
 		return slices.DeleteFunc(p.has(m), func(s string) bool {

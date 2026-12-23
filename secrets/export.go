@@ -15,6 +15,8 @@ import (
 type Export struct {
 	Item
 	Value string
+	// Key is an SSH key's private key file, locked with Value.
+	Key []byte
 }
 
 // Everything is every secret in the vault, with its value, but for this
@@ -64,7 +66,10 @@ func (v *Vault) Everything() ([]Export, error) {
 // every importer ignores a column it does not recognise. Here says "yes" of
 // an item kept on this computer only: read back in, it is kept here again,
 // never put in the vault file that syncs.
-var csvHeader = []string{"name", "url", "username", "password", "notes", "kind", "file", "logins", "here"}
+//
+// Key is an SSH key's private key file, as it was on disk, locked with the
+// passphrase in the password column.
+var csvHeader = []string{"name", "url", "username", "password", "notes", "kind", "file", "logins", "here", "key"}
 
 // WriteCSV writes secrets as comma-separated values.
 //
@@ -109,5 +114,9 @@ func csvRow(e Export) []string {
 	if e.Here {
 		here = "yes"
 	}
-	return []string{e.Name, e.URL, e.User, password, notes, string(kind), e.File, strings.Join(e.Logins, " "), here}
+	key := ""
+	if kind == SSHKey {
+		key = string(e.Key)
+	}
+	return []string{e.Name, e.URL, e.User, password, notes, string(kind), e.File, strings.Join(e.Logins, " "), here, key}
 }

@@ -1,0 +1,556 @@
+package secrets
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"slices"
+	"strings"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+)
+
+// An SSH key is a private key file and the passphrase that opens it, kept as
+// one item (#516, review/ssh-keys-sync.md): the passphrase is the item's
+// value, and the file, byte for byte as it was on disk and still locked with
+// that passphrase, its key. The two are written, compared, synced, kept here
+// and removed together, so a key and what opens it never part.
+
+// SSHKey is a private key file with its passphrase. Public is its public key,
+// as authorized_keys writes it, worked out by the vault from the key at every
+// write.
+const SSHKey Kind = "ssh-key"
+
+// MostKeyFile is the largest key file kept: the largest RSA key OpenSSH makes
+// is about 13 KiB locked.
+const MostKeyFile = 32 << 10
+
+// Why a key file isn't taken.
+var (
+	// ErrNotAKey says the file isn't a private key kakel reads.
+	ErrNotAKey = errors.New("that file isn't a private SSH key kakel can read")
+	// ErrSecurityKey says the file is a security key's (sk-…), which
+	// signs only with its token.
+	ErrSecurityKey = errors.New("kakel can't sign with a security key by itself. Keep using it through your SSH agent")
+	// ErrKeyPassphrase says the passphrase doesn't open the key.
+	ErrKeyPassphrase = errors.New("that passphrase doesn't open the key")
+	// ErrKeyNoPassphrase says a passphrase was given for a key that has
+	// none.
+	ErrKeyNoPassphrase = errors.New("that key has no passphrase, so leave the passphrase empty")
+	// ErrKeyTooLarge says the file is over MostKeyFile.
+	ErrKeyTooLarge = errors.New("that file is too large to be a private SSH key")
+	// ErrKeyUnlocksSecrets says the key is one that unlocks these secrets.
+	ErrKeyUnlocksSecrets = errors.New("this key unlocks the secrets, so it can't be kept in them")
+	// ErrNotAnSSHKey says an item isn't an SSH key.
+	ErrNotAnSSHKey = errors.New("secrets: that item isn't an SSH key")
+	// errKeyAsValue says an SSH key's passphrase is changed only with its
+	// key (ChangeKeyPassphrase).
+	errKeyAsValue = errors.New("secrets: an SSH key's passphrase is changed together with its key")
+)
+
+// OpenKey opens the key file raw with pass, "" for a key with none.
+func OpenKey(raw []byte, pass string) (ssh.Signer, error) {
+	priv, err := openRaw(raw, pass)
+	if err != nil {
+		return nil, err
+	}
+	s, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		return nil, ErrNotAKey
+	}
+	return s, nil
+}
+
+// openRaw is the private key of raw, opened with pass.
+func openRaw(raw []byte, pass string) (any, error) {
+	if len(raw) > MostKeyFile {
+		return nil, ErrKeyTooLarge
+	}
+	if securityKey(raw) {
+		return nil, ErrSecurityKey
+	}
+	priv, err := ssh.ParseRawPrivateKey(raw)
+	if _, locked := errors.AsType[*ssh.PassphraseMissingError](err); locked {
+		if pass == "" {
+			return nil, ErrKeyPassphrase
+		}
+		priv, err = ssh.ParseRawPrivateKeyWithPassphrase(raw, []byte(pass))
+		if errors.Is(err, x509.IncorrectPasswordError) {
+			return nil, ErrKeyPassphrase
+		}
+	} else if err == nil && pass != "" {
+		// A passphrase kept for a key that has none opens nothing.
+		return nil, ErrKeyNoPassphrase
+	}
+	if err != nil {
+		return nil, ErrNotAKey
+	}
+	return priv, nil
+}
+
+// KeyPublic is the public key of the key file raw, without opening it where
+// the file says it in the clear, as OpenSSH's own format does: else it is
+// opened with pass.
+func KeyPublic(raw []byte, pass string) (ssh.PublicKey, error) {
+	if len(raw) > MostKeyFile {
+		return nil, ErrKeyTooLarge
+	}
+	if securityKey(raw) {
+		return nil, ErrSecurityKey
+	}
+	s, err := ssh.ParsePrivateKey(raw)
+	if err == nil {
+		return s.PublicKey(), nil
+	}
+	if m, ok := errors.AsType[*ssh.PassphraseMissingError](err); ok && m.PublicKey != nil {
+		return m.PublicKey, nil
+	}
+	s, err = OpenKey(raw, pass)
+	if err != nil {
+		return nil, err
+	}
+	return s.PublicKey(), nil
+}
+
+// securityKey reports whether raw is an OpenSSH key file of a security key,
+// whose private half is a handle that signs only with its token.
+func securityKey(raw []byte) bool {
+	b, _ := pem.Decode(raw)
+	if b == nil || b.Type != "OPENSSH PRIVATE KEY" {
+		return false
+	}
+	return bytes.Contains(b.Bytes, []byte("sk-ssh-ed25519@openssh.com")) ||
+		bytes.Contains(b.Bytes, []byte("sk-ecdsa-sha2-nistp256@openssh.com"))
+}
+
+// RelockKey is the key file raw, opened with pass and locked again with
+// newPass, in OpenSSH's format, with comment: "" for newPass leaves it with
+// none.
+func RelockKey(raw []byte, pass, newPass, comment string) ([]byte, error) {
+	priv, err := openRaw(raw, pass)
+	if err != nil {
+		return nil, err
+	}
+	var b *pem.Block
+	if newPass == "" {
+		b, err = ssh.MarshalPrivateKey(priv, comment)
+	} else {
+		b, err = ssh.MarshalPrivateKeyWithPassphrase(priv, comment, []byte(newPass))
+	}
+	if err != nil {
+		return nil, fmt.Errorf("kakel can't lock a key of this kind anew: %w", err)
+	}
+	return pem.EncodeToMemory(b), nil
+}
+
+// ReadKeyFile reads the key file at path, as it is, up to MostKeyFile.
+func ReadKeyFile(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(f, MostKeyFile+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > MostKeyFile {
+		return nil, ErrKeyTooLarge
+	}
+	return raw, nil
+}
+
+// publicLine is pk as authorized_keys writes it.
+func publicLine(pk ssh.PublicKey) string {
+	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pk)))
+}
+
+// withPublic is e with its Public worked out from its key, where it is an SSH
+// key: "" where the key doesn't say it. Nothing else of it changes.
+func withPublic(e entry) entry {
+	if e.Kind != SSHKey {
+		return e
+	}
+	e.Public = ""
+	if pk, err := KeyPublic(e.Key, e.Value); err == nil {
+		e.Public = publicLine(pk)
+	}
+	return e
+}
+
+// RefuseKeys sets what says why a key can't be an SSH key item here, nil for
+// a key that may: the network's admin keys, this kakel's key in the network
+// and the carried ones (the app knows them). The keys that unlock these
+// secrets are refused too, by the vault itself.
+func (v *Vault) RefuseKeys(why func(ssh.PublicKey) error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.refuse = why
+}
+
+// Refused says why pk can't be an SSH key item here, nil where it may.
+func (v *Vault) Refused(pk ssh.PublicKey) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.refused(pk)
+}
+
+// refused is Refused. The caller holds v.mu.
+func (v *Vault) refused(pk ssh.PublicKey) error {
+	if v.file != nil {
+		fp := Fingerprint(pk)
+		if slices.ContainsFunc(v.file.Slots, func(s slot) bool { return s.Kind == slotKindSSH && s.Fingerprint == fp }) {
+			return ErrKeyUnlocksSecrets
+		}
+	}
+	if v.refuse != nil {
+		return v.refuse(pk)
+	}
+	return nil
+}
+
+// PutSSHKey keeps the key file key and its passphrase pass as one item: a new
+// one where it.ID is "", else in place of the SSH key, or the passphrase of a
+// key file (made an SSH key so), with that ID. It refuses a key the
+// passphrase doesn't open, and one that is refused here (Refused). Opening
+// the key may take a moment, as OpenSSH's own format makes it.
+func (v *Vault) PutSSHKey(it Item, key []byte, pass string) (Item, error) {
+	return v.putSSHKey(it, key, pass, nil)
+}
+
+// PutSSHKeyAt is PutSSHKey while the file is as it was at saves.
+func (v *Vault) PutSSHKeyAt(saves uint64, it Item, key []byte, pass string) (Item, error) {
+	return v.putSSHKey(it, key, pass, &saves)
+}
+
+func (v *Vault) putSSHKey(it Item, key []byte, pass string, want *uint64) (Item, error) {
+	// Opened before the lock: it may take a moment.
+	s, err := OpenKey(key, pass)
+	if err != nil {
+		return Item{}, err
+	}
+	pub := s.PublicKey()
+	pk, err := KeyPublic(key, pass)
+	if err != nil || !bytes.Equal(pk.Marshal(), pub.Marshal()) {
+		return Item{}, ErrNotAKey
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.data == nil {
+		return Item{}, ErrLocked
+	}
+	done, err := v.lockFiles()
+	if err != nil {
+		return Item{}, err
+	}
+	defer done()
+	v.refresh()
+	if want != nil && v.saves != *want {
+		return Item{}, ErrVaultChanged
+	}
+	v.touch()
+	if err := v.refused(pub); err != nil {
+		return Item{}, err
+	}
+	if strings.TrimSpace(it.Name) == "" {
+		return Item{}, errors.New("secrets: an item needs a name")
+	}
+	now := v.now()
+	it.Kind, it.File, it.User, it.URL, it.Logins = SSHKey, "", "", "", nil
+	it.Public, it.Changed = publicLine(pub), now
+	e := entry{Item: it, Value: pass, Key: bytes.Clone(key)}
+	if h := v.hereAt(it.ID); it.ID != "" && h >= 0 {
+		if v.here[h].Kind != SSHKey {
+			return Item{}, ErrNotAnSSHKey
+		}
+		was := cloneHere(v.here)
+		e.Made, e.Here = v.here[h].Made, false
+		v.here[h].entry = e
+		if err := v.saveHere(); err != nil {
+			v.here = was
+			return Item{}, err
+		}
+		e.Here = true
+		return e.Item, nil
+	}
+	if it.ID == "" && it.Here {
+		return v.putHereEntry(e, now)
+	}
+	at := -1
+	if it.ID == "" {
+		id, err := newID()
+		if err != nil {
+			return Item{}, err
+		}
+		e.ID, e.Made, e.Here = id, now, false
+	} else {
+		at = slices.IndexFunc(v.items, func(x entry) bool { return x.ID == it.ID && x.Kind != VaultKey })
+		if at < 0 {
+			return Item{}, ErrNoSuchItem
+		}
+		if k := v.items[at].Kind; k != SSHKey && (k != Passphrase || v.items[at].File == "") {
+			return Item{}, ErrNotAnSSHKey
+		}
+		e.Made = v.items[at].Made
+	}
+	was := slices.Clone(v.items)
+	if at < 0 {
+		v.items = append(v.items, e)
+	} else {
+		v.items[at] = e
+	}
+	if err := v.save(); err != nil {
+		v.items = was
+		return Item{}, err
+	}
+	return e.Item, nil
+}
+
+// SSHKeyOf is the key file and the passphrase of the SSH key id, which the
+// user asked for: it counts as a use.
+func (v *Vault) SSHKeyOf(id string) (key []byte, pass string, err error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.data == nil {
+		return nil, "", ErrLocked
+	}
+	v.touch()
+	for _, e := range v.all() {
+		if e.ID == id {
+			if e.Kind != SSHKey {
+				return nil, "", ErrNotAnSSHKey
+			}
+			return bytes.Clone(e.Key), e.Value, nil
+		}
+	}
+	return nil, "", ErrNoSuchItem
+}
+
+// HeldKey is an SSH key with its file and passphrase, as kakel signs with it.
+type HeldKey struct {
+	Item
+	Key  []byte
+	Pass string
+}
+
+// SSHKeys are the SSH keys, those kept here among them, with their files and
+// passphrases: what kakel signs with. It doesn't count as a use, nor look at
+// the files: it is what was read last.
+func (v *Vault) SSHKeys() ([]HeldKey, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.data == nil {
+		return nil, ErrLocked
+	}
+	var out []HeldKey
+	for _, e := range v.all() {
+		if e.Kind == SSHKey {
+			out = append(out, HeldKey{Item: e.Item, Key: bytes.Clone(e.Key), Pass: e.Value})
+		}
+	}
+	return out, nil
+}
+
+// ChangeKeyPassphrase locks the SSH key id again with newPass, "" for none,
+// and keeps the new file and passphrase as one edit, while the item is as it
+// was when the form opened: sum is KeySum of it then. Where it isn't, as
+// another computer changed it meanwhile, it fails with ErrVaultChanged and
+// writes nothing: the form is opened again on what is there now.
+func (v *Vault) ChangeKeyPassphrase(id, sum, newPass string) (Item, error) {
+	v.mu.Lock()
+	if v.data == nil {
+		v.mu.Unlock()
+		return Item{}, ErrLocked
+	}
+	done, err := v.lockFiles()
+	if err != nil {
+		v.mu.Unlock()
+		return Item{}, err
+	}
+	v.refresh()
+	var e entry
+	found := false
+	for _, x := range v.all() {
+		if x.ID == id {
+			e, found = x, true
+		}
+	}
+	saves := v.saves
+	done()
+	v.mu.Unlock()
+	switch {
+	case !found:
+		return Item{}, ErrNoSuchItem
+	case e.Kind != SSHKey:
+		return Item{}, ErrNotAnSSHKey
+	case KeySum(e.Key, e.Value) != sum:
+		return Item{}, ErrVaultChanged
+	}
+	raw, err := RelockKey(e.Key, e.Value, newPass, e.Name)
+	if err != nil {
+		return Item{}, err
+	}
+	return v.putSSHKey(e.Item, raw, newPass, &saves)
+}
+
+// KeySum tells one SSH key's file and passphrase from another's, as a form
+// opened on them saw them, without holding either.
+func KeySum(key []byte, pass string) string { return sumOfKey(key, pass) }
+
+// SSHKeySum is KeySum of the SSH key id as it is now.
+func (v *Vault) SSHKeySum(id string) (string, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.data == nil {
+		return "", ErrLocked
+	}
+	for _, e := range v.all() {
+		if e.ID == id {
+			if e.Kind != SSHKey {
+				return "", ErrNotAnSSHKey
+			}
+			return sumOfKey(e.Key, e.Value), nil
+		}
+	}
+	return "", ErrNoSuchItem
+}
+
+// NotAdopted is a passphrase of a key file that stays one, and why.
+type NotAdopted struct {
+	ID  string
+	Why error
+}
+
+// AdoptKeyFiles makes each passphrase of a key file an SSH key, in place:
+// the file it opens is read, as kakel reads it to sign in with that
+// passphrase, and kept with it as one item, where the passphrase opens it and
+// it isn't refused here. The file is only read. Those that stay passphrases
+// are said, with why. Nothing is read but the files the passphrases name.
+func (v *Vault) AdoptKeyFiles() (adopted int, out []NotAdopted, err error) {
+	v.mu.Lock()
+	if v.data == nil {
+		v.mu.Unlock()
+		return 0, nil, ErrLocked
+	}
+	var them []entry
+	if done, err := v.lockFiles(); err == nil {
+		v.refresh()
+		done()
+	}
+	for _, e := range v.items {
+		if e.Kind == Passphrase && e.File != "" {
+			them = append(them, e)
+		}
+	}
+	v.mu.Unlock()
+	if len(them) == 0 {
+		return 0, nil, nil
+	}
+	// Opened with no lock held: each may take a moment.
+	type made struct {
+		was entry
+		key []byte
+		pub ssh.PublicKey
+	}
+	var ready []made
+	for _, e := range them {
+		raw, err := ReadKeyFile(e.File)
+		if err != nil {
+			out = append(out, NotAdopted{ID: e.ID, Why: fmt.Errorf("the key file doesn't read: %w", errors.Unwrap(err))})
+			continue
+		}
+		s, err := OpenKey(raw, e.Value)
+		if err != nil {
+			out = append(out, NotAdopted{ID: e.ID, Why: err})
+			continue
+		}
+		ready = append(ready, made{was: e, key: raw, pub: s.PublicKey()})
+	}
+	if len(ready) == 0 {
+		return 0, out, nil
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.data == nil {
+		return 0, out, ErrLocked
+	}
+	done, err := v.lockFiles()
+	if err != nil {
+		return 0, out, err
+	}
+	defer done()
+	v.refresh()
+	was := slices.Clone(v.items)
+	now := v.now()
+	for _, m := range ready {
+		if why := v.refused(m.pub); why != nil {
+			out = append(out, NotAdopted{ID: m.was.ID, Why: why})
+			continue
+		}
+		at := slices.IndexFunc(v.items, func(x entry) bool { return x.ID == m.was.ID })
+		// Only where it is as it was read: else it waits for the next.
+		if at < 0 || v.items[at].Kind != Passphrase || v.items[at].File != m.was.File || v.items[at].Value != m.was.Value {
+			continue
+		}
+		e := v.items[at]
+		e.Kind, e.File, e.Key, e.Changed = SSHKey, "", m.key, now
+		e.Public = publicLine(m.pub)
+		v.items[at] = e
+		adopted++
+	}
+	if adopted == 0 {
+		return 0, out, nil
+	}
+	if err := v.save(); err != nil {
+		v.items = was
+		return 0, out, err
+	}
+	return adopted, out, nil
+}
+
+// putHereEntry adds e, new, to the items kept on this computer only. The
+// caller holds v.mu and the lock on the files.
+func (v *Vault) putHereEntry(e entry, now time.Time) (Item, error) {
+	if !KeptHereKind(e.Kind) {
+		return Item{}, errors.New("secrets: only a password, a note or an SSH key is kept on this computer only")
+	}
+	if err := v.hereUsable(); err != nil {
+		return Item{}, err
+	}
+	id, err := newID()
+	if err != nil {
+		return Item{}, err
+	}
+	e.ID, e.Made, e.Here = id, now, false
+	was := cloneHere(v.here)
+	v.here = append(v.here, hereEntry{entry: e})
+	if err := v.saveHere(); err != nil {
+		v.here = was
+		return Item{}, err
+	}
+	v.noteHere()
+	e.Here = true
+	return e.Item, nil
+}
+
+// KeptHereKind reports whether an item of kind k may be kept on this computer
+// only: a password, a note, or an SSH key.
+func KeptHereKind(k Kind) bool { return k == Password || k == Note || k == SSHKey }
+
+// sumOfKey is a hash of key and pass, each with its length.
+func sumOfKey(key []byte, pass string) string {
+	h := sha256.New()
+	h.Write([]byte("kakel-ssh-key-sum-v1\x00"))
+	h.Write(binary.BigEndian.AppendUint32(nil, uint32(len(key))))
+	h.Write(key)
+	h.Write([]byte(pass))
+	return hex.EncodeToString(h.Sum(nil))
+}

@@ -51,7 +51,12 @@ func (p *secretsPlay) writtenAnew(m *Member, order func([]secrets.Export)) {
 	}
 	order(all)
 	for _, it := range all {
-		_, err := p.vault(m).Put(secrets.Item{Name: it.Name, Kind: it.Kind, User: it.User}, it.Value)
+		var err error
+		if it.Kind == secrets.SSHKey {
+			_, err = p.vault(m).PutSSHKey(secrets.Item{Name: it.Name}, it.Key, it.Value)
+		} else {
+			_, err = p.vault(m).Put(secrets.Item{Name: it.Name, Kind: it.Kind, User: it.User}, it.Value)
+		}
 		p.must(err)
 	}
 }
@@ -338,6 +343,10 @@ func playKept(t *testing.T, seed int64, steps int) {
 		p.put(lap, names[i%3]+fmt.Sprint(i), v)
 		open[v] = true
 	}
+	// And an SSH key, whose passphrase is a value as any.
+	v := fresh()
+	p.putKey(lap, "id_work", v)
+	open[v] = true
 	p.round()
 	// check fails where a value kept on one computer is in a vault file, in
 	// Recently deleted, or kept on another computer.
@@ -364,7 +373,12 @@ func playKept(t *testing.T, seed int64, steps int) {
 	// edit types a new value in it, on me.
 	edit := func(step int, me *Member, it secrets.Export) {
 		v := fresh()
-		_, err := p.vault(me).Put(it.Item, v)
+		var err error
+		if it.Kind == secrets.SSHKey {
+			_, err = p.vault(me).PutSSHKey(it.Item, relocked(t, it.Key, it.Value, v), v)
+		} else {
+			_, err = p.vault(me).Put(it.Item, v)
+		}
 		p.must(err)
 		if it.Here {
 			forbid[v] = me
@@ -403,7 +417,12 @@ func playKept(t *testing.T, seed int64, steps int) {
 		case r < 7:
 			if it, ok := pick(); ok {
 				it.Item.Name = names[rnd.Intn(3)] + fmt.Sprint(rnd.Intn(3))
-				_, err := p.vault(me).Put(it.Item, it.Value)
+				var err error
+				if it.Kind == secrets.SSHKey {
+					_, err = p.vault(me).PutDetails(it.Item)
+				} else {
+					_, err = p.vault(me).Put(it.Item, it.Value)
+				}
 				p.must(err)
 				say("step %d: %s renames %s -> %s", step, me.Info.DeviceName, it.ID[:6], it.Item.Name)
 			}
@@ -512,7 +531,12 @@ func playKept(t *testing.T, seed int64, steps int) {
 			if len(dall) > 0 {
 				it := dall[rnd.Intn(len(dall))]
 				v := fresh()
-				_, err := p.vault(p.desktop).Put(it.Item, v)
+				var err error
+				if it.Kind == secrets.SSHKey {
+					_, err = p.vault(p.desktop).PutSSHKey(it.Item, relocked(t, it.Key, it.Value, v), v)
+				} else {
+					_, err = p.vault(p.desktop).Put(it.Item, v)
+				}
 				p.must(err)
 				open[v] = true
 				say("step %d: desktop edits %s -> %s", step, it.Name, v)

@@ -1,6 +1,7 @@
 package netmember
 
 import (
+	"bytes"
 	"cmp"
 	"crypto/rand"
 	"crypto/sha256"
@@ -1370,12 +1371,13 @@ func heldTime(sr *secretRec) int64 {
 	return sr.held.rec.Time
 }
 
-// syncsKind reports whether it is of a kind that syncs: a password or a note.
+// syncsKind reports whether it is of a kind that syncs: a password, a note or
+// an SSH key.
 func syncsKind(it secrets.Export) bool { return vaultKind(string(it.Kind)) }
 
 // vaultKind reports whether a synced item of kind goes in the vault file.
 func vaultKind(kind string) bool {
-	return kind == string(secrets.Password) || kind == string(secrets.Note)
+	return kind == string(secrets.Password) || kind == string(secrets.Note) || kind == string(secrets.SSHKey)
 }
 
 // WhyNotSynced says why the item it of the vault file isn't synced, "" when it
@@ -1389,7 +1391,7 @@ func WhyNotSynced(it secrets.Export) NotSynced {
 		return NotSyncedFile
 	case it.Here:
 		return NotSyncedHere
-	case len(it.Value)+len(it.Notes) > network.MostSecretValue:
+	case len(it.Value)+len(it.Notes) > network.MostSecretValue || len(it.Key) > network.MostSecretKey:
 		return NotSyncedLarge
 	case it.Name == "" || len(it.Name) > network.MostSecretName:
 		return NotSyncedName
@@ -1410,7 +1412,10 @@ func WhyNotSynced(it secrets.Export) NotSynced {
 // this kakel doesn't know.
 func secretOf(it secrets.Export, base *network.SecretItem) *network.SecretItem {
 	out := &network.SecretItem{Kind: string(it.Kind), Name: it.Name, User: it.User, Value: it.Value, URL: it.URL,
-		Notes: it.Notes, Logins: slices.Clone(it.Logins), Made: millis(it.Made), Changed: millis(it.Changed)}
+		Notes: it.Notes, Logins: slices.Clone(it.Logins), Key: bytes.Clone(it.Key), Made: millis(it.Made), Changed: millis(it.Changed)}
+	if len(out.Key) == 0 {
+		out.Key = nil
+	}
 	if len(out.Logins) == 0 {
 		out.Logins = nil
 	}
@@ -1423,7 +1428,7 @@ func secretOf(it secrets.Export, base *network.SecretItem) *network.SecretItem {
 // exportOf is the vault's item of the synced it, with no ID yet.
 func exportOf(it *network.SecretItem) secrets.Export {
 	e := secrets.Export{Item: secrets.Item{Name: it.Name, Kind: secrets.Kind(it.Kind), User: it.User,
-		Logins: slices.Clone(it.Logins), URL: it.URL, Notes: it.Notes}, Value: it.Value}
+		Logins: slices.Clone(it.Logins), URL: it.URL, Notes: it.Notes}, Value: it.Value, Key: bytes.Clone(it.Key)}
 	if it.Made > 0 {
 		e.Made = time.UnixMilli(it.Made).UTC()
 	}
@@ -1446,7 +1451,8 @@ func sumOf(it secrets.Export) string {
 	raw, _ := json.Marshal(struct {
 		Kind, Name, User, Value, URL, Notes string
 		Logins                              []string
-	}{string(it.Kind), it.Name, it.User, it.Value, it.URL, it.Notes, nonEmpty(it.Logins)})
+		Key                                 []byte `json:",omitempty"`
+	}{string(it.Kind), it.Name, it.User, it.Value, it.URL, it.Notes, nonEmpty(it.Logins), it.Key})
 	sum := sha256.Sum256(raw)
 	clear(raw)
 	return hex.EncodeToString(sum[:])
