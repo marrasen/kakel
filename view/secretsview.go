@@ -39,7 +39,7 @@ type secretsPane struct {
 	// copyAnd is Copy with Show, Edit and Remove after it, in rowActs,
 	// which folds them away, sideways, at secretsInMenu: they are in More
 	// then.
-	copyAnd *widget.Flex
+	copyAnd *line
 	rowActs *widget.Fold
 	opens   *buttonBar
 	keys    *widget.Table
@@ -149,16 +149,16 @@ func newSecretsPane(w *Window) *secretsPane {
 	p.lock, p.unlock = button(icon.Lock, "Lock"), button(icon.LockOpen, "Unlock")
 	p.typ, p.cp, p.reveal = button(icon.Keyboard, "Type"), button(icon.Copy, "Copy"), button(icon.Eye, "Show")
 	// Narrow, Type into a long title gives up its end before the count goes.
-	p.act.keep, p.act.squeeze = secretsCountKeeps, p.typ
+	p.act.keep, p.act.squeeze, p.act.squeezeTo = secretsCountKeeps, p.typ, secretsTypeRoom
 	p.edit, p.remove = button(icon.Pencil, "Edit"), button(icon.Trash2, "Remove")
-	acts := widget.Row(p.reveal, p.edit, p.remove)
-	acts.Cross, acts.Gap = widget.CrossCenter, secretsActGap
-	actsIn := widget.NewBox(acts)
-	actsIn.Padding = secretsActLead
+	// Short of room, as the pane jumps narrower while their labels fold,
+	// each button gives up its own down to its icon, and none lies over
+	// the next (line).
+	acts := newLine(secretsBarGap, p.reveal, p.edit, p.remove)
+	actsIn := &paddedLine{line: acts, leadOf: func(th *theme.Live) float32 { return secretsActLead.Get(th).Left }}
 	p.rowActs = widget.NewFold(actsIn, true)
 	p.rowActs.Axis = widget.Horizontal
-	p.copyAnd = widget.Row(p.cp, p.rowActs)
-	p.copyAnd.Cross, p.copyAnd.Gap = widget.CrossCenter, theme.Fixed[float32](0)
+	p.copyAnd = newLine(0, p.cp, p.rowActs)
 	p.lock.OnClick, p.unlock.OnClick = widget.Sends(app.LockSecrets{}), widget.Sends(app.UnlockSecrets{})
 	p.autoLock = button(icon.Timer, "Off")
 	p.autoLock.OnClick = func(u *gunim.UI) gunim.Intent { p.w.autoLockForm(p.st, u); return nil }
@@ -309,12 +309,9 @@ func (p *secretsPane) show(st app.Secrets, u *gunim.UI) {
 // secrets", where Type into a long title would take it.
 const secretsCountKeeps = 96
 
-// secretsActGap is the room between the bar's buttons, as the bar has it, and
-// secretsActLead that before Show, after Copy, inside the fold that takes it away.
-var (
-	secretsActGap  = theme.Length("kakel.secrets.act.gap", 8)
-	secretsActLead = theme.Insets("kakel.secrets.act.lead", geom.Insets{Left: 8})
-)
+// secretsActLead is the room before Show, after Copy, inside the fold that
+// takes it away: as the bar has between its buttons.
+var secretsActLead = theme.Insets("kakel.secrets.act.lead", geom.Insets{Left: secretsBarGap})
 
 // showAct sets the bar under the list for what it shows. Its labels folded,
 // it says only how many; at secretsInMenu it keeps Type, Copy and More: Show,
@@ -458,7 +455,7 @@ func (p *secretsPane) fits(s int, w float32, th *theme.Live) bool {
 	typ, _ := p.typ.Widths(th)
 	cp, _ := p.cp.Widths(th)
 	more, _ := p.more.Widths(th)
-	acts := secretsActLead.Get(th).Left + 2*secretsActGap.Get(th)
+	acts := secretsActLead.Get(th).Left + 2*secretsBarGap
 	for _, b := range []*widget.Button{p.reveal, p.edit, p.remove} {
 		acts += button(b, fold)
 	}

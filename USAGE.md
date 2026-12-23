@@ -2374,7 +2374,9 @@ to get what changed on robin-laptop.* A change made on one goes to the others
 when they are next reached and unlocked. An item changed on two computers
 before they met is kept twice, and said so. *Syncing with robin-laptop…*
 means a change waits for a hub that is reached now; a hub or relay that is
-down doesn't keep the line there.
+down doesn't keep the line there. *Not synced: the hub didn't take 1 change.
+See the Window Log.* means a hub refused a change, as one with no room left
+does; the Window Log says why.
 
 - **Keep on this computer only…** in a row's ⋯ menu takes an item out of the
   sync. It asks first, and **Remove the copy on robin-laptop** removes the
@@ -2387,13 +2389,20 @@ down doesn't keep the line there.
 - A note larger than 60 KiB stays on this computer only, and is said so.
 - **Remove** removes an item on all of them. For 30 days it is under
   **Recently deleted**, at the top of Secrets, on all of them, and **Put Back**
-  brings it back everywhere. An item kept on this computer only is removed
-  here alone. **Back**, Escape or Alt+Left goes back to the list.
+  brings it back everywhere. An item put back that a removed computer could
+  read stays on the list of what to change. An item kept on this computer only
+  is removed here alone. **Back**, Escape or Alt+Left goes back to the list.
 - **Before a password from another computer is first used here**, kakel asks:
   *Use the password nas on this computer?* It names where it goes, and where it
   was saved. Away from home, an address such as 10.0.0.30 can be somebody else's
   computer. Quick Connect, a saved server, an agent's or a tunnel's connection,
-  a pick from the saved secrets and Type all ask, once.
+  a pick from the saved secrets and Type all ask, once. Only a note on this
+  computer's own disk, that the password was used, saved or typed here, lets
+  it go without the question; where kakel can't be sure, it asks. Passwords
+  that were here before you turned syncing on ask nothing.
+- **A save that meets a change every time**, as another computer writes your
+  secrets again and again, opens the form again with what you typed, and says
+  so: save again.
 - **When a computer that could read them is removed**, kakel says so, and
   Secrets keeps a list of what it could read, the passwords that sign in to
   your servers first. Change the important ones where you use them, then here

@@ -28,7 +28,8 @@ older kakel lacks the hub's door key.
   recovery sheet opens them. Remove keeps an item 30 days under **Recently
   deleted**, with **Put Back**. **Keep on this computer only…** takes one out of
   the sync. A password from another computer asks before it is first used here,
-  naming where it goes. After a computer that could read them is removed,
+  naming where it goes, unless this computer's own disk notes it was used,
+  saved or typed here. After a computer that could read them is removed,
   Secrets lists what to change. See USAGE.md › "Passwords and notes on all your
   laptops and desktops".
 - **Create a network, step by step.** Seven steps: the name, the hub, your
