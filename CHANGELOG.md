@@ -105,6 +105,9 @@ older kakel lacks the hub's door key.
 
 ### Fixed
 
+- **A guest sees your shared folder again.** Where you stopped sharing its files
+  and shared them again at once, a guest whose page was busy could be left with
+  an empty Files pane.
 - **A file browser connects again by itself.** When the connection to its server
   or kakel dropped, it said "Open its files again to connect again", and stayed
   that way, also after `F5`. Now kakel connects again and the folder comes back.
