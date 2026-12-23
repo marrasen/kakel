@@ -139,7 +139,7 @@ func TestPutBackKeepsWhatItReplaced(t *testing.T) {
 		t.Fatal(err)
 	}
 	all, _ := other.Everything()
-	if len(all) != 1 || len(all[0].History) != 0 || len(all[0].Forgot) != 2 {
+	if len(all) != 1 || len(all[0].History) != 0 || len(all[0].Forgot) != len(h) {
 		t.Errorf("the file holds %d earlier values and %d forgotten", len(all[0].History), len(all[0].Forgot))
 	}
 }
@@ -210,11 +210,36 @@ func TestAFileWithHistoryIsRefusedByAnOlderKakel(t *testing.T) {
 	if versionOf(t, path) <= 1 {
 		t.Fatal("a file with history is version 1, which a released kakel reads and drops it from")
 	}
+	// Synced, the IDs forgotten stay, and so does version 2.
+	if err := v.ApplySync(v.saves, SyncChange{State: SyncState{Network: "n", Device: "d",
+		Marks: []SyncMark{{Item: it.ID, Record: "r"}}}}); err != nil {
+		t.Fatal(err)
+	}
 	if err := v.ForgetHistory(it.ID); err != nil {
 		t.Fatal(err)
 	}
 	if versionOf(t, path) <= 1 {
 		t.Fatal("a file with forgotten values is version 1, so a released kakel could bring them back")
+	}
+}
+
+// Row 46: a file whose history is forgotten, never synced, holds no earlier
+// value, only their IDs, which matter to no older kakel: it is version 1
+// again, which an older kakel reads.
+func TestAFileWithItsHistoryForgottenAndNeverSyncedIsVersionOne(t *testing.T) {
+	v, _, path := aVault(t)
+	it, err := v.Put(Item{Name: "a", Kind: Password}, "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.Put(it, "y"); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.ForgetHistory(it.ID); err != nil {
+		t.Fatal(err)
+	}
+	if versionOf(t, path) != fileVersion {
+		t.Errorf("the file is version %d, with no earlier value and no sync", versionOf(t, path))
 	}
 }
 

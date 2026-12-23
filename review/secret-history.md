@@ -2,18 +2,30 @@
 
 Issue #517, on the synced secrets of #473 and #474 (`secrets-versions.md`,
 part 15 of `network-from-nothing-plan.md`) and the SSH keys of #516
-(`ssh-keys-sync.md`). Rows 34 to 47 of `secrets-versions.md` say what each
+(`ssh-keys-sync.md`). Rows 34 to 49 of `secrets-versions.md` say what each
 case does with the history, and name its test.
 
 ## What the user sees
 
 - **History…** in the row's ⋯ menu opens a page, as Recently deleted does:
   the item's earlier values, newest first. Each row says when it was replaced,
-  on which computer, and what changed (*Password*, *Name and notes*, *Key
-  and passphrase*). Each has **Show**, **Copy** and **Put Back**.
+  on which computer, and which fields changed against the value after it
+  (*Password changed*, *Name and notes changed, was named GitHub*, *User
+  changed, was for robin*): the earlier user, name or notes where that is
+  what changed. Each has **Show**, **Copy** and **Put Back**; a screen reader
+  hears which row each belongs to.
+- **Each window has its own History**, as it has its own page. Back, the
+  lock, a closed tab or window, and History opened again each clear the
+  values shown. Copy answered after the lock copies nothing. An item removed
+  while its History is open (maybe on another computer) closes it, with a
+  notice that says so.
+- **Put Back is greyed**, with the reason, on an earlier passphrase of a key
+  file that became an SSH key: a passphrase alone can't go back on a key.
 - **Put Back** is a change too: what it replaces goes in the history.
 - **Forget History…** asks first, and says that it can't be undone and that
-  it clears the history on every computer.
+  it clears the history on every computer (*Its earlier value goes…* for
+  one). It forgets the values the question counted: where one came
+  meanwhile, nothing is forgotten, and a notice asks again.
 - Every field counts: kind, name, user, value, address, notes, places to
   sign in, and the key file. An SSH key's earlier value is its key and its
   passphrase together, and is put back together.
@@ -62,10 +74,22 @@ handling is the one items have.
   holds 20,000 records. A page holds some 500 passwords, or four SSH keys.
 
 **Limits.** Pages don't count towards the 5,000 items. They may be at most
-5,000, and 32 MiB in all, padded, as a hub holds 64 MiB. A value that would
-go over that, or that can't fit in a page by itself, stays in this
-computer's vault file. History says so, and the Window Log names the item by
-its ID. The edit itself syncs as ever.
+5,000, and 32 MiB in all, padded, as a hub holds 64 MiB: counted from what
+the pages hold, so pages emptied of an item gone for good don't count. A
+value that would go over that, or that can't fit in a page by itself, stays
+in this computer's vault file. History says so, and the Window Log names the
+item by its ID. The edit itself syncs as ever.
+
+- **What stays here still has an ID out.** Its ID, time and computer go in
+  the pages with no value, within 1 MiB and 8 pages more. Forget on another
+  computer makes a tombstone of it, which reaches the value here; Remove
+  keeps it in Recently deleted, and Restore brings it back. A join of the
+  pages: a tombstone over a value, a value over an ID alone.
+- **A step at a time.** One settling adds at most 2 MiB of new values; the
+  rest waits in the file for the next, which the app's look starts after
+  each sync. So computers that settle at once, each before it has the
+  others' pages, go past 32 MiB together by at most 2 MiB each, and the
+  next settling sees it all and adds no more. Nothing is lost.
 
 ## Forget History
 
@@ -80,9 +104,22 @@ them.
 - **A hub that puts an old copy back**: each computer that holds the
   tombstones writes them over it, as row 3 does for an item.
 - **Locked or off** at the time: it settles at its next unlock, as above.
-- A tombstone stays for good, some 30 bytes.
-- **A removed computer's copy** (row 28) adds its values, never its
-  tombstones: a stolen laptop that was removed can't forget anything.
+- A tombstone stays for good, some 30 bytes, also once the item is finally
+  gone: its marker keeps the tombstones of its pages, and only the values go.
+- **By ID, everywhere.** An ID forgotten anywhere is forgotten wherever it
+  is: in another record's pages (two items joined, an item of its own split
+  off), and in pages a stop between the page and the record left with no
+  record.
+- **Never synced.** The IDs are kept in `forgot` all the same, as a first
+  settling that stopped between its pages and its record sent them before
+  the file knew. A file with only those, and no sync, is version 1 again.
+- **A removed computer's copy** (row 28) adds its values by IDs not known
+  here only, never its tombstones: a stolen laptop that was removed can't
+  forget anything, nor change an earlier value.
+- **Two values with one ID and other content.** IDs are 8 random bytes, or
+  made from the version they come from, so only a member who forges them
+  makes two: the first by its bytes is kept on every kakel, and the clash is
+  logged by record, so nothing is dropped without a word.
 
 ## The rows
 
@@ -94,9 +131,13 @@ them.
   computer. So its History holds both changes, on every computer. The item of
   its own starts with no history.
 - **Rows 7 to 10**: the history stays while the item is in Recently deleted,
-  and Restore brings it back.
-- **Row 11**, the marker: the pages are written empty, and the history goes
-  with the item. Row 13, an item that comes back: what its pages hold.
+  and Restore brings it back, also the values that stayed on this computer:
+  Remove keeps those in the file's sync state until Restore or the marker.
+- **Row 11**, the marker: the values leave the pages, and the tombstones
+  stay. Row 13, an item that comes back after it: the history the computer
+  that brings it back holds in its file, less what was forgotten anywhere.
+- **Row 49**, two SSH keys joined (`ssh-keys-sync.md`): the kept one has both
+  histories; the other's record ends as a version marked joined.
 - **Row 24**, the first time: the file's history goes into new pages. Two
   that are joined have both histories.
 - **Row 27**, a backup of the vault file: its history joins the pages; what
@@ -114,12 +155,17 @@ leaves the computer.
 - **Keep on this computer only** moves the item with its history. The
   others keep the pages of the record it was, as they keep its copy. What
   it had forgotten as it was kept is forgotten in those pages too, by ID,
-  where the tombstones hadn't gone yet. What it forgets once kept is its
-  own: the others' copies are theirs.
+  where the tombstones hadn't gone yet. Forget History once it is kept does
+  the same with the values from before it was kept, which the others hold
+  too: their IDs go as tombstones, also where the item is removed after.
+  What it made while kept never left, and is forgotten here only. The
+  question says so: *Its 3 earlier values go from this computer, and those
+  from before it was kept here from your other laptops and desktops too.*
 - **Sync with my laptops and desktops**, for an item with a history, asks:
   *It has 3 earlier values, kept on this computer only.* The tick **Send its
   earlier values too** is off. Unticked, they are forgotten here, and the
-  question says so. Ticked, they go. What was forgotten while it was kept
+  question says so: those from before it was kept are forgotten on the
+  others too, by their IDs. Ticked, they go. What was forgotten while it was kept
   stays forgotten: its IDs go, and no value, so the record's pages of before
   it was kept don't bring it back.
 - An item kept here is never in the vault file, nor are its earlier values,

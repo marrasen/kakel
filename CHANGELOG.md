@@ -23,7 +23,7 @@ older kakel lacks the hub's door key.
 
 - **Every item in Secrets keeps its earlier values.** **History** in a row's
   ⋯ menu lists them, the newest first, with when and on which computer each
-  was replaced, and Show, Copy and Put Back for each. Put Back keeps what it
+  was replaced and what changed, and Show, Copy and Put Back for each. Put Back keeps what it
   replaces. **Forget History…** clears them here and on all your laptops and
   desktops, also those off at the time. They sync with the item, and stay on
   this computer for an item kept here. A vault file with a history is refused

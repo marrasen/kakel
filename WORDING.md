@@ -239,7 +239,10 @@ never "versions" or "old passwords". Each has **Show**, **Hide**, **Copy** and
 **Put Back**; *History of GitHub* is the page's title. **Forget History…**
 **forgets** them, asking *Forget the history of GitHub?*; never "delete" or
 "clear". The tick as an item kept here syncs again is *Send its earlier values
-too*.
+too*. A row says what changed as *Password changed*, *Name and notes changed,
+was named Work mail*, *User changed, was for robin*: the field, and what it
+was where that is a name, a user or a kind. Asking, one is *Its earlier value
+goes*, more *Its 3 earlier values go*.
 
 A secrets file that another kakel holds is **busy**: *Your secrets are busy in
 another kakel. Try again in a moment.* It never says "on this computer": on a

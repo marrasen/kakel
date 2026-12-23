@@ -33,7 +33,15 @@ type SyncMark struct {
 	// Removed is when Remove was clicked, in Unix milliseconds, 0 for never:
 	// the item is gone from the vault, and its removal is to be sent.
 	Removed int64 `json:"removed,omitempty"`
+	// Joined says that the item is gone from the vault, joined with another
+	// the same (JoinSameKeys), and that the join is to be sent: the record
+	// ends as joined, not removed.
+	Joined bool `json:"joined,omitempty"`
 }
+
+// Gone reports whether the item is gone from the vault on purpose, removed or
+// joined, and the record is to end so.
+func (mk SyncMark) Gone() bool { return mk.Removed != 0 || mk.Joined }
 
 // SyncState is all that a vault keeps of the syncing of one network, on one
 // device.
@@ -41,6 +49,18 @@ type SyncState struct {
 	Network string     `json:"network"`
 	Device  string     `json:"device"`
 	Marks   []SyncMark `json:"marks,omitempty"`
+	// Removed are the earlier values of removed items that the network's
+	// history doesn't hold, by record: those that stayed on this computer,
+	// past its limits. They wait here for Restore, and go with the marker.
+	Removed []RemovedHistory `json:"removed,omitempty"`
+}
+
+// RemovedHistory is what a removed item had of its own of its history: the
+// earlier values that stayed on this computer, and the IDs it forgot.
+type RemovedHistory struct {
+	Record  string    `json:"record"`
+	History []Earlier `json:"history,omitempty"`
+	Forgot  []string  `json:"forgot,omitempty"`
 }
 
 // SyncView is what SyncedView reads, at one moment.
@@ -107,7 +127,7 @@ func (v *Vault) SyncedView(network, device string) (SyncView, error) {
 	out.HereUnread = v.hereErr != nil
 	for _, e := range v.here {
 		k := e.Was
-		k.Item, k.From, k.Forgot = e.ID, slices.Clone(k.From), slices.Clone(k.Forgot)
+		k.Item, k.From, k.Forgot = e.ID, slices.Clone(k.From), slices.Clone(e.Forgot)
 		out.Kept = append(out.Kept, k)
 	}
 	out.Gone = slices.Clone(v.hereGone)
@@ -138,9 +158,10 @@ type SyncChange struct {
 	KeepHere []Keep
 	LetGo    []string
 	// Bare are the IDs, among LetGo, of items whose earlier values are
-	// forgotten here as they move: they were made while the item was kept
-	// here, and don't go. What was forgotten, while it was kept or before,
-	// stays forgotten either way: the IDs go with it, and no value.
+	// forgotten as they move: those made while the item was kept here don't
+	// go, and those from before are forgotten on the others too, by their
+	// IDs. What was forgotten, while it was kept or before, stays forgotten
+	// either way: the IDs go with it, and no value.
 	Bare []string
 	// RemoveHere are the IDs of items kept here to remove: those that were a
 	// synced record are noted in Gone. Unhide are records whose notes in
@@ -207,7 +228,7 @@ func (v *Vault) ApplySync(saves uint64, c SyncChange) error {
 		e := v.items[at]
 		e.ID, e.Logins = k.To, slices.Clone(e.Logins)
 		was := k.Was
-		was.Item, was.From, was.Forgot = "", slices.Clone(was.From), slices.Clone(e.Forgot)
+		was.Item, was.From, was.Forgot = "", slices.Clone(was.From), nil
 		v.here = append(v.here, hereEntry{entry: e, Was: was, Moving: k.Item})
 	}
 	for _, id := range c.LetGo {
@@ -260,6 +281,13 @@ func (v *Vault) ApplySync(saves uint64, c SyncChange) error {
 		// and no value, so the record's pages of before don't bring it back.
 		e.Here, e.Logins, e.Forgot = false, slices.Clone(e.Logins), slices.Clone(e.Forgot)
 		if slices.Contains(c.Bare, id) {
+			// Forgotten, as the question said: those from before it was
+			// kept as well, on the others too, by their IDs.
+			for _, h := range e.History {
+				if !slices.Contains(e.Forgot, h.ID) {
+					e.Forgot = append(e.Forgot, h.ID)
+				}
+			}
 			e.History = nil
 		}
 		v.items = append(v.items, e)
@@ -352,7 +380,8 @@ func (v *Vault) dropHere(ids []string) {
 		}
 		if e.Was.Record != "" {
 			v.hereGone = slices.DeleteFunc(v.hereGone, func(g HereGone) bool { return g.Record == e.Was.Record })
-			v.hereGone = append(v.hereGone, HereGone{Network: e.Was.Network, Record: e.Was.Record, Version: e.Was.Version, At: now})
+			v.hereGone = append(v.hereGone, HereGone{Network: e.Was.Network, Record: e.Was.Record, Version: e.Was.Version, At: now,
+				Forgot: slices.Clone(e.Forgot)})
 		}
 		return true
 	})
@@ -391,6 +420,10 @@ func (s SyncState) clone() SyncState {
 	s.Marks = slices.Clone(s.Marks)
 	for i := range s.Marks {
 		s.Marks[i].From = slices.Clone(s.Marks[i].From)
+	}
+	s.Removed = slices.Clone(s.Removed)
+	for i, r := range s.Removed {
+		s.Removed[i].History, s.Removed[i].Forgot = cloneHistory(r.History), slices.Clone(r.Forgot)
 	}
 	return s
 }

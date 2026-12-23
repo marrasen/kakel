@@ -31,15 +31,16 @@ type SplitSecret struct {
 
 // SplitEarlier is the earlier value that the record a split was made of
 // keeps of it: the other's item, as made on its computer, so that its History
-// holds both changes made apart. Its ID is made from the record's and the
-// version's, so every kakel makes the same.
+// holds both changes made apart. Its ID is made from the record's, the
+// version's and what its item says, so every kakel makes the same, and two
+// with one version ID and other content (row 17) make two.
 func SplitEarlier(record string, sp SplitSecret) (SecretEarlier, bool) {
 	if sp.Was.Item == nil || !ValidID(sp.Was.V) {
 		return SecretEarlier{}, false
 	}
 	it := *sp.Was.Item
 	it.Logins = slices.Clone(it.Logins)
-	return SecretEarlier{ID: EarlierID("apart", record, sp.Was.V), At: sp.Was.At, By: sp.Was.By, From: sp.Was.From, Item: &it}, true
+	return SecretEarlier{ID: EarlierID("apart", record, sp.Was.V, contentOf(sp.Was)), At: sp.Was.At, By: sp.Was.By, From: sp.Was.From, Item: &it}, true
 }
 
 // SettleSecret settles the record id: held is the version held, nil for none,
@@ -334,6 +335,19 @@ func SecretOn(v SecretVersion, by, from string, at int64) SecretVersion {
 	next.Line = joinLines([]string{v.V}, v.Line)
 	next.By, next.From, next.At = by, from, max(at, v.At+1)
 	return next
+}
+
+// SecretJoined is the version on v that says its item was joined with another
+// the same: two copies of one SSH key with one passphrase, made one
+// (secrets.Vault.JoinSameKeys). It is gone with nothing of the item, as a
+// marker, and isn't in Recently deleted: what it held lives on in the other.
+// Its ID is made from v's, so two kakels that join on the same version make
+// one, and a change made apart from it is kept, as from a removal (rows 8, 9).
+func SecretJoined(v SecretVersion, by, from string, at int64) SecretVersion {
+	j := SecretOn(v, by, from, at)
+	j.V = madeID("joined", v.V)
+	j.Gone, j.GoneAt, j.Joined, j.Item = true, 0, true, nil
+	return j
 }
 
 // SecretMarker is the marker that a removal turns into after SecretsKeptGone:

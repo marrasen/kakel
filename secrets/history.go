@@ -43,6 +43,62 @@ type Earlier struct {
 	Key []byte `json:"key,omitempty"`
 	// File is the key file a passphrase opened. It is never synced.
 	File string `json:"file,omitempty"`
+	// Elsewhere says that the value stays on the computer From, past the
+	// limits of the network's history: this is its ID alone, with when and
+	// where, so that Forget History here forgets it there too. It isn't
+	// shown, and has nothing to show.
+	Elsewhere bool `json:"elsewhere,omitempty"`
+	// Changed are the fields the value that replaced it changed, as History
+	// gives it: never written.
+	Changed []Field `json:"-"`
+}
+
+// Field is a field of an item, as History says which changed.
+type Field string
+
+// The fields History tells apart. FieldValue is the password, the note's
+// text, or an SSH key's key and passphrase, which are one.
+const (
+	FieldValue  Field = "value"
+	FieldKind   Field = "kind"
+	FieldName   Field = "name"
+	FieldUser   Field = "user"
+	FieldURL    Field = "url"
+	FieldNotes  Field = "notes"
+	FieldLogins Field = "logins"
+	FieldFile   Field = "file"
+)
+
+// changedFields are the fields that differ between a, earlier, and b, which
+// replaced it.
+func changedFields(a, b Earlier) []Field {
+	var out []Field
+	add := func(f Field, differ bool) {
+		if differ {
+			out = append(out, f)
+		}
+	}
+	add(FieldKind, a.Kind != b.Kind)
+	add(FieldValue, a.Value != b.Value || !bytes.Equal(a.Key, b.Key))
+	add(FieldName, a.Name != b.Name)
+	add(FieldUser, a.User != b.User)
+	add(FieldURL, a.URL != b.URL)
+	add(FieldNotes, a.Notes != b.Notes)
+	add(FieldLogins, !slices.Equal(nonEmptyLogins(a.Logins), nonEmptyLogins(b.Logins)))
+	add(FieldFile, a.File != b.File)
+	return out
+}
+
+// shownEarlier counts the earlier values of h that History shows: not those
+// that stay on another computer.
+func shownEarlier(h []Earlier) int {
+	n := 0
+	for _, e := range h {
+		if !e.Elsewhere {
+			n++
+		}
+	}
+	return n
 }
 
 // ErrNoSuchEarlier says that the item has no earlier value by that ID: it
@@ -53,6 +109,10 @@ var ErrNoSuchEarlier = errors.New("secrets: that earlier value isn't there any m
 // one of the two is an SSH key and the other isn't: a key is never made of a
 // passphrase alone, nor a passphrase of a key.
 var ErrPutBackKind = errors.New("secrets: that earlier value can't be put back on this item")
+
+// ErrHistoryChanged says that the item has an earlier value that wasn't
+// counted as Forget History asked: it came meanwhile. Nothing is forgotten.
+var ErrHistoryChanged = errors.New("secrets: another earlier value came meanwhile")
 
 // earlierOf is e, as an earlier value replaced at, on the computer from.
 func earlierOf(e entry, at time.Time, from string) (Earlier, error) {
@@ -120,7 +180,8 @@ func (v *Vault) computerName() string {
 }
 
 // History is the earlier values of the item id, the newest first, with their
-// values: what the History page shows, and Show and Copy take.
+// values: what the History page shows, and Show and Copy take. Those that
+// stay on another computer aren't in it.
 func (v *Vault) History(id string) ([]Earlier, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -129,7 +190,19 @@ func (v *Vault) History(id string) ([]Earlier, error) {
 	}
 	for _, e := range v.all() {
 		if e.ID == id {
-			return newestFirst(e.History), nil
+			out := newestFirst(slices.DeleteFunc(slices.Clone(e.History), func(h Earlier) bool { return h.Elsewhere }))
+			now, err := earlierOf(e, time.Time{}, "")
+			if err != nil {
+				return nil, err
+			}
+			for i := range out {
+				next := now
+				if i > 0 {
+					next = out[i-1]
+				}
+				out[i].Changed = changedFields(out[i], next)
+			}
+			return out, nil
 		}
 	}
 	return nil, ErrNoSuchItem
@@ -148,12 +221,25 @@ func newestFirst(h []Earlier) []Earlier {
 }
 
 // ForgetHistory forgets the earlier values of the item id: they leave it, and
-// their IDs are kept in its Forgot, so that the sync forgets them on the other
-// computers too (netmember). It can't be undone.
-func (v *Vault) ForgetHistory(id string) error {
+// their IDs are kept in its Forgot, so that the sync forgets them on the
+// other computers too (netmember). They are kept where the item never synced
+// too: a first settling that stopped between writing its pages and its record
+// sent them without the file knowing. A file that holds no sync is version 1
+// all the same, with only those IDs. It can't be undone.
+func (v *Vault) ForgetHistory(id string) error { return v.ForgetHistorySeen(id, nil) }
+
+// ForgetHistorySeen is ForgetHistory where seen are the IDs of the earlier
+// values the user was asked about: where the item has one that isn't among
+// them, it came meanwhile, and ErrHistoryChanged says so, with nothing
+// forgotten. Those that stay on another computer go whatever seen says. nil
+// seen forgets them all.
+func (v *Vault) ForgetHistorySeen(id string, seen []string) error {
 	return v.changeEntry(id, func(e *entry) error {
 		if len(e.History) == 0 {
 			return nil
+		}
+		if seen != nil && slices.ContainsFunc(e.History, func(h Earlier) bool { return !h.Elsewhere && !slices.Contains(seen, h.ID) }) {
+			return ErrHistoryChanged
 		}
 		forgot := slices.Clone(e.Forgot)
 		for _, h := range e.History {
@@ -174,7 +260,7 @@ func (v *Vault) ForgetHistory(id string) error {
 func (v *Vault) PutBack(id, earlier string) (Item, error) {
 	var out Item
 	err := v.changeEntry(id, func(e *entry) error {
-		at := slices.IndexFunc(e.History, func(h Earlier) bool { return h.ID == earlier })
+		at := slices.IndexFunc(e.History, func(h Earlier) bool { return h.ID == earlier && !h.Elsewhere })
 		if at < 0 {
 			return ErrNoSuchEarlier
 		}
@@ -254,13 +340,22 @@ func hasHistory(entries []entry) bool {
 	return slices.ContainsFunc(entries, func(e entry) bool { return len(e.History) > 0 || len(e.Forgot) > 0 })
 }
 
-// joinHistory is the earlier values of a and b, each once, by time: two
-// items kept as one keep both histories.
-func joinHistory(a, b []Earlier) []Earlier {
-	out := slices.Clone(a)
-	for _, h := range b {
-		if !slices.ContainsFunc(out, func(x Earlier) bool { return x.ID == h.ID }) {
+// joinHistory is the earlier values of a and b, each once, by time, but
+// those forgot: two items kept as one keep both histories, and what either
+// forgot stays forgotten. Of two with one ID, one with its value goes over
+// one that stays on another computer.
+func joinHistory(a, b []Earlier, forgot []string) []Earlier {
+	var out []Earlier
+	for _, h := range slices.Concat(a, b) {
+		if slices.Contains(forgot, h.ID) {
+			continue
+		}
+		at := slices.IndexFunc(out, func(x Earlier) bool { return x.ID == h.ID })
+		switch {
+		case at < 0:
 			out = append(out, h)
+		case out[at].Elsewhere && !h.Elsewhere:
+			out[at] = h
 		}
 	}
 	slices.SortStableFunc(out, func(x, y Earlier) int { return x.At.Compare(y.At) })
@@ -274,6 +369,15 @@ func joinForgot(a, b []string) []string {
 		if !slices.Contains(out, id) {
 			out = append(out, id)
 		}
+	}
+	return out
+}
+
+// cloneHistory is h, sharing nothing with it.
+func cloneHistory(h []Earlier) []Earlier {
+	out := slices.Clone(h)
+	for i := range out {
+		out[i].Logins, out[i].Key = slices.Clone(out[i].Logins), bytes.Clone(out[i].Key)
 	}
 	return out
 }

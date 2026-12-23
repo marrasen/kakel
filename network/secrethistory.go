@@ -34,7 +34,10 @@ const (
 )
 
 // SecretEarlier is an earlier value of a synced item, or a tombstone: Gone,
-// with the ID of the one forgotten and nothing else of it.
+// with the ID of the one forgotten and nothing else of it. One that is Here
+// stays on the computer it was replaced on, past the limits of the history:
+// its ID, when and where go, and no value, so that Forget History on any
+// computer reaches it.
 type SecretEarlier struct {
 	// ID is its own: random where it was made, or made from what it came
 	// of (EarlierID).
@@ -44,8 +47,10 @@ type SecretEarlier struct {
 	At   int64  `json:"at,omitzero"`
 	By   string `json:"by,omitempty"`
 	From string `json:"from,omitempty"`
-	// Gone says that it is a tombstone.
+	// Gone says that it is a tombstone, and Here that the value stays on its
+	// computer.
 	Gone bool `json:"gone,omitzero"`
+	Here bool `json:"here,omitzero"`
 	// Item is the item as it was, whole. A tombstone has none.
 	Item *SecretItem `json:"item,omitempty"`
 }
@@ -109,9 +114,11 @@ func (e SecretEarlier) Check() error {
 		return bad("earlier value's maker")
 	case len(e.From) > mostSecretFrom || !utf8.ValidString(e.From):
 		return bad("earlier value's computer")
-	case e.Gone && (e.Item != nil || e.By != "" || e.From != ""):
+	case e.Gone && (e.Item != nil || e.By != "" || e.From != "" || e.Here):
 		return bad("tombstone")
-	case !e.Gone && e.Item == nil:
+	case e.Here && e.Item != nil:
+		return bad("earlier value both here and sent")
+	case !e.Gone && !e.Here && e.Item == nil:
 		return bad("earlier value with no item")
 	}
 	if e.Item != nil {
@@ -125,27 +132,66 @@ func Tombstone(id string, at int64) SecretEarlier {
 	return SecretEarlier{ID: id, At: max(at, 0), Gone: true}
 }
 
+// StaysHere is e as it goes while its value stays on its computer: its ID,
+// when and where, and nothing of the item.
+func StaysHere(e SecretEarlier) SecretEarlier {
+	return SecretEarlier{ID: e.ID, At: e.At, By: e.By, From: e.From, Here: true}
+}
+
 // JoinHistory is the union of sets: every value and tombstone of any, each ID
 // once, sorted by time and then ID. A tombstone goes over the value of its ID,
-// and of two tombstones the earlier stays. Of two values with one ID and
-// other content, which only a fault or a forger makes, the one first by its
-// bytes stays, so every kakel keeps the same.
+// and of two tombstones the earlier stays; a value goes over one that stays
+// on its computer (Here). Of two values with one ID and other content the one
+// first by its bytes stays, so every kakel keeps the same (JoinHistoryClashes).
 func JoinHistory(sets ...[]SecretEarlier) []SecretEarlier {
+	out, _ := JoinHistoryClashes(sets...)
+	return out
+}
+
+// JoinHistoryClashes is JoinHistory, and how many values it dropped for
+// another with the same ID and other content. Values made apart never share
+// an ID: one made by an edit has a random one, and one kept of a change made
+// apart one made from the record, the version and all it said. So only a
+// fault, or a member of the network that forges, makes a clash; such a member
+// could as well forget the value. The caller says it, by record.
+func JoinHistoryClashes(sets ...[]SecretEarlier) ([]SecretEarlier, int) {
 	by := map[string]SecretEarlier{}
+	clashes := 0
+	rank := func(e SecretEarlier) int {
+		switch {
+		case e.Gone:
+			return 2
+		case e.Here:
+			return 0
+		}
+		return 1
+	}
 	for _, set := range sets {
 		for _, e := range set {
 			was, ok := by[e.ID]
-			switch {
-			case !ok:
-			case was.Gone && e.Gone:
-				if e.At >= was.At {
-					continue
+			if ok {
+				rw, re := rank(was), rank(e)
+				switch {
+				case rw != re:
+					if rw > re {
+						continue
+					}
+				case e.Gone:
+					if e.At >= was.At {
+						continue
+					}
+				default:
+					bw, be := earlierBytes(was), earlierBytes(e)
+					if bw == be {
+						continue
+					}
+					if !e.Here {
+						clashes++
+					}
+					if be >= bw {
+						continue
+					}
 				}
-			case was.Gone:
-				continue
-			case e.Gone:
-			case earlierBytes(e) >= earlierBytes(was):
-				continue
 			}
 			by[e.ID] = e
 		}
@@ -155,7 +201,7 @@ func JoinHistory(sets ...[]SecretEarlier) []SecretEarlier {
 		out = append(out, e)
 	}
 	slices.SortFunc(out, func(a, b SecretEarlier) int { return cmp.Or(cmp.Compare(a.At, b.At), strings.Compare(a.ID, b.ID)) })
-	return out
+	return out, clashes
 }
 
 // earlierBytes is e as JSON, the same on every kakel.
@@ -169,6 +215,9 @@ func earlierBytes(e SecretEarlier) string {
 
 // earlierSize is how much of a page e takes.
 func earlierSize(e SecretEarlier) int { return len(earlierBytes(e)) + 1 }
+
+// EarlierSize is how much of a page e takes, as the limits count it.
+func EarlierSize(e SecretEarlier) int { return earlierSize(e) }
 
 // HistoryPages fills pages with set, as JoinHistory sorts it: page 0 first,
 // up to its room, then 1 and on. So one set always fills the same pages. A

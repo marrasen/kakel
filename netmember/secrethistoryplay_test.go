@@ -10,13 +10,16 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/secrets"
 )
 
 // The play of earlier values (#517): edits, Put back, Forget history,
-// removals, Keep here and Let sync, computers away and locked, and stops
+// removals, Keep here and Let sync, computers away and locked, SSH keys made
+// twice and joined as one, weeks that pass so that a removal leaves only its
+// marker and an item edited while away comes back after it, and stops
 // between any two writes, in random order. It holds that:
 //
 //   - no value the user typed is lost, unless forgotten or removed;
@@ -98,17 +101,80 @@ func playHistory(t *testing.T, seed int64, steps int) {
 	// forgot the IDs of earlier values forgotten; keptNames the names of items
 	// kept on one computer only.
 	typed, forgot, keptNames := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	// how says, of each forgotten ID, the step that forgot it: to follow it.
+	how := map[string]string{}
+	lostSeen := map[string]bool{}
+	// lostWhere says, where KAKEL_HISTORY_LOST is set, which typed value is
+	// first nowhere, and where those it names are: to follow one through a
+	// seed that loses it.
+	lostWhere := func(when string) {
+		if os.Getenv("KAKEL_HISTORY_LOST") == "" {
+			return
+		}
+		have := map[string]string{}
+		for _, k := range ks {
+			all, err := p.vault(k.m).Everything()
+			p.must(err)
+			for _, e := range all {
+				have[e.Value] += fmt.Sprintf(" %s:item %s here=%v", k.m.Info.DeviceName, e.ID, e.Here)
+				for _, h := range e.History {
+					have[h.Value] += fmt.Sprintf(" %s:earlier %s of %s", k.m.Info.DeviceName, h.ID, e.ID)
+				}
+			}
+			for _, v := range removedValues(t, p, k.m) {
+				have[v] += " " + k.m.Info.DeviceName + ":removed"
+			}
+		}
+		if name := os.Getenv("KAKEL_HISTORY_ITEM"); name != "" {
+			for _, k := range ks {
+				all, _ := p.vault(k.m).Everything()
+				r, _ := k.m.Roster()
+				view, _ := p.vault(k.m).SyncedView(r.Network, k.m.Info.Device)
+				for _, e := range all {
+					if !strings.HasPrefix(e.Name, name) {
+						continue
+					}
+					var h []string
+					for _, x := range e.History {
+						h = append(h, x.ID)
+					}
+					var mks []string
+					for _, mk := range view.State.Marks {
+						if mk.Item == e.ID {
+							mks = append(mks, fmt.Sprintf("%s removed=%d joined=%v", mk.Record, mk.Removed, mk.Joined))
+						}
+					}
+					t.Logf("     %s: %s %q earlier %v forgot %v marks %v", k.m.Info.DeviceName, e.ID, e.Name, h, e.Forgot, mks)
+				}
+			}
+		}
+		for v := range typed {
+			if have[v] == "" && !lostSeen[v] {
+				lostSeen[v] = true
+				t.Logf("   %s is nowhere after %s", v, when)
+			}
+			if strings.Contains(os.Getenv("KAKEL_HISTORY_LOST"), v[:min(len(v), 12)]) {
+				t.Logf("   after %s, %s is at%s", when, v, have[v])
+			}
+		}
+	}
 	var names []string
 	n := 0
 	fresh := func(what string) string {
 		n++
 		return fmt.Sprintf("%s-%d-%d-%x", what, seed, n, rnd.Uint32())
 	}
+	// A settling is as the app's look: the SSH keys the same are joined
+	// after it (secrets.Vault.JoinSameKeys).
 	settle := func(k *histKakel) {
 		if !k.locked {
 			_, _ = k.m.SettleSecrets(p.u(k.m), p.vault(k.m))
+			_, _ = p.vault(k.m).JoinSameKeys()
 		}
 	}
+	// ahead is how far the clock has gone on, as weeks pass.
+	var ahead time.Duration
+	t.Cleanup(SetNow(func() time.Time { return time.Now().Add(ahead) }))
 	sync := func(k *histKakel) {
 		if c, err := k.m.Client(); err == nil {
 			_, _, _ = k.m.Sync(ctxOf(t), c, 0)
@@ -211,7 +277,62 @@ func playHistory(t *testing.T, seed int64, steps int) {
 			return some[rnd.Intn(len(some))], true
 		}
 		what := "nothing"
-		switch r := rnd.Intn(24); {
+		switch r := rnd.Intn(30); {
+		case r >= 24 && r < 26 && !k.locked:
+			what = "a new SSH key"
+			pass := fresh("pass")
+			name := fresh("key")
+			if _, err := p.vault(k.m).PutSSHKey(secrets.Item{Name: name}, keyFile(t, pass), pass); err == nil {
+				names = append(names, name)
+				typed[pass] = true
+			}
+		case r >= 26 && r < 27 && !k.locked:
+			// The same key and passphrase twice: two passphrases set apart
+			// leave two items of one key (row 6), and giving one the
+			// other's passphrase makes them the same, joined at the next
+			// settling.
+			// Or one key file made an SSH key on two computers, each
+			// before it has the other's.
+			it, ok := pick(func(e secrets.Export) bool { return e.Kind == secrets.SSHKey && !e.Here && e.Public != "" })
+			other, twice := pick(func(e secrets.Export) bool {
+				return e.Kind == secrets.SSHKey && !e.Here && e.ID != it.ID && e.Public == it.Public && e.Value != it.Value
+			})
+			if ok && twice {
+				what = "an SSH key made twice"
+				if _, err := p.vault(k.m).PutSSHKey(other.Item, relocked(t, other.Key, other.Value, it.Value), it.Value); err != nil {
+					t.Fatalf("seed %d, step %d: %v", seed, step, err)
+				}
+				break
+			}
+			o := ks[rnd.Intn(len(ks))]
+			if o == k || o.locked {
+				break
+			}
+			what = "an SSH key made on two computers"
+			pass, name := fresh("pass"), fresh("key")
+			file := keyFile(t, pass)
+			for _, on := range []*histKakel{k, o} {
+				if _, err := p.vault(on.m).PutSSHKey(secrets.Item{Name: name}, file, pass); err == nil {
+					typed[pass] = true
+				}
+			}
+			names = append(names, name)
+		case r >= 27 && r < 29 && !k.locked:
+			it, ok := pick(func(e secrets.Export) bool { return e.Kind == secrets.SSHKey })
+			if !ok {
+				break
+			}
+			what = "a new passphrase"
+			pass := fresh("pass")
+			if _, err := p.vault(k.m).PutSSHKey(it.Item, relocked(t, it.Key, it.Value, pass), pass); err == nil {
+				typed[pass] = true
+				if it.Here {
+					k.here[pass] = true
+				}
+			}
+		case r >= 29:
+			what = "a week passes"
+			ahead += 7 * 24 * time.Hour
 		case r < 3 && !k.locked:
 			what = "a new item"
 			name, value := fresh("name"), fresh("value")
@@ -220,7 +341,7 @@ func playHistory(t *testing.T, seed int64, steps int) {
 				typed[value] = true
 			}
 		case r < 9 && !k.locked:
-			it, ok := pick(nil)
+			it, ok := pick(func(e secrets.Export) bool { return e.Kind != secrets.SSHKey })
 			if !ok {
 				break
 			}
@@ -256,16 +377,29 @@ func playHistory(t *testing.T, seed int64, steps int) {
 				break
 			}
 			what = "history forgotten"
+			// Of an item kept here, those from before it was kept, which
+			// its record's pages hold, are forgotten on the others too.
+			synced := p.earlierIDs(k.m, false)
+			// Its value stays, where it is one still to keep: a computer
+			// behind may show as the value one forgotten elsewhere as
+			// an earlier value, which goes as it catches up. One it
+			// lists as an earlier value too, forgotten now, may be such
+			// a one: it holds the pages of the change that replaced it,
+			// not yet its record, and goes once that comes.
+			current := typed[it.Value] && !slices.ContainsFunc(it.History, func(h secrets.Earlier) bool { return h.Value == it.Value })
 			if p.vault(k.m).ForgetHistory(it.ID) == nil {
 				for _, h := range it.History {
-					if it.Here {
+					_, before := synced[h.ID]
+					if it.Here && !before {
 						k.forgotHere[it.ID] = append(k.forgotHere[it.ID], h.ID)
 					} else {
 						forgot[h.ID] = true
 					}
 					delete(typed, h.Value)
 				}
-				typed[it.Value] = true
+				if current {
+					typed[it.Value] = true
+				}
 			}
 		case r < 13 && !k.locked:
 			it, ok := pick(nil)
@@ -312,8 +446,9 @@ func playHistory(t *testing.T, seed int64, steps int) {
 				break
 			}
 			// What it holds now may go anywhere, and its earlier values where
-			// sent; those not sent are forgotten here, and never leave. What
-			// was forgotten of it is forgotten on the others too now.
+			// sent; those not sent are forgotten, those from before it was
+			// kept on the others too, and the others never leave. What was
+			// forgotten of it is forgotten on the others too now.
 			delete(k.here, it.Value)
 			for _, id := range k.forgotHere[it.ID] {
 				forgot[id] = true
@@ -322,8 +457,11 @@ func playHistory(t *testing.T, seed int64, steps int) {
 			for _, h := range it.History {
 				if send {
 					delete(k.here, h.Value)
-				} else if h.Value != it.Value {
-					delete(typed, h.Value)
+				} else {
+					forgot[h.ID] = true
+					if h.Value != it.Value {
+						delete(typed, h.Value)
+					}
 				}
 			}
 		case r < 21 && !k.locked:
@@ -363,12 +501,29 @@ func playHistory(t *testing.T, seed int64, steps int) {
 			}
 		}
 		t.Logf("step %d: %s at %s", step, what, k.m.Info.DeviceName)
+		for id := range forgot {
+			if how[id] == "" {
+				how[id] = fmt.Sprintf("step %d, %s", step, what)
+			}
+		}
 		check(step)
+		lostWhere(fmt.Sprintf("step %d", step))
 	}
 
 	// All come back, unlocked, and settle.
 	for _, k := range ks {
 		k.locked, k.away = false, 0
+	}
+	if os.Getenv("KAKEL_HISTORY_LOST") != "" {
+		// The first round as p.round has it, one write at a time.
+		for range 8 {
+			for _, k := range ks {
+				_, _ = k.m.SettleSecrets(p.u(k.m), p.vault(k.m))
+				lostWhere("the last settling at " + k.m.Info.DeviceName)
+				p.syncPaced(k.m)
+				lostWhere("the last sync at " + k.m.Info.DeviceName)
+			}
+		}
 	}
 	p.round()
 	p.round()
@@ -398,8 +553,59 @@ func playHistory(t *testing.T, seed int64, steps int) {
 	for _, k := range ks {
 		ids := p.earlierIDs(k.m, false)
 		for id := range forgot {
-			if _, ok := ids[id]; ok {
-				t.Errorf("seed %d: %s still holds a forgotten earlier value", seed, k.m.Info.DeviceName)
+			if v, ok := ids[id]; ok {
+				t.Errorf("seed %d: %s still holds the forgotten earlier value %s (%s), forgotten at %s", seed, k.m.Info.DeviceName, id, v, how[id])
+				if os.Getenv("KAKEL_HISTORY_WHERE") != "" {
+					all, _ := p.vault(k.m).Everything()
+					for _, e := range all {
+						for _, h := range e.History {
+							if h.ID == id {
+								t.Logf("   in item %s %q here=%v kind=%s forgot=%v", e.ID, e.Name, e.Here, e.Kind, e.Forgot)
+							}
+						}
+					}
+					r, _ := k.m.Roster()
+					view, _ := p.vault(k.m).SyncedView(r.Network, k.m.Info.Device)
+					for _, kp := range view.Kept {
+						t.Logf("   kept %s record %s forgot %v", kp.Item, kp.Record, kp.Forgot)
+					}
+					held, _ := k.m.Store.RecordsOf(network.KindSecret)
+					for _, sl := range held {
+						c := heldOf(t, p, k.m, sl.ID)
+						for _, e := range c.ver.History {
+							if e.ID == id {
+								t.Logf("   in page %s of %s gone=%v here=%v", sl.ID, c.ver.Of, e.Gone, e.Here)
+								if _, ok, _ := k.m.Store.Record(c.ver.Of); ok {
+									of := heldOf(t, p, k.m, c.ver.Of)
+									t.Logf("     its record: is=%v gone=%v joined=%v item=%v", of.is, of.ver.Gone, of.ver.Joined, of.ver.Item != nil)
+								} else {
+									t.Logf("     its record isn't held")
+									for _, o := range ks {
+										_, ok, _ := o.m.Store.Record(c.ver.Of)
+										r, _ := o.m.Roster()
+										view, _ := p.vault(o.m).SyncedView(r.Network, o.m.Info.Device)
+										for _, mk := range view.State.Marks {
+											if mk.Record == c.ver.Of {
+												t.Logf("     %s marks it: %+v", o.m.Info.DeviceName, mk)
+											}
+										}
+										for _, g := range view.Gone {
+											if g.Record == c.ver.Of {
+												t.Logf("     %s has it gone here", o.m.Info.DeviceName)
+											}
+										}
+										for _, kp := range view.Kept {
+											if kp.Record == c.ver.Of {
+												t.Logf("     %s keeps it here", o.m.Info.DeviceName)
+											}
+										}
+										t.Logf("     %s holds it: %v", o.m.Info.DeviceName, ok)
+									}
+								}
+							}
+						}
+					}
+				}
 			}
 		}
 	}

@@ -47,8 +47,9 @@ import (
 const HereName = "secrets-here.json"
 
 // hereVersion is the format of HereName, and hereHistoryVersion its format
-// where an item in it has earlier values (history.go): a kakel that doesn't
-// know them refuses the file, and drops none.
+// where an item in it has earlier values, or one removed had forgotten some
+// (history.go): a kakel that doesn't know them refuses the file, and drops
+// none.
 const (
 	hereVersion        = 1
 	hereHistoryVersion = 2
@@ -99,11 +100,11 @@ type Kept struct {
 	Record  string   `json:"record,omitempty"`
 	Version string   `json:"version,omitempty"`
 	From    []string `json:"from,omitempty"`
-	// Forgot are the IDs of the earlier values the item had forgotten as it
-	// was kept: no value, so that the record it was forgets the same where
-	// its pages still hold them, as the tombstones may not have gone yet
-	// (#517). What it forgets once kept is its own, as the others' copies
-	// are theirs.
+	// Forgot are the IDs of the earlier values the item kept here has
+	// forgotten, as SyncedView gives them: no value, so that the record it
+	// was forgets the same where its pages hold them, those from before it
+	// was kept (#517). Those made while it was kept were never in a page.
+	// Not written in the file: the item's own Forgot is.
 	Forgot []string `json:"forgot,omitempty"`
 }
 
@@ -116,6 +117,10 @@ type HereGone struct {
 	Version string `json:"version,omitempty"`
 	// At is when it was removed, in Unix milliseconds.
 	At int64 `json:"at"`
+	// Forgot are the IDs of the earlier values the item had forgotten: those
+	// from before it was kept are forgotten on the others too, though it
+	// was removed before the settling that says so (#517).
+	Forgot []string `json:"forgot,omitempty"`
 }
 
 // Keep is an item that goes from the vault file to this computer's own file
@@ -423,7 +428,8 @@ func (v *Vault) saveHere() error {
 		return err
 	}
 	version := hereVersion
-	if slices.ContainsFunc(v.here, func(e hereEntry) bool { return hasHistory([]entry{e.entry}) }) {
+	if slices.ContainsFunc(v.here, func(e hereEntry) bool { return hasHistory([]entry{e.entry}) }) ||
+		slices.ContainsFunc(v.hereGone, func(g HereGone) bool { return len(g.Forgot) > 0 }) {
 		version = hereHistoryVersion
 	}
 	out, err := json.MarshalIndent(hereFile{Version: version, Nonce: nonce, Sealed: box}, "", "  ")

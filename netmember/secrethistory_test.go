@@ -438,8 +438,9 @@ func TestAKeptItemsHistoryNeverLeaves(t *testing.T) {
 }
 
 // Row 43: Sync with my laptops and desktops sends the earlier values only
-// where the user ticks it; unticked they are forgotten here, and what the
-// record had before comes back.
+// where the user ticks it; unticked they are forgotten, as the question says:
+// those of while it was kept never go, and those from before it was kept are
+// forgotten on the others too, by their IDs.
 func TestLetSyncSendsTheHistoryOnlyWhenTicked(t *testing.T) {
 	for _, send := range []bool{false, true} {
 		t.Run(fmt.Sprint("send ", send), func(t *testing.T) {
@@ -453,13 +454,12 @@ func TestLetSyncSendsTheHistoryOnlyWhenTicked(t *testing.T) {
 			p.must(err)
 			p.change(p.laptop, "GitHub", "kept")
 			p.change(p.laptop, "GitHub", "three")
-			// Forgotten while kept: never sent, and the others keep it.
 			if _, err := p.laptop.LetSecretSyncWith(p.u(p.laptop), p.vault(p.laptop), to, send); err != nil {
 				t.Fatal(err)
 			}
 			p.round()
 			p.same([]string{"GitHub=three"}, p.all()...)
-			want := []string{"one"}
+			var want []string
 			if send {
 				want = []string{"kept", "one", "two"}
 			}

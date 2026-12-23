@@ -477,6 +477,7 @@ func (a *app) stateFor(w *ownWin, st State) State {
 	st.Notices = slices.DeleteFunc(slices.Clone(st.Notices), func(n Notice) bool { return n.win != w.id })
 	st.Views = slices.DeleteFunc(slices.Clone(st.Views), func(v Viewed) bool { return v.win != w.id })
 	st.Secrets.Editing = slices.DeleteFunc(slices.Clone(st.Secrets.Editing), func(e SecretEdit) bool { return e.win != w.id })
+	st.Secrets.History, st.Secrets.histories = st.Secrets.histories[w.id], nil
 	return st
 }
 

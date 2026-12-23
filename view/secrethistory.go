@@ -1,6 +1,7 @@
 package view
 
 import (
+	"slices"
 	"strings"
 	"time"
 
@@ -27,39 +28,44 @@ type historyPage struct {
 	title *widget.Label
 	about *widget.Label
 	stays *widget.Fold
-	list  *widget.List
-	// rowsAt holds the rows' card, and noneAt the words for none.
-	rowsAt, noneAt *widget.Fold
-	bar            *buttonBar
-	forget         *widget.Button
+	// list builds only the rows in view, so a history of hundreds scrolls
+	// as one of three does.
+	list *widget.VirtualList
+	// noneAt holds the words for none.
+	noneAt *widget.Fold
+	bar    *buttonBar
+	forget *widget.Button
 	// st is the page as the app published it last, and seen says it
 	// published this item's: where it goes after that, the page goes too.
 	st   *app.SecretHistory
 	id   string
 	seen bool
-	// back is the page's Back, first its first row, nil for none, and rows
-	// all of them. folded says the rows' buttons show their icons alone, as
-	// the pane's do where it is narrow.
+	// back is the page's Back. folded says the rows' buttons show their
+	// icons alone, as the pane's do where it is narrow.
 	back   *widget.Button
-	first  *historyRow
-	rows   []*historyRow
 	folded bool
+	// keys are the earlier values listed, in order, earlier each by its key,
+	// and rows the rows built for them, kept as they scroll out so each
+	// stays as it was.
+	keys    []widget.Key
+	earlier map[widget.Key]app.SecretEarlier
+	rows    map[widget.Key]*historyRow
+	// made are the rows made since the page opened, also those that went.
+	made []*historyRow
 }
 
 func newHistoryPage(p *secretsPane) *historyPage {
-	h := &historyPage{p: p, title: widget.NewLabel("History"), about: faintLabel(""), list: widget.NewList(), bar: newButtonBar()}
+	h := &historyPage{p: p, title: widget.NewLabel("History"), about: faintLabel(""), bar: newButtonBar(),
+		earlier: map[widget.Key]app.SecretEarlier{}, rows: map[widget.Key]*historyRow{}}
+	h.list = widget.NewVirtualList(h.build)
+	h.list.Estimate = 48
 	h.about.Fades = true
 	stays := faintLabel("Some of them stay on this computer only: your network holds as many earlier values as it can.")
 	stays.Color = widget.ToastWarningInk
-	h.stays = widget.NewFold(stays, false)
-	card := widget.NewCard(h.list)
-	card.Padding = settingsTablePad
-	// With no rows, the card folds away as the words that say so fold in
-	// under it: neither lies over the other as the last rows shrink out.
-	h.rowsAt = widget.NewFold(card, false)
-	none := widget.NewCard(faintLabel("No earlier values. Each change keeps here the value it replaces."))
-	none.Padding = settingsTablePad
-	h.noneAt = widget.NewFold(none, false)
+	h.stays = widget.NewFold(under(stays, historyNotePad), false)
+	// With no rows, the words that say so fold in as the last rows shrink
+	// out of the list.
+	h.noneAt = widget.NewFold(under(faintLabel("No earlier values. Each change keeps here the value it replaces."), historyNotePad), false)
 	h.forget = iconButton(icon.Eraser, "Forget History…")
 	h.forget.Kind = widget.ButtonQuietDanger
 	h.forget.OnClick = func(u *gunim.UI) gunim.Intent {
@@ -68,55 +74,102 @@ func newHistoryPage(p *secretsPane) *historyPage {
 		}
 		return nil
 	}
-	h.node = p.subPage(h.title, settingsPage(ntColumn(h.about, h.stays, h.rowsAt, h.noneAt)), h.bar)
+	body := folded(under(h.about, syncStripPad), h.stays, h.noneAt, h.list).Grow(h.list, 1)
+	h.node = p.subPage(h.title, body, h.bar)
 	h.back = p.backs[len(p.backs)-1]
 	return h
+}
+
+// historyNotePad is the room round the page's words above its rows, and
+// historyRowPad round each row, inside it, so a row that grows in or shrinks
+// out has room to as it scales.
+var (
+	historyNotePad = theme.Insets("kakel.secrets.history.note", geom.Insets{Left: 12, Right: 12, Bottom: 10})
+	historyRowPad  = theme.Insets("kakel.secrets.history.row", geom.Insets{Left: 12, Right: 4})
+)
+
+// build makes the row of the earlier value k as it comes into view, or
+// gives back the one made before, as it was.
+func (h *historyPage) build(k widget.Key) gunim.Node {
+	if r := h.rows[k]; r != nil {
+		return r
+	}
+	e, ok := h.earlier[k]
+	if !ok || h.st == nil {
+		return &emptyNode{}
+	}
+	r := newHistoryRow(h.st.ID, e.ID)
+	r.fold(h.folded, nil)
+	r.show(*h.st, e, nil)
+	h.rows[k] = r
+	h.made = append(h.made, r)
+	return r
+}
+
+// first is the first row, nil where there is none or it isn't built.
+func (h *historyPage) first() *historyRow {
+	if len(h.keys) == 0 {
+		return nil
+	}
+	return h.rows[h.keys[0]]
 }
 
 // focusTarget is what takes the keyboard on the page: the first row's Show,
 // or Hide, and Back where there is no row, as once the history is forgotten.
 func (h *historyPage) focusTarget() gunim.Node {
-	if h.first != nil {
-		if h.first.hideAt.Open() {
-			return h.first.hideAt
+	if first := h.first(); first != nil {
+		if first.hideAt.Open() {
+			return first.hideAt
 		}
-		return h.first.showAt
+		return first.showAt
 	}
 	return h.back
 }
 
 // show shows the page as the app has it, nil for none.
 func (h *historyPage) show(st *app.SecretHistory, u *gunim.UI) {
-	if st == nil || st.ID != h.id {
-		// Kept as the page goes, as its words are.
+	if st == nil {
+		// Gone, as the page went, the secrets locked or the item was
+		// removed: its words stay as it slides away, but no value does.
+		h.wipe()
+		return
+	}
+	if st.ID != h.id {
+		// Not this page's item: another opening, on its way.
 		return
 	}
 	h.st, h.seen = st, true
 	h.title.Text = "History of " + st.Name
 	switch {
 	case st.Here:
-		h.about.Text = "Earlier values, the newest first. Like the item, they are kept on this computer only."
+		h.about.Text = "Earlier values, the newest first. Those from while it is kept on this computer only stay here. Those from before are on your other laptops and desktops too."
 	case h.p.st.Sync.Syncs:
 		h.about.Text = "Earlier values, the newest first, on all your laptops and desktops. They stay until you forget them."
 	default:
 		h.about.Text = "Earlier values, the newest first. They stay until you forget them."
 	}
 	h.stays.SetOpen(st.Stays, u)
-	h.first, h.rows = nil, h.rows[:0]
-	widget.Sync(h.list, u, st.Earlier, func(e app.SecretEarlier) widget.Key { return widget.Key(e.ID) },
-		func(e app.SecretEarlier) *historyRow {
-			r := newHistoryRow(st.ID, e.ID)
-			r.fold(h.folded, nil)
-			r.show(*st, e, nil)
-			h.firstIs(r, e, st)
-			return r
-		},
-		func(r *historyRow, e app.SecretEarlier, u *gunim.UI) { r.show(*st, e, u); h.firstIs(r, e, st) })
-	h.rowsAt.SetOpen(len(st.Earlier) > 0, u)
+	clear(h.earlier)
+	h.keys = h.keys[:0]
+	for _, e := range st.Earlier {
+		k := widget.Key(e.ID)
+		h.earlier[k] = e
+		h.keys = append(h.keys, k)
+	}
+	for k, r := range h.rows {
+		if e, ok := h.earlier[k]; ok {
+			r.show(*st, e, u)
+		} else {
+			// It shrinks out as it goes, and isn't built again.
+			delete(h.rows, k)
+		}
+	}
+	h.list.SetKeys(slices.Clone(h.keys), u)
 	h.noneAt.SetOpen(st.Read && len(st.Earlier) == 0, u)
-	if h.first == nil && u != nil && h.p.page == "history" && u.Focused() == nil {
+	if f := focusedIn(u); len(st.Earlier) == 0 && u != nil && h.p.page == "history" && (f == nil || f == gunim.Node(h.forget) || h.inRows(f)) {
 		// The rows that had the keyboard went, as the history was
-		// forgotten: Back has it, not nothing.
+		// forgotten, and Forget History… with them: Back has it, not
+		// nothing.
 		u.Focus(h.back)
 	}
 	switch {
@@ -129,13 +182,35 @@ func (h *historyPage) show(st *app.SecretHistory, u *gunim.UI) {
 	}
 }
 
-// firstIs notes r as a row, and as the first, where e is the first earlier
-// value.
-func (h *historyPage) firstIs(r *historyRow, e app.SecretEarlier, st *app.SecretHistory) {
-	h.rows = append(h.rows, r)
-	if len(st.Earlier) > 0 && st.Earlier[0].ID == e.ID {
-		h.first = r
+// wipe forgets every value the page's rows show, at once: the page went.
+func (h *historyPage) wipe() {
+	for _, r := range h.made {
+		r.wipe()
 	}
+}
+
+// focusedIn is what has the keyboard in u, nil for nothing or no u.
+func focusedIn(u *gunim.UI) gunim.Node {
+	if u == nil {
+		return nil
+	}
+	return u.Focused()
+}
+
+// inRows reports whether n is a part of a row the page has had since it
+// opened, one that takes the keyboard.
+func (h *historyPage) inRows(n gunim.Node) bool {
+	for _, r := range h.made {
+		if n == gunim.Node(r.showAt) || n == gunim.Node(r.hideAt) || n == gunim.Node(r.value) || n == gunim.Node(r.more) {
+			return true
+		}
+		for _, b := range r.buttons {
+			if n == gunim.Node(b) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // fold folds the rows' buttons to their icons, or unfolds them, as the pane
@@ -147,30 +222,27 @@ func (h *historyPage) fold(folded bool, u *gunim.UI) {
 	}
 }
 
-// fold folds the row's buttons to their icons, each with its label as its
-// tooltip then.
+// fold folds the row's buttons to their icons, or unfolds them. Each says,
+// in its tooltip and to a screen reader, which earlier value it is for.
 func (r *historyRow) fold(folded bool, u *gunim.UI) {
 	for _, b := range r.buttons {
 		b.SetLabelFolded(folded, u)
-		b.Tooltip = ""
-		if folded {
-			b.Tooltip = b.Label
-		}
 	}
 }
 
 // openHistory opens History on the item it, and asks for its earlier values.
 func (p *secretsPane) openHistory(it app.SecretItem, u *gunim.UI) {
 	h := p.history
-	if h.id != it.ID {
-		// Another item's: its rows go before the page comes.
-		widget.Sync(h.list, nil, []app.SecretEarlier(nil), func(e app.SecretEarlier) widget.Key { return widget.Key(e.ID) },
-			func(app.SecretEarlier) *historyRow { return nil }, func(*historyRow, app.SecretEarlier, *gunim.UI) {})
-	}
-	h.id, h.seen, h.st, h.first = it.ID, false, nil, nil
+	// The rows of before go before the page comes: it opens anew, at its
+	// top, every value hidden.
+	h.wipe()
+	h.list.SetKeys(nil, nil)
+	h.list.JumpTo(0)
+	clear(h.rows)
+	clear(h.earlier)
+	h.id, h.seen, h.st, h.keys, h.made = it.ID, false, nil, h.keys[:0], nil
 	h.title.Text, h.about.Text = "History of "+it.Name, ""
 	h.stays.SetOpen(false, nil)
-	h.rowsAt.SetOpen(false, nil)
 	h.noneAt.SetOpen(false, nil)
 	h.bar.set("Looking…", nil)
 	p.open("history", h.node, h.list, u)
@@ -180,28 +252,31 @@ func (p *secretsPane) openHistory(it app.SecretItem, u *gunim.UI) {
 // historyGone reports whether the page's item, or its history, went since
 // the page was shown: removed, or the secrets locked.
 func (h *historyPage) gone(st *app.SecretHistory) bool {
-	return h.seen && (st == nil || st.ID != h.id)
+	return h.seen && st == nil
 }
 
 // historyValuePad is the room round a value shown, under its row.
 var historyValuePad = theme.Insets("kakel.secrets.history.value", geom.Insets{Top: 4, Bottom: 12})
 
-// historyRow is an earlier value: when and where it was replaced, what it
-// was named then, and its value folded under it while shown.
+// historyRow is an earlier value: when and where it was replaced, what the
+// change changed, and its value folded under it while shown.
 type historyRow struct {
 	*widget.Flex
 	when, detail   *widget.Label
-	value          *widget.Label
+	value, more    *widget.Label
 	valueAt        *widget.Fold
 	showAt, hideAt *widget.Fold
 	copyB, put     *widget.Button
 	buttons        []*widget.Button
+	// shown is what the row last showed.
+	shown bool
 }
 
 func newHistoryRow(item, earlier string) *historyRow {
-	r := &historyRow{when: widget.NewLabel(""), detail: faintLabel(""), value: widget.NewLabel("")}
+	r := &historyRow{when: widget.NewLabel(""), detail: faintLabel(""), value: widget.NewLabel(""), more: faintLabel("")}
 	r.detail.Size, r.detail.Fades = widget.CaptionSize, true
 	r.value.Face, r.value.Selectable, r.value.Fades = widget.MonoFont, true, true
+	r.more.Fades, r.more.Selectable = true, true
 	small := func(ic *icon.Icon, label string, in gunim.Intent) *widget.Button {
 		b := iconButton(ic, label)
 		b.Small, b.Ghost = true, true
@@ -223,8 +298,12 @@ func newHistoryRow(item, earlier string) *historyRow {
 	acts.Cross, acts.Gap = widget.CrossCenter, settingsButtons
 	top := widget.Row(text, acts).Grow(text, 1)
 	top.Cross, top.Gap = widget.CrossCenter, settingsButtons
-	r.valueAt = widget.NewFold(under(r.value, historyValuePad), false)
-	r.Flex = widget.Column(top, r.valueAt)
+	shown := widget.Column(r.value, r.more)
+	shown.Cross, shown.Gap = widget.CrossStretch, settingsButtons
+	r.valueAt = widget.NewFold(under(shown, historyValuePad), false)
+	in := widget.Column(top, r.valueAt)
+	in.Cross = widget.CrossStretch
+	r.Flex = widget.Column(under(in, historyRowPad))
 	r.Cross = widget.CrossStretch
 	return r
 }
@@ -234,17 +313,49 @@ func (r *historyRow) show(st app.SecretHistory, e app.SecretEarlier, u *gunim.UI
 	r.detail.Text = earlierDetail(st, e)
 	if e.Shown {
 		// Kept as it folds away, so the value goes with it.
-		r.value.Text = earlierValue(e)
+		r.value.Text, r.more.Text = earlierValue(e), earlierMore(e)
 	}
 	r.valueAt.SetOpen(e.Shown, u)
 	r.showAt.SetOpen(!e.Shown, u)
 	r.hideAt.SetOpen(e.Shown, u)
 	if !e.Shown && !r.valueAt.Closing() {
-		r.value.Text = ""
+		r.value.Text, r.more.Text = "", ""
+	}
+	if f := focusedIn(u); f != nil && e.Shown != r.shown {
+		// The button pressed folds away as the other comes: the keyboard
+		// goes with it, not into a button folded to nothing.
+		show, hide := r.buttons[0], r.buttons[1]
+		switch {
+		case e.Shown && (f == gunim.Node(show) || f == gunim.Node(r.showAt)):
+			u.Focus(hide)
+		case !e.Shown && (f == gunim.Node(hide) || f == gunim.Node(r.hideAt)):
+			u.Focus(show)
+		}
+	}
+	r.shown = e.Shown
+	// Each button says which earlier value it is for, as a row of them
+	// sounds alike.
+	of := earlierWhen(e, time.Now())
+	for _, b := range r.buttons {
+		b.Tooltip = b.Label + ": the value from " + of
+	}
+	r.put.Disabled = e.NoPutBack
+	r.put.Why = ""
+	if r.put.Disabled {
+		r.put.Why = "An SSH key and a passphrase can't take each other's place, so this one can't be put back."
 	}
 	if u != nil {
 		u.Invalidate()
 	}
+}
+
+// wipe forgets the value the row shows, at once, and folds it shut.
+func (r *historyRow) wipe() {
+	r.value.Text, r.more.Text = "", ""
+	r.valueAt.SetOpen(false, nil)
+	r.showAt.SetOpen(true, nil)
+	r.hideAt.SetOpen(false, nil)
+	r.shown = false
 }
 
 // earlierWhen says when and where an earlier value was replaced: "12
@@ -262,27 +373,86 @@ func earlierWhen(e app.SecretEarlier, now time.Time) string {
 	return s
 }
 
-// earlierDetail says what the item was then, where it differs from now:
-// another name, who it signed in as, or another kind.
+// earlierDetail says what the change that replaced e changed, and, where
+// it changed them, what the item was named, who it was for and what it was:
+// "Name and notes changed, was named Work mail". With nothing said of the
+// change, it was the value.
 func earlierDetail(st app.SecretHistory, e app.SecretEarlier) string {
-	var parts []string
-	if e.Name != "" && e.Name != st.Name {
-		parts = append(parts, "named "+e.Name)
+	changed := e.Changed
+	if len(changed) == 0 {
+		changed = []secrets.Field{secrets.FieldValue}
 	}
-	if e.User != "" {
-		parts = append(parts, "for "+e.User)
+	var what []string
+	for _, f := range changed {
+		if w := fieldWord(f, e.Kind); w != "" {
+			what = append(what, w)
+		}
 	}
-	if e.Kind != st.Kind && e.Kind != "" {
-		parts = append(parts, "a "+kindName(e.Kind))
+	if len(what) == 0 {
+		what = []string{fieldWord(secrets.FieldValue, e.Kind)}
 	}
-	if e.Kind == secrets.SSHKey {
-		parts = append(parts, "the key with its passphrase")
+	s := joinWords(what) + " changed"
+	var was []string
+	if slices.Contains(changed, secrets.FieldKind) && e.Kind != "" {
+		was = append(was, "was a "+kindName(e.Kind))
 	}
-	if len(parts) == 0 {
-		return ""
+	if slices.Contains(changed, secrets.FieldName) && e.Name != "" {
+		was = append(was, "was named "+e.Name)
 	}
-	s := strings.Join(parts, ", ")
+	if slices.Contains(changed, secrets.FieldUser) {
+		if e.User == "" {
+			was = append(was, "was for nobody")
+		} else {
+			was = append(was, "was for "+e.User)
+		}
+	}
+	if len(was) > 0 {
+		s += ", " + strings.Join(was, ", ")
+	}
 	return strings.ToUpper(s[:1]) + s[1:]
+}
+
+// fieldWord is a field as a row says it changed: the value as the kind
+// calls it.
+func fieldWord(f secrets.Field, k secrets.Kind) string {
+	switch f {
+	case secrets.FieldValue:
+		switch k {
+		case secrets.SSHKey:
+			return "key and passphrase"
+		case secrets.Passphrase:
+			return "passphrase"
+		case secrets.Note:
+			return "text"
+		}
+		return "password"
+	case secrets.FieldKind:
+		return "kind"
+	case secrets.FieldName:
+		return "name"
+	case secrets.FieldUser:
+		return "user"
+	case secrets.FieldURL:
+		return "address"
+	case secrets.FieldNotes:
+		return "notes"
+	case secrets.FieldLogins:
+		return "places to sign in"
+	case secrets.FieldFile:
+		return "key file"
+	}
+	return ""
+}
+
+// joinWords is words as a list in a sentence: "a", "a and b", "a, b and c".
+func joinWords(words []string) string {
+	switch len(words) {
+	case 0:
+		return ""
+	case 1:
+		return words[0]
+	}
+	return strings.Join(words[:len(words)-1], ", ") + " and " + words[len(words)-1]
 }
 
 // kindName is a kind of secret as the History page says it.
@@ -308,33 +478,62 @@ func earlierValue(e app.SecretEarlier) string {
 	return e.Value
 }
 
+// earlierMore is what Show shows of an earlier value beside the value itself:
+// its notes and its places to sign in, where the change changed them.
+func earlierMore(e app.SecretEarlier) string {
+	var parts []string
+	if slices.Contains(e.Changed, secrets.FieldNotes) {
+		if e.Notes == "" {
+			parts = append(parts, "It had no notes.")
+		} else {
+			parts = append(parts, "Notes: "+e.Notes)
+		}
+	}
+	if slices.Contains(e.Changed, secrets.FieldLogins) {
+		if len(e.Logins) == 0 {
+			parts = append(parts, "It signed in nowhere.")
+		} else {
+			parts = append(parts, "Signed in to "+joinWords(e.Logins)+".")
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
 // confirmForgetHistory asks before forgetting an item's earlier values: it
-// can't be undone, and it reaches every computer.
+// can't be undone, and it reaches every computer. It forgets those it counts,
+// and no other that comes meanwhile.
 func (w *Window) confirmForgetHistory(h app.SecretHistory, u *gunim.UI) {
 	d := widget.NewDialog("Forget the history of " + h.Name + "?")
-	n := words.Count(len(h.Earlier), "earlier value")
-	text := "Its " + n + " go from this computer. This can't be undone."
+	its := "Its " + words.Count(len(h.Earlier), "earlier value") + " go"
+	if len(h.Earlier) == 1 {
+		its = "Its earlier value goes"
+	}
+	text := its + " from this computer. This can't be undone."
 	switch {
 	case h.Here:
-		text = "Its " + n + " go. They were kept on this computer only, as the item is. This can't be undone."
+		text = its + " from this computer, and those from before it was kept here from your other laptops and desktops too. This can't be undone."
 	case w.vault.Sync.Syncs:
-		text = "Its " + n + " go from this computer and from all your other laptops and desktops, also those that are off or locked now. This can't be undone."
+		text = its + " from this computer and from all your other laptops and desktops, also those that are off or locked now. This can't be undone."
 	case w.vault.Sync.Shown:
-		text = "Its " + n + " go from this computer, and from your other laptops and desktops once syncing is on. This can't be undone."
+		text = its + " from this computer, and from your other laptops and desktops once syncing is on. This can't be undone."
+	}
+	seen := make([]string, 0, len(h.Earlier))
+	for _, e := range h.Earlier {
+		seen = append(seen, e.ID)
 	}
 	d.Body = widget.NewLabel(text)
 	d.SetButtons("Forget", "Cancel")
 	d.Danger = true
-	d.OnAccept, d.OnDismiss = widget.Sends(app.ForgetSecretHistory{ID: h.ID}), widget.Sends(app.DialogClosed{})
+	d.OnAccept, d.OnDismiss = widget.Sends(app.ForgetSecretHistory{ID: h.ID, Seen: seen}), widget.Sends(app.DialogClosed{})
 	w.openDialog(d, u)
 }
 
 // letSyncDialog asks before syncing an item kept on this computer only that
 // has earlier values: they go too only where the tick says so, and are
-// forgotten here otherwise.
+// forgotten otherwise, on the others too.
 func (w *Window) letSyncDialog(it app.SecretItem, u *gunim.UI) {
 	d := widget.NewDialog("Sync " + it.Name + " again?")
-	said := widget.NewLabel("It has " + words.Count(it.Earlier, "earlier value") + ", kept on this computer only.")
+	said := widget.NewLabel("It has " + words.Count(it.Earlier, "earlier value") + ".")
 	then := widget.NewLabel(letSyncThen(it.Earlier, false))
 	then.Fades = true
 	tick := widget.NewCheckbox("Send its earlier values too")
@@ -357,11 +556,11 @@ func (w *Window) letSyncDialog(it app.SecretItem, u *gunim.UI) {
 func letSyncThen(n int, send bool) string {
 	switch {
 	case send && n == 1:
-		return "It goes to your other computers with the item."
+		return "Its earlier value goes to your other laptops and desktops with it."
 	case send:
-		return "They go to your other computers with the item."
+		return "Its earlier values go to your other laptops and desktops with it."
 	case n == 1:
-		return "It doesn't go, and is forgotten here."
+		return "Its earlier value is forgotten, here and on your other laptops and desktops."
 	}
-	return "They don't go, and are forgotten here."
+	return "Its earlier values are forgotten, here and on your other laptops and desktops."
 }

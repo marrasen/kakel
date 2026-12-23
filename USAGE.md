@@ -2460,8 +2460,10 @@ and forgotten as the secrets lock.
   keys are used up.
 - **A key in Secrets twice.** Adding a key Secrets has already says so, and
   adds nothing. The same key made an SSH key on two computers at once becomes
-  one at the next sync, where its passphrase is the same on both; with two
-  passphrases both stay, as each opens a file somewhere.
+  one at the next sync, where its passphrase is the same on both, with the
+  notes, places to sign in and earlier values of both; every computer keeps
+  the same one, and the other isn't in Recently deleted, as you removed
+  nothing. With two passphrases both stay, as each opens a file somewhere.
 - **A synced SSH key never unlocks your secrets**: it would let each of your
   computers open them. Add a key kept on this computer only for that.
   If a key that unlocks this computer's secrets comes from another computer,
@@ -2473,18 +2475,25 @@ and forgotten as the secrets lock.
 
 Each item keeps every value it had, until you forget them. **History** in a
 row's ⋯ menu lists them, the newest first, each with when and on which
-computer it was replaced. It works with syncing off too.
+computer it was replaced, and what changed: *Password changed*, *Name and
+notes changed, was named Work mail*, *User changed, was for robin*. It works
+with syncing off too. Each window has a History of its own.
 
 - **Show** folds the value open under its row, and **Hide** folds it away.
   **Copy** puts it on the clipboard for 30 seconds, as Copy of the item does.
-  For an SSH key, they show and copy its passphrase.
+  For an SSH key, they show and copy its passphrase. Where the notes or the
+  places to sign in changed, Show shows what they were too. Back, the lock or
+  closing the window hides every value again.
 - **Put Back** makes the item as it was then: every field, and for an SSH key
   the key and its passphrase together. That is a change too, so what it
-  replaces goes into History.
+  replaces goes into History. An earlier passphrase of a key file that has
+  since become an SSH key can be shown and copied, but not put back.
 - **Forget History…** asks first. It clears the history here and on all your
   other laptops and desktops, also those that are off or locked now: they
   forget it as they are next reached and unlocked. It can't be undone. A value
-  replaced on another computer before it heard of the forgetting is kept.
+  replaced on another computer before it heard of the forgetting is kept. If
+  a value comes in while it asks, nothing is forgotten, and it says so: ask
+  again.
 - Every field counts: a new name, user or note keeps the item as it was. A
   save that changes nothing keeps nothing. Syncing, and kakel naming an item
   after its computer, as *GitHub (robin-laptop)*, keep nothing either.
@@ -2492,13 +2501,16 @@ computer it was replaced. It works with syncing off too.
 - An item under **Recently deleted** keeps its history, and **Put Back**
   brings it back with it. Removed for good, it goes with the item.
 - **An item kept on this computer only** keeps its history on this computer
-  only too. **Sync with my laptops and desktops** then asks: the tick **Send
-  its earlier values too** is off. Unticked, they are forgotten here.
+  only too. **Forget History…** on it forgets those it had before it was kept
+  on your other laptops and desktops too. **Sync with my laptops and
+  desktops** then asks: the tick **Send its earlier values too** is off.
+  Unticked, they are forgotten, here and on the others.
 - **The export** has no history, and says so where an item has one. A
   backup of the vault file has the history as it was.
 - **Limits.** Your network holds a great many earlier values, up to 32 MiB.
   Past that, or for one too large by itself, they stay on this computer, and
-  History says so. The change itself syncs as ever.
+  History says so. The change itself syncs as ever, and Forget History on
+  another computer still reaches them.
 - **After a computer is removed**, the list of what to change says that it
   could also read the earlier values.
 - A kakel from before History refuses a vault file that has one, rather than

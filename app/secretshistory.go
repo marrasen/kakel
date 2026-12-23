@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"slices"
 	"time"
 
@@ -11,10 +12,12 @@ import (
 )
 
 // History (#517, review/secret-history.md): each item's earlier values, the
-// newest first, with Show, Copy and Put Back, and Forget History. The window
-// is sent them without their values, and a value only while the user shows
-// it, as the list is. Each is read and written off the program's goroutine,
-// which never waits for the files.
+// newest first, with Show, Copy and Put Back, and Forget History. Each window
+// has a History page of its own: what one shows, another doesn't, and it goes
+// as the window, or its Secrets tab, closes, or the secrets lock. The window
+// is sent the earlier values without their values, and a value only while the
+// user shows it, as the list is. Each is read and written off the program's
+// goroutine, which never waits for the files.
 
 // SecretHistory is the History page: the earlier values of one item.
 type SecretHistory struct {
@@ -37,21 +40,30 @@ type SecretEarlier struct {
 	// that isn't known.
 	At   time.Time
 	From string
-	// Name, User and Kind are the item's, as they were.
+	// Name, User and Kind are the item's, as they were, and Changed the
+	// fields the change that replaced it changed.
 	Name, User string
 	Kind       secrets.Kind
-	// Shown says the user asked to see it, and Value is it then. For an SSH
-	// key, it is the passphrase; Empty says there was none, or no value.
-	Shown bool
-	Value string
-	Empty bool
+	Changed    []secrets.Field
+	// Shown says the user asked to see it, and Value is it then: for an SSH
+	// key, the passphrase. Notes and Logins are the item's as they were,
+	// sent only while it is shown, and only where the change changed them.
+	// Empty says there was no value.
+	Shown  bool
+	Value  string
+	Notes  string
+	Logins []string
+	Empty  bool
+	// NoPutBack says it can't be put back on the item as it is now: one is
+	// an SSH key and the other isn't.
+	NoPutBack bool
 }
 
 // Intents for History.
 type (
-	// ShowSecretHistory reads the earlier values of the item ID, for the
-	// History page; CloseSecretHistory says the page went, and what it
-	// showed is forgotten.
+	// ShowSecretHistory opens the History page on the item ID, its values
+	// hidden; CloseSecretHistory says the page went, and what it showed is
+	// forgotten.
 	ShowSecretHistory  struct{ ID string }
 	CloseSecretHistory struct{}
 	// ShowEarlierValue shows the earlier value Earlier of the item ID in
@@ -67,122 +79,176 @@ type (
 	// replaces becomes an earlier value.
 	PutEarlierBack struct{ ID, Earlier string }
 	// ForgetSecretHistory forgets the earlier values of the item ID, here
-	// and on the other computers. The window asked first.
-	ForgetSecretHistory struct{ ID string }
+	// and on the other computers. The window asked first, about Seen: where
+	// another came meanwhile, it asks again.
+	ForgetSecretHistory struct {
+		ID   string
+		Seen []string
+	}
 )
 
-// secretHistory is the History page's state: the item it shows, the earlier
+// secretHistory is a window's History page: the item it shows, the earlier
 // values shown, and the read of them that runs.
 type secretHistory struct {
-	id             string
+	id, name       string
 	shown          map[string]bool
 	reading, again bool
 	read           bool
 	earlier        []SecretEarlier
-	values         map[string]string
+	values         map[string]secrets.Earlier
 }
 
 func (a *app) secretsHistoryIntent(in any) bool {
+	win := a.frontID()
 	switch in := in.(type) {
 	case ShowSecretHistory:
-		a.showSecretHistory(in.ID)
+		a.showSecretHistory(win, in.ID)
 	case CloseSecretHistory:
-		a.history = secretHistory{}
-		a.st.Secrets.History = nil
+		a.closeHistory(win)
 	case ShowEarlierValue:
-		a.showEarlierValue(in.ID, in.Earlier, !in.Hide)
+		a.showEarlierValue(win, in.ID, in.Earlier, !in.Hide)
 	case CopyEarlierValue:
 		a.copyEarlierValue(in.ID, in.Earlier)
 	case PutEarlierBack:
 		a.putEarlierBack(in.ID, in.Earlier)
 	case ForgetSecretHistory:
-		a.forgetSecretHistory(in.ID)
+		a.forgetSecretHistory(win, in.ID, in.Seen)
 	default:
 		return false
 	}
 	return true
 }
 
-// showSecretHistory opens the History page on the item id.
-func (a *app) showSecretHistory(id string) {
-	a.withSecrets("Couldn't show the history", func(v *secrets.Vault) error {
-		if a.history.id != id {
-			a.history = secretHistory{id: id, shown: map[string]bool{}}
+// closeHistory forgets the History page of the window win, and all it showed.
+func (a *app) closeHistory(win int) {
+	if h := a.history[win]; h != nil {
+		clear(h.values)
+		delete(a.history, win)
+	}
+	a.publishHistory()
+}
+
+// historiesGone forgets the History pages of windows with no Secrets tab
+// left: the tab, or the window, closed.
+func (a *app) historiesGone() {
+	for win := range a.history {
+		if !slices.ContainsFunc(a.liveWins(), func(w *ownWin) bool {
+			return w.id == win && slices.ContainsFunc(a.panesIn(w), func(p Pane) bool { return p.Kind == KindSecrets })
+		}) {
+			a.closeHistory(win)
 		}
+	}
+}
+
+// showSecretHistory opens the History page of the window win on the item id,
+// every value hidden.
+func (a *app) showSecretHistory(win int, id string) {
+	a.withSecrets("Couldn't show the history", func(v *secrets.Vault) error {
+		a.closeHistory(win)
+		if a.history == nil {
+			a.history = map[int]*secretHistory{}
+		}
+		a.history[win] = &secretHistory{id: id, name: a.secretName(id), shown: map[string]bool{}}
 		a.publishHistory()
-		a.readHistory(v)
+		a.readHistory(v, win)
 		return nil
 	})
 }
 
-// readHistory reads the history shown again, off the program's goroutine, and
-// publishes it: one read at a time.
-func (a *app) readHistory(v *secrets.Vault) {
-	if a.history.id == "" {
+// readHistory reads the history the window win shows again, off the
+// program's goroutine, and publishes it: one read at a time.
+func (a *app) readHistory(v *secrets.Vault, win int) {
+	h := a.history[win]
+	if h == nil {
 		return
 	}
-	if a.history.reading {
-		a.history.again = true
+	if h.reading {
+		h.again = true
 		return
 	}
-	a.history.reading = true
-	id := a.history.id
+	h.reading = true
+	id := h.id
 	go func() {
-		h, err := v.History(id)
+		got, err := v.History(id)
 		a.toLoop(func() {
-			a.history.reading = false
-			if a.history.id != id || a.secrets != v {
+			h.reading = false
+			if a.history[win] != h || a.secrets != v || v.Locked() {
+				return
+			}
+			if errors.Is(err, secrets.ErrNoSuchItem) {
+				// Removed meanwhile, maybe on another computer: the page
+				// goes, and says why.
+				a.secretNotice(NoticePlain, h.name+" was removed", "Maybe on another computer. Its History is closed.",
+					"secrets: an item whose History was open was removed")
+				a.closeHistory(win)
 				return
 			}
 			if err != nil {
-				// Removed meanwhile, or locked: the page goes.
 				log.Printf("secrets: couldn't read an item's history: %v", err)
-				a.history = secretHistory{}
-				a.st.Secrets.History = nil
+				a.closeHistory(win)
 				return
 			}
-			a.history.read = true
-			a.history.earlier = a.history.earlier[:0]
-			values := map[string]string{}
-			for _, e := range h {
-				a.history.earlier = append(a.history.earlier, SecretEarlier{ID: e.ID, At: e.At, From: e.From,
-					Name: e.Name, User: e.User, Kind: e.Kind, Empty: e.Value == ""})
-				if a.history.shown[e.ID] {
-					values[e.ID] = e.Value
+			h.read = true
+			h.earlier = h.earlier[:0]
+			clear(h.values)
+			values := map[string]secrets.Earlier{}
+			kind := a.secretKind(id)
+			for _, e := range got {
+				h.earlier = append(h.earlier, SecretEarlier{ID: e.ID, At: e.At, From: e.From, Name: e.Name, User: e.User,
+					Kind: e.Kind, Changed: e.Changed, Empty: e.Value == "",
+					NoPutBack: (e.Kind == secrets.SSHKey) != (kind == secrets.SSHKey) || e.Kind == secrets.VaultKey})
+				if h.shown[e.ID] {
+					values[e.ID] = e
 				}
 			}
-			a.history.values = values
+			h.values = values
 			a.publishHistory()
-			if a.history.again {
-				a.history.again = false
-				a.readHistory(v)
+			if h.again {
+				h.again = false
+				a.readHistory(v, win)
 			}
 		})
 	}()
 }
 
-// publishHistory puts the History page in the state, with the values shown.
-func (a *app) publishHistory() {
-	h := a.history
-	if h.id == "" {
-		a.st.Secrets.History = nil
-		return
-	}
-	out := &SecretHistory{ID: h.id, Read: h.read, Stays: a.sync.historyHere[h.id]}
+// secretKind is the kind of the item id, as the list has it.
+func (a *app) secretKind(id string) secrets.Kind {
 	for _, it := range a.st.Secrets.Items {
-		if it.ID == h.id {
-			out.Name, out.Kind, out.Here = it.Name, it.Kind, it.Here
+		if it.ID == id {
+			return it.Kind
 		}
 	}
-	for _, e := range h.earlier {
-		if h.shown[e.ID] {
-			if v, ok := h.values[e.ID]; ok {
-				e.Shown, e.Value = true, v
+	return ""
+}
+
+// publishHistory puts each window's History page in the state, with the
+// values it shows.
+func (a *app) publishHistory() {
+	a.st.Secrets.histories = nil
+	for win, h := range a.history {
+		out := &SecretHistory{ID: h.id, Read: h.read, Stays: a.sync.historyHere[h.id]}
+		for _, it := range a.st.Secrets.Items {
+			if it.ID == h.id {
+				out.Name, out.Kind, out.Here = it.Name, it.Kind, it.Here
 			}
 		}
-		out.Earlier = append(out.Earlier, e)
+		for _, e := range h.earlier {
+			if v, ok := h.values[e.ID]; ok && h.shown[e.ID] {
+				e.Shown, e.Value = true, v.Value
+				if slices.Contains(e.Changed, secrets.FieldNotes) {
+					e.Notes = v.Notes
+				}
+				if slices.Contains(e.Changed, secrets.FieldLogins) {
+					e.Logins = slices.Clone(v.Logins)
+				}
+			}
+			out.Earlier = append(out.Earlier, e)
+		}
+		if a.st.Secrets.histories == nil {
+			a.st.Secrets.histories = map[int]*SecretHistory{}
+		}
+		a.st.Secrets.histories[win] = out
 	}
-	a.st.Secrets.History = out
 }
 
 // sameHistory reports whether two History pages show the same.
@@ -191,39 +257,53 @@ func sameHistory(x, y *SecretHistory) bool {
 		return x == y
 	}
 	return x.ID == y.ID && x.Name == y.Name && x.Kind == y.Kind && x.Here == y.Here && x.Read == y.Read && x.Stays == y.Stays &&
-		slices.Equal(x.Earlier, y.Earlier)
+		slices.EqualFunc(x.Earlier, y.Earlier, func(a, b SecretEarlier) bool {
+			return a.ID == b.ID && a.At.Equal(b.At) && a.From == b.From && a.Name == b.Name && a.User == b.User && a.Kind == b.Kind &&
+				slices.Equal(a.Changed, b.Changed) && a.Shown == b.Shown && a.Value == b.Value && a.Notes == b.Notes &&
+				slices.Equal(a.Logins, b.Logins) && a.Empty == b.Empty && a.NoPutBack == b.NoPutBack
+		})
 }
 
-// historyAgain reads the history shown again, as the vault changed.
+// sameHistories reports whether two sets of History pages show the same.
+func sameHistories(x, y map[int]*SecretHistory) bool {
+	return maps.EqualFunc(x, y, sameHistory)
+}
+
+// historyAgain reads the history each window shows again, as the vault
+// changed.
 func (a *app) historyAgain() {
-	if v := a.secrets; v != nil && a.history.id != "" && !v.Locked() {
-		a.readHistory(v)
+	if v := a.secrets; v != nil && !v.Locked() {
+		for win := range a.history {
+			a.readHistory(v, win)
+		}
 	}
 }
 
 // showEarlierValue shows, or hides, an earlier value in its row.
-func (a *app) showEarlierValue(id, earlier string, show bool) {
-	if a.history.id != id {
+func (a *app) showEarlierValue(win int, id, earlier string, show bool) {
+	h := a.history[win]
+	if h == nil || h.id != id {
 		return
 	}
 	if !show {
-		delete(a.history.shown, earlier)
-		delete(a.history.values, earlier)
+		delete(h.shown, earlier)
+		delete(h.values, earlier)
 		a.publishHistory()
 		return
 	}
 	a.withSecrets("Couldn't show the earlier value", func(v *secrets.Vault) error {
-		if a.history.id != id {
+		if a.history[win] != h {
 			return nil
 		}
-		a.history.shown[earlier] = true
-		a.readHistory(v)
+		h.shown[earlier] = true
+		a.readHistory(v, win)
 		return nil
 	})
 }
 
 // earlierOff runs do on the earlier value earlier of the item id, read off
-// the program's goroutine, and then on it.
+// the program's goroutine, and then on it: not where the secrets locked
+// meanwhile.
 func (a *app) earlierOff(what, id, earlier string, do func(e secrets.Earlier)) {
 	a.withSecrets(what, func(v *secrets.Vault) error {
 		go func() {
@@ -233,6 +313,10 @@ func (a *app) earlierOff(what, id, earlier string, do func(e secrets.Earlier)) {
 				err = secrets.ErrNoSuchEarlier
 			}
 			a.toLoop(func() {
+				if a.secrets != v || v.Locked() {
+					// Locked as it was read: nothing of it is used.
+					return
+				}
 				if err != nil {
 					a.historyFailed(what, err)
 					return
@@ -266,7 +350,8 @@ func (a *app) copyEarlierValue(id, earlier string) {
 		title := "Earlier value of " + e.Name + " copied"
 		if e.Kind == secrets.SSHKey {
 			if e.Value == "" {
-				a.notify("That earlier "+e.Name+" had no passphrase", "There is nothing to copy.", "")
+				a.secretNotice(NoticePlain, "That earlier "+e.Name+" had no passphrase", "There is nothing to copy.",
+					"secrets: an earlier SSH key with no passphrase: nothing to copy")
 				return
 			}
 			title = "Earlier passphrase of " + e.Name + " copied"
@@ -301,19 +386,29 @@ func (a *app) putEarlierBack(id, earlier string) {
 }
 
 // forgetSecretHistory forgets an item's earlier values, off the program's
-// goroutine.
-func (a *app) forgetSecretHistory(id string) {
+// goroutine: those the window asked about, seen, nil for all. Where another
+// came meanwhile, nothing is forgotten, and the user is told to look again.
+func (a *app) forgetSecretHistory(win int, id string, seen []string) {
 	const what = "Couldn't forget the history"
 	a.withSecrets(what, func(v *secrets.Vault) error {
 		name := a.secretName(id)
 		go func() {
-			err := v.ForgetHistory(id)
+			err := v.ForgetHistorySeen(id, seen)
 			a.toLoop(func() {
+				if errors.Is(err, secrets.ErrHistoryChanged) {
+					a.secretNotice(NoticePlain, "Nothing was forgotten", "Another earlier value came meanwhile. Look at History again, then forget it if you still want to.",
+						"secrets: an item's history wasn't forgotten: another earlier value came meanwhile")
+					a.historyAgain()
+					return
+				}
 				if err != nil {
 					a.historyFailed(what, err)
 					return
 				}
-				clear(a.history.shown)
+				if h := a.history[win]; h != nil && h.id == id {
+					clear(h.shown)
+					clear(h.values)
+				}
 				a.secretNotice(NoticeWorked, "The history of "+name+" is forgotten", "", "secrets: an item's history forgotten")
 				a.secretsEdited()
 				a.showVault()

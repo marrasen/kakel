@@ -782,7 +782,7 @@ func (v *Vault) sortedItems() []Item {
 	out := make([]Item, 0, len(v.items)+len(v.here))
 	for _, e := range v.all() {
 		it := e.Item
-		it.Earlier = len(e.History)
+		it.Earlier = shownEarlier(e.History)
 		out = append(out, it)
 	}
 	slices.SortFunc(out, func(a, b Item) int {
@@ -1422,10 +1422,12 @@ func (v *Vault) save() error {
 	// removal failed and lost the item anyway.
 	wrote := *v.file
 	wrote.Version = fileVersion
-	if len(v.synced) > 0 || slices.ContainsFunc(v.items, func(e entry) bool { return e.Kind == SSHKey }) || hasHistory(v.items) {
+	if len(v.synced) > 0 || slices.ContainsFunc(v.items, func(e entry) bool { return e.Kind == SSHKey || len(e.History) > 0 }) {
 		// An older kakel refuses it, and drops nothing: not the marks,
 		// nor an SSH key's file, nor the earlier values, which it doesn't
-		// know.
+		// know. The IDs of those forgotten alone don't count where the
+		// file holds no sync: they matter only for pages a first settling
+		// sent before it stopped short of writing the file.
 		wrote.Version = syncedVersion
 	}
 	wrote.Nonce, wrote.Sealed = nonce, box

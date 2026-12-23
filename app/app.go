@@ -961,7 +961,7 @@ type app struct {
 	// alone with the hub.
 	hubAsked bool
 	// history is the History page's (#517).
-	history secretHistory
+	history map[int]*secretHistory
 	// copied is the last secret put on the clipboard, and copiedAt when.
 	copied   string
 	copiedAt time.Time
@@ -3187,6 +3187,10 @@ func (a *app) remove(id string) {
 		log.Printf("closed %s", a.paneForLog(p))
 	}
 	a.phonePaneClosed(a.st.Panes[i].Kind)
+	if a.st.Panes[i].Kind == KindSecrets {
+		// What its History showed goes with the tab (historiesGone).
+		defer a.historiesGone()
+	}
 	if w := a.ownerOf(id); w != nil {
 		// Read now, while the pane is there to say: a window whose last
 		// pane closes is a file manager window still as it goes.

@@ -17,6 +17,7 @@ import (
 
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/secrets"
+	"golang.org/x/crypto/ssh"
 )
 
 // The records of the synced secrets (review/secrets-versions.md). Each synced
@@ -367,7 +368,7 @@ func (m *Member) settleSecrets(u Unlocked, f SecretsFile) (SecretsReport, error)
 		return rep, err
 	}
 	// The pages of the histories are settled apart from the items (#517).
-	hist, pagesWait := st.takePages()
+	hist, _ := st.takePages()
 	// apart are the earlier values each record keeps of what was split off
 	// it in this settling: both changes made apart are in its History.
 	apart := map[string][]network.SecretEarlier{}
@@ -397,6 +398,8 @@ func (m *Member) settleSecrets(u Unlocked, f SecretsFile) (SecretsReport, error)
 	// waiting are the records with a copy that waits for a key, and whether
 	// each counts towards the most records (settling.counted).
 	waiting := map[string]bool{}
+	// Row 36: a record whose pages wait for a key waits with them.
+	pagesWait := st.pagesWait(hist, ids)
 	settled := map[string][]*secretCopy{}
 	extra := map[string][]network.SecretVersion{}
 	// splitFrom is, by an item of its own made in this settling, the record
@@ -410,7 +413,7 @@ func (m *Member) settleSecrets(u Unlocked, f SecretsFile) (SecretsReport, error)
 		if sr == nil {
 			sr = &secretRec{}
 		}
-		if slices.ContainsFunc(sr.copies(), func(c *secretCopy) bool { return c.is == copyWaits }) {
+		if pagesWait[id] || slices.ContainsFunc(sr.copies(), func(c *secretCopy) bool { return c.is == copyWaits }) {
 			// Row 14: nothing is settled or written until the key comes.
 			if _, seen := waiting[id]; !seen {
 				waiting[id] = slices.ContainsFunc(sr.copies(), func(c *secretCopy) bool { return c.is == copyWaits && !c.above }) ||
@@ -581,29 +584,44 @@ func (m *Member) settleSecrets(u Unlocked, f SecretsFile) (SecretsReport, error)
 			return rep, err
 		}
 	}
-	// The histories: each record's, joined with the file's item that is it.
+	// The histories: each record's, joined with the file's item that is it,
+	// and with what a removed item kept here, as it comes back.
+	removed := map[string]secrets.RemovedHistory{}
+	for _, rh := range view.State.Removed {
+		removed[rh.Record] = rh
+	}
 	byRecord := map[string]secrets.Export{}
-	for id := range st.final {
+	for id, end := range st.final {
 		mk, marked := marks[id]
 		if nm, ok := newMarks[id]; ok {
 			mk, marked = nm, true
 		}
-		if it, has := items[mk.Item]; marked && has && WhyNotSynced(it) == "" && mk.Removed == 0 {
+		it, has := items[mk.Item]
+		if !marked || !has || WhyNotSynced(it) != "" || mk.Gone() {
+			it, has = secrets.Export{}, false
+		}
+		if rh, ok := removed[id]; ok && !end.Gone {
+			it.History = slices.Concat(it.History, rh.History)
+			it.Forgot = slices.Concat(it.Forgot, rh.Forgot)
+			has = true
+		}
+		if has {
 			byRecord[id] = it
 		}
 	}
-	plan := st.planHistory(hist, byRecord, apart, keptForgot(view, r.Network))
+	orphan := func(id string) bool {
+		_, marked := marks[id]
+		_, waits := waiting[id]
+		return st.recs[id] == nil && !marked && !waits
+	}
+	plan := st.planHistory(hist, byRecord, apart, keptForgot(view, r.Network), removed, orphan)
 	// The store first, then the file: a stop between leaves the file a step
 	// behind, which the next settling puts right. The pages go before the
 	// records, so a record never goes out ahead of the values it replaced. An
 	// item of its own goes in before the record it was split from, as that
 	// one's line names the version the item of its own keeps: a stop between
 	// them loses nothing.
-	if pagesWait {
-		// A page waits for a key: none is written until it comes, as it
-		// can't be told whose it is. The file has all the rest meanwhile.
-		log.Printf("network: a page of the history of a synced secret waits for a key: the histories are written once it comes")
-	} else if err := st.writePages(hist, plan); err != nil {
+	if err := st.writePages(hist, plan); err != nil {
 		return rep, err
 	}
 	for _, id := range order(slices.Sorted(maps.Keys(st.final)), splitFrom) {
@@ -626,7 +644,11 @@ func (m *Member) settleSecrets(u Unlocked, f SecretsFile) (SecretsReport, error)
 
 	// The file.
 	behind := map[string]bool{}
-	change.State = secrets.SyncState{Network: r.Network, Device: m.Info.Device}
+	// carry are the items of records joined on another computer, by the ID
+	// of the item here that is the same key, which takes their earlier
+	// values (row 49).
+	carry := map[string][]secrets.Export{}
+	change.State = secrets.SyncState{Network: r.Network, Device: m.Info.Device, Removed: plan.removed}
 	for _, id := range slices.Sorted(maps.Keys(st.final)) {
 		end := st.final[id]
 		mk, marked := marks[id]
@@ -648,31 +670,46 @@ func (m *Member) settleSecrets(u Unlocked, f SecretsFile) (SecretsReport, error)
 			continue
 		}
 		if end.Gone || end.Item == nil || !vaultKind(end.Item.Kind) {
+			if marked && has && end.Joined && (len(it.History) > 0 || len(it.Forgot) > 0) {
+				// Joined on another computer: its pages keep only their
+				// tombstones, so its earlier values go to the key that
+				// stays, which has also those not sent yet. With none
+				// here yet, it stays an item of its own, not synced,
+				// and is joined again once that key is.
+				if twin := twinKey(items, it); twin != "" {
+					carry[twin] = append(carry[twin], it)
+				} else {
+					log.Printf("network: the synced secret %s was joined with another key that isn't here yet: it stays, to be joined again", id)
+					continue
+				}
+			}
 			if marked && has {
 				change.Remove = append(change.Remove, it.ID)
-				if mk.Removed == 0 {
+				if mk.Removed == 0 && !end.Joined {
 					rep.Removed++
 				}
 			}
 			continue
 		}
 		put := exportOf(end.Item)
-		put.History, _ = historyFor(plan, id, it, marked && has)
+		src, hasSrc := byRecord[id]
+		put.History, _ = historyFor(plan, id, src, hasSrc)
+		put.Forgot = slices.Clone(src.Forgot)
 		switch {
 		case marked && has:
-			put.ID, put.Made, put.Forgot = it.ID, it.Made, slices.Clone(it.Forgot)
+			put.ID, put.Made = it.ID, it.Made
 			if sumOf(it) != sumOf(put) {
 				change.Put = append(change.Put, put)
 				if mk.Sum == sumOf(it) {
 					// Not an edit of its own: another's.
 					rep.Changed++
 				}
-			} else if !sameHistory(it.History, put.History) {
+			} else if !sameHistory(it.History, put.History) || !slices.Equal(it.Forgot, put.Forgot) {
 				// Only the history changed: its pages came, or it was
 				// forgotten on another computer.
 				change.Put = append(change.Put, put)
 			}
-			if plan.here[it.ID] {
+			if plan.here[id] {
 				rep.HistoryHere = append(rep.HistoryHere, it.ID)
 			}
 		case marked:
@@ -695,6 +732,21 @@ func (m *Member) settleSecrets(u Unlocked, f SecretsFile) (SecretsReport, error)
 		}
 		change.State.Marks = append(change.State.Marks, secrets.SyncMark{Item: put.ID, Record: id, Version: end.V,
 			From: slices.Clone(end.Line[:min(len(end.Line), markFrom)]), Sum: sumOf(put)})
+	}
+	for _, twin := range slices.Sorted(maps.Keys(carry)) {
+		at := slices.IndexFunc(change.Put, func(e secrets.Export) bool { return e.ID == twin })
+		put := items[twin]
+		if at >= 0 {
+			put = change.Put[at]
+		}
+		for _, from := range carry[twin] {
+			put.History, put.Forgot = joinCarried(put, from)
+		}
+		if at >= 0 {
+			change.Put[at] = put
+		} else {
+			change.Put = append(change.Put, put)
+		}
 	}
 	for id := range waiting {
 		if mk, ok := marks[id]; ok {
@@ -835,7 +887,7 @@ func (st *settling) adopt(view *secrets.SyncView) map[string]bool {
 		for _, o := range others {
 			_, in := st.r.Device(o.Device)
 			for _, mk := range o.Marks {
-				if mk.Item == it.ID && mk.Removed == 0 && network.ValidID(mk.Record) {
+				if mk.Item == it.ID && !mk.Gone() && network.ValidID(mk.Record) {
 					cands, inNet = append(cands, mk), append(inNet, in)
 				}
 			}
@@ -845,7 +897,7 @@ func (st *settling) adopt(view *secrets.SyncView) map[string]bool {
 		}
 		if at, ok := mine[it.ID]; ok {
 			own := view.State.Marks[at]
-			if own.Removed != 0 || own.Sum == sum {
+			if own.Gone() || own.Sum == sum {
 				continue
 			}
 			for _, mk := range cands {
@@ -902,7 +954,7 @@ func (st *settling) giveWay(view *secrets.SyncView, items map[string]secrets.Exp
 	me := st.m.Info.Device
 	view.State.Marks = slices.DeleteFunc(view.State.Marks, func(own secrets.SyncMark) bool {
 		it, ok := items[own.Item]
-		if !ok || own.Removed != 0 || WhyNotSynced(it) != "" {
+		if !ok || own.Gone() || WhyNotSynced(it) != "" {
 			return false
 		}
 		for _, o := range others {
@@ -910,7 +962,7 @@ func (st *settling) giveWay(view *secrets.SyncView, items map[string]secrets.Exp
 				continue
 			}
 			for _, mk := range o.Marks {
-				if mk.Item == own.Item && mk.Removed == 0 && mk.Record != own.Record {
+				if mk.Item == own.Item && !mk.Gone() && mk.Record != own.Record {
 					log.Printf("network: the item %s of the vault file is another synced record on another computer that shares the file: its mark here goes", own.Item)
 					return true
 				}
@@ -936,7 +988,7 @@ func (st *settling) moved(view *secrets.SyncView, items map[string]secrets.Expor
 	}
 	var gone []int
 	for i, mk := range view.State.Marks {
-		if _, ok := items[mk.Item]; !ok && mk.Removed == 0 {
+		if _, ok := items[mk.Item]; !ok && !mk.Gone() {
 			gone = append(gone, i)
 		}
 	}
@@ -949,7 +1001,7 @@ func (st *settling) moved(view *secrets.SyncView, items map[string]secrets.Expor
 		to, with := "", own
 		for _, o := range others {
 			for _, mk := range o.Marks {
-				if to == "" && mk.Record == own.Record && mk.Removed == 0 && free(mk.Item) {
+				if to == "" && mk.Record == own.Record && !mk.Gone() && free(mk.Item) {
 					to = mk.Item
 					with = secrets.SyncMark{Record: own.Record, Version: mk.Version, From: slices.Clone(mk.From), Sum: mk.Sum}
 				}
@@ -1221,7 +1273,7 @@ func (st *settling) known(sr *secretRec, v string) *network.SecretVersion {
 func (st *settling) local(mk secrets.SyncMark, items map[string]secrets.Export, sr *secretRec) *network.SecretVersion {
 	me, name := st.m.Info.Device, st.m.Info.DeviceName
 	on, from, sum := mk.Version, mk.From, mk.Sum
-	if w, ok := st.notes.Wrote[mk.Record]; ok && w.Mark == mk.Version && st.saves >= w.Saves && mk.Removed == 0 {
+	if w, ok := st.notes.Wrote[mk.Record]; ok && w.Mark == mk.Version && st.saves >= w.Saves && !mk.Gone() {
 		on, from, sum = w.Local, w.Line, w.Sum
 	}
 	base := st.known(sr, on)
@@ -1236,6 +1288,25 @@ func (st *settling) local(mk secrets.SyncMark, items map[string]secrets.Export, 
 	note := func(v network.SecretVersion, sum string) *network.SecretVersion {
 		st.wrote[mk.Record] = wroteNote{Local: v.V, Line: slices.Clone(v.Line[:min(len(v.Line), markFrom)]), Mark: mk.Version,
 			Sum: sum, Saves: st.saves, Item: st.first[mk.Record]}
+		return &v
+	}
+	if mk.Joined {
+		// Joined with another the same (secrets.Vault.JoinSameKeys): the
+		// version says so, made from the one it was on, so that two that
+		// join it at once make one.
+		if base != nil && base.Gone {
+			return nil
+		}
+		if base == nil {
+			line := slices.DeleteFunc(slices.Clone(from), func(id string) bool { return !network.ValidID(id) || id == on })
+			if !network.ValidID(on) {
+				v := onBase()
+				v.Gone, v.Joined = true, true
+				return &v
+			}
+			base = &network.SecretVersion{V: on, Line: line, By: me, At: 1}
+		}
+		v := network.SecretJoined(*base, me, name, st.now)
 		return &v
 	}
 	if mk.Removed != 0 {
@@ -1556,9 +1627,17 @@ func (m *Member) RemoveSecret(u Unlocked, f SecretsFile, item string) (SecretsRe
 	if _, err := m.settleSecretsLocked(u, f); err != nil {
 		return SecretsReport{}, err
 	}
-	err := m.markSecret(f, item, func(mk *secrets.SyncMark, c *secrets.SyncChange) {
+	err := m.markSecret(f, item, func(mk *secrets.SyncMark, c *secrets.SyncChange, it secrets.Export) {
 		mk.Removed = max(Now().UnixMilli(), 1)
 		c.Remove = append(c.Remove, item)
+		// Its own earlier values, those that stayed here past the limits,
+		// and the IDs it forgot, wait for Restore: the settling keeps of
+		// them what the pages don't hold (planHistory).
+		if len(it.History) > 0 || len(it.Forgot) > 0 {
+			c.State.Removed = slices.DeleteFunc(c.State.Removed, func(rh secrets.RemovedHistory) bool { return rh.Record == mk.Record })
+			c.State.Removed = append(c.State.Removed, secrets.RemovedHistory{Record: mk.Record,
+				History: slices.DeleteFunc(slices.Clone(it.History), func(e secrets.Earlier) bool { return e.Elsewhere }), Forgot: slices.Clone(it.Forgot)})
+		}
 	})
 	if err != nil {
 		log.Printf("network: removing the item %s of the vault file: %v", item, err)
@@ -1640,7 +1719,7 @@ func (m *Member) LetSecretSyncWith(u Unlocked, f SecretsFile, item string, histo
 		// that shares the file: this one is an item of its own.
 		taken := func(st secrets.SyncState) bool {
 			return slices.ContainsFunc(st.Marks, func(mk secrets.SyncMark) bool {
-				return mk.Record == k.Record && (mk.Removed != 0 || inFile[mk.Item])
+				return mk.Record == k.Record && (mk.Gone() || inFile[mk.Item])
 			})
 		}
 		if k.Network == r.Network && network.ValidID(k.Record) && !taken(state) && !slices.ContainsFunc(view.Others, taken) {
@@ -1710,7 +1789,7 @@ func (m *Member) KeepSecretHere(u Unlocked, f SecretsFile, item string, othersKe
 		}
 		state := view.State.Clone()
 		was := secrets.Kept{Network: r.Network}
-		if at := slices.IndexFunc(state.Marks, func(mk secrets.SyncMark) bool { return mk.Item == item && mk.Removed == 0 }); at >= 0 {
+		if at := slices.IndexFunc(state.Marks, func(mk secrets.SyncMark) bool { return mk.Item == item && !mk.Gone() }); at >= 0 {
 			mk := state.Marks[at]
 			was.Record, was.Version, was.From = mk.Record, mk.Version, slices.Clone(mk.From)
 			if othersKeep {
@@ -1737,7 +1816,7 @@ func (m *Member) KeepSecretHere(u Unlocked, f SecretsFile, item string, othersKe
 
 // markSecret changes the mark of the item with the vault ID item, in the file,
 // and fails with errNotSynced where it has none.
-func (m *Member) markSecret(f SecretsFile, item string, edit func(mk *secrets.SyncMark, c *secrets.SyncChange)) error {
+func (m *Member) markSecret(f SecretsFile, item string, edit func(mk *secrets.SyncMark, c *secrets.SyncChange, it secrets.Export)) error {
 	r, err := m.Roster()
 	if err != nil {
 		return err
@@ -1760,7 +1839,11 @@ func (m *Member) markSecret(f SecretsFile, item string, edit func(mk *secrets.Sy
 			c.State.Marks = append(slices.Clone(c.State.Marks), mk)
 			at = len(c.State.Marks) - 1
 		}
-		edit(&c.State.Marks[at], &c)
+		var it secrets.Export
+		if i := slices.IndexFunc(view.Items, func(x secrets.Export) bool { return x.ID == item }); i >= 0 {
+			it = view.Items[i]
+		}
+		edit(&c.State.Marks[at], &c, it)
 		err = f.ApplySync(view.Saves, c)
 		if errors.Is(err, secrets.ErrVaultChanged) && try < 4 {
 			continue
@@ -1777,7 +1860,7 @@ func (m *Member) markSecret(f SecretsFile, item string, edit func(mk *secrets.Sy
 func othersMark(view secrets.SyncView, item string) (secrets.SyncMark, bool) {
 	for _, o := range view.Others {
 		for _, mk := range o.Marks {
-			if mk.Item == item && mk.Removed == 0 && network.ValidID(mk.Record) {
+			if mk.Item == item && !mk.Gone() && network.ValidID(mk.Record) {
 				return mk, true
 			}
 		}
@@ -1941,4 +2024,52 @@ func (m *Member) RestoreSecret(u Unlocked, f SecretsFile, record string) (Secret
 	more, err := m.settleSecretsLocked(u, f)
 	more.Sent += rep.Sent
 	return more, err
+}
+
+// twinKey is the ID of the item in the vault file that is the SSH key it is,
+// with the same passphrase, the lowest ID of them, "" for none.
+func twinKey(items map[string]secrets.Export, it secrets.Export) string {
+	if it.Kind != secrets.SSHKey || it.Public == "" {
+		return ""
+	}
+	pub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(it.Public))
+	if err != nil {
+		return ""
+	}
+	twin := ""
+	for id, e := range items {
+		if id == it.ID || e.Here || e.Kind != secrets.SSHKey || e.Value != it.Value || e.Public == "" || twin != "" && id > twin {
+			continue
+		}
+		if p, _, _, _, err := ssh.ParseAuthorizedKey([]byte(e.Public)); err == nil && bytes.Equal(p.Marshal(), pub.Marshal()) {
+			twin = id
+		}
+	}
+	return twin
+}
+
+// joinCarried is the earlier values of to and from, each once, the oldest
+// first, but those either forgot, and the IDs both forgot.
+func joinCarried(to, from secrets.Export) ([]secrets.Earlier, []string) {
+	forgot := slices.Clone(to.Forgot)
+	for _, id := range from.Forgot {
+		if !slices.Contains(forgot, id) {
+			forgot = append(forgot, id)
+		}
+	}
+	var out []secrets.Earlier
+	for _, e := range slices.Concat(to.History, from.History) {
+		if slices.Contains(forgot, e.ID) {
+			continue
+		}
+		if at := slices.IndexFunc(out, func(o secrets.Earlier) bool { return o.ID == e.ID }); at >= 0 {
+			if out[at].Elsewhere && !e.Elsewhere {
+				out[at] = e
+			}
+			continue
+		}
+		out = append(out, e)
+	}
+	slices.SortStableFunc(out, func(a, b secrets.Earlier) int { return cmp.Or(a.At.Compare(b.At), strings.Compare(a.ID, b.ID)) })
+	return out, forgot
 }

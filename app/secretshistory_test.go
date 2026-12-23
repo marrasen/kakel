@@ -13,10 +13,11 @@ import (
 func historyOf(t *testing.T, a *app, n int) *SecretHistory {
 	t.Helper()
 	waitFor(t, a, "the history read", func() bool {
-		h := a.st.Secrets.History
-		return h != nil && h.Read && len(h.Earlier) == n && !a.history.reading
+		h := shownHistory(a)
+		own := a.history[a.frontID()]
+		return h != nil && h.Read && len(h.Earlier) == n && own != nil && !own.reading
 	})
-	return a.st.Secrets.History
+	return shownHistory(a)
 }
 
 // History lists an item's earlier values, the newest first, without their
@@ -49,14 +50,14 @@ func TestHistoryShowsCopiesPutsBackAndForgets(t *testing.T) {
 
 	a.handle(ShowEarlierValue{ID: id, Earlier: newest.ID})
 	waitFor(t, a, "the value shown", func() bool {
-		h := a.st.Secrets.History
+		h := shownHistory(a)
 		return h != nil && len(h.Earlier) == 2 && h.Earlier[0].Shown
 	})
-	if got := a.st.Secrets.History.Earlier; got[0].Value != "swordfish" || got[1].Value != "" {
+	if got := shownHistory(a).Earlier; got[0].Value != "swordfish" || got[1].Value != "" {
 		t.Fatalf("shown, they are %+v", got)
 	}
 	a.handle(ShowEarlierValue{ID: id, Earlier: newest.ID, Hide: true})
-	if got := a.st.Secrets.History.Earlier; got[0].Shown || got[0].Value != "" {
+	if got := shownHistory(a).Earlier; got[0].Shown || got[0].Value != "" {
 		t.Fatalf("hidden, it is %+v", got[0])
 	}
 
@@ -83,7 +84,7 @@ func TestHistoryShowsCopiesPutsBackAndForgets(t *testing.T) {
 	waitFor(t, a, "the count", func() bool { return itemOf(t, a, "db").Earlier == 0 })
 
 	a.handle(CloseSecretHistory{})
-	if a.st.Secrets.History != nil {
+	if shownHistory(a) != nil {
 		t.Fatal("closed, the page is still published")
 	}
 }
@@ -99,12 +100,12 @@ func TestHistoryGoesAsTheSecretsLock(t *testing.T) {
 	h := historyOf(t, a, 1)
 	a.handle(ShowEarlierValue{ID: id, Earlier: h.Earlier[0].ID})
 	waitFor(t, a, "the value shown", func() bool {
-		h := a.st.Secrets.History
+		h := shownHistory(a)
 		return h != nil && len(h.Earlier) == 1 && h.Earlier[0].Shown
 	})
 	a.handle(LockSecrets{})
-	if a.st.Secrets.History != nil || a.history.id != "" || len(a.history.values) != 0 {
-		t.Fatalf("locked, the history is %+v", a.st.Secrets.History)
+	if shownHistory(a) != nil || len(a.history) != 0 {
+		t.Fatalf("locked, the history is %+v", shownHistory(a))
 	}
 }
 
@@ -133,3 +134,7 @@ func TestAnEarlierValueForgottenMeanwhileIsSaid(t *testing.T) {
 		t.Fatalf("the value is %q", v)
 	}
 }
+
+// shownHistory is the History page of the window in front, as the state has
+// it.
+func shownHistory(a *app) *SecretHistory { return a.st.Secrets.histories[a.frontID()] }

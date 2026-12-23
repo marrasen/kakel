@@ -123,14 +123,17 @@ func TestHistorySlidesInFromTheRowsMenu(t *testing.T) {
 	}
 }
 
-// historyRows are the rows h lists, in order.
+// historyRows are the rows h lists and has built, in order, but those
+// shrinking out.
 func historyRows(h *historyPage) []*historyRow {
 	var out []*historyRow
-	walkNodes(h.list, func(n gunim.Node) {
-		if r, ok := n.(*historyRow); ok {
-			out = append(out, r)
+	for _, k := range h.keys {
+		if n, ok := h.list.Row(k); ok {
+			if r, ok := n.(*historyRow); ok {
+				out = append(out, r)
+			}
 		}
-	})
+	}
 	return out
 }
 
@@ -224,11 +227,22 @@ func TestEarlierValuesGrowInAndShrinkOut(t *testing.T) {
 		t.Errorf("the rows under the new one don't glide down: %v from %v", ys, was.Min.Y)
 	}
 	settle()
-	full, _ := lastUI.Bounds(h.list)
 	publish(hsState(&app.SecretHistory{ID: "GitHub", Name: "GitHub", Kind: secrets.Password, Read: true}))
-	hs := rowHeights(h.list, 40)
-	if !between(hs, hs[len(hs)-1], full.Size().H) {
-		t.Errorf("forgotten, the rows don't shrink out: %v from %v", hs, full.Size().H)
+	// The rows collapse in the list as the words for none fold in: they stay
+	// a while, as the room they take closes.
+	var nones []float32
+	stay := 0
+	for range 40 {
+		frames(1)
+		if _, ok := lastUI.Bounds(second); ok {
+			stay++
+		}
+		if at, ok := lastUI.Bounds(h.noneAt); ok {
+			nones = append(nones, at.Size().H)
+		}
+	}
+	if stay < 5 || len(nones) == 0 || !between(nones, 0, nones[len(nones)-1]) {
+		t.Errorf("forgotten, the rows don't shrink out: they stay %d frames, the words for none grow %v", stay, nones)
 	}
 	settle()
 	if f := lastUI.Focused(); f != gunim.Node(h.back) {
@@ -302,7 +316,7 @@ func TestLetSyncAsksAboutTheEarlierValues(t *testing.T) {
 			}
 		})
 		if d.Title != "Sync Office door again?" || box == nil || box.Checked() ||
-			!strings.Contains(strings.Join(says, " "), "3 earlier values") || !strings.Contains(strings.Join(says, " "), "forgotten here") {
+			!strings.Contains(strings.Join(says, " "), "3 earlier values") || !strings.Contains(strings.Join(says, " "), "forgotten, here and on your other laptops and desktops") {
 			t.Fatalf("it asks %q", says)
 		}
 		if tick {
@@ -341,23 +355,18 @@ func TestALongHistoryScrolls(t *testing.T) {
 	win, _, publish := windowStageOf(t, geom.Sz(1000, 560))
 	h := hsOpen(t, win, publish, hsEarlier(60, false))
 	settle()
-	rows := historyRows(h)
-	last := rows[len(rows)-1]
-	before, _ := lastUI.Bounds(last)
-	var scroll *widget.Scroll
-	walkNodes(h.node, func(n gunim.Node) {
-		if s, ok := n.(*widget.Scroll); ok && scroll == nil {
-			scroll = s
-		}
-	})
-	if scroll == nil {
-		t.Fatal("the page doesn't scroll")
+	if h.list.Built() >= 60 {
+		t.Errorf("all %d rows are built, not those in view", h.list.Built())
 	}
 	at, _ := lastUI.Bounds(h.list)
-	lastWindow.Input(gi.Scroll{Pos: geom.Pt(at.Center().X, 300), Delta: geom.Pt(0, -2000), Time: time.Now()})
-	settle()
-	after, _ := lastUI.Bounds(last)
-	if after.Min.Y >= before.Min.Y-100 {
-		t.Errorf("the last row stays at %v, from %v", after.Min.Y, before.Min.Y)
+	for range 4 {
+		lastWindow.Input(gi.Scroll{Pos: geom.Pt(at.Center().X, 300), Delta: geom.Pt(0, -3000), Time: time.Now()})
+		settle()
+	}
+	if _, ok := h.list.Row(h.keys[len(h.keys)-1]); !ok {
+		t.Error("scrolled down, the last row isn't there")
+	}
+	if _, ok := h.list.Row(h.keys[0]); ok {
+		t.Error("scrolled down, the first row is still built")
 	}
 }

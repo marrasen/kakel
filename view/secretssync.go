@@ -264,7 +264,8 @@ func (p *secretsPane) back(u *gunim.UI) {
 	p.page = ""
 	p.pages.Show(p.col, geom.Pt(-1, 0), u)
 	if was == "history" {
-		// What it showed is forgotten, values and all.
+		// What it showed is forgotten, values and all, here and by the app.
+		p.history.wipe()
 		u.Send(p.table, app.CloseSecretHistory{})
 	}
 	switch {
