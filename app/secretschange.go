@@ -20,19 +20,27 @@ import (
 
 // changeList is the list as it is kept.
 type changeList struct {
-	// Devices are the computers removed, by name, and At when the first
-	// was: one removed while the list is there adds to it.
+	// Devices are the computers removed, by name, At when the first was,
+	// and Last when the last was: one removed while the list is there adds
+	// to it.
 	Devices []string     `json:"devices"`
 	At      time.Time    `json:"at"`
+	Last    time.Time    `json:"last,omitzero"`
 	Items   []changeItem `json:"items"`
-	// Filled counts the computers whose items are on it, and Gone are the
-	// records under Recently deleted that were put on it once.
-	Filled int      `json:"filled,omitempty"`
-	Gone   []string `json:"gone,omitempty"`
+	// Removed counts the removals, as two computers may share a name, and
+	// Filled those whose items are on it; Gone are the records under
+	// Recently deleted that were put on it once.
+	Removed int      `json:"removed,omitempty"`
+	Filled  int      `json:"filled,omitempty"`
+	Gone    []string `json:"gone,omitempty"`
 }
 
 // who are the computers removed, as said.
 func (c *changeList) who() string { return words.And(c.Devices) }
+
+// removals counts the removals the list is of: a list kept before Removed
+// was counts its computers.
+func (c *changeList) removals() int { return max(c.Removed, len(c.Devices)) }
 
 // changeItem is an item on it, by ID: an item in the vault, or one under
 // Recently deleted as goneID names it. Ticked says it is ticked off, By how:
@@ -97,7 +105,18 @@ func (a *app) secretsCouldRead(name string) {
 	if c == nil {
 		c = &changeList{At: time.Now()}
 		a.sync.local.Change = c
+	} else {
+		c.Last = time.Now()
+		// What was changed since the list began, this one could read in its
+		// new value: those changes come off again. One ticked by hand, as
+		// not mattering, stays so.
+		for i := range c.Items {
+			if c.Items[i].Ticked && c.Items[i].By == "edit" {
+				c.Items[i] = changeItem{ID: c.Items[i].ID}
+			}
+		}
 	}
+	c.Removed = c.removals() + 1
 	if !slices.Contains(c.Devices, name) {
 		c.Devices = append(c.Devices, name)
 	}
@@ -153,16 +172,21 @@ func (a *app) secretsChangeFill() {
 			added = true
 		}
 	}
-	if len(c.Devices) > c.Filled {
+	if c.removals() > c.Filled {
 		for _, it := range a.st.Secrets.Items {
 			if a.couldRead(it) {
 				add(it.ID)
 			}
 		}
-		c.Filled, added = len(c.Devices), true
+		c.Filled, added = c.removals(), true
+	}
+	// Removed before the last computer was: it could read them too.
+	last := c.Last
+	if last.IsZero() {
+		last = c.At
 	}
 	for _, d := range a.sync.deleted {
-		if d.Gone.Before(c.At) && !slices.Contains(c.Gone, d.Record) {
+		if d.Gone.Before(last) && !slices.Contains(c.Gone, d.Record) {
 			c.Gone = append(c.Gone, d.Record)
 			add(goneID(d.Record))
 		}

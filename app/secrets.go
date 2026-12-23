@@ -830,25 +830,47 @@ func (a *app) putSecret(in PutSecret) {
 // goroutine, with what is then said and done there; here is this computer's
 // name, after which a value typed beside another is named.
 func putSecretOff(v *secrets.Vault, in PutSecret, here string) (func(a *app), error) {
+	for try := 0; ; try++ {
+		then, err := putSecretAt(v, in, here)
+		if try < 4 && errors.Is(err, secrets.ErrVaultChanged) {
+			// A settling, or another window, wrote between the read and
+			// the write: decided again on what is there now.
+			continue
+		}
+		return then, err
+	}
+}
+
+// putSecretAt is one try of putSecretOff: what it reads and what it writes
+// are of one version of the file, or it fails with secrets.ErrVaultChanged
+// and writes nothing.
+func putSecretAt(v *secrets.Vault, in PutSecret, here string) (func(a *app), error) {
 	it := secrets.Item{Name: in.Name, User: in.User, Kind: in.Kind}
 	value := in.Value
+	items, saves, err := v.ItemsAt()
+	if err != nil {
+		return nil, err
+	}
 	if in.ID != "" {
-		items, err := v.Items()
-		if err != nil {
-			return nil, err
-		}
 		i := slices.IndexFunc(items, func(it secrets.Item) bool { return it.ID == in.ID })
 		if i < 0 {
 			if value == "" {
 				return nil, secrets.ErrNoSuchItem
 			}
-			put, err := v.Put(it, value)
+			put, err := v.PutAt(saves, it, value)
 			if err != nil {
 				return nil, err
 			}
 			return func(a *app) {
-				a.secretNotice(NoticePlain, in.Name+" was removed on another computer", "What you typed is saved as a new "+in.Name+". The one removed is under Recently deleted for 30 days.",
-					"secrets: a secret edited here was removed on another computer: what was typed is saved as a new one")
+				if _, ok := a.syncing(); ok {
+					a.secretNotice(NoticePlain, in.Name+" was removed on another computer", "What you typed is saved as a new "+in.Name+". The one removed is under Recently deleted for 30 days.",
+						"secrets: a secret edited here was removed on another computer: what was typed is saved as a new one")
+				} else {
+					// Nothing syncs, and nothing is kept under Recently
+					// deleted: another kakel on the same secrets removed it.
+					a.secretNotice(NoticePlain, in.Name+" was removed somewhere else", "What you typed is saved as a new "+in.Name+".",
+						"secrets: a secret edited here was removed somewhere else: what was typed is saved as a new one")
+				}
 				a.secretUsedHere(put.ID)
 				a.secretsEdited()
 			}, nil
@@ -867,7 +889,7 @@ func putSecretOff(v *secrets.Vault, in PutSecret, here string) (func(a *app), er
 			// changes made apart are kept (row 6 of
 			// review/secrets-versions.md).
 			beside := secrets.Item{Name: in.Name + " (" + here + ")", User: in.User, Kind: in.Kind}
-			put, err := v.Put(beside, in.Value)
+			put, err := v.PutAt(saves, beside, in.Value)
 			if err != nil {
 				return nil, err
 			}
@@ -884,7 +906,7 @@ func putSecretOff(v *secrets.Vault, in PutSecret, here string) (func(a *app), er
 		}
 		it.Name, it.User = in.Name, in.User
 		if value == "" {
-			if _, err := v.PutDetails(it); err != nil {
+			if _, err := v.PutDetailsAt(saves, it); err != nil {
 				return nil, err
 			}
 			return func(a *app) {
@@ -894,7 +916,7 @@ func putSecretOff(v *secrets.Vault, in PutSecret, here string) (func(a *app), er
 			}, nil
 		}
 	}
-	put, err := v.Put(it, value)
+	put, err := v.PutAt(saves, it, value)
 	if err != nil {
 		return nil, err
 	}

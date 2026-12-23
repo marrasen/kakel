@@ -306,7 +306,10 @@ type netHere struct {
 	// kakel holds its control socket on one relay or more.
 	online  map[string]bool
 	reached bool
-	keysHow string
+	// secretsWaiting counts, for each relay, the synced passwords and notes
+	// waiting to go to it, as the last count found.
+	secretsWaiting map[string]int
+	keysHow        string
 	// unread and unreadKeyring are NetworkState's. While unread isn't "", m is
 	// nil, and no network is made, joined or recovered (netUnread).
 	unread        string
@@ -931,7 +934,12 @@ func (a *app) netReached(m *netmember.Member, addr string, reached bool, online 
 		if reached || rh.reached {
 			rh.reachedAt = time.Now()
 		}
+		unsent := a.secretsUnsent()
 		rh.reached, rh.down = reached, !reached
+		if unsent && !a.secretsUnsent() && a.sync.stand.Here {
+			// What waits for it waits no more for the line: look again.
+			a.secretsLook()
+		}
 		if !reached {
 			delete(a.net.phoneList.heard, addr)
 			// Synced again once the next sync goes through.
@@ -1007,6 +1015,7 @@ func (a *app) netRefresh(ctx context.Context, m *netmember.Member, c *relay.Netw
 	var rep netmember.SyncReport
 	var names map[string]string
 	var waiting int
+	var secretsWaiting map[string]int
 	var fork netmember.ForkWait
 	var forkOK, gone bool
 	var left netmember.Leftovers
@@ -1029,7 +1038,7 @@ func (a *app) netRefresh(ctx context.Context, m *netmember.Member, c *relay.Netw
 		names = m.Names()
 		rep.Waiting = m.WaitingFor(c.Addr)
 		rep.Aside, rep.AsideAgain = m.Aside(c.Addr)
-		waiting = m.Waiting()
+		waiting, secretsWaiting = m.Waiting(), m.SecretsWaiting()
 		fork, forkOK = m.WaitingFork()
 		gone = m.Removed()
 		left = m.TakeLeftovers()
@@ -1051,7 +1060,7 @@ func (a *app) netRefresh(ctx context.Context, m *netmember.Member, c *relay.Netw
 		if a.net.m != m {
 			return
 		}
-		a.netWaiting(waiting)
+		a.netWaiting(waiting, secretsWaiting)
 		if gone {
 			a.netRemoved(m)
 			return
@@ -1166,7 +1175,7 @@ func (a *app) netLocal(m *netmember.Member) {
 	a.net.mu.Lock()
 	r, _ := m.Roster()
 	names := m.Names()
-	waiting := m.Waiting()
+	waiting, secretsWaiting := m.Waiting(), m.SecretsWaiting()
 	gone := m.Removed()
 	a.net.mu.Unlock()
 	a.events <- func() {
@@ -1177,7 +1186,7 @@ func (a *app) netLocal(m *netmember.Member) {
 			a.netRemoved(m)
 			return
 		}
-		a.netWaiting(waiting)
+		a.netWaiting(waiting, secretsWaiting)
 		a.netKnows(r, names)
 	}
 }
@@ -1218,13 +1227,14 @@ func (a *app) netMend(ctx context.Context, m *netmember.Member, rl network.Relay
 	defer c.Close()
 	var gave bool
 	var waiting int
+	var secretsWaiting map[string]int
 	err := a.net.mu.Do(ctx, func(ctx context.Context) error {
 		err := netmember.Part(ctx, netMendWithin, c.Addr, func(ctx context.Context) error {
 			did, err := m.MendOn(ctx, c)
 			gave = gave || did
 			return err
 		})
-		waiting = m.Waiting()
+		waiting, secretsWaiting = m.Waiting(), m.SecretsWaiting()
 		return err
 	})
 	switch {
@@ -1239,7 +1249,7 @@ func (a *app) netMend(ctx context.Context, m *netmember.Member, rl network.Relay
 		if a.net.m != m {
 			return
 		}
-		a.netWaiting(waiting)
+		a.netWaiting(waiting, secretsWaiting)
 		a.showNetwork()
 	}
 }

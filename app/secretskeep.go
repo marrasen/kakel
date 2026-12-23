@@ -52,7 +52,7 @@ func (a *app) keepSecretHere(id string, othersKeep bool) {
 			return err
 		}
 		go func() {
-			_, _, err := m.KeepSecretHere(u, v, id, othersKeep)
+			_, _, err := m.KeepSecretHere(u, a.syncFile(v), id, othersKeep)
 			a.toLoop(func() {
 				switch {
 				case err == nil, errors.Is(err, netmember.ErrSyncAfter):
@@ -84,7 +84,7 @@ func (a *app) letSecretSync(id string) {
 			return err
 		}
 		go func() {
-			_, err := m.LetSecretSync(u, v, id)
+			_, err := m.LetSecretSync(u, a.syncFile(v), id)
 			a.toLoop(func() {
 				switch {
 				case err == nil, errors.Is(err, netmember.ErrSyncAfter):
@@ -139,7 +139,7 @@ func (a *app) removeSynced(v *secrets.Vault, ids []string, done func(gone []stri
 				continue
 			}
 			if syncsHere(it) || it.Here {
-				_, err = m.RemoveSecret(u, v, id)
+				_, err = m.RemoveSecret(u, a.syncFile(v), id)
 			} else {
 				// Of a kind that never syncs, as a key's passphrase.
 				err = v.Remove(id)
@@ -214,7 +214,7 @@ func (a *app) putSecretBack(record string) {
 			return err
 		}
 		go func() {
-			_, err := m.RestoreSecret(u, v, record)
+			_, err := m.RestoreSecret(u, a.syncFile(v), record)
 			a.toLoop(func() {
 				if err != nil {
 					a.secretNotice(NoticeFailed, "Couldn't put "+name+" back", secretsWhy(err), "Couldn't put a secret back: "+secretsWhy(err))

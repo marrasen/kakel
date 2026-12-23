@@ -178,20 +178,16 @@ type secretsLooked struct {
 	settled bool
 	rep     netmember.SecretsReport
 	err     error
-	// came are the items new in the vault file since the settling began,
-	// that this computer didn't make: by ID, each with the computer it came
-	// from where that is known.
-	came map[string]string
 	// large are the items too large to sync, by ID, each with its size.
 	large map[string]int
 	// names are the items' names after it, by ID.
 	names map[string]string
-	// places are the logins new to items since the settling began, by ID:
-	// another computer gave them.
-	places map[string][]string
 	// unsent counts the records in the outbox after it, not yet taken by a
 	// hub.
 	unsent int
+	// secretsWaiting counts, for each relay, the synced passwords and notes
+	// waiting to go to it (Member.SecretsWaiting).
+	secretsWaiting map[string]int
 	// counts is a.net.counts as the look began.
 	counts int
 	// mended says that MendSecrets put an edit in the outbox.
@@ -215,20 +211,16 @@ func (a *app) secretsLook() {
 	if a.secrets != nil && a.st.Secrets.Open {
 		v = a.secrets
 	}
-	mine := map[string]bool{}
-	for id := range a.sync.local.Mine {
-		mine[id] = true
-	}
 	counts := a.net.counts
 	go func() {
-		out := a.secretsLookOff(m, v, info, mine)
+		out := a.secretsLookOff(m, v, info)
 		out.counts = counts
 		a.toLoop(func() { a.secretsLooked(m, out) })
 	}()
 }
 
 // secretsLookOff is the part of secretsLook off the program's goroutine.
-func (a *app) secretsLookOff(m *netmember.Member, v *secrets.Vault, info netmember.Info, mine map[string]bool) secretsLooked {
+func (a *app) secretsLookOff(m *netmember.Member, v *secrets.Vault, info netmember.Info) secretsLooked {
 	var out secretsLooked
 	out.stand = m.SecretsNow()
 	if v != nil && out.stand.Here {
@@ -249,36 +241,13 @@ func (a *app) secretsLookOff(m *netmember.Member, v *secrets.Vault, info netmemb
 				out.mended = m.Waiting() > was
 				return nil
 			})
-			before := map[string][]string{}
-			if items, err := v.ItemsRead(); err == nil {
-				for _, it := range items {
-					before[it.ID] = it.Logins
-				}
-			}
-			out.rep, out.err = m.SettleSecrets(u, v)
+			// What the others brought is noted as it is written (syncFile).
+			out.rep, out.err = m.SettleSecrets(u, a.syncFile(v))
 			out.settled = out.err == nil
 			items, _ := v.ItemsRead()
-			out.came, out.large, out.names = map[string]string{}, map[string]int{}, map[string]string{}
-			out.places = map[string][]string{}
+			out.large, out.names = map[string]int{}, map[string]string{}
 			for _, it := range items {
 				out.names[it.ID] = it.Name
-				if it.Here || it.Kind != secrets.Password || len(before) == 0 {
-					continue
-				}
-				had, known := before[it.ID]
-				if !known && mine[it.ID] {
-					continue
-				}
-				if !known {
-					out.came[it.ID] = ""
-				}
-				// The logins another computer gave it: each asks before
-				// its first use here.
-				for _, l := range it.Logins {
-					if !slices.ContainsFunc(had, func(h string) bool { return secrets.SameLogin(h, l) }) {
-						out.places[it.ID] = append(out.places[it.ID], l)
-					}
-				}
 			}
 			for _, o := range out.rep.Out {
 				if o.Why == netmember.NotSyncedLarge {
@@ -291,7 +260,7 @@ func (a *app) secretsLookOff(m *netmember.Member, v *secrets.Vault, info netmemb
 	}
 	// What waits to go to a hub: the line says "The same" only once
 	// nothing does.
-	out.unsent = m.Waiting()
+	out.unsent, out.secretsWaiting = m.Waiting(), m.SecretsWaiting()
 	out.asks = m.SecretsAsks()
 	out.refused, _ = m.SecretsRefused()
 	return out
@@ -330,7 +299,7 @@ func (a *app) secretsLooked(m *netmember.Member, out secretsLooked) {
 	// look began may have been taken here first, and its count is as new.
 	// A count kept since, by a sync, stands.
 	if a.net.counts == out.counts {
-		a.netWaiting(out.unsent)
+		a.netWaiting(out.unsent, out.secretsWaiting)
 	} else {
 		out.unsent = a.net.waiting
 	}
@@ -341,7 +310,7 @@ func (a *app) secretsLooked(m *netmember.Member, out secretsLooked) {
 	switch {
 	case out.settled:
 		s.err = nil
-		if out.rep.Waiting == 0 && out.rep.WaitHere == 0 && out.unsent == 0 {
+		if out.rep.Waiting == 0 && out.rep.WaitHere == 0 && !a.secretsUnsent() {
 			s.checked = time.Now()
 			for _, id := range s.had {
 				if a.net.online[id] {
@@ -392,16 +361,6 @@ func (a *app) secretsLooked(m *netmember.Member, out secretsLooked) {
 func (a *app) secretsReported(out secretsLooked) {
 	s := &a.sync
 	rep := out.rep
-	if len(out.came)+len(out.places) > 0 {
-		for id := range out.came {
-			if s.local.Came == nil {
-				s.local.Came = map[string]string{}
-			}
-			s.local.Came[id] = out.came[id]
-		}
-		a.secretsCamePlaces(out.places, out.came)
-		a.secretsLocalSave()
-	}
 	if rep.KeptTwice > 0 {
 		// Each item kept twice is named after its computer: both of each two
 		// are listed under Show.
@@ -605,7 +564,7 @@ func (a *app) secretsSyncState() SecretsSync {
 	if c := a.secretsChangeState(); c != nil {
 		out.Change = c
 		out.News = append(out.News, SecretsNews{Kind: NewsChange,
-			Text:   fmt.Sprintf("%s could read %d of these. %d are ticked off.", c.Device, c.Total, c.Ticked),
+			Text:   fmt.Sprintf("%s could read %d of these. %s ticked off.", c.Device, c.Total, isAre(c.Ticked)),
 			Button: "Show"})
 	}
 	out.ShowChange = s.local.Shows
@@ -635,7 +594,7 @@ func (a *app) secretsLineOn(out *SecretsSync, others, laptops []string) {
 				away = append(away, id)
 			}
 		}
-		if len(away) == 0 && !s.checked.IsZero() && a.net.waiting == 0 {
+		if len(away) == 0 && !s.checked.IsZero() && !a.secretsUnsent() {
 			out.Line, out.Tone = "The same on "+wordsAnd(namesOf(a, others))+". Checked "+dayAt(s.checked)+".", "good"
 			return
 		}
@@ -1185,14 +1144,35 @@ func (a *app) handleSecretsSync(in any) bool {
 	return true
 }
 
-// netWaiting keeps n, the records waiting to go to a hub, after a sync. Where
-// the last went, the synced secrets are looked at again: their line says
-// "The same" from then on.
-func (a *app) netWaiting(n int) {
-	was := a.net.waiting
-	a.net.waiting = n
+// netWaiting keeps n, the records waiting to go to a hub, and secrets, the
+// synced passwords and notes waiting for each, after a sync. Where the last
+// of those went to the hubs reached, the synced secrets are looked at again:
+// their line says "The same" from then on.
+func (a *app) netWaiting(n int, secrets map[string]int) {
+	was := a.secretsUnsent()
+	a.net.waiting, a.net.secretsWaiting = n, secrets
 	a.net.counts++
-	if was > 0 && n == 0 && a.sync.stand.Here {
+	if was && !a.secretsUnsent() && a.sync.stand.Here {
 		a.secretsLook()
 	}
+}
+
+// secretsUnsent reports whether a synced password or note waits to go to a
+// hub that is reached. One waiting for a hub that is down doesn't count:
+// that hub's own row says so, and the others have it.
+func (a *app) secretsUnsent() bool {
+	for addr, n := range a.net.secretsWaiting {
+		if h := a.net.relays[addr]; n > 0 && h != nil && h.reached {
+			return true
+		}
+	}
+	return false
+}
+
+// isAre is n with the verb it takes: "1 is", "3 are".
+func isAre(n int) string {
+	if n == 1 {
+		return "1 is"
+	}
+	return itoa(n) + " are"
 }

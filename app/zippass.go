@@ -204,7 +204,8 @@ func (a *app) keepZipPassword(name, where, value string) {
 		if _, err := v.Put(it, value); err != nil {
 			return err
 		}
-		a.worked(said, "Opens "+name+" from now on, without asking.", "")
+		// The secret is named after the zip: the Window Log names neither.
+		a.secretNotice(NoticeWorked, said, "Opens "+name+" from now on, without asking.", "secrets: a zip's password saved in the secrets")
 		return nil
 	})
 }

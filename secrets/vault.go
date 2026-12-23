@@ -705,6 +705,23 @@ func (v *Vault) Items() ([]Item, error) {
 	return v.sortedItems(), nil
 }
 
+// ItemsAt are the items, as Items reads them, with the count of saves of the
+// file they were read from, for PutAt and PutDetailsAt.
+func (v *Vault) ItemsAt() ([]Item, uint64, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.data == nil {
+		return nil, 0, ErrLocked
+	}
+	done, err := v.lockFiles()
+	if err != nil {
+		return nil, 0, err
+	}
+	defer done()
+	v.refresh()
+	return v.sortedItems(), v.saves, nil
+}
+
 // ItemsRead are the items as Items read them last, sorted as it sorts them,
 // with no look at the files: it never waits for another kakel, which Items
 // may, so it is what a list on the program's own goroutine shows (#557).
@@ -929,7 +946,17 @@ func SameLogin(a, b string) bool {
 //
 // An item with no id is new and is given one. A new one with Here set is
 // kept on this computer only (here.go), or not put in at all.
-func (v *Vault) Put(it Item, value string) (Item, error) {
+func (v *Vault) Put(it Item, value string) (Item, error) { return v.put(it, value, nil) }
+
+// PutAt is Put while the file is as it was at saves, as ItemsAt read it:
+// else it fails with ErrVaultChanged, and writes nothing. What was decided
+// on what was read then is decided again on what is there now.
+func (v *Vault) PutAt(saves uint64, it Item, value string) (Item, error) {
+	return v.put(it, value, &saves)
+}
+
+// put is Put, and PutAt where want is set.
+func (v *Vault) put(it Item, value string, want *uint64) (Item, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if v.data == nil {
@@ -942,6 +969,9 @@ func (v *Vault) Put(it Item, value string) (Item, error) {
 	}
 	defer done()
 	v.refresh()
+	if want != nil && v.saves != *want {
+		return Item{}, ErrVaultChanged
+	}
 	v.touch()
 	if strings.TrimSpace(it.Name) == "" {
 		return Item{}, errors.New("secrets: an item needs a name")
@@ -1034,7 +1064,14 @@ func (v *Vault) putHere(it Item, value string, now time.Time) (Item, error) {
 //
 // The value is never read, so putting a better name on something does
 // not bring it out of the vault at all.
-func (v *Vault) PutDetails(it Item) (Item, error) {
+func (v *Vault) PutDetails(it Item) (Item, error) { return v.putDetails(it, nil) }
+
+// PutDetailsAt is PutDetails while the file is as it was at saves, as
+// ItemsAt read it: else it fails with ErrVaultChanged, and writes nothing.
+func (v *Vault) PutDetailsAt(saves uint64, it Item) (Item, error) { return v.putDetails(it, &saves) }
+
+// putDetails is PutDetails, and PutDetailsAt where want is set.
+func (v *Vault) putDetails(it Item, want *uint64) (Item, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if v.data == nil {
@@ -1047,6 +1084,9 @@ func (v *Vault) PutDetails(it Item) (Item, error) {
 	}
 	defer done()
 	v.refresh()
+	if want != nil && v.saves != *want {
+		return Item{}, ErrVaultChanged
+	}
 	v.touch()
 	if strings.TrimSpace(it.Name) == "" {
 		return Item{}, errors.New("secrets: an item needs a name")

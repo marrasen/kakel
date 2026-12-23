@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/marrasen/kakel/network"
+	"github.com/marrasen/kakel/remote"
 	"github.com/marrasen/kakel/secrets"
 )
 
@@ -72,4 +73,54 @@ func TestRecoverWithNoSecretsAndNoPassphraseSaysSoOnTheForm(t *testing.T) {
 	if len(a.st.Asks) > 0 || a.st.Network.Busy != "" || a.hub.srv != nil {
 		t.Errorf("it went on: asks %+v, busy %q", a.st.Asks, a.st.Network.Busy)
 	}
+}
+
+// Where the secrets are there and locked as Recover signs, it waits for them
+// to be unlocked. The unlock cancelled, nothing is signed and the form says
+// so; Next again asks again, and with the passphrase it recovers.
+func TestRecoverWithTheUnlockCancelledSignsNothingAndNextTriesAgain(t *testing.T) {
+	w := loseAll(t)
+	w.die(t)
+	a := w.fresh(t)
+	a.handle(NetworkRecover{Passphrase: recoverPass, Code: w.sheet})
+	waitAll(t, "the server's copy", func() bool { r := a.st.Network.Recover; return r.Kakels == 1 && r.From[0].Done }, a, w.box)
+	// With no key in hand, the secrets don't open by themselves.
+	a.ring = remote.NewRing()
+	a.secrets.Lock()
+	// The list, answered as it is, then the question that unlocks.
+	unlockAsk := func() Ask {
+		t.Helper()
+		a.handle(NetworkRecoverGo{})
+		waitAll(t, "the list", func() bool { return len(a.st.Asks) > 0 }, a, w.box)
+		a.handle(asIs(a.st.Asks[0], "", []string{w.l.m.Info.Device, w.desk.net.info.Device}, nil))
+		var q Ask
+		t.Cleanup(func() {
+			if t.Failed() {
+				t.Logf("asks %+v; locked %v; busy %q; problem %q", a.st.Asks, a.secrets.Locked(), a.st.Network.Busy, a.st.Network.Problem)
+			}
+		})
+		waitAll(t, "the question that unlocks the secrets", func() bool {
+			for _, x := range a.st.Asks {
+				if len(x.Prompts) > 0 {
+					q = x
+					return true
+				}
+			}
+			return false
+		}, a, w.box)
+		if busy := a.st.Network.Busy; busy != "Waiting for you to unlock your secrets…" {
+			t.Errorf("as it waits, the page says %q", busy)
+		}
+		return q
+	}
+	q := unlockAsk()
+	a.handle(AskAnswered{ID: q.ID})
+	waitAll(t, "the form says so", func() bool { return strings.Contains(a.st.Network.Problem, "stayed locked") }, a, w.box)
+	if a.st.Network.Sheet != nil || a.st.Network.Busy != "" || !a.secrets.Locked() {
+		t.Fatalf("cancelled, it signed or still waits: busy %q, sheet %v", a.st.Network.Busy, a.st.Network.Sheet != nil)
+	}
+	q = unlockAsk()
+	a.handle(AskAnswered{ID: q.ID, Yes: true, Answers: []string{recoverPass}})
+	waitAll(t, "the network back", func() bool { return a.st.Network.Sheet != nil || strings.Contains(a.st.Network.Problem, "wasn't") }, a, w.box)
+	w.isBack(t, a)
 }

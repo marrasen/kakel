@@ -270,6 +270,33 @@ func (m *Member) WaitingFor(addr string) int {
 	return countIDs(slices.DeleteFunc(out, func(sl network.Sealed) bool { return m.aside[addr][sl.ID].edit }))
 }
 
+// SecretsWaiting counts, for each relay of the roster, the synced passwords
+// and notes (network.KindSecret) whose edits wait for it, but for those it
+// won't take (Aside). A relay with none is left out.
+func (m *Member) SecretsWaiting() map[string]int {
+	r, err := m.Roster()
+	if err != nil {
+		return nil
+	}
+	var out map[string]int
+	for _, rl := range r.Relays {
+		box, err := m.Store.OutboxFor(rl.Address)
+		if err != nil {
+			continue
+		}
+		box = slices.DeleteFunc(box, func(sl network.Sealed) bool {
+			return sl.Kind != network.KindSecret || m.aside[rl.Address][sl.ID].edit
+		})
+		if n := countIDs(box); n > 0 {
+			if out == nil {
+				out = map[string]int{}
+			}
+			out[rl.Address] = n
+		}
+	}
+	return out
+}
+
 // countIDs counts the records edits are of.
 func countIDs(out []network.Sealed) int {
 	ids := map[string]bool{}

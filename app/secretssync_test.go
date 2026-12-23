@@ -336,9 +336,12 @@ func syncTrio(t *testing.T) (desk, office, lap *app) {
 	office.handle(SecretsSyncOn{})
 	answerAsk(t, "Give "+office.net.info.DeviceName+" your secrets?", AskAnswered{Yes: true}, desk, office, lap)
 	waitAll(t, "the password on the office computer", func() bool { return hasItem(office, "Bank") }, all...)
-	waitAll(t, "the laptop to hear of it", func() bool {
+	// Both named: turned on from a look that names the desktop alone, the
+	// laptop asks nobody, and says that who may open them changed
+	// (TestTurningItOnFromAnOldLookSaysWhoMayOpenThemChanged).
+	waitAll(t, "the laptop to hear of both", func() bool {
 		lap.secretsLook()
-		return strings.Contains(lap.st.Secrets.Sync.Line, "has this on") || strings.Contains(lap.st.Secrets.Sync.Line, "have this on")
+		return strings.Contains(lap.st.Secrets.Sync.Line, " have this on")
 	}, all...)
 	return desk, office, lap
 }
@@ -372,6 +375,12 @@ func TestAQuestionAnsweredOnAnotherComputerCloses(t *testing.T) {
 			desk, office, lap := syncTrio(t)
 			all := []*app{desk, office, lap}
 			lap.handle(SecretsSyncOn{})
+			t.Cleanup(func() {
+				if t.Failed() {
+					t.Logf("asked: the desktop %v, the office %v; the laptop asks %+v, shows %+v, said %+v",
+						asksAbout(desk, lap).ID != 0, asksAbout(office, lap).ID != 0, lap.net.m.Told().SecretsAsk, lap.st.Secrets.Sync, lap.st.Notices)
+				}
+			})
 			waitAll(t, "both asked", func() bool {
 				desk.secretsLook()
 				office.secretsLook()
@@ -523,6 +532,9 @@ func TestTheWindowLogNamesNoSecret(t *testing.T) {
 	desk.handle(ShowRecentlyDeleted{})
 	waitAll(t, "it listed", func() bool { return len(desk.st.Secrets.Sync.Deleted) > 0 }, desk, lap)
 	step(PutSecretBack{Record: desk.st.Secrets.Sync.Deleted[0].Record}, "Mortgage is back")
+	// A zip's password is kept as a secret named after the zip.
+	desk.keepZipPassword("Mortgage papers.zip", "in ~/Documents", "z1")
+	step(nil, "Mortgage papers.zip saved in the secrets")
 	if strings.Contains(said.String(), "Mortgage") {
 		t.Errorf("the Window Log names the secret:\n%s", said.String())
 	}
@@ -624,4 +636,47 @@ func TestQuittingWithTheGiveQuestionOpenRefusesNothing(t *testing.T) {
 	if n := m.Waiting(); n != was || len(desk.sync.refusedHere) > 0 {
 		t.Errorf("quitting, the desktop wrote a refusal: %d waiting to go, from %d; refused here %v", n, was, desk.sync.refusedHere)
 	}
+}
+
+// The laptop turns the switch on from a look older than the roster: the
+// office was let in meanwhile, so it doesn't ask the two it showed. It says
+// that who may open them changed; turned on again, it asks both.
+func TestTurningItOnFromAnOldLookSaysWhoMayOpenThemChanged(t *testing.T) {
+	desk, laps, _ := hubAndKakels(t, 2)
+	office, lap := laps[0], laps[1]
+	all := []*app{desk, office, lap}
+	for _, a := range all {
+		a.showVault()
+		waitAll(t, "the secrets open", func() bool { return a.st.Secrets.Open }, all...)
+	}
+	putNow(t, desk, PutSecret{Name: "Bank", User: "robin", Kind: secrets.Password, Value: "correct horse"})
+	turnOn(t, desk, office)
+	waitAll(t, "the laptop to hear of the desktop alone", func() bool {
+		lap.secretsLook()
+		return strings.Contains(lap.st.Secrets.Sync.Line, " has this on")
+	}, all...)
+	old := lap.sync.stand
+	laptopHears(t, desk, office)
+	office.handle(SecretsSyncOn{})
+	answerAsk(t, "Give "+office.net.info.DeviceName+" your secrets?", AskAnswered{Yes: true}, desk, office, lap)
+	waitAll(t, "the password on the office computer", func() bool { return hasItem(office, "Bank") }, all...)
+	// The look the laptop's user saw is the old one.
+	lap.sync.stand = old
+	lap.handle(SecretsSyncOn{})
+	waitAll(t, "the laptop says so", func() bool {
+		return slices.ContainsFunc(lap.st.Notices, func(n Notice) bool { return n.Title == "Who may open your passwords and notes changed" })
+	}, all...)
+	if s := lap.st.Secrets.Sync; s.Words != "" || s.Busy != "" {
+		t.Errorf("after it, the laptop shows %+v", s)
+	}
+	waitAll(t, "the laptop's look of both", func() bool {
+		lap.secretsLook()
+		return strings.Contains(lap.st.Secrets.Sync.Line, " have this on")
+	}, all...)
+	lap.handle(SecretsSyncOn{})
+	waitAll(t, "both asked", func() bool {
+		desk.secretsLook()
+		office.secretsLook()
+		return asksAbout(desk, lap).ID != 0 && asksAbout(office, lap).ID != 0 && lap.st.Secrets.Sync.Words != ""
+	}, all...)
 }

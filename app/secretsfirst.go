@@ -215,3 +215,91 @@ func (q asker) firstUseYes(ctx context.Context, id, name, where, place, from str
 	q.inHand(ctx, func() string { q.a.secretUsedAt(id, place, false); return "" })
 	return true
 }
+
+// syncFile is the vault as a settling writes to it. Every settling writes
+// what the others brought through it: a look's, and those of Remove, Keep
+// here, Sync again and Put Back. What a write brings that is new here, a
+// synced password or a login of one, is noted at once, on this computer's
+// disk (secrets-sync.json), so that its first use asks: no path that settles
+// can take one in unnoted.
+type syncFile struct {
+	*secrets.Vault
+	a *app
+	// had are the logins of the items as the view read last had them, and
+	// as the writes since left them, by ID.
+	had map[string][]string
+}
+
+// syncFile wraps v for a settling.
+func (a *app) syncFile(v *secrets.Vault) *syncFile { return &syncFile{Vault: v, a: a} }
+
+// SyncedView implements netmember.SecretsFile, noting the logins it reads.
+func (f *syncFile) SyncedView(network, device string) (secrets.SyncView, error) {
+	view, err := f.Vault.SyncedView(network, device)
+	if err == nil {
+		f.had = make(map[string][]string, len(view.Items))
+		for _, it := range view.Items {
+			f.had[it.ID] = slices.Clone(it.Logins)
+		}
+	}
+	return view, err
+}
+
+// ApplySync implements netmember.SecretsFile, noting what came: a synced
+// password new here, and the logins new to one. On the first settling, with
+// nothing here before, nothing is noted: the yes to be let in was given for
+// them all.
+func (f *syncFile) ApplySync(saves uint64, c secrets.SyncChange) error {
+	if err := f.Vault.ApplySync(saves, c); err != nil {
+		return err
+	}
+	first := len(f.had) == 0
+	came, places := map[string]bool{}, map[string][]string{}
+	for _, e := range c.Put {
+		had, known := f.had[e.ID]
+		if f.had != nil {
+			f.had[e.ID] = slices.Clone(e.Logins)
+		}
+		if first || e.Here || e.Kind != secrets.Password {
+			continue
+		}
+		if !known {
+			came[e.ID] = true
+		}
+		for _, l := range e.Logins {
+			if !slices.ContainsFunc(had, func(h string) bool { return secrets.SameLogin(h, l) }) {
+				places[e.ID] = append(places[e.ID], l)
+			}
+		}
+	}
+	for _, id := range c.Remove {
+		delete(f.had, id)
+	}
+	if len(came)+len(places) > 0 {
+		f.a.toLoop(func() { f.a.secretsCame(came, places) })
+	}
+	return nil
+}
+
+// secretsCame notes, on this computer's disk, the synced passwords that came
+// and the logins new to them: each asks before its first use here. One made
+// here before it came back is this computer's own, and asks nothing.
+func (a *app) secretsCame(came map[string]bool, places map[string][]string) {
+	a.secretsLocalRead()
+	l := &a.sync.local
+	for id := range came {
+		if l.Mine[id] {
+			delete(places, id)
+			continue
+		}
+		if _, ok := l.Came[id]; ok {
+			continue
+		}
+		if l.Came == nil {
+			l.Came = map[string]string{}
+		}
+		l.Came[id] = ""
+	}
+	a.secretsCamePlaces(places, nil)
+	a.secretsLocalSave()
+}
