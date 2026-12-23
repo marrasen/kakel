@@ -227,9 +227,10 @@ func (d *day) notBuilt(issue, what string) {
 // test naming the issue that makes it pass.
 func (d *day) awaitNet(k *kakel, issue, what string, within time.Duration, why func() string) {
 	d.t.Helper()
-	last := ""
+	last, began := "", time.Now()
 	for end := time.Now().Add(within); ; time.Sleep(200 * time.Millisecond) {
 		if last = why(); last == "" {
+			saySlow(d.t, began, k.name+": "+what)
 			return
 		}
 		if time.Now().After(end) {
@@ -543,9 +544,11 @@ func (d *day) saysWhoStays(k *kakel, np string, gone ...string) {
 	d.t.Helper()
 	const at = "#465"
 	next := func(n node) bool { return named("button", "Next")(n) && !n.Disabled }
+	began := time.Now()
 	if !k.shows(np, next, longest) {
 		d.needs(k, np, at, "Next, with a copy there", next)
 	}
+	saySlow(d.t, began, k.name+": somebody to come with a copy of the network")
 	d.click(k, np, at, "Next", next)
 	yes := named("button", "Recover the network")
 	win, ok := k.anyShows(yes, longest)
@@ -558,7 +561,7 @@ func (d *day) saysWhoStays(k *kakel, np string, gone ...string) {
 		})
 	}
 	d.click(k, win, at, "Recover the network", yes)
-	d.vaultIfAsked(k)
+	d.vaultIfAsked(k, func() bool { return k.shows(np, named("button", "Save a backup…"), 0) })
 }
 
 // created goes through what follows the hub in the steps: the secrets'
@@ -699,11 +702,13 @@ func (d *day) offers(k *kakel, win, words string) bool {
 // stops the test naming the issue that builds it.
 func (d *day) needs(k *kakel, win, issue, what string, m match) node {
 	d.t.Helper()
-	for end := time.Now().Add(30 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+	began := time.Now()
+	for end := began.Add(30 * time.Second); ; time.Sleep(200 * time.Millisecond) {
 		nodes, err := k.read(win)
 		if err == nil {
 			for _, n := range nodes {
 				if m(n) {
+					saySlow(d.t, began, k.name+": "+what)
 					return n
 				}
 			}
@@ -741,8 +746,22 @@ func (d *day) typeInto(k *kakel, win, issue, what string, m match, text string) 
 // at all, the first question asks for the passphrase of the key kakel
 // makes, which is typed before Create.
 // It reports whether one asked.
-func (d *day) vaultIfAsked(k *kakel) bool {
+//
+// Each question is given 5 s to come. after, where one is given, reports
+// whether what comes after the questions is there, and then none comes, so
+// none is waited for.
+func (d *day) vaultIfAsked(k *kakel, after ...func() bool) bool {
 	d.t.Helper()
+	comes := func(m match) (string, bool) {
+		for end := time.Now().Add(5 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+			// What is after is looked for first: one that is there by now
+			// had its questions before it, or has one over it still.
+			past := slices.ContainsFunc(after, func(there func() bool) bool { return there() })
+			if win, ok := k.anyShows(m, 0); ok || past || time.Now().After(end) {
+				return win, ok
+			}
+		}
+	}
 	passphrase := func(n node) bool {
 		return n.shown() && n.Role == "text field" && strings.HasPrefix(n.Name, "Passphrase")
 	}
@@ -750,7 +769,7 @@ func (d *day) vaultIfAsked(k *kakel) bool {
 		return n.shown() && (n.Name == "No secrets yet" || strings.HasPrefix(n.Name, "Create the secrets on "))
 	}
 	for {
-		win, ok := k.anyShows(noVault, 5*time.Second)
+		win, ok := comes(noVault)
 		if !ok {
 			break
 		}
@@ -787,7 +806,7 @@ func (d *day) vaultIfAsked(k *kakel) bool {
 	asks := func(n node) bool {
 		return d.answersPassphrase && passphrase(n) || n.shown() && n.Role == "text field" && strings.Contains(strings.ToLower(n.Name), "password")
 	}
-	win, ok := k.anyShows(asks, 5*time.Second)
+	win, ok := comes(asks)
 	if !ok {
 		return false
 	}
@@ -814,20 +833,24 @@ func (d *day) inviteFrom(l *kakel, win, kind string) string {
 	np := d.networkPane(l, win)
 	before := l.state().Copied
 	d.click(l, np, "#349", "Add a computer…", named("button", "Add a computer…"))
-	d.vaultIfAsked(l)
+	d.vaultIfAsked(l, func() bool { return l.shows(np, inviteLink, 0) })
 	return d.copiesInvite(l, np, kind, before)
+}
+
+// inviteLink is the invite that Add a computer… shows.
+func inviteLink(n node) bool {
+	return n.shown() && strings.HasPrefix(n.Name, "kakel://network?")
 }
 
 // copiesInvite copies the invite for a kakel of the kind named that Add a
 // computer… shows in window np of l, where before was copied last.
 func (d *day) copiesInvite(l *kakel, np, kind, before string) string {
 	d.t.Helper()
-	link := func(n node) bool { return n.shown() && strings.HasPrefix(n.Name, "kakel://network?") }
-	first := d.needs(l, np, "#349", "the invite", link)
+	first := d.needs(l, np, "#349", "the invite", inviteLink)
 	if kind != "Laptop or desktop" {
 		// Another kind: a new invite in place of the first.
 		d.click(l, np, "#349", "the kind "+kind, named("button", kind))
-		d.needs(l, np, "#349", "a new invite for a "+kind, func(n node) bool { return link(n) && n.Name != first.Name })
+		d.needs(l, np, "#349", "a new invite for a "+kind, func(n node) bool { return inviteLink(n) && n.Name != first.Name })
 	}
 	d.click(l, np, "#349", "Copy the invite", named("button", "Copy"))
 	var invite string

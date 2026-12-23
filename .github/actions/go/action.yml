@@ -61,3 +61,10 @@ runs:
         key: ${{ steps.where.outputs.key }}
         restore-keys: |
           go-${{ steps.where.outputs.system }}-${{ inputs.name }}-
+
+    # For go-save to see what the run uses.
+    - if: github.ref == 'refs/heads/main'
+      shell: bash
+      run: |
+        cache=$(go env GOCACHE)
+        [ ! -d "$cache" ] || find "$cache" -type f -exec touch -d '10 days ago' {} +

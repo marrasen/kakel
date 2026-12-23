@@ -210,6 +210,7 @@ func nothingInside(t *testing.T, share string) {
 		}
 	}
 	defer keep()
+	defer d.watching.Wait()
 	done := nothingDone(t)
 	for i, s := range stages {
 		d.n = i + 1
@@ -305,6 +306,8 @@ type newcomer struct {
 	// alone are those of them that only the network's own computers may use,
 	// as the steps have it.
 	alone map[string]bool
+	// watching are the looks asksNothing takes while the day goes on.
+	watching sync.WaitGroup
 	// rawSeen are the notices naming a kakel by an ID seen so far, by
 	// the home folder of the kakel that showed them.
 	rawSeen map[string][]string
@@ -712,9 +715,10 @@ func (d *newcomer) networks() {
 // until waits for why to say nothing is wrong.
 func (d *newcomer) until(what string, why func() string) {
 	d.t.Helper()
-	last := ""
+	last, began := "", time.Now()
 	for end := time.Now().Add(longest); ; time.Sleep(200 * time.Millisecond) {
 		if last = why(); last == "" {
+			saySlow(d.t, began, what)
 			return
 		}
 		if time.Now().After(end) {
@@ -813,7 +817,7 @@ func (d *newcomer) make() {
 }
 
 // asksNothing fails where a window of k asks for the vault's password or
-// a passphrase: the plan asks for the passphrase on the page that makes
+// a passphrase in the 5 s from now, which go by while the day goes on: the plan asks for the passphrase on the page that makes
 // or joins the network, and nowhere after it ("The passphrase has its
 // place").
 func (d *newcomer) asksNothing(k *kakel, issue string) {
@@ -826,11 +830,23 @@ func (d *newcomer) asksNothing(k *kakel, issue string) {
 		return n.Name == "No secrets yet" || strings.HasPrefix(n.Name, "Create the secrets on ") ||
 			n.Role == "text field" && (strings.Contains(name, "passphrase") || strings.Contains(name, "password"))
 	}
-	if win, ok := k.anyShows(asks, 5*time.Second); ok {
-		nodes, _ := k.read(win)
-		d.t.Fatalf("step %d: %s: %s: window %s asks for a password or a passphrase, outside the page that makes or joins the network; it shows:\n%s",
-			d.n, k.name, issue, win, said(nodes))
-	}
+	step := d.n
+	d.watching.Go(func() {
+		for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(200 * time.Millisecond) {
+			var wins []win
+			if k.call("GET", "/windows", nil, &wins) != nil {
+				continue // It may be closed by now.
+			}
+			for _, w := range wins {
+				nodes, err := k.read(w.ID)
+				if err == nil && slices.ContainsFunc(nodes, asks) {
+					d.t.Errorf("step %d: %s: %s: window %s asks for a password or a passphrase, outside the page that makes or joins the network; it shows:\n%s",
+						step, k.name, issue, w.ID, said(nodes))
+					return
+				}
+			}
+		}
+	})
 }
 
 // passphraseAsked types a new passphrase for the secrets, which a
@@ -1523,7 +1539,7 @@ func (d *newcomer) remove() {
 func (d *newcomer) removeFrom(k *kakel, win string, dev netDevice) {
 	d.t.Helper()
 	(&phones{day: d.day}).removeKakel(k, win, dev)
-	d.vaultIfAsked(k)
+	d.asksNothing(k, "#467")
 }
 
 // Stage newhub: "The desktop dies" in the plan's bad days, then "The old
