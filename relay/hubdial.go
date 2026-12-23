@@ -226,7 +226,9 @@ func (l *hubLink) replace(m *hubMove) {
 		over := n != l && n.err == nil && !m.since(l.sock)
 		n.release()
 		if over {
-			_ = l.c.CloseWithError(hubBye, "")
+			// What waits on it for an answer is asked again over n
+			// (ErrHubMoved).
+			_ = l.c.CloseWithError(hubMoved, "")
 			return
 		}
 	}

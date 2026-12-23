@@ -457,7 +457,7 @@ func (c *NetworkClient) Join(ctx context.Context, device string) (net.Conn, erro
 		// The other kakel is told too, for its side of it.
 		d, door = c.copies, door+"?copies=1"
 	}
-	ws, err := d.open(ctx, c.wsTo(door), nil)
+	ws, err := openAgain(ctx, d, c.wsTo(door))
 	if err != nil {
 		if err.Error() == joinRefused {
 			err = refusedJoin{err}
@@ -465,6 +465,19 @@ func (c *NetworkClient) Join(ctx context.Context, device string) (net.Conn, erro
 		return nil, fmt.Errorf("hub %s: %w", c.where(), err)
 	}
 	return stream(ws, linkAddr(device)), nil
+}
+
+// openAgain opens the WebSocket at to with d, and once more when the
+// connection to the hub it went on was given up for another as this
+// computer moved to another network (ErrHubMoved): the first stream asked
+// for after a move may have gone on the connection to where the hub was,
+// and that is no reason to fail what the user asked for.
+func openAgain(ctx context.Context, d Dialer, to string) (*websocket.Conn, error) {
+	ws, err := d.open(ctx, to, nil)
+	if errors.Is(err, ErrHubMoved) && ctx.Err() == nil {
+		ws, err = d.open(ctx, to, nil)
+	}
+	return ws, err
 }
 
 // Accept brings the stream for the knock with ticket, from the kakel
@@ -477,7 +490,7 @@ func (c *NetworkClient) Accept(ctx context.Context, ticket, from string) (net.Co
 	if c.tickets.take(ticket) {
 		d = c.copies
 	}
-	ws, err := d.open(ctx, c.wsTo(netAccept+"/"+url.PathEscape(ticket)), nil)
+	ws, err := openAgain(ctx, d, c.wsTo(netAccept+"/"+url.PathEscape(ticket)))
 	if err != nil {
 		return nil, fmt.Errorf("hub %s: %w", c.where(), err)
 	}

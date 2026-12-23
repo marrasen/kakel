@@ -68,6 +68,10 @@ const (
 	hubBye quic.ApplicationErrorCode = 2
 	// hubFull is a kakel with mostHubConnsPer connections.
 	hubFull quic.ApplicationErrorCode = 3
+	// hubMoved is a kakel's connection given up for another, as the
+	// computer moved to another network and the hub was silent on it
+	// since (hubLink.replace).
+	hubMoved quic.ApplicationErrorCode = 4
 )
 
 // badCertificate is QUIC's code for TLS's bad_certificate alert: the hub
@@ -79,6 +83,12 @@ var ErrHubSilent = errors.New("no answer over UDP: the hub is off, its port is n
 
 // ErrHubLost says the connection to the hub is gone.
 var ErrHubLost = errors.New("the connection to the hub was lost")
+
+// ErrHubMoved says the connection to the hub was given up for another, as
+// this computer moved to another network and the hub was silent on it
+// since: what was asked on it is asked again over the new one. It is
+// ErrHubLost too.
+var ErrHubMoved = fmt.Errorf("%w, as this computer moved to another network", ErrHubLost)
 
 // hubConfig is how QUIC runs on both ends. streamMost is how much one
 // stream may have under way unread.
@@ -236,6 +246,9 @@ func hubErr(op string, err error) error {
 		return &net.OpError{Op: op, Net: "quic", Err: syscall.ECONNRESET}
 	}
 	var ae *quic.ApplicationError
+	if errors.As(err, &ae) && !ae.Remote && ae.ErrorCode == hubMoved {
+		return ErrHubMoved
+	}
 	if errors.As(err, &ae) && ae.Remote {
 		switch ae.ErrorCode {
 		case hubCut:
