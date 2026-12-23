@@ -402,7 +402,11 @@ func (v *Vault) putSSHKey(it Item, key []byte, pass string, ok func() error) (It
 		}
 		was := cloneHere(v.here)
 		e.Made, e.Here = v.here[h].Made, false
-		v.here[h].entry = e
+		next, err := v.changed(v.here[h].entry, e)
+		if err != nil {
+			return Item{}, err
+		}
+		v.here[h].entry = next
 		if err := v.saveHere(); err != nil {
 			v.here = was
 			return Item{}, err
@@ -429,6 +433,11 @@ func (v *Vault) putSSHKey(it Item, key []byte, pass string, ok func() error) (It
 			return Item{}, ErrNotAnSSHKey
 		}
 		e.Made = v.items[at].Made
+		next, err := v.changed(v.items[at], e)
+		if err != nil {
+			return Item{}, err
+		}
+		e = next
 		if it.Here && v.sent(it.ID) {
 			// Made an SSH key and sent by a settling since it was read:
 			// said, never moved here as though it never left.
@@ -966,6 +975,8 @@ func (v *Vault) JoinSameKeys() (int, error) {
 				keep.Notes += "Also named " + other.Name + "."
 				keep.Changed = time.Now()
 			}
+			// Both histories, so nothing either held is lost (#517).
+			keep.History, keep.Forgot = joinHistory(keep.History, other.History), joinForgot(keep.Forgot, other.Forgot)
 			gone[i] = true
 		}
 	}

@@ -80,6 +80,7 @@ type secretsPane struct {
 	pages       *widget.Pages
 	deleted     *deletedPage
 	change      *changePage
+	history     *historyPage
 	page        string
 	twice       bool
 	shownChange uint64
@@ -231,7 +232,7 @@ func newSecretsPane(w *Window) *secretsPane {
 	p.recent.OnClick = func(u *gunim.UI) gunim.Intent { p.openDeleted(u); return nil }
 	p.col = widget.Column(p.head, p.strip.fold, p.hereTroubleFold, p.keyTroubleFold, p.find, p.table, p.act, p.opens, p.keys).Grow(p.table, 3).Grow(p.keys, 1)
 	p.col.Cross, p.col.Gap = widget.CrossStretch, noGap
-	p.deleted, p.change = newDeletedPage(p), newChangePage(p)
+	p.deleted, p.change, p.history = newDeletedPage(p), newChangePage(p), newHistoryPage(p)
 	p.pages = widget.NewPages(p.col)
 	// The page going out goes before the next comes: the list's words and a
 	// page's would otherwise show over each other.
@@ -504,6 +505,7 @@ func (p *secretsPane) fit(u *gunim.UI) {
 	for _, b := range p.backs {
 		b.SetLabelFolded(fold, u)
 	}
+	p.history.fold(fold, u)
 	for _, b := range []*widget.Button{p.add, p.note, p.addSSH, p.recent, p.lock, p.addKey, p.addPass, p.removeKey, p.reveal, p.edit, p.remove} {
 		b.SetLabelFolded(fold, u)
 		if fold && (b.Tooltip == "" || b.Tooltip == p.tips[b]) {
@@ -831,8 +833,12 @@ func (w *Window) exportForm(u *gunim.UI) {
 	path.Placeholder = "~/secrets.csv"
 	completesPaths(path)
 	d := widget.NewDialog("Export Secrets")
+	said := "The file holds every secret in plain text."
+	if slices.ContainsFunc(w.vault.Items, func(it app.SecretItem) bool { return it.Earlier > 0 }) {
+		said += " Earlier values under History aren't exported."
+	}
 	d.Body = widget.NewForm().
-		Add("", widget.NewLabel("The file holds every secret in plain text.")).
+		Add("", widget.NewLabel(said)).
 		Add("File", path)
 	d.SetButtons("Export…", "Cancel")
 	d.Check = func() string {

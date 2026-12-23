@@ -234,6 +234,13 @@ A key kakel doesn't sign with **doesn't sign in here**, and its Edit says what
 puts that right, in plain ink, as Edit itself doesn't. A key added twice is *in
 your secrets already, as id_work*.
 
+What an item had is its **earlier values**, under **History** in its ⋯ menu:
+never "versions" or "old passwords". Each has **Show**, **Hide**, **Copy** and
+**Put Back**; *History of GitHub* is the page's title. **Forget History…**
+**forgets** them, asking *Forget the history of GitHub?*; never "delete" or
+"clear". The tick as an item kept here syncs again is *Send its earlier values
+too*.
+
 A secrets file that another kakel holds is **busy**: *Your secrets are busy in
 another kakel. Try again in a moment.* It never says "on this computer": on a
 shared folder that kakel can be on another.

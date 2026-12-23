@@ -68,6 +68,10 @@ type SecretsReport struct {
 	// the file of the items kept on this computer only doesn't read: any may
 	// be one kept here (secrets.SyncView.HereUnread).
 	WaitHere int
+	// HistoryHere are the IDs of the items of the vault file with earlier
+	// values that stay on this computer: past the limits of the network's
+	// history, or too large for a page by themselves (#517).
+	HistoryHere []string
 	// Here counts the items that stay on this computer as they can't be
 	// synced: too large, a name or place to sign in too long, or too many. Out
 	// says which, by their IDs in the vault file, and why (WhyNotSynced).
@@ -362,6 +366,11 @@ func (m *Member) settleSecrets(u Unlocked, f SecretsFile) (SecretsReport, error)
 	if err := st.load(); err != nil {
 		return rep, err
 	}
+	// The pages of the histories are settled apart from the items (#517).
+	hist, pagesWait := st.takePages()
+	// apart are the earlier values each record keeps of what was split off
+	// it in this settling: both changes made apart are in its History.
+	apart := map[string][]network.SecretEarlier{}
 	// Row 26: what this computer keeps out of the file, by record.
 	var change secrets.SyncChange
 	st.hidden = hiddenOf(view, r.Network)
@@ -444,6 +453,12 @@ func (m *Member) settleSecrets(u Unlocked, f SecretsFile) (SecretsReport, error)
 		}
 		came = append(came, extra[id]...)
 		end, splits := network.SettleSecret(id, held, came)
+		var keeps []network.SecretEarlier
+		for _, sp := range splits {
+			if e, ok := network.SplitEarlier(id, sp); ok {
+				keeps = append(keeps, e)
+			}
+		}
 		// Row 28: a copy a kakel removed since wrote, that nothing here shows
 		// it wrote while it was in, is kept as an item of its own.
 		for _, c := range left {
@@ -464,6 +479,7 @@ func (m *Member) settleSecrets(u Unlocked, f SecretsFile) (SecretsReport, error)
 			continue
 		}
 		delete(extra, id)
+		apart[id] = append(apart[id], keeps...)
 		if len(cs) > 0 {
 			settled[id] = append(settled[id], cs...)
 		}
@@ -565,10 +581,31 @@ func (m *Member) settleSecrets(u Unlocked, f SecretsFile) (SecretsReport, error)
 			return rep, err
 		}
 	}
+	// The histories: each record's, joined with the file's item that is it.
+	byRecord := map[string]secrets.Export{}
+	for id := range st.final {
+		mk, marked := marks[id]
+		if nm, ok := newMarks[id]; ok {
+			mk, marked = nm, true
+		}
+		if it, has := items[mk.Item]; marked && has && WhyNotSynced(it) == "" && mk.Removed == 0 {
+			byRecord[id] = it
+		}
+	}
+	plan := st.planHistory(hist, byRecord, apart, keptForgot(view, r.Network))
 	// The store first, then the file: a stop between leaves the file a step
-	// behind, which the next settling puts right. An item of its own goes in
-	// before the record it was split from, as that one's line names the
-	// version the item of its own keeps: a stop between them loses nothing.
+	// behind, which the next settling puts right. The pages go before the
+	// records, so a record never goes out ahead of the values it replaced. An
+	// item of its own goes in before the record it was split from, as that
+	// one's line names the version the item of its own keeps: a stop between
+	// them loses nothing.
+	if pagesWait {
+		// A page waits for a key: none is written until it comes, as it
+		// can't be told whose it is. The file has all the rest meanwhile.
+		log.Printf("network: a page of the history of a synced secret waits for a key: the histories are written once it comes")
+	} else if err := st.writePages(hist, plan); err != nil {
+		return rep, err
+	}
 	for _, id := range order(slices.Sorted(maps.Keys(st.final)), splitFrom) {
 		if err := st.write(id, settled[id]); err != nil {
 			return rep, err
@@ -620,15 +657,23 @@ func (m *Member) settleSecrets(u Unlocked, f SecretsFile) (SecretsReport, error)
 			continue
 		}
 		put := exportOf(end.Item)
+		put.History, _ = historyFor(plan, id, it, marked && has)
 		switch {
 		case marked && has:
-			put.ID, put.Made = it.ID, it.Made
+			put.ID, put.Made, put.Forgot = it.ID, it.Made, slices.Clone(it.Forgot)
 			if sumOf(it) != sumOf(put) {
 				change.Put = append(change.Put, put)
 				if mk.Sum == sumOf(it) {
 					// Not an edit of its own: another's.
 					rep.Changed++
 				}
+			} else if !sameHistory(it.History, put.History) {
+				// Only the history changed: its pages came, or it was
+				// forgotten on another computer.
+				change.Put = append(change.Put, put)
+			}
+			if plan.here[it.ID] {
+				rep.HistoryHere = append(rep.HistoryHere, it.ID)
 			}
 		case marked:
 			put.ID = mk.Item
@@ -1308,11 +1353,16 @@ func (st *settling) named(name string) bool {
 // and 4). Else it is sealed and signed here, one revision above every copy, and
 // goes in the outbox (rows 3, 5, 6 and on).
 func (st *settling) write(id string, settled []*secretCopy) error {
-	end := st.final[id]
 	sr := st.recs[id]
 	if sr == nil {
 		sr = &secretRec{}
 	}
+	return st.writeAs(id, st.final[id], sr, settled, network.SameSecretVersion)
+}
+
+// writeAs puts end, the version the record id ends at, in the store, as write
+// does: same tells a copy that is end already.
+func (st *settling) writeAs(id string, end network.SecretVersion, sr *secretRec, settled []*secretCopy, same func(a, b network.SecretVersion) bool) error {
 	var top uint64
 	for _, c := range append(sr.copies(), settled...) {
 		top = max(top, c.sl.Revision)
@@ -1323,11 +1373,11 @@ func (st *settling) write(id string, settled []*secretCopy) error {
 	}
 	// What a hub offered goes first: it is there already.
 	at := slices.ContainsFunc(sr.copies(), func(c *secretCopy) bool {
-		return c.sl.Revision == top && !(c.is == copyOpen && network.SameSecretVersion(c.ver, end))
+		return c.sl.Revision == top && !(c.is == copyOpen && same(c.ver, end))
 	})
 	if !at {
 		for _, c := range slices.Concat(sr.came, []*secretCopy{sr.held}) {
-			if c == nil || c.is != copyOpen || c.sl.Revision != top || c.epoch != st.newest.Epoch || !network.SameSecretVersion(c.ver, end) {
+			if c == nil || c.is != copyOpen || c.sl.Revision != top || c.epoch != st.newest.Epoch || !same(c.ver, end) {
 				continue
 			}
 			if c == sr.held {
@@ -1561,7 +1611,18 @@ func (m *Member) changeKept(f SecretsFile, item string, change func(view secrets
 // have as an item, it is that record again, and its value goes to the others
 // as an edit of the version it was kept at; else it is a new item. An error
 // that is ErrSyncAfter says that it moved all the same.
+//
+// Its earlier values, of while it was kept here, are forgotten here as it
+// moves: LetSecretSyncWith sends them, where the user said so.
 func (m *Member) LetSecretSync(u Unlocked, f SecretsFile, item string) (SecretsReport, error) {
+	return m.LetSecretSyncWith(u, f, item, false)
+}
+
+// LetSecretSyncWith is LetSecretSync, with history saying whether the item's
+// earlier values go with it (#517). Without, they are forgotten here, with no
+// tombstones: those of the record it was, from before it was kept, come back
+// from its pages. What was forgotten while it was kept is never sent.
+func (m *Member) LetSecretSyncWith(u Unlocked, f SecretsFile, item string, history bool) (SecretsReport, error) {
 	m.secretsMu.Lock()
 	defer m.secretsMu.Unlock()
 	r, err := m.Roster()
@@ -1588,7 +1649,11 @@ func (m *Member) LetSecretSync(u Unlocked, f SecretsFile, item string) (SecretsR
 			// at (settling.local).
 			state.Marks = append(state.Marks, secrets.SyncMark{Item: item, Record: k.Record, Version: k.Version, From: slices.Clone(k.From)})
 		}
-		return secrets.SyncChange{State: state, LetGo: []string{item}}, nil
+		c := secrets.SyncChange{State: state, LetGo: []string{item}}
+		if !history {
+			c.Bare = []string{item}
+		}
+		return c, nil
 	})
 	if err != nil && !errors.Is(err, secrets.ErrMoveStands) {
 		log.Printf("network: letting an item kept here sync again: %v", err)

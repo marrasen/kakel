@@ -69,6 +69,9 @@ type Secrets struct {
 	KeyForm KeyForm
 	// Sync is how syncing them with the other laptops and desktops stands.
 	Sync SecretsSync
+	// History is the History page's item and its earlier values, while it
+	// is open: nil for none (#517).
+	History *SecretHistory
 }
 
 // SecretEdit is a secret to change, with what is saved in it, sent to
@@ -103,6 +106,8 @@ type SecretItem struct {
 	// kakel doesn't sign with an SSH key, or why a passphrase of a key file
 	// isn't one, "" for nothing to say.
 	Fingerprint, KeyType, Sum, Trouble string
+	// Earlier is how many earlier values it has, under History (#517).
+	Earlier int
 }
 
 // SecretKey is something that opens the vault: a key, or the vault's
@@ -239,6 +244,11 @@ func (a *app) withSecretsOr(what string, then func(*secrets.Vault) error, not fu
 		// so look again rather than hand on the one asked about.
 		if now, err := a.vault(); err == nil {
 			v = now
+		}
+		// An earlier value says on which computer it was replaced: this
+		// one's name in the network, where it has one (#517).
+		if name := a.net.info.DeviceName; name != "" {
+			v.SetComputer(name)
 		}
 		switch err := then(v); {
 		case errors.Is(err, secrets.ErrNoSuchItem):
@@ -687,8 +697,8 @@ func secretsSame(x, y Secrets) bool {
 		slices.EqualFunc(x.Items, y.Items, func(a, b SecretItem) bool {
 			return a.ID == b.ID && a.Name == b.Name && a.User == b.User && a.File == b.File && a.Kind == b.Kind &&
 				a.Here == b.Here && slices.Equal(a.Logins, b.Logins) && a.Fingerprint == b.Fingerprint && a.Sum == b.Sum &&
-				a.Trouble == b.Trouble
-		}) && slices.Equal(x.Keys, y.Keys)
+				a.Trouble == b.Trouble && a.Earlier == b.Earlier
+		}) && slices.Equal(x.Keys, y.Keys) && sameHistory(x.History, y.History)
 }
 
 func (a *app) showVault() {
@@ -740,6 +750,11 @@ func (a *app) publishVault() {
 	}
 	opened := s.Open && !a.st.Secrets.Open
 	a.st.Secrets = s
+	if !s.Open {
+		// Locked, what History showed is forgotten, with the page.
+		a.history = secretHistory{}
+	}
+	a.publishHistory()
 	a.sshKeysShown(v, s.Open)
 	if s.Open && v.Unread() {
 		// What was read before, as the files were busy: read again once
@@ -804,6 +819,8 @@ func (a *app) readVault(v *secrets.Vault) {
 			a.publishVault()
 			if secretsSame(was, a.st.Secrets) {
 				a.quiet = true
+			} else {
+				a.historyAgain()
 			}
 			if a.vaultRead.again {
 				a.vaultRead.again = false
@@ -817,7 +834,8 @@ func (a *app) readVault(v *secrets.Vault) {
 
 // secretItem is an item as the window is sent it, without its value.
 func secretItem(it secrets.Item) SecretItem {
-	out := SecretItem{ID: it.ID, Name: it.Name, User: it.User, File: it.File, Kind: it.Kind, Logins: it.Logins, Here: it.Here}
+	out := SecretItem{ID: it.ID, Name: it.Name, User: it.User, File: it.File, Kind: it.Kind, Logins: it.Logins, Here: it.Here,
+		Earlier: it.Earlier}
 	if it.Kind == secrets.SSHKey {
 		if pk, _, _, _, err := ssh.ParseAuthorizedKey([]byte(it.Public)); err == nil {
 			out.Fingerprint, out.KeyType = ssh.FingerprintSHA256(pk), keyTypeName(pk.Type())

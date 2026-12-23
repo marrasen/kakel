@@ -3060,7 +3060,7 @@ func (w *Window) focusNode(id string, u *gunim.UI) gunim.Node {
 		return w.jobs.clear
 	}
 	if w.kindOf(id) == app.KindSecrets && w.secrets != nil {
-		return w.secrets.table
+		return w.secrets.focusTarget()
 	}
 	if w.kindOf(id) == app.KindSettings && w.settings != nil && w.settings.onShortcuts() {
 		return w.shortcuts.focusTarget()

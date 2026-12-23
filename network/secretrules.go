@@ -24,6 +24,22 @@ const SecretsKeptGone = 30 * 24 * time.Hour
 type SplitSecret struct {
 	ID      string
 	Version SecretVersion
+	// Was is the version as it was, before it was named after its computer:
+	// the record it was split from keeps its item as an earlier value (#517).
+	Was SecretVersion
+}
+
+// SplitEarlier is the earlier value that the record a split was made of
+// keeps of it: the other's item, as made on its computer, so that its History
+// holds both changes made apart. Its ID is made from the record's and the
+// version's, so every kakel makes the same.
+func SplitEarlier(record string, sp SplitSecret) (SecretEarlier, bool) {
+	if sp.Was.Item == nil || !ValidID(sp.Was.V) {
+		return SecretEarlier{}, false
+	}
+	it := *sp.Was.Item
+	it.Logins = slices.Clone(it.Logins)
+	return SecretEarlier{ID: EarlierID("apart", record, sp.Was.V), At: sp.Was.At, By: sp.Was.By, From: sp.Was.From, Item: &it}, true
 }
 
 // SettleSecret settles the record id: held is the version held, nil for none,
@@ -148,7 +164,7 @@ func ownItem(id string, v SecretVersion, from string) SplitSecret {
 	sid := madeID("split", id, contentOf(split))
 	split.V = madeID("split-version", sid, v.V)
 	split.Line = joinLines([]string{v.V}, v.Line)
-	return SplitSecret{ID: sid, Version: split}
+	return SplitSecret{ID: sid, Version: split, Was: v}
 }
 
 // LeftSecret is v, a version of the record id, kept as an item of its own: one

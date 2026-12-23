@@ -46,8 +46,13 @@ import (
 // called, in this computer's private folder.
 const HereName = "secrets-here.json"
 
-// hereVersion is the format of HereName.
-const hereVersion = 1
+// hereVersion is the format of HereName, and hereHistoryVersion its format
+// where an item in it has earlier values (history.go): a kakel that doesn't
+// know them refuses the file, and drops none.
+const (
+	hereVersion        = 1
+	hereHistoryVersion = 2
+)
 
 // hereExtra binds the file's seal to what it is: the vault file's can't
 // stand in for it.
@@ -94,6 +99,12 @@ type Kept struct {
 	Record  string   `json:"record,omitempty"`
 	Version string   `json:"version,omitempty"`
 	From    []string `json:"from,omitempty"`
+	// Forgot are the IDs of the earlier values the item had forgotten as it
+	// was kept: no value, so that the record it was forgets the same where
+	// its pages still hold them, as the tombstones may not have gone yet
+	// (#517). What it forgets once kept is its own, as the others' copies
+	// are theirs.
+	Forgot []string `json:"forgot,omitempty"`
 }
 
 // HereGone is the synced record of an item kept here that Remove took from
@@ -278,8 +289,8 @@ func (v *Vault) readHere() (hereContents, []byte, error) {
 	if err := json.Unmarshal(raw, &f); err != nil {
 		return hereContents{}, nil, fmt.Errorf("read %s: %w", v.herePath, err)
 	}
-	if f.Version > hereVersion {
-		return hereContents{}, nil, fmt.Errorf("%s was written by a newer kakel (version %d, this one reads %d)", v.herePath, f.Version, hereVersion)
+	if f.Version > hereHistoryVersion {
+		return hereContents{}, nil, fmt.Errorf("%s was written by a newer kakel (version %d, this one reads %d)", v.herePath, f.Version, hereHistoryVersion)
 	}
 	plain, err := unseal(v.data, f.Nonce, f.Sealed, hereExtra)
 	if err != nil {
@@ -411,7 +422,11 @@ func (v *Vault) saveHere() error {
 	if err != nil {
 		return err
 	}
-	out, err := json.MarshalIndent(hereFile{Version: hereVersion, Nonce: nonce, Sealed: box}, "", "  ")
+	version := hereVersion
+	if slices.ContainsFunc(v.here, func(e hereEntry) bool { return hasHistory([]entry{e.entry}) }) {
+		version = hereHistoryVersion
+	}
+	out, err := json.MarshalIndent(hereFile{Version: version, Nonce: nonce, Sealed: box}, "", "  ")
 	if err != nil {
 		return fmt.Errorf("secrets: write %s: %w", v.herePath, err)
 	}

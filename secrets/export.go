@@ -17,6 +17,10 @@ type Export struct {
 	Value string
 	// Key is an SSH key's private key file, locked with Value.
 	Key []byte
+	// History and Forgot are its earlier values, and the IDs of those
+	// forgotten here (history.go). The CSV file has neither.
+	History []Earlier
+	Forgot  []string
 }
 
 // Everything is every secret in the vault, with its value, but for this

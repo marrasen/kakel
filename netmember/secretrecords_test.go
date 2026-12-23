@@ -583,8 +583,9 @@ func TestALockedKakelSettlesNothing(t *testing.T) {
 	if len(beside[id]) == 0 {
 		t.Error("locked, the laptop keeps nothing beside")
 	}
-	if p.laptop.Waiting() != 1 {
-		t.Errorf("locked, the laptop's edit doesn't wait: %d", p.laptop.Waiting())
+	// The edit waits, and the page of the earlier value it made (#517).
+	if p.laptop.Waiting() != 2 {
+		t.Errorf("locked, the laptop's edit and its page don't wait: %d", p.laptop.Waiting())
 	}
 	syncOK(t, p.third)
 	if c := heldOf(t, p, p.third, id); c.is != copyWaits && c.ver.Item != nil && c.ver.Item.Value == "laptop's" {

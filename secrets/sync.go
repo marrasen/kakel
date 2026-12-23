@@ -107,7 +107,7 @@ func (v *Vault) SyncedView(network, device string) (SyncView, error) {
 	out.HereUnread = v.hereErr != nil
 	for _, e := range v.here {
 		k := e.Was
-		k.Item, k.From = e.ID, slices.Clone(k.From)
+		k.Item, k.From, k.Forgot = e.ID, slices.Clone(k.From), slices.Clone(k.Forgot)
 		out.Kept = append(out.Kept, k)
 	}
 	out.Gone = slices.Clone(v.hereGone)
@@ -137,6 +137,11 @@ type SyncChange struct {
 	// into the vault file, as they are.
 	KeepHere []Keep
 	LetGo    []string
+	// Bare are the IDs, among LetGo, of items whose earlier values are
+	// forgotten here as they move: they were made while the item was kept
+	// here, and don't go. What was forgotten, while it was kept or before,
+	// stays forgotten either way: the IDs go with it, and no value.
+	Bare []string
 	// RemoveHere are the IDs of items kept here to remove: those that were a
 	// synced record are noted in Gone. Unhide are records whose notes in
 	// Gone go.
@@ -202,7 +207,7 @@ func (v *Vault) ApplySync(saves uint64, c SyncChange) error {
 		e := v.items[at]
 		e.ID, e.Logins = k.To, slices.Clone(e.Logins)
 		was := k.Was
-		was.Item, was.From = "", slices.Clone(was.From)
+		was.Item, was.From, was.Forgot = "", slices.Clone(was.From), slices.Clone(e.Forgot)
 		v.here = append(v.here, hereEntry{entry: e, Was: was, Moving: k.Item})
 	}
 	for _, id := range c.LetGo {
@@ -251,7 +256,12 @@ func (v *Vault) ApplySync(saves uint64, c SyncChange) error {
 	}
 	for _, id := range c.LetGo {
 		e := v.here[v.hereAt(id)].entry
-		e.Here, e.Logins = false, slices.Clone(e.Logins)
+		// What was forgotten while it was kept stays forgotten: the IDs go,
+		// and no value, so the record's pages of before don't bring it back.
+		e.Here, e.Logins, e.Forgot = false, slices.Clone(e.Logins), slices.Clone(e.Forgot)
+		if slices.Contains(c.Bare, id) {
+			e.History = nil
+		}
 		v.items = append(v.items, e)
 	}
 	for _, e := range put {
@@ -262,6 +272,11 @@ func (v *Vault) ApplySync(saves uint64, c SyncChange) error {
 		}
 		e.Logins = slices.Clone(e.Logins)
 		e.Here = false
+		if at >= 0 {
+			// What was forgotten here stays forgotten, whatever comes.
+			e.Forgot = joinForgot(v.items[at].Forgot, e.Forgot)
+			e.History = slices.DeleteFunc(slices.Clone(e.History), func(h Earlier) bool { return slices.Contains(e.Forgot, h.ID) })
+		}
 		// An SSH key's public key is worked out here, from its key: never
 		// taken from the record.
 		if at < 0 {

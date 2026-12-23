@@ -303,7 +303,7 @@ func TestSecretKeepsWhatItDoesntKnow(t *testing.T) {
 	key := NumberedKey{Epoch: 3, Key: SecretsKey{1, 2, 3}}
 	ring := SecretsRing{key}
 	v := first()
-	v.Unknown = jsontext.Value(`{"history":[{"value":"old"}]}`)
+	v.Unknown = jsontext.Value(`{"attachments":[{"name":"old"}]}`)
 	v.Item.Unknown = jsontext.Value(`{"totp":"otpauth://totp/OPENSSH"}`)
 	body, err := SealSecret("net", recordID, v, key)
 	if err != nil {
@@ -313,11 +313,11 @@ func TestSecretKeepsWhatItDoesntKnow(t *testing.T) {
 	if err != nil || epoch != 3 {
 		t.Fatalf("opened %d: %v", epoch, err)
 	}
-	if !bytes.Contains(got.Unknown, []byte("history")) || !bytes.Contains(got.Item.Unknown, []byte("OPENSSH")) {
+	if !bytes.Contains(got.Unknown, []byte("attachments")) || !bytes.Contains(got.Item.Unknown, []byte("OPENSSH")) {
 		t.Errorf("the fields it doesn't know are gone: %s %s", got.Unknown, got.Item.Unknown)
 	}
 	next := edit(got, desktopID, "robin-desktop", 5000, "new")
-	if !bytes.Contains(next.Unknown, []byte("history")) || !bytes.Contains(next.Item.Unknown, []byte("OPENSSH")) {
+	if !bytes.Contains(next.Unknown, []byte("attachments")) || !bytes.Contains(next.Item.Unknown, []byte("OPENSSH")) {
 		t.Error("an edit drops the fields it doesn't know")
 	}
 	other := next

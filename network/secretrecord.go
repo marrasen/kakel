@@ -88,10 +88,11 @@ type SecretItem struct {
 	Unknown jsontext.Value `json:",embed"`
 }
 
-// SecretVersion is one version of a synced item.
+// SecretVersion is one version of a synced item, or a page of its history
+// (secrethistory.go): Of names the item's record, N is the page's number, and
+// History holds its earlier values.
 //
-// Fields this kakel doesn't know are kept in Unknown, as on SecretItem. The
-// name history is taken: the earlier values of #517.
+// Fields this kakel doesn't know are kept in Unknown, as on SecretItem.
 type SecretVersion struct {
 	// V is the version's own ID, and Line the IDs of the versions it was made
 	// from, newest first: the last MostSecretLine.
@@ -109,6 +110,11 @@ type SecretVersion struct {
 	// Item is the item, also a removed one, for 30 days. A marker, which
 	// stays for good, has none.
 	Item *SecretItem `json:"item,omitempty"`
+	// Of, N and History are a page's: the record whose history it holds, its
+	// number, and its earlier values and tombstones (#517).
+	Of      string          `json:"of,omitempty"`
+	N       int             `json:"page,omitzero"`
+	History []SecretEarlier `json:"history,omitempty"`
 	// Unknown holds the fields a newer kakel wrote that this one does not know.
 	Unknown jsontext.Value `json:",embed"`
 }
@@ -139,12 +145,16 @@ func (v SecretVersion) Check() error {
 		return bad("maker")
 	case v.At <= 0 || v.GoneAt < 0:
 		return bad("time")
+	case len(v.From) > mostSecretFrom || !utf8.ValidString(v.From):
+		return bad("name")
+	case v.Page():
+		return v.checkPage()
+	case v.N != 0 || len(v.History) > 0:
+		return bad("history on an item")
 	case v.Item == nil && !v.Gone:
 		return bad("no item")
 	case !v.Gone && v.GoneAt != 0:
 		return bad("removed time")
-	case len(v.From) > mostSecretFrom || !utf8.ValidString(v.From):
-		return bad("name")
 	}
 	for _, id := range v.Line {
 		if !ValidID(id) || id == v.V {

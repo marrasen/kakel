@@ -960,6 +960,8 @@ type app struct {
 	// hubAsked is set once hubAlone has asked, until kakel is no longer
 	// alone with the hub.
 	hubAsked bool
+	// history is the History page's (#517).
+	history secretHistory
 	// copied is the last secret put on the clipboard, and copiedAt when.
 	copied   string
 	copiedAt time.Time
@@ -1972,7 +1974,7 @@ func (a *app) publish() {
 }
 
 func (a *app) handle(in gunim.Intent) {
-	if a.handleTab(in) || a.handleOverview(in) || a.handleServers(in) || a.handleSharing(in) || a.handleNetwork(in) || a.handleShared(in) || a.handleSecretsSync(in) {
+	if a.handleTab(in) || a.handleOverview(in) || a.handleServers(in) || a.handleSharing(in) || a.handleNetwork(in) || a.handleShared(in) || a.handleSecretsSync(in) || a.secretsHistoryIntent(in) {
 		return
 	}
 	var err error

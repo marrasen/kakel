@@ -112,13 +112,16 @@ The history of an item kept here is in `secrets-here.json` with it, and never
 leaves the computer.
 
 - **Keep on this computer only** moves the item with its history. The
-  others keep the pages of the record it was, as they keep its copy.
+  others keep the pages of the record it was, as they keep its copy. What
+  it had forgotten as it was kept is forgotten in those pages too, by ID,
+  where the tombstones hadn't gone yet. What it forgets once kept is its
+  own: the others' copies are theirs.
 - **Sync with my laptops and desktops**, for an item with a history, asks:
   *It has 3 earlier values, kept on this computer only.* The tick **Send its
   earlier values too** is off. Unticked, they are forgotten here, and the
-  question says so. Ticked, they go. What was forgotten while it was kept is
-  never sent: the record's own pages, of before it was kept, come back with
-  it.
+  question says so. Ticked, they go. What was forgotten while it was kept
+  stays forgotten: its IDs go, and no value, so the record's pages of before
+  it was kept don't bring it back.
 - An item kept here is never in the vault file, nor are its earlier values,
   so no other computer that shares the file, no backup and no older kakel
   holds one (rows 42 and 43).

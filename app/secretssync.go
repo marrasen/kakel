@@ -117,6 +117,10 @@ type (
 
 // secretsSync is the program's hold on syncing the secrets.
 type secretsSync struct {
+	// historyHere are the items whose earlier values stay on this computer
+	// only, past the limits of the network's history, as the last look
+	// found (#517).
+	historyHere map[string]bool
 	// looking says a look runs (secretsLook), and again that another was
 	// asked for meanwhile.
 	looking, again bool
@@ -355,6 +359,7 @@ func (a *app) secretsLooked(m *netmember.Member, out secretsLooked) {
 			}
 		}
 		a.secretsReported(out)
+		a.historyStays(out.rep.HistoryHere)
 		if r := out.rep; r.Added+r.Changed+r.Removed+r.PutBack+r.Joined+out.adopted > 0 {
 			// What came is in the file: the list reads it again.
 			a.showVault()
@@ -1202,7 +1207,7 @@ func (a *app) handleSecretsSync(in any) bool {
 	case KeepSecretHere:
 		a.keepSecretHere(in.ID, in.OthersKeep)
 	case LetSecretSync:
-		a.letSecretSync(in.ID)
+		a.letSecretSync(in.ID, in.History)
 	case ShowRecentlyDeleted:
 		a.recentlyDeleted()
 	case PutSecretBack:

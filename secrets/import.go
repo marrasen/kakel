@@ -378,11 +378,21 @@ func (v *Vault) ImportSecrets(in []Export, dup Duplicates) (Imported, error) {
 			r.Skipped++
 		case dup == ReplaceThem && h >= 0:
 			// Kept on this computer only: replaced there, and kept here.
-			v.here[h].entry = replace(v.here[h].Item, e)
+			next, err := v.changed(v.here[h].entry, replace(v.here[h].Item, e))
+			if err != nil {
+				undo()
+				return Imported{}, err
+			}
+			v.here[h].entry = next
 			inHere = true
 			r.Added++
 		case dup == ReplaceThem:
-			v.items[at] = replace(v.items[at].Item, e)
+			next, err := v.changed(v.items[at], replace(v.items[at].Item, e))
+			if err != nil {
+				undo()
+				return Imported{}, err
+			}
+			v.items[at] = next
 			inVault = true
 			r.Added++
 		default:
