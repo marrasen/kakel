@@ -355,17 +355,36 @@ func connect(ctx context.Context, to reach, via *Conn, cfg Config) (*Conn, error
 	// Hung up on for too many keys refused, with keys still to offer: made
 	// again, with those, a bounded number of times. A password is not asked
 	// for while there are keys left.
+	// Once the keys are used up so, it is made again for the password, where
+	// the server takes one, within the same bound.
 	for again := 0; dialErr != nil && tooManyTries(dialErr) && ctx.Err() == nil && ask.reason() == nil; again++ {
-		if !a.keysLeft() || again == maxAgain {
-			dialErr = fmt.Errorf("%w: %w", errTooManyTries, dialErr)
+		keys, others := a.keysLeft(), a.othersLeft()
+		tried := a.triedCount()
+		if !keys && !others {
+			// Each key refused, and nothing else tried: the keys were
+			// refused. Where a password was tried too, what the server
+			// said is said as it is.
+			if !a.pastKeys {
+				dialErr = fmt.Errorf("%w: %w", errTooManyTries, dialErr)
+			}
 			break
 		}
-		tried := a.triedCount()
-		saySo(cfg.Saying, fmt.Sprintf("it hung up after refusing %d keys, so this connects again to offer the rest", tried))
+		if again == maxAgain {
+			if keys {
+				dialErr = keysLeftError(tried, dialErr)
+			}
+			break
+		}
+		if keys {
+			saySo(cfg.Saying, fmt.Sprintf("it hung up after refusing %d keys, so this connects again to offer the rest", tried))
+		} else {
+			saySo(cfg.Saying, fmt.Sprintf("it hung up after refusing %d keys, so this connects again for the other ways in", tried))
+		}
+		past := a.pastKeys
 		a.again()
 		client, dialErr = dial(ctx, to, addr, cfg.User, a.next, hostKey, bannerOf(ctx, cfg), cfg.Saying, shared)
-		if dialErr != nil && a.triedCount() == tried {
-			// Nothing new was offered: connecting again would do the same.
+		if dialErr != nil && a.triedCount() == tried && a.pastKeys == past {
+			// Nothing new was tried: connecting again would do the same.
 			break
 		}
 	}

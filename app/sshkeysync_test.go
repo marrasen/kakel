@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -559,6 +560,51 @@ func TestKeepHereHoldsWhereAPassphraseIsSavedForTheFile(t *testing.T) {
 	}
 }
 
+// A settling that made the passphrase saved for a file an SSH key just before
+// an Add of that file kept here: the key is kept here still where it hasn't
+// gone out, and where it has, the form says so, and never that it stays.
+func TestAKeyAdoptedJustBeforeAnAddKeptHereIsKeptHereOrSaidToHaveGone(t *testing.T) {
+	for _, sent := range []bool{false, true} {
+		t.Run(fmt.Sprint("sent=", sent), func(t *testing.T) {
+			desk, lap := syncedPair(t)
+			waitAll(t, "no settling", func() bool { return !desk.sync.looking }, desk, lap)
+			desk.sync.looking = true // the settling of this test only
+			at, _, _ := keyAt(t, "ed25519", false, "p")
+			v, _ := desk.vault()
+			put, err := v.Put(secrets.Item{Name: "work key", Kind: secrets.Passphrase, File: at}, "p")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if n, _, err := v.AdoptKeyFiles(nil); err != nil || n != 1 {
+				t.Fatalf("adopted %d: %v", n, err)
+			}
+			if sent {
+				view, err := v.SyncedView("net", "dev")
+				if err != nil {
+					t.Fatal(err)
+				}
+				st := view.State
+				st.Marks = append(st.Marks, secrets.SyncMark{Item: put.ID, Record: "r", Version: "v"})
+				if err := v.ApplySync(view.Saves, secrets.SyncChange{State: st}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			desk.handle(AddSSHKey{Path: at, Here: true, Seq: 4})
+			waitAll(t, "the form answered", func() bool { return desk.heldKeys.answer.Seq == 4 }, desk)
+			f := desk.heldKeys.answer
+			it := itemOf(t, desk, "work key")
+			switch {
+			case !sent && (!f.Done || !it.Here || it.Kind != secrets.SSHKey):
+				t.Errorf("not kept here, though it never left: %+v, %+v", f, it)
+			case sent && (f.Done || !strings.Contains(f.Why, "other computers already")):
+				t.Errorf("a key that went out isn't said to have gone: %+v", f)
+			case sent && it.Here:
+				t.Errorf("moved here as though it never left: %+v", it)
+			}
+		})
+	}
+}
+
 // Copy and Type of an SSH key give its passphrase, and say so; one with no
 // passphrase says it has none, and copies nothing.
 func TestCopyOfAnSSHKeyGivesItsPassphraseOrSaysItHasNone(t *testing.T) {
@@ -663,7 +709,7 @@ func TestAKeyFileOpensFromLockedSecretsOnceItsPassphraseIsAnSSHKey(t *testing.T)
 		t.Fatalf("adopted %d, %+v, %v", n, out, err)
 	}
 	a.showVault()
-	if p := a.passphraseInHand(locked); p != "s3cret" {
+	if p := a.passphraseInHand(locked, remote.PublicOfKeyFile(locked)); p != "s3cret" {
 		t.Errorf("with the secrets open, the passphrase saved for %s is no longer found: %q", locked, p)
 	}
 	a.handle(LockSecrets{})

@@ -113,7 +113,11 @@ more of `~/.ssh` than it does today:
   computer only** (in the row's ⋯ menu, while syncing is shown and off) keeps
   a key, or a key file's passphrase, out of the sync before it starts. Add SSH
   Key's own "Keep on this computer only" holds the same way, also where a
-  passphrase was saved for that file before.
+  passphrase was saved for that file before: while it adds, the file is held
+  from a settling, which would make that passphrase an SSH key that syncs
+  (`HoldAdoption`). One a settling made an SSH key just before is kept here
+  where it hasn't gone out yet; where it has, the form says *it went to your
+  other computers already*, and never that it stays here.
 - **A key is kept once.** Adding a key the secrets keep already, by hand or
   by the settling, says *already in your secrets, as id_work*, and adds
   nothing. A passphrase whose key is kept already stays a passphrase.
@@ -121,7 +125,8 @@ more of `~/.ssh` than it does today:
   key before it had the other's, becomes one SSH key at the next settling
   where both are here, and the passphrase is the same: the one made first
   stays (the lower ID where two were made at once, so each computer keeps the
-  same one), with the other's logins. Where the passphrases differ, both stay:
+  same one), with the other's logins and notes, and its name in the notes
+  where it had another. Where the passphrases differ, both stay:
   each opens a file somewhere, and a lost one would leave that file shut.
   kakel signs with the key once either way.
 - **Slow disks**: the settling reads each file only where it is a regular
@@ -154,7 +159,8 @@ opened, waits for them up to 2 seconds, then goes on without them.
 A server hangs up after a few keys it refuses (MaxAuthTries: 6 in OpenSSH,
 less on some), so the order matters. Each key is offered once:
 
-1. the key named for this server: its file, or the store's copy of it;
+1. the key named for this server: its file where it needs no question, or
+   the store's copy of it;
 2. the key that let this login in last time, by fingerprint, noted in memory
    on this computer only;
 3. what kakel offered before the secrets held SSH keys: the key files
@@ -164,13 +170,35 @@ less on some), so the order matters. Each key is offered once:
 5. the key files that need a passphrase, one question at a time, then
    keyboard-interactive and a password.
 
+No key that asks a question goes before one that needs none, as before this
+change. The one place a question comes before a key that needs none is as it
+was before: a named key file that needs its passphrase is asked for before
+the agent's keys, after every key in hand.
+
 A server that hangs up for too many tries while keys are left is connected to
 again, offering only those, at most twice more: OpenSSH since 9.8
 (PerSourcePenalties) shuts an address out for a while once four of its
 connections have failed to sign in, and three leave the user's own next one in.
-No password is asked for while keys are left. Every key refused, the error is
-the one for keys refused. The same goes through a jump host. Paths in a
-connection's log stay as before.
+No password is asked for while keys are left. Where the keys ran out with the
+server's tries (as many keys as MaxAuthTries), it is connected to once more,
+within the same two, for keyboard-interactive or a password where the server
+allows them. The errors say what happened:
+
+- every key offered and refused: the error for keys refused (*it no longer
+  lets your key in*);
+- kakel stopped connecting again with keys not offered yet: that, with what
+  to do, to choose the key for this server under **Key file**, so it goes
+  first. It isn't said to be keys refused;
+- a password or keyboard-interactive refused: the server's own error, not
+  keys refused.
+
+The same goes through a jump host. Paths in a connection's log stay as before.
+
+A key file is read only where it is a regular file, within 2 seconds, and its
+`.pub` the same way: never a pipe, and a home on a network that hangs doesn't
+hold anything up. None is read on the window's goroutine: the passphrase for a
+key file is looked up by its public key read before (`PassphraseForKey`), on
+the connection's own goroutine.
 
 A key file, in `~/.ssh` or named for a server, whose public key the ring holds
 from the secrets is not asked for: its public key is read from the file's clear

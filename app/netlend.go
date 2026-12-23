@@ -22,6 +22,7 @@ import (
 	"golang.org/x/crypto/ssh/knownhosts"
 
 	"github.com/marrasen/kakel/agentsock"
+	"github.com/marrasen/kakel/internal/keyfile"
 	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/remote"
@@ -458,17 +459,8 @@ func findKeys() []NetLendKey {
 // .pub beside it. The private key file itself is not read: listing the
 // keys must not open a private key the user didn't choose, so a key
 // file with no .pub is not listed.
-func publicOfFile(file string) (ssh.PublicKey, string, bool) {
-	raw, err := os.ReadFile(file + ".pub")
-	if err != nil {
-		return nil, "", false
-	}
-	pk, comment, _, _, err := ssh.ParseAuthorizedKey(raw)
-	if err != nil {
-		return nil, "", false
-	}
-	return pk, comment, true
-}
+// A regular file alone, read within a time limit (keyfile.Pub).
+func publicOfFile(file string) (ssh.PublicKey, string, bool) { return keyfile.Pub(file) }
 
 // sshKeyName is what a key is called in words: its comment, or its kind.
 func sshKeyName(pk ssh.PublicKey, comment string) string {
@@ -982,7 +974,7 @@ func (a *app) lendSign(key ssh.PublicKey, data []byte, flags agent.SignatureFlag
 		if !ok || !bytes.Equal(pk.Marshal(), want) {
 			continue
 		}
-		raw, err := os.ReadFile(file)
+		raw, err := keyfile.Read(file, keyfile.Wait)
 		if err != nil {
 			return nil, err
 		}
@@ -990,7 +982,7 @@ func (a *app) lendSign(key ssh.PublicKey, data []byte, flags agent.SignatureFlag
 		var locked *ssh.PassphraseMissingError
 		if errors.As(err, &locked) {
 			pass := make(chan string, 1)
-			a.toLoop(func() { pass <- a.passphraseInHand(file) })
+			a.toLoop(func() { pass <- a.passphraseInHand(file, pk) })
 			select {
 			case p := <-pass:
 				if p == "" {

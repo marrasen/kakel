@@ -199,6 +199,9 @@ type Vault struct {
 
 	mu   sync.Mutex
 	file *file
+	// holding counts the holds on key files a settling may not adopt yet
+	// (HoldAdoption).
+	holding map[string]int
 	// unread says the last look at the files didn't read them, as another
 	// process held them: what was read before stands (Unread).
 	unread bool
@@ -893,30 +896,31 @@ func (v *Vault) VaultKeySecret(id string) (string, error) {
 // Matched on the file rather than on the item's name, so a passphrase
 // the user has renamed goes on opening the key it was saved for.
 // ErrNoSuchItem means the vault holds none for that file, which is the
-// ordinary answer for every key the user never saved one for.
-//
-// A key file whose key the secrets keep as an SSH key, a passphrase saved for
-// it made one by the settling or the key added, is answered by that key's
-// passphrase: found by the file's public key, which it says without its
-// passphrase, in the clear in OpenSSH's format or in the .pub beside it.
+// ordinary answer for every key the user never saved one for. It reads
+// nothing of the key file: PassphraseForKey finds an SSH key by its public
+// key, worked out beforehand.
 func (v *Vault) PassphraseFor(keyFile string) (string, error) {
-	// Read before the lock: the file is the caller's, on whatever disk.
-	var pub ssh.PublicKey
-	if keyFile != "" {
-		pub = publicOfKeyFile(keyFile)
-	}
+	return v.PassphraseForKey(keyFile, nil)
+}
+
+// PassphraseForKey is PassphraseFor, or where no passphrase is saved for the
+// file, the passphrase of the SSH key whose public key is pub: one a passphrase
+// saved for it was made by the settling, or one added, here or on the computer
+// it came from. pub is the file's (KeyPublicOf), read by the caller off the
+// window's goroutine: nothing here reads the file. nil looks by the file alone.
+func (v *Vault) PassphraseForKey(keyFile string, pub ssh.PublicKey) (string, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if v.data == nil {
 		return "", ErrLocked
 	}
-	if keyFile == "" {
+	if keyFile == "" && pub == nil {
 		return "", ErrNoSuchItem
 	}
-	// A look at the file first, because the key this asks about may have
-	// been made in another window a moment ago: without it that window's
-	// passphrase is not here, and this one asks the user for one they
-	// were never shown.
+	// A look at the vault file first, because the key this asks about may
+	// have been made in another window a moment ago: without it that
+	// window's passphrase is not here, and this one asks the user for one
+	// they were never shown.
 	done, err := v.lockFiles()
 	if err != nil {
 		return "", err
@@ -924,9 +928,11 @@ func (v *Vault) PassphraseFor(keyFile string) (string, error) {
 	defer done()
 	v.refresh()
 	v.touch()
-	for _, e := range v.all() {
-		if e.File == keyFile {
-			return e.Value, nil
+	if keyFile != "" {
+		for _, e := range v.all() {
+			if e.File == keyFile {
+				return e.Value, nil
+			}
 		}
 	}
 	if pub != nil {
@@ -941,6 +947,11 @@ func (v *Vault) PassphraseFor(keyFile string) (string, error) {
 	}
 	return "", ErrNoSuchItem
 }
+
+// KeyPublicOf is the public key of the key file at path, for PassphraseForKey:
+// read without its passphrase, both it and its .pub regular files read within
+// a time limit, so never on the window's goroutine. nil where none says.
+func KeyPublicOf(path string) ssh.PublicKey { return publicOfKeyFile(path) }
 
 // PasswordFor is the secret that signs in at login, user@host, as the
 // item's Logins name it. ErrNoSuchItem means none does.

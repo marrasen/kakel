@@ -438,3 +438,33 @@ func TestShotsSecretsNarrowing(t *testing.T) {
 		ssWrite(t, filepath.Join(dir, fmt.Sprintf("34-at-%d.png", int(w))), geom.Sz(w, 760))
 	}
 }
+
+// TestShotsKeyFormAnswerFoldsTheBarAway writes each frame of the Add SSH Key form
+// as its answer comes, for looking at the line with the bar folding away.
+// KAKEL_SHOTS names the folder, DISPLAY a private X server.
+func TestShotsKeyFormAnswerFoldsTheBarAway(t *testing.T) {
+	dir := os.Getenv("KAKEL_SHOTS")
+	if dir == "" {
+		t.Skip("KAKEL_SHOTS names no folder to write the pictures to")
+	}
+	size := geom.Sz(1000, 760)
+	win, _, publish := windowStageOf(t, size)
+	st := ssSecrets(ssOn(), ssItems(true, nil))()
+	publish(st)
+	settle()
+	ssClick(win.secrets.addSSH)
+	settle()
+	d := win.dialog
+	field(t, d, 0).SetText("~/.ssh/id_gone", lastUI)
+	sentIntents()
+	lastUI.Send(d, d.OnAccept(lastUI))
+	settle()
+	sent := sentOf[app.AddSSHKey]()
+	ssWrite(t, filepath.Join(dir, "keyform-0-working.png"), size)
+	st.Secrets.KeyForm = app.KeyForm{Seq: sent[0].Seq, Why: "There is no file there."}
+	publish(st)
+	for i := range 12 {
+		frames(1)
+		ssWrite(t, filepath.Join(dir, fmt.Sprintf("keyform-%02d.png", i+1)), size)
+	}
+}

@@ -15,9 +15,12 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/ssh"
+
+	"github.com/marrasen/kakel/internal/keyfile"
 )
 
 // An SSH key is a private key file and the passphrase that opens it, kept as
@@ -54,6 +57,9 @@ var (
 	// ErrSyncedKey says an SSH key that was synced is kept here only by
 	// the sync.
 	ErrSyncedKey = errors.New("that key was synced: keep it on this computer only while syncing is on")
+	// ErrKeySentAlready says a passphrase asked to be kept here as an SSH
+	// key went to the other computers first, made one by a settling.
+	ErrKeySentAlready = errors.New("it went to your other computers already, as an SSH key, before it could be kept on this computer only. To keep it here alone from now on, choose Keep on this computer only… in its ⋯ menu")
 	// ErrNotAKeyFile says the path names something other than a regular
 	// file, which isn't read.
 	ErrNotAKeyFile = errors.New("that isn't a file a key is kept in")
@@ -204,22 +210,26 @@ func bare(err error) error {
 }
 
 // KeyKeptError says a key is in the secrets already, under Name.
-type KeyKeptError struct{ Name string }
+type KeyKeptError struct {
+	Name string
+	// ID is the SSH key's that keeps it.
+	ID string
+}
 
 func (e *KeyKeptError) Error() string { return "that key is in your secrets already, as " + e.Name }
 
 // keptAs is the name of an SSH key of the secrets with the public key pub,
 // but for the item but, and whether there is one. The caller holds v.mu.
-func (v *Vault) keptAs(pub ssh.PublicKey, but string) (string, bool) {
+func (v *Vault) keptAs(pub ssh.PublicKey, but string) (*KeyKeptError, bool) {
 	for _, e := range v.all() {
 		if e.Kind != SSHKey || e.ID == but || e.Public == "" {
 			continue
 		}
 		if pk, _, _, _, err := ssh.ParseAuthorizedKey([]byte(e.Public)); err == nil && bytes.Equal(pk.Marshal(), pub.Marshal()) {
-			return e.Name, true
+			return &KeyKeptError{Name: e.Name, ID: e.ID}, true
 		}
 	}
-	return "", false
+	return nil, false
 }
 
 // SyncedKeyOf is the name of the SSH key of the secrets with the public key
@@ -248,26 +258,9 @@ func (v *Vault) syncedKeyOf(pub ssh.PublicKey) (string, bool) {
 }
 
 // publicOfKeyFile is the public key of the key file at path, read without its
-// passphrase: from the key where it isn't locked, from the clear header of
-// OpenSSH's format, or from the .pub beside it. nil where none says, or the
-// file isn't a regular one.
-func publicOfKeyFile(path string) ssh.PublicKey {
-	if b, err := ReadKeyFile(path); err == nil {
-		s, err := ssh.ParsePrivateKey(b)
-		if err == nil {
-			return s.PublicKey()
-		}
-		if m, ok := errors.AsType[*ssh.PassphraseMissingError](err); ok && m.PublicKey != nil {
-			return m.PublicKey
-		}
-	}
-	if b, err := os.ReadFile(path + ".pub"); err == nil {
-		if pk, _, _, _, err := ssh.ParseAuthorizedKey(b); err == nil {
-			return pk
-		}
-	}
-	return nil
-}
+// passphrase, both the file and its .pub regular files read within a time
+// limit (keyfile.Public): nil where none says.
+func publicOfKeyFile(path string) ssh.PublicKey { return keyfile.Public(path) }
 
 // publicLine is pk as authorized_keys writes it.
 func publicLine(pk ssh.PublicKey) string {
@@ -396,8 +389,8 @@ func (v *Vault) putSSHKey(it Item, key []byte, pass string, ok func() error) (It
 			adding = true
 		}
 	}
-	if name, ok := v.keptAs(pub, it.ID); adding && ok {
-		return Item{}, &KeyKeptError{Name: name}
+	if kept, ok := v.keptAs(pub, it.ID); adding && ok {
+		return Item{}, kept
 	}
 	now := v.now()
 	it.Kind, it.File, it.User, it.URL, it.Logins = SSHKey, "", "", "", nil
@@ -436,6 +429,11 @@ func (v *Vault) putSSHKey(it Item, key []byte, pass string, ok func() error) (It
 			return Item{}, ErrNotAnSSHKey
 		}
 		e.Made = v.items[at].Made
+		if it.Here && v.sent(it.ID) {
+			// Made an SSH key and sent by a settling since it was read:
+			// said, never moved here as though it never left.
+			return Item{}, ErrKeySentAlready
+		}
 		if it.Here {
 			// A passphrase kept in the vault file made an SSH key kept on
 			// this computer only: moved, in the same step, so nothing
@@ -518,12 +516,45 @@ func (v *Vault) KeepKeyHere(id string) (Item, error) {
 	case v.items[at].Kind != SSHKey:
 		return Item{}, ErrNotAnSSHKey
 	}
-	for _, st := range v.synced {
-		if slices.ContainsFunc(st.Marks, func(m SyncMark) bool { return m.Item == id }) {
-			return Item{}, ErrSyncedKey
-		}
+	if v.sent(id) {
+		return Item{}, ErrSyncedKey
 	}
 	return v.moveKeyHere(at, v.items[at])
+}
+
+// HoldAdoption keeps the passphrase saved for the key file at path from being
+// made an SSH key by a settling (AdoptKeyFiles) until release is called: an
+// add that keeps that key on this computer only reads the passphrase item and
+// writes the key, and a settling in between would make it one that syncs, and
+// send it. Holds of one path count up.
+func (v *Vault) HoldAdoption(path string) (release func()) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.holding == nil {
+		v.holding = map[string]int{}
+	}
+	v.holding[path]++
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			v.mu.Lock()
+			defer v.mu.Unlock()
+			if v.holding[path]--; v.holding[path] <= 0 {
+				delete(v.holding, path)
+			}
+		})
+	}
+}
+
+// sent says whether the item id has gone to the other computers: a sync
+// marks it. The caller holds v.mu.
+func (v *Vault) sent(id string) bool {
+	for _, st := range v.synced {
+		if slices.ContainsFunc(st.Marks, func(m SyncMark) bool { return m.Item == id }) {
+			return true
+		}
+	}
+	return false
 }
 
 // SSHKeyOf is the key file and the passphrase of the SSH key id, which the
@@ -677,8 +708,9 @@ func (v *Vault) AdoptKeyFiles(skip map[string]bool) (adopted int, out []NotAdopt
 	now := v.now()
 	for _, m := range ready {
 		at := slices.IndexFunc(v.items, func(x entry) bool { return x.ID == m.was.ID })
-		// Only where it is as it was read: else it waits for the next.
-		if at < 0 || v.items[at].Kind != Passphrase || v.items[at].File != m.was.File || v.items[at].Value != m.was.Value {
+		// Only where it is as it was read: else it waits for the next. Nor
+		// one an add is keeping on this computer only (HoldAdoption).
+		if at < 0 || v.items[at].Kind != Passphrase || v.items[at].File != m.was.File || v.items[at].Value != m.was.Value || v.holding[m.was.File] > 0 {
 			continue
 		}
 		if why := v.adoptRefused(m); why != nil {
@@ -739,8 +771,8 @@ func (v *Vault) adoptRefused(m keyToAdopt) error {
 	if why := v.refused(m.pub); why != nil {
 		return why
 	}
-	if name, ok := v.keptAs(m.pub, m.was.ID); ok {
-		return &KeyKeptError{Name: name}
+	if kept, ok := v.keptAs(m.pub, m.was.ID); ok {
+		return kept
 	}
 	return nil
 }
@@ -756,8 +788,13 @@ var (
 // readKey reads a key file: ReadKeyFile, but where a test waits for ever.
 var readKey = ReadKeyFile
 
-// readKeyFileWithin is ReadKeyFile, waited for until d at most: a read that
+// ReadKeyFileWithin is ReadKeyFile, waited for until d at most: a read that
 // doesn't end by then is left to end by itself, and ErrKeyFileSlow said.
+func ReadKeyFileWithin(path string, d time.Duration) ([]byte, error) {
+	return readKeyFileWithin(path, d)
+}
+
+// readKeyFileWithin is ReadKeyFileWithin.
 func readKeyFileWithin(path string, d time.Duration) ([]byte, error) {
 	type read struct {
 		raw []byte
@@ -863,7 +900,8 @@ func sumOfKey(key []byte, pass string) string {
 // passphrase: one key file's passphrase made an SSH key on two computers, each
 // before it had the other's (#516, review/ssh-keys-sync.md). The one made
 // first stays, the earliest ID where two were made at once, so each computer
-// keeps the same one; the logins of the others join it. Keys the same but with
+// keeps the same one; the logins and the notes of the others join it, and
+// their names, where they differ, are said in its notes. Keys the same but with
 // passphrases that differ stay apart: each opens a file somewhere, and kakel
 // signs with the key once. It says how many went.
 func (v *Vault) JoinSameKeys() (int, error) {
@@ -905,11 +943,28 @@ func (v *Vault) JoinSameKeys() (int, error) {
 		})
 		keep := &v.items[at[0]]
 		for _, i := range at[1:] {
-			for _, l := range v.items[i].Logins {
+			other := v.items[i]
+			for _, l := range other.Logins {
 				if !slices.Contains(keep.Logins, l) {
 					keep.Logins = append(keep.Logins, l)
 					keep.Changed = time.Now()
 				}
+			}
+			// Its notes too, both where they differ, and its name in them
+			// where that differs, so nothing typed is lost.
+			if n := strings.TrimSpace(other.Notes); n != "" && !strings.Contains(keep.Notes, n) {
+				if keep.Notes != "" {
+					keep.Notes += "\n\n"
+				}
+				keep.Notes += n
+				keep.Changed = time.Now()
+			}
+			if other.Name != keep.Name && !strings.Contains(keep.Notes, other.Name) {
+				if keep.Notes != "" {
+					keep.Notes += "\n\n"
+				}
+				keep.Notes += "Also named " + other.Name + "."
+				keep.Changed = time.Now()
 			}
 			gone[i] = true
 		}

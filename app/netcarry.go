@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log"
 	"net"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -20,6 +19,7 @@ import (
 	"golang.org/x/crypto/ssh/agent"
 
 	"github.com/marrasen/kakel/agentsock"
+	"github.com/marrasen/kakel/internal/keyfile"
 	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/remote"
@@ -448,7 +448,7 @@ func (a *app) netCarry(in NetworkCarry) {
 // carries it to the kakel called name, reached as sign and through say.
 // It runs off the program's goroutine.
 func (a *app) carryTo(sign *remote.DeviceSignIn, through func(ctx context.Context) (net.Conn, error), name, file, print string) (carriedRec, error) {
-	raw, err := os.ReadFile(file)
+	raw, err := keyfile.Read(file, keyfile.Wait)
 	if err != nil {
 		return carriedRec{}, err
 	}
@@ -457,7 +457,8 @@ func (a *app) carryTo(sign *remote.DeviceSignIn, through func(ctx context.Contex
 	var locked *ssh.PassphraseMissingError
 	if errors.As(err, &locked) {
 		pass := make(chan string, 1)
-		a.toLoop(func() { pass <- a.passphraseInHand(file) })
+		pub := remote.PublicOfKeyFile(file)
+		a.toLoop(func() { pass <- a.passphraseInHand(file, pub) })
 		p := <-pass
 		if p == "" {
 			ans, aerr := a.ask(a.ctx, Ask{

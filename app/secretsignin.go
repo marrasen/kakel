@@ -15,7 +15,6 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/marrasen/kakel/remote"
 	"github.com/marrasen/kakel/secrets"
 )
 
@@ -322,11 +321,11 @@ func keepSignIn(v *secrets.Vault, in signIn) (said, id string, typed bool, err e
 	return it.Name + " saved in the secrets", put.ID, true, nil
 }
 
-// keyHints are the hints a key file may be kept under: its path, and its
-// key's fingerprint, where the file says it without its passphrase.
-func keyHints(path string) []string {
+// keyHints are the hints a key file may be kept under: its path, and the
+// fingerprint of pub, its key, where the file says it without its passphrase.
+func keyHints(path string, pub ssh.PublicKey) []string {
 	hints := []string{hintOf("key", path)}
-	if pk := remote.PublicOfKeyFile(path); pk != nil {
+	if pk := pub; pk != nil {
 		hints = append(hints, hintOf("ssh-key", ssh.FingerprintSHA256(pk)))
 	}
 	return hints

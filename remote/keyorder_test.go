@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -193,18 +194,19 @@ func keyringAgent(t *testing.T, n int) (agentSource, []ssh.Signer) {
 	}, signers
 }
 
-// With an agent holding keys too: the key file named, then the agent's, then
+// With an agent holding keys too: the usual key file, then the agent's, then
 // the secrets', and the one the server takes is reached though it hangs up
 // after six.
 func TestAKeyInTheSecretsIsReachedPastTheAgentsKeys(t *testing.T) {
 	s := sshtest.NewWithTries(t, 6)
 	plain := sshtest.WriteKey(t)
+	homeWith(t, "id_ed25519", plain)
 	ring := NewRing()
 	held := holdKeys(t, ring, 4)
 	s.Accept(fp(held[3]))
 	source, agents := keyringAgent(t, 5)
-	cfg := keyConfig(t, s, plain)
-	cfg.NoAgent, cfg.agent, cfg.Ring = false, source, ring
+	cfg := testConfig(t, s)
+	cfg.NoIdentities, cfg.NoAgent, cfg.agent, cfg.Ring = false, false, source, ring
 
 	c, err := Connect(t.Context(), cfg)
 	if err != nil {
@@ -222,6 +224,27 @@ func TestAKeyInTheSecretsIsReachedPastTheAgentsKeys(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("offered\n%v\nwant the file, the agent's, then the secrets'\n%v", got, want)
+	}
+}
+
+// With a key file named for the server that asks for its passphrase, every
+// key that asks nothing but the agent's goes first, then the question, then
+// the agent's, which may be slow.
+func TestANamedKeyThatAsksComesAfterTheKeysInHand(t *testing.T) {
+	path := sshtest.WriteEncryptedKey(t, testPassphrase)
+	ring := NewRing()
+	holdKeys(t, ring, 2)
+	source, _ := keyringAgent(t, 1)
+	cfg := Config{Identities: []string{path}, Ring: ring, Ask: &testAsk{passphrase: testPassphrase}, agent: source}
+	a, err := authMethods(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.close()
+	got := rungs(a)
+	held, key, ag := slices.Index(got, "the SSH keys in your secrets"), slices.Index(got, "the private key "+path), slices.Index(got, "the keys the SSH agent holds")
+	if held < 0 || key < 0 || ag < 0 || held > key || key > ag {
+		t.Fatalf("the ladder is %v", got)
 	}
 }
 
@@ -333,5 +356,108 @@ func TestTheWaitForTheKeysBeingOpenedIsBounded(t *testing.T) {
 	done()
 	if !ring.WaitLoaded(t.Context(), time.Hour) {
 		t.Fatal("waited for keys opened already")
+	}
+}
+
+// An ordinary user who never syncs anything: four keys in
+// the agent, none of them taken, then a saved password gone stale and one
+// typed wrong. A server with MaxAuthTries 6 hangs up on the second password,
+// as OpenSSH does. Before #570 the error said just that ("too many
+// authentication failures"). Now it says "it hung up after refusing every key
+// offered", which is untrue: it hung up over the passwords, and the user is
+// sent after their keys.
+func TestWrongPasswordsAreNotSaidToBeKeysRefused(t *testing.T) {
+	s := sshtest.NewWithTries(t, 6)
+	other, _ := newSigner(t)
+	s.Accept(fp(other))
+	source, _ := keyringAgent(t, 4)
+	cfg := testConfig(t, s)
+	ask := newTestAsk()
+	ask.password = "stale"
+	cfg.Ask, cfg.NoAgent, cfg.agent = ask, false, source
+
+	_, err := Connect(t.Context(), cfg)
+	if err == nil {
+		t.Fatal("connected with a wrong password")
+	}
+	if _, pw, _ := ask.asked(); pw == 0 {
+		t.Fatalf("no password was asked for: %v", err)
+	}
+	if strings.Contains(err.Error(), "refusing every key offered") || Refused(err) {
+		t.Fatalf("passwords refused are said to be keys refused: %v", err)
+	}
+}
+
+// Given up on after connecting again twice, with keys still not offered, it
+// says every key offered was refused: true of the ones offered, but it reads
+// as "your keys don't work" while a key that might was never tried.
+func TestGivingUpWithKeysLeftSaysSoAndWhatToDo(t *testing.T) {
+	s := sshtest.NewWithTries(t, 2)
+	ring := NewRing()
+	held := holdKeys(t, ring, 12)
+	s.Accept(fp(held[11]))
+	cfg := testConfig(t, s)
+	cfg.Ring = ring
+
+	_, err := Connect(t.Context(), cfg)
+	if err == nil {
+		t.Fatal("connected")
+	}
+	if strings.Contains(err.Error(), "refusing every key offered") || Refused(err) {
+		t.Fatalf("6 of 12 keys offered, and it says: %v", err)
+	}
+	if !strings.Contains(err.Error(), "Key file") {
+		t.Fatalf("it doesn't say what to do: %v", err)
+	}
+}
+
+// Six keys, none taken, a server that takes the password and hangs up after
+// six refused: with seven keys the password is asked for on the connection
+// made again, with exactly six it never is. Kakel connects once more
+// for the password.
+func TestExactlyMaxAuthTriesKeysStillGetAPassword(t *testing.T) {
+	s := sshtest.NewWithTries(t, 6)
+	other, _ := newSigner(t)
+	s.Accept(fp(other))
+	ring := NewRing()
+	holdKeys(t, ring, 6)
+	cfg := testConfig(t, s)
+	ask := newTestAsk()
+	cfg.Ask, cfg.Ring = ask, ring
+
+	c, err := Connect(t.Context(), cfg)
+	if err != nil {
+		_, pw, _ := ask.asked()
+		t.Fatalf("6 keys refused, password asked %d times: %v", pw, err)
+	}
+	_ = c.Close()
+	if n := len(s.Offered()); n != 6 {
+		t.Errorf("offered %d keys, want each of the 6 once", n)
+	}
+}
+
+// A key already unlocked in this session goes before the key file named for
+// the server that asks for its passphrase: no question where none was asked
+// before.
+func TestAKeyUnlockedAlreadyGoesBeforeANamedKeyThatAsks(t *testing.T) {
+	s := sshtest.New(t)
+	ring := NewRing()
+	open := sshtest.WriteEncryptedKey(t, testPassphrase)
+	if _, err := ring.Unlock(t.Context(), open, &testAsk{passphrase: testPassphrase}); err != nil {
+		t.Fatal(err)
+	}
+	s.Accept(sshtest.Fingerprint(t, open, testPassphrase))
+	named := sshtest.WriteEncryptedKey(t, "other words")
+	cfg := keyConfig(t, s, named)
+	ask := newTestAsk()
+	cfg.Ask, cfg.Ring = ask, ring
+
+	c, err := Connect(t.Context(), cfg)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	_ = c.Close()
+	if keys, _, _ := ask.asked(); len(keys) != 0 {
+		t.Fatalf("asked for the passphrase of %v, with a key that lets in unlocked already", keys)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"golang.org/x/crypto/ssh"
@@ -118,6 +119,27 @@ func (a *auth) keysLeft() bool {
 	return false
 }
 
+// agentLeft says whether the agent may hold a key not offered yet: one it
+// hasn't been asked about yet may.
+func (a *auth) agentLeft() bool {
+	a.mu.Lock()
+	keys := a.agentKeys
+	a.mu.Unlock()
+	return keys == nil || a.unoffered(keys)
+}
+
+// othersLeft says whether a way in that isn't a key, which the server takes,
+// was never reached: a connection the server hung up on as the keys ran out
+// never asked for the password.
+func (a *auth) othersLeft() bool {
+	for _, r := range a.ladder[min(a.at, len(a.ladder)):] {
+		if r.method != methodPublicKey && slices.Contains(a.allowed, r.method) {
+			return true
+		}
+	}
+	return false
+}
+
 // again starts the ladder over, for a connection made again: what was
 // offered stays offered, and nothing handed over earlier is in hand.
 func (a *auth) again() {
@@ -167,8 +189,18 @@ func tooManyTries(err error) bool {
 }
 
 // errTooManyTries is a server that hung up for too many keys refused, after
-// every key was offered.
+// every key was offered and nothing else was tried: the keys were refused, as
+// Refused says.
 var errTooManyTries = errors.New("ssh: unable to authenticate: it hung up after refusing every key offered")
+
+// keysLeftError is a server given up on after it hung up for too many keys
+// refused as often as kakel connects again, with keys not offered yet. Not a
+// refusal: a key never offered may be the one it takes.
+func keysLeftError(tried int, err error) error {
+	return fmt.Errorf("remote: it hung up after refusing %d keys, and kakel stopped connecting again "+
+		"with keys not offered yet. Choose the key for this server under Key file in its settings, "+
+		"so it is offered first: %w", tried, err)
+}
 
 // ledgered wraps s so a learns when it is offered and when it signs. The
 // wrapper signs the ways s does, and no other: an RSA key wrapped as a plain

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 
@@ -398,15 +399,31 @@ func (a *app) addSSHKey(in AddSSHKey) {
 	}, func() { a.keyFormFailed(in.Seq, title, errNotOpen, false, logged) })
 }
 
+// addWait is how long Add SSH Key waits for the file it was given.
+const addWait = 10 * time.Second
+
 // addSSHKeyOff is addSSHKey's work, off the program's goroutine. The file at
 // path is read, and nothing else: with the passphrase the secrets keep for it
 // where pass is "", which is then made the SSH key, one item, kept on this
 // computer only where here says so. It says the passphrase kept with it.
+//
+// Kept here, the file is held from a settling meanwhile (HoldAdoption), which
+// could make the passphrase saved for it an SSH key that syncs between the
+// read and the write. One that did so before the hold is kept here now, where
+// it hasn't gone out yet, and else said to have gone (ErrKeySentAlready):
+// never said to stay here once it has left.
 func addSSHKeyOff(v *secrets.Vault, path, pass string, here bool) (secrets.Item, string, error) {
-	if fi, err := os.Stat(path); err == nil && fi.IsDir() {
-		return secrets.Item{}, "", errIsFolder
+	if here {
+		defer v.HoldAdoption(path)()
 	}
-	raw, err := secrets.ReadKeyFile(path)
+	// Within a time limit: a file on a disk that hangs is said so, and the
+	// adds after it aren't held up for ever.
+	raw, err := secrets.ReadKeyFileWithin(path, addWait)
+	if errors.Is(err, secrets.ErrNotAKeyFile) {
+		if fi, serr := os.Stat(path); serr == nil && fi.IsDir() {
+			err = errIsFolder
+		}
+	}
 	if err != nil {
 		return secrets.Item{}, "", err
 	}
@@ -428,9 +445,29 @@ func addSSHKeyOff(v *secrets.Vault, path, pass string, here bool) (secrets.Item,
 			}
 		}
 	}
+	if pass == "" && it.ID == "" {
+		// None saved for the file, but its key may be an SSH key of the
+		// secrets already, as a settling made one of it: with its
+		// passphrase, so that is what is said (KeyKeptError).
+		if pk := secrets.KeyPublicOf(path); pk != nil {
+			if saved, err := v.PassphraseForKey(path, pk); err == nil {
+				pass = saved
+			}
+		}
+	}
 	got, err := v.PutSSHKey(it, raw, pass)
 	if errors.Is(err, secrets.ErrKeyPassphrase) && pass == "" {
 		err = errHasPassphrase
+	}
+	var kept *secrets.KeyKeptError
+	if here && errors.As(err, &kept) {
+		got, err = v.KeepKeyHere(kept.ID)
+		if errors.Is(err, secrets.ErrSyncedKey) {
+			err = secrets.ErrKeySentAlready
+		}
+		if err == nil {
+			_, pass, _ = v.SSHKeyOf(got.ID)
+		}
 	}
 	return got, pass, err
 }
@@ -629,7 +666,7 @@ func keyFormWords(err error, writing bool) string {
 // name nothing of it.
 var keyErrors = []error{secrets.ErrNotAKeyFile, secrets.ErrKeyFileSlow, secrets.ErrNotAKey, secrets.ErrSecurityKey, secrets.ErrKeyPassphrase, secrets.ErrKeyNoPassphrase,
 	secrets.ErrKeyTooLarge, secrets.ErrKeyUnlocksSecrets, secrets.ErrKeyCarried, errNetworkKey, secrets.ErrLocked,
-	secrets.ErrSyncedKey, secrets.ErrNotAnSSHKey}
+	secrets.ErrSyncedKey, secrets.ErrNotAnSSHKey, secrets.ErrKeySentAlready}
 
 // keyLogWords says err of an SSH key for the Window Log: never a path, a name
 // or what the key holds. writing says a file was written.

@@ -95,7 +95,8 @@ func (w *Window) keyFormAnswered(a app.KeyForm, u *gunim.UI) {
 		return
 	}
 	w.keyForm = nil
-	k.bar.Indeterminate = false
+	// The stripe goes on moving while its line folds away, and stops once
+	// out of sight by itself (a bar not painted lets the window rest).
 	if k.closed {
 		if !a.Done && a.Why != "" {
 			w.toast(widget.Toast{Title: k.title, Body: a.Why}, u)

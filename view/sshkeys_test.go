@@ -442,3 +442,36 @@ func TestTheKeyLineHasASlotOfItsOwn(t *testing.T) {
 		t.Error("the key line went with the other, or stayed")
 	}
 }
+
+// As the answer to the Add SSH Key form comes, the line with the working bar
+// folds away with its stripe still moving: the stripe never vanishes from an
+// empty track while the line is still in sight. Nothing pops (CLAUDE.md).
+func TestTheKeyFormsStripeFoldsAwayWithItsLine(t *testing.T) {
+	win, _, publish := windowStageOf(t, geom.Sz(1000, 760))
+	st := ssSecrets(ssOn(), ssItems(true, nil))()
+	publish(st)
+	settle()
+	ssClick(win.secrets.addSSH)
+	settle()
+	d := win.dialog
+	field(t, d, 0).SetText("~/.ssh/id_gone", lastUI)
+	sentIntents()
+	lastUI.Send(d, d.OnAccept(lastUI))
+	settle()
+	sent := sentOf[app.AddSSHKey]()
+	if len(sent) != 1 {
+		t.Fatalf("it sends %+v", sent)
+	}
+	k := win.keyForm
+	if k.busyAt.Shown() != 1 || !k.bar.Indeterminate {
+		t.Fatalf("not working: shown %v, moving %v", k.busyAt.Shown(), k.bar.Indeterminate)
+	}
+	st.Secrets.KeyForm = app.KeyForm{Seq: sent[0].Seq, Why: "There is no file there."}
+	publish(st)
+	for i := range 30 {
+		frames(1)
+		if s := k.busyAt.Shown(); s > 0.2 && !k.bar.Indeterminate {
+			t.Fatalf("frame %d: the line is %.0f%% shown and its stripe is gone already", i, s*100)
+		}
+	}
+}

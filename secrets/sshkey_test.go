@@ -512,7 +512,7 @@ func TestKeyFilesToAdoptChangesNothing(t *testing.T) {
 }
 
 // A key file whose passphrase was made an SSH key is still answered by
-// PassphraseFor: by its public key, as the item has no file now. So is the
+// PassphraseForKey: by its public key, as the item has no file now. So is the
 // same key's file on another computer, where the key came by sync.
 func TestPassphraseForFindsTheSSHKeyOfTheFile(t *testing.T) {
 	v, _, _ := aVault(t)
@@ -527,21 +527,21 @@ func TestPassphraseForFindsTheSSHKeyOfTheFile(t *testing.T) {
 	if n, _, err := v.AdoptKeyFiles(nil); err != nil || n != 1 {
 		t.Fatalf("adopted %d: %v", n, err)
 	}
-	if p, err := v.PassphraseFor(at); err != nil || p != "s3cret" {
-		t.Fatalf("PassphraseFor the file made an SSH key: %q, %v", p, err)
+	if p, err := v.PassphraseForKey(at, KeyPublicOf(at)); err != nil || p != "s3cret" {
+		t.Fatalf("PassphraseForKey the file made an SSH key: %q, %v", p, err)
 	}
 	elsewhere := filepath.Join(t.TempDir(), "id_laptop")
 	if err := os.WriteFile(elsewhere, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if p, err := v.PassphraseFor(elsewhere); err != nil || p != "s3cret" {
+	if p, err := v.PassphraseForKey(elsewhere, KeyPublicOf(elsewhere)); err != nil || p != "s3cret" {
 		t.Fatalf("PassphraseFor the same key in another file: %q, %v", p, err)
 	}
 	other, _ := sshtest.KeyFile{Kind: "ed25519", Pass: "s3cret"}.Make(t)
 	if err := os.WriteFile(elsewhere, other, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := v.PassphraseFor(elsewhere); !errors.Is(err, ErrNoSuchItem) {
+	if _, err := v.PassphraseForKey(elsewhere, KeyPublicOf(elsewhere)); !errors.Is(err, ErrNoSuchItem) {
 		t.Fatalf("another key's file was answered: %v", err)
 	}
 }
@@ -590,6 +590,12 @@ func TestTheSameKeyFromTwoComputersIsOneSSHKey(t *testing.T) {
 	arrived(t, v, "id_work", lockedFile(t, priv, "s3cret"), "s3cret", first)
 	arrived(t, v, "id_work (desk)", lockedFile(t, priv, "s3cret"), "s3cret", time.Now())
 	arrived(t, v, "id_work (old)", lockedFile(t, priv, "other"), "other", time.Now())
+	v.mu.Lock()
+	v.items[0].Notes, v.items[1].Notes = "the work servers", "for the desk's backups"
+	if err := v.save(); err != nil {
+		t.Fatal(err)
+	}
+	v.mu.Unlock()
 
 	n, err := v.JoinSameKeys()
 	if err != nil || n != 1 {
@@ -609,5 +615,77 @@ func TestTheSameKeyFromTwoComputersIsOneSSHKey(t *testing.T) {
 	}
 	if n, err := v.JoinSameKeys(); err != nil || n != 0 {
 		t.Fatalf("joined again %d: %v", n, err)
+	}
+	items, _ := v.Items()
+	for _, it := range items {
+		if it.Name == "id_work" {
+			for _, want := range []string{"the work servers", "for the desk's backups", "id_work (desk)"} {
+				if !strings.Contains(it.Notes, want) {
+					t.Errorf("the notes kept are %q: %q is lost", it.Notes, want)
+				}
+			}
+		}
+	}
+}
+
+// A passphrase read to be kept here as an SSH key, that a settling made an
+// SSH key and sent meanwhile, isn't moved here as though it never left: the
+// add says it went already.
+func TestAKeySentBeforeItCouldBeKeptHereIsSaidSo(t *testing.T) {
+	v, _, _, _ := aVaultHere(t)
+	raw, _ := sshtest.KeyFile{Kind: "ed25519", Pass: "p"}.Make(t)
+	at := filepath.Join(t.TempDir(), "id_work")
+	if err := os.WriteFile(at, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	put, err := v.Put(Item{Name: "id_work", Kind: Passphrase, File: at}, "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The settling: made an SSH key in place, and sent.
+	if n, _, err := v.AdoptKeyFiles(nil); err != nil || n != 1 {
+		t.Fatalf("adopted %d: %v", n, err)
+	}
+	view, err := v.SyncedView("net", "dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := view.State
+	st.Marks = append(st.Marks, SyncMark{Item: put.ID, Record: "r", Version: "v"})
+	if err := v.ApplySync(view.Saves, SyncChange{State: st}); err != nil {
+		t.Fatal(err)
+	}
+	// The add, which read the passphrase item before.
+	if _, err := v.PutSSHKey(Item{ID: put.ID, Name: "id_work", Here: true}, raw, "p"); !errors.Is(err, ErrKeySentAlready) {
+		t.Fatalf("kept here after it was sent: %v", err)
+	}
+	items, _ := v.Items()
+	for _, it := range items {
+		if it.Name == "id_work" && it.Here {
+			t.Fatal("moved here as though it never left")
+		}
+	}
+}
+
+// A file held by an add keeping its key here (HoldAdoption) isn't adopted by
+// a settling meanwhile, and is once let go.
+func TestAHeldKeyFileIsNotAdoptedUntilLetGo(t *testing.T) {
+	v, _, _, _ := aVaultHere(t)
+	raw, _ := sshtest.KeyFile{Kind: "ed25519", Pass: "p"}.Make(t)
+	at := filepath.Join(t.TempDir(), "id_work")
+	if err := os.WriteFile(at, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.Put(Item{Name: "id_work", Kind: Passphrase, File: at}, "p"); err != nil {
+		t.Fatal(err)
+	}
+	release := v.HoldAdoption(at)
+	if n, _, err := v.AdoptKeyFiles(nil); err != nil || n != 0 {
+		t.Fatalf("adopted %d while held: %v", n, err)
+	}
+	release()
+	release() // once only
+	if n, _, err := v.AdoptKeyFiles(nil); err != nil || n != 1 {
+		t.Fatalf("adopted %d once let go: %v", n, err)
 	}
 }

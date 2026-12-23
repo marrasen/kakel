@@ -1523,7 +1523,8 @@ func keyChoices(v *secrets.Vault, keys []string) []string {
 			label = k
 		}
 		if v != nil {
-			if _, err := v.PassphraseFor(k); err == nil {
+			// Off the window's goroutine, as keyChoices always is.
+			if _, err := v.PassphraseForKey(k, remote.PublicOfKeyFile(k)); err == nil {
 				label += " (its passphrase is in the secrets)"
 			}
 		}
@@ -1570,8 +1571,10 @@ func (a *app) addSecretsPassphrase(pass string) {
 
 // passphraseInHand is the passphrase the secrets keep for a key file,
 // when a key already unlocked opens them, or "". It never asks: the
-// key being unlocked may be the one the secrets need.
-func (a *app) passphraseInHand(keyFile string) string {
+// key being unlocked may be the one the secrets need. pub is the file's public
+// key, read off this goroutine by the caller (remote.PublicOfKeyFile), or nil:
+// nothing here reads the key file, which may be on a disk that hangs.
+func (a *app) passphraseInHand(keyFile string, pub ssh.PublicKey) string {
 	v, err := a.vault()
 	if err != nil || !v.Exists() {
 		return ""
@@ -1579,7 +1582,7 @@ func (a *app) passphraseInHand(keyFile string) string {
 	if v.Locked() && v.Unlock(a.ring.Signers()) != nil {
 		return ""
 	}
-	pass, err := v.PassphraseFor(keyFile)
+	pass, err := v.PassphraseForKey(keyFile, pub)
 	if err != nil {
 		return ""
 	}
