@@ -602,3 +602,26 @@ func TestAKakelWithoutTheSecretsIsSaidHowToGetThem(t *testing.T) {
 		t.Errorf("of the laptop it says %q", said)
 	}
 }
+
+// The give question closed as kakel quits is no answer: no refusal is
+// written, to go at the next start, and the laptop isn't told it was
+// refused.
+func TestQuittingWithTheGiveQuestionOpenRefusesNothing(t *testing.T) {
+	desk, lap := syncPair(t)
+	turnOn(t, desk, lap)
+	laptopHears(t, desk, lap)
+	lap.handle(SecretsSyncOn{})
+	q := waitAsk(t, "Give "+lap.net.info.DeviceName+" your secrets?", desk, lap)
+	m := desk.net.m
+	was := m.Waiting()
+	desk.leave()
+	// The prompt window closing, as it does when kakel quits.
+	desk.handle(AskAnswered{ID: q.ID})
+	for range 20 {
+		pump(desk, lap)
+		time.Sleep(20 * time.Millisecond)
+	}
+	if n := m.Waiting(); n != was || len(desk.sync.refusedHere) > 0 {
+		t.Errorf("quitting, the desktop wrote a refusal: %d waiting to go, from %d; refused here %v", n, was, desk.sync.refusedHere)
+	}
+}
