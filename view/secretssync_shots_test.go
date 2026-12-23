@@ -69,6 +69,17 @@ func ssItems(sync bool, here []string, more ...string) []app.SecretItem {
 	return out
 }
 
+// withKeys is items with two SSH keys among them, one that doesn't sign in.
+func withKeys(items []app.SecretItem) []app.SecretItem {
+	bad := skItem("id_cabin")
+	bad.Fingerprint, bad.KeyType, bad.Trouble = "SHA256:c2Vw7kLp7xQ2dKq1m8sYw1LkP0xZrB7nHc3JdE6uGa9", "RSA", "Its passphrase doesn't open the key."
+	out := append(slices.Clone(items), skItem("id_work"), bad)
+	slices.SortStableFunc(out, func(a, b app.SecretItem) int {
+		return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+	})
+	return out
+}
+
 // ssShot is one picture: the state, and what is done in the window after it.
 type ssShot struct {
 	name string
@@ -145,6 +156,14 @@ func ssShots() []ssShot {
 	later := alone
 	later.Change = change
 	later.News = []app.SecretsNews{{Kind: app.NewsChange, Text: "robin-laptop could read 26 of these. 3 are ticked off.", Button: "Show"}}
+	keysLater := later
+	keysChange := *change
+	keysChange.Total += 2
+	keysChange.Items = append([]app.ChangeItem{
+		{ID: "id_work", Name: "id_work", About: "Make a new key, put it on the servers that take this one, and take this one off them.", Key: true},
+		{ID: "id_cabin", Name: "id_cabin", About: "Make a new key, put it on the servers that take this one, and take this one off them.", Key: true}},
+		change.Items...)
+	keysLater.Change = &keysChange
 	now := time.Now()
 	deleted := on
 	deleted.Listed = 1
@@ -233,6 +252,19 @@ func ssShots() []ssShot {
 			Text: "Your 26 passwords and notes stay here, and robin-laptop keeps its copies. What you change on one no longer reaches the other."})},
 		{name: "30-cant-reach-the-others", st: ssSecrets(away, synced)},
 		{name: "31-network-trouble", st: ssNetwork(away, true), high: 960},
+		{name: "33-ssh-keys", st: ssSecrets(on, withKeys(synced)), then: func(w *Window, u *gunim.UI) {
+			w.secrets.table.SetCursor(secretKey(skItem("id_cabin")), u)
+		}},
+		{name: "34-add-ssh-key", st: ssSecrets(on, synced), then: func(w *Window, u *gunim.UI) { ssClick(w.secrets.addSSH) }},
+		{name: "35-ssh-key-edit", st: ssSecrets(on, withKeys(synced)), then: func(w *Window, u *gunim.UI) {
+			it := skItem("id_cabin")
+			it.Trouble = "Its passphrase doesn't open the key."
+			w.sshKeyForm(it, u)
+		}},
+		{name: "36-ssh-key-menu", st: ssSecrets(on, withKeys(synced)), menu: true, then: func(w *Window, u *gunim.UI) {
+			w.secrets.table.SetCursor(secretKey(skItem("id_work")), u)
+		}},
+		{name: "37-change-ssh-keys-first", st: ssSecrets(keysLater, withKeys(synced)), then: func(w *Window, u *gunim.UI) { ssClick(w.secrets.strip.news[2].button) }},
 		{name: "32-recover-asks-the-passphrase", st: func() app.State {
 			return app.State{Panes: []app.Pane{{ID: "p1", Kind: app.KindSettings, Title: "Settings"}}, Layout: boxLayout(&app.Box{Pane: "p1"}),
 				Focus: "p1", SettingsTab: app.SettingsTabNetwork, SettingsAsked: 1, Network: app.NetworkState{Recover: app.NetRecover{Pass: true}}}

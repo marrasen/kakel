@@ -823,7 +823,7 @@ func keyTypeName(t string) string {
 		return "RSA"
 	case strings.HasPrefix(t, "ecdsa-"):
 		return "ECDSA"
-	case t == ssh.KeyAlgoDSA:
+	case t == "ssh-dss":
 		return "DSA"
 	}
 	return t
@@ -1203,9 +1203,18 @@ func (a *app) editSecret(id string) {
 			return
 		}
 		a.secretEdits++
+		si := secretItem(it)
+		if it.Kind == secrets.SSHKey {
+			// The form changes the key and passphrase it saw, by their sum,
+			// and never shows the passphrase: it isn't sent.
+			value = ""
+			if at := slices.IndexFunc(a.st.Secrets.Items, func(x SecretItem) bool { return x.ID == it.ID }); at >= 0 {
+				si.Sum, si.Trouble = a.st.Secrets.Items[at].Sum, a.st.Secrets.Items[at].Trouble
+			}
+		}
 		// One at a time: an older one not shown yet is not wanted.
 		a.secretEditing = []SecretEdit{{Seq: a.secretEdits, Value: value, win: win,
-			Item: secretItem(it)}}
+			Item: si}}
 	})
 }
 

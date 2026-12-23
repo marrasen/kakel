@@ -2348,9 +2348,9 @@ may have kept a copy.
 The passwords and notes in Secrets can be the same on your laptops and
 desktops. It is off until you turn it on: the switch **Keep passwords and notes
 the same on my laptops and desktops** is at the top of Secrets, and in Settings ›
-Network under **Passwords and notes**. Keys, and the passphrases that open them,
-stay on each computer. Your servers carry the passwords sealed, and can't read
-them.
+Network under **Passwords and notes**. SSH keys kept in Secrets go too, each
+with its passphrase (see [SSH keys in Secrets](#ssh-keys-in-secrets)). Your
+servers carry them sealed, and can't read them.
 
 1. Turn it on, on one computer. The question says who gets them, who can't
    read them (your servers), and that **your recovery sheet opens them too**:
@@ -2386,7 +2386,8 @@ does; the Window Log says why.
   copies. **Sync with my
   laptops and desktops** in the same menu puts it back. See
   [Secrets kept on this computer only](#secrets-kept-on-this-computer-only).
-- A note larger than 60 KiB stays on this computer only, and is said so.
+- A note larger than 60 KiB, or a key file larger than 32 KiB, stays on this
+  computer only, and is said so.
 - **Remove** removes an item on all of them. For 30 days it is under
   **Recently deleted**, at the top of Secrets, on all of them, and **Put Back**
   brings it back everywhere. An item put back that a removed computer could
@@ -2406,8 +2407,10 @@ does; the Window Log says why.
   secrets again and again, opens the form again with what you typed, and says
   so: save again.
 - **When a computer that could read them is removed**, kakel says so, and
-  Secrets keeps a list of what it could read, the passwords that sign in to
-  your servers first. Change the important ones where you use them, then here
+  Secrets keeps a list of what it could read, the SSH keys first, then the
+  passwords that sign in to your servers. A key isn't changed by a new
+  passphrase: make a new key, put it on the servers that take the old one, and
+  take the old one off them, then tick it. Change the important ones where you use them, then here
   with **Edit**, which ticks them off; tick one yourself where it doesn't
   matter. The line *robin-laptop could read 45 of these. 3 are ticked off.*
   stays until you are done, also after a restart. If another computer that
@@ -2418,6 +2421,36 @@ does; the Window Log says why.
 - **Turning it off** on a computer leaves its passwords and notes there, and
   the others keep their copies. What you change on one no longer reaches the
   other.
+
+#### SSH keys in Secrets
+
+An SSH key in Secrets is its key file, still locked, and the passphrase that
+opens it, kept as one. While your secrets are open, kakel signs in with it
+everywhere it signs in: connections, jump hosts, copies and tunnels. On your
+other computers it never writes it to a file: it is unlocked in memory only,
+and forgotten as the secrets lock.
+
+- **Add SSH Key** at the top of Secrets asks for the key file and its
+  passphrase. A passphrase saved for that file already comes with it, so leave
+  the field empty then. kakel checks that the passphrase opens the key and
+  says so plainly if it doesn't. The file stays where it is: kakel never
+  changes or removes a file in `~/.ssh`. While syncing is on, **Keep on this
+  computer only** keeps it out of the sync from the start.
+- **A passphrase you saved for a key file** becomes an SSH key, with the file
+  it opens, when syncing is on, and goes to your other computers. One whose file
+  isn't there, or that doesn't open it, stays a passphrase on this computer,
+  and its row says why.
+- **Edit** gives a key another name, or a new passphrase, which locks the key
+  file in Secrets anew. The others get the new file, and still sign in with it.
+  The file in `~/.ssh` keeps the old passphrase.
+- **Save as File…** in a key's ⋯ menu writes its key file, still locked, for
+  you alone to read. It never writes over a file that is there.
+- **Never kept as an SSH key:** the network's admin and device keys, keys
+  carried to a kakel, and a key that unlocks your secrets. Adding one says why.
+  If a key that unlocks this computer's secrets comes from another computer,
+  kakel keeps it but doesn't sign in with it here, and says to add another way
+  to unlock them and remove that key from them.
+- A security key (`sk-…`) can't be kept: it signs only through your SSH agent.
 
 ### Ports of your kakels
 

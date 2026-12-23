@@ -51,6 +51,7 @@ type secretsPane struct {
 	byID map[widget.Key]app.SecretItem
 	// The header's buttons and the bar's.
 	add, note, lock, unlock, autoLock *widget.Button
+	addSSH                            *widget.Button
 	typ, cp, reveal, edit, remove     *widget.Button
 	addKey, addPass, removeKey        *widget.Button
 	keyNames                          map[widget.Key]app.SecretKey
@@ -119,6 +120,9 @@ func newSecretsPane(w *Window) *secretsPane {
 	p.table.HoldCursor = true
 	p.table.Row = func(k widget.Key) widget.TableRow {
 		it := p.byID[k]
+		if isSSHKey(it) {
+			return sshKeyRow(it)
+		}
 		kind := string(it.Kind)
 		if it.File != "" {
 			kind = "key passphrase"
@@ -164,6 +168,8 @@ func newSecretsPane(w *Window) *secretsPane {
 	p.autoLock.OnClick = func(u *gunim.UI) gunim.Intent { p.w.autoLockForm(p.st, u); return nil }
 	p.add.OnClick = func(u *gunim.UI) gunim.Intent { p.w.secretForm(secrets.Password, nil, "", u); return nil }
 	p.note.OnClick = func(u *gunim.UI) gunim.Intent { p.w.secretForm(secrets.Note, nil, "", u); return nil }
+	p.addSSH = button(sshKeyIcon, "Add SSH Key")
+	p.addSSH.OnClick = func(u *gunim.UI) gunim.Intent { p.w.addSSHKeyDialog(p.st, u); return nil }
 	onRow := func(b *widget.Button, do func(app.SecretItem, *gunim.UI)) {
 		b.OnClick = func(u *gunim.UI) gunim.Intent {
 			if k, ok := p.table.Cursor(); ok {
@@ -341,9 +347,9 @@ func (p *secretsPane) showAct(u *gunim.UI) {
 // headButtons are the header's buttons while the secrets are open.
 func (p *secretsPane) headButtons(st app.Secrets) []gunim.Node {
 	if st.Sync.Syncs {
-		return []gunim.Node{p.add, p.note, p.recent, p.lock, p.autoLock}
+		return []gunim.Node{p.add, p.note, p.addSSH, p.recent, p.lock, p.autoLock}
 	}
-	return []gunim.Node{p.add, p.note, p.lock, p.autoLock}
+	return []gunim.Node{p.add, p.note, p.addSSH, p.lock, p.autoLock}
 }
 
 // Children implements [gunim.Composite].
@@ -485,7 +491,7 @@ func (p *secretsPane) fit(u *gunim.UI) {
 	for _, b := range p.backs {
 		b.SetLabelFolded(fold, u)
 	}
-	for _, b := range []*widget.Button{p.add, p.note, p.recent, p.lock, p.addKey, p.addPass, p.removeKey, p.reveal, p.edit, p.remove} {
+	for _, b := range []*widget.Button{p.add, p.note, p.addSSH, p.recent, p.lock, p.addKey, p.addPass, p.removeKey, p.reveal, p.edit, p.remove} {
 		b.SetLabelFolded(fold, u)
 		if fold && (b.Tooltip == "" || b.Tooltip == p.tips[b]) {
 			b.Tooltip, p.tips[b] = b.Label, b.Label
@@ -562,7 +568,9 @@ func (w *Window) showSecretEdits(st app.Secrets, u *gunim.UI) {
 		}
 		w.secretEditSeen = e.Seq
 		it := e.Item
-		if e.Again != "" {
+		if isSSHKey(it) {
+			w.sshKeyForm(it, u)
+		} else if e.Again != "" {
 			// Open again with what was typed, which couldn't be saved.
 			w.secretFormOf(it.Kind, &it, e.Was, e.Value, e.Again, u)
 		} else {
@@ -907,6 +915,9 @@ func secretsHeading(st app.Secrets) string {
 // key a passphrase opens by its whole path, which tells two keys with
 // the same file name apart.
 func secretFor(it app.SecretItem) string {
+	if isSSHKey(it) {
+		return it.Fingerprint
+	}
 	if it.File != "" {
 		return it.File
 	}
@@ -935,8 +946,15 @@ func secretKey(it app.SecretItem) widget.Key {
 // of one kept on this computer only, out of the vault file and never
 // synced.
 func secretWhere(it app.SecretItem) string {
-	if it.Here {
+	switch {
+	case it.Here:
 		return "On this computer only"
+	case isSSHKey(it) && it.Trouble != "":
+		// Why, in Edit.
+		return "Doesn't sign in here"
+	case it.Trouble != "":
+		// A passphrase of a key file that stays one, while the rest sync.
+		return "Stays on this computer"
 	}
 	return ""
 }

@@ -37,9 +37,12 @@ Fields a kakel doesn't know are kept as they came, in the version and in the
 item, and go on with every copy it makes. Two names are taken already:
 
 - `history` on the version: the earlier values of #517.
-- `key` on the item: the private key file of an SSH key item (#516), whose
-  passphrase is its `value`. An item of a kind this kakel doesn't know is kept
-  in the store and passed on, and never put in the vault file.
+- `key` on the item: the private key file of an SSH key item (#516), as it is
+  on disk, still locked, whose passphrase is its `value`: one value, which a
+  change replaces whole (review/ssh-keys-sync.md). An item of kind `ssh-key`
+  has a key of 1 byte to 32 KiB, or the record is refused (row 16). An item of
+  a kind this kakel doesn't know is kept in the store and passed on, and never
+  put in the vault file.
 
 **Fields a kakel doesn't know, joined.** Where two versions become one (rows 4,
 5 and 6), every kakel joins the fields it doesn't know on the version the same
@@ -62,7 +65,7 @@ The secrets box is bound to the network, the record's ID, the secrets epoch and
 its purpose. It is padded to 256 bytes, 1, 4, 16 or 64 KiB, and then to the
 next 64 KiB. A note is synced up to 60 KiB, a larger one stays here.
 
-**Same content** means the same kind, name, user, value, address, notes,
+**Same content** means the same kind, name, user, value, key, address, notes,
 places to sign in, fields not known, and whether it is gone. Not the ID, the
 line, who made it, or when.
 
@@ -171,6 +174,10 @@ laptop's file).
 | 26 | Keep on this computer only | synced | the item moves out of the vault file into this computer's own file (below), under a new ID, so no copy of the vault file ever has it. Asked whether the others keep it: either this computer's mark on it goes and nothing more goes up (they keep theirs), or a deletion goes up first, as by Remove. The record it was isn't put in the file here again while it is kept, nor after Remove of the kept item: the others' copy of it is in Recently deleted here for 30 days, and RestoreSecret puts it in the file, synced. **A value typed here is never hidden**: where the store has a version of that record made on this computer since (a backup put the synced item back, and the user typed in it), it goes in the file as any synced item, beside the kept one. Remove of a kept item takes it from this computer's file alone, and sends nothing. `LetSecretSync` moves it back into the vault file, as it is: the record it was, as an edit of the version it was kept at, where that record is of this network and no item in the file is it already; else a new item | `TestKeptHere`, `TestRemovingAKeptItemLeavesTheOthersTheirs`, `TestTheOthersCopyOfARemovedKeptItemCanBeRestored`, `TestAValueTypedHereIsNeverHiddenBehindAKeptItem`, `TestABackupDoesntHideAValueBehindAKeptItem`, `TestAKeptItemIsLetGoOnlyByLetSecretSync`, `TestANewItemWithARemovedKeptOnesValueSyncs` |
 | 29 | an older kakel saved the file without its marks, another program wrote it, syncing was turned off and on, or an older copy was put back | any | as for any synced item (rows 22, 24, 27). Nothing of an item kept here is in the vault file to lose or send. A backup from before Keep here has the synced item: it is the record it was, which stays out of the file here (row 26); typed in, it is a value typed here, and syncs | `TestAKeptItemStaysHereWhenAnOlderKakelSaves`, `TestAKeptItemTheOthersRemovedStaysHereWhenAnOlderKakelSaves`, `TestAKeptItemStaysHereInTheNextNetwork`, `TestNoValueKeptHereLeavesWhenTheComputerJoinsAgain`, `TestABackupFromBeforeKeepHereBringsTheSyncedOneBackBeside`, `TestABackupPutBackDoesntBringTheKeptRecordIn`, `TestABackupAfterAKeptItemWasRemovedBringsNothingBack`, `TestAKeptItemWrittenAnewByAnotherProgramStaysHere`, `TestAKeptItemWrittenAnewAgainAndAgainPilesNothingUp`, `TestAKeptItemStaysHereWhenSyncingStopsAndStartsAgain`, `TestRemoveRightAfterAnOlderSaveLeavesTheOthersTheirs`, `TestAKeptItemStaysHereAfterLeavingAndJoiningAgain`, `TestNoValueKeptHereGoesToAnotherComputer` |
 | 27 | an older copy of the file (a backup) | newer versions | the file's items are on older versions, so the newer are taken. What was changed in the backup and not sent is an edit made apart: both kept | `TestABackupIsPutBack` |
+| 30 | an SSH key, its file and passphrase, new here | none | a new record, as row 24, with the file byte for byte in `key`: every other computer has the one item, signs in with it from memory while its secrets are open, and writes no file | `TestAnSSHKeySyncsWithItsPassphrase`, `TestAnSSHKeyAddedOnOneComputerSignsInFromAnotherWithNoFileWritten` |
+| 31 | an SSH key given a new passphrase | its version | the file locked anew and the new passphrase go as one version on the old (row 21): the others take it (row 2), and the old passphrase goes with the old file. Each still signs | `TestANewPassphraseGoesWithItsKeyFile`, `TestANewPassphraseOnOneComputerAndTheOthersStillSign` |
+| 32 | an SSH key given a new passphrase | another new passphrase, apart | both kept, as row 6, each with the file it locks: no passphrase is ever kept with a file it doesn't open | `TestTwoPassphrasesSetApartAreBothKeptAndBothOpen`, `TestPassphrasesChangedApartAreBothKeptAndNeitherLocksTheKey` |
+| 33 | an SSH key kept on this computer only | any | as row 26: neither its file, nor a new passphrase, nor the file locked anew leaves this computer | `TestAnSSHKeyKeptHereNeverLeaves`, `TestAnSSHKeyKeptOnThisComputerOnlyNeverLeavesIt` |
 
 The store's copy goes first, and then the file. A stop between the two leaves
 the file a step behind the store, which the next settle puts right (row 20). The
@@ -324,9 +331,17 @@ of a kept item, which answers other logins too, is kept here as well.
 
 ## What is never synced
 
-Passphrases, items that open a key file (`File` set), admin keys, carried keys,
-phone keys and the vault key stay on their computer. So does an item kept here
-(it isn't in the vault file), a note over 60 KiB, and any past the 5,000th record.
+Admin keys, carried keys, phone keys and the vault key stay on their computer,
+and none can be an SSH key item: a key file that is one of the network's keys,
+a key kakel carries, or a key that unlocks this computer's secrets is refused
+with a sentence that says which. One that comes anyway, from a computer where it
+wasn't refused, is taken as any record, never refused by the sync, and never
+signed with here: its row says why (review/ssh-keys-sync.md). A passphrase
+saved for a key file (`File` set) becomes an SSH key, with the file it opens,
+while syncing is on; one whose file isn't there, doesn't open or is refused
+stays a passphrase on this computer, and says why. So does an item kept here
+(it isn't in the vault file), a note over 60 KiB, a key file over 32 KiB, and any
+past the 5,000th record.
 
 So does an item the record can't hold: no name, a name or a place to sign in
 over 1024 bytes, an empty place to sign in, text that isn't UTF-8, or one too
