@@ -156,7 +156,8 @@ older kakel lacks the hub's door key.
   in place, or take itself for removed and leave the network. It now serves
   and connects with the new keys, without a restart. The two also no longer
   lose a vault key each let in at once, or what a key replacement left to
-  tidy up.
+  tidy up. After the update, start every kakel on the computer again before
+  you use Replace keys: an older one still running takes itself for removed.
 - **Reached from outside** shows on a computer whose clock is more than five
   minutes behind the hub's, at the time it was first heard of.
 - **Your other computers come back at once after a recovery.** With

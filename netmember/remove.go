@@ -1050,7 +1050,20 @@ func (m *Member) Removed() bool {
 	// the old ID out then, and names this computer by the new one (takeKeys).
 	m.readOthers()
 	r, err := m.Roster()
-	return err == nil && !m.listedIn(r)
+	return err == nil && m.outOf(r)
+}
+
+// outOf reports whether r doesn't list this kakel, also as member.json names
+// it now. Another kakel on the folder that replaces the keys writes the new
+// ID there first and lets the next keys go after (swapKeys): one that read
+// member.json just before, and looked for the next keys just after, would see
+// neither, take itself for removed, and delete the folder both use.
+func (m *Member) outOf(r *network.Roster) bool {
+	if m.listedIn(r) {
+		return false
+	}
+	m.readOthers()
+	return !m.listedIn(r)
 }
 
 // listedIn reports whether r lists this kakel.
@@ -1080,7 +1093,7 @@ func (m *Member) leftByCode(proof []network.SignedRoster) bool {
 	}
 	return slices.ContainsFunc(proof, func(sr network.SignedRoster) bool {
 		r, err := openSigned(sr)
-		return err == nil && r.Network == now.Network && now.IsRecoveryKey(sr.Signer) && !m.listedIn(r)
+		return err == nil && r.Network == now.Network && now.IsRecoveryKey(sr.Signer) && m.outOf(r)
 	})
 }
 
