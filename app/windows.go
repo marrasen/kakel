@@ -1263,9 +1263,11 @@ func (a *app) disconnect(machine machines.ID) error {
 		return nil
 	}
 	conn := a.machines.Get(machine).Conn
-	ok := conn != nil
-	if !ok {
-		return fmt.Errorf("kakel is not connected to %s", a.machines.Name(machine))
+	if conn == nil {
+		// Gone already, as when a Disconnect asked about first is said yes
+		// to after the connection dropped: nothing is left to close, and
+		// nothing to say.
+		return nil
 	}
 	// Let go of on purpose: its row goes with it, and those of the
 	// servers reached through it.

@@ -537,8 +537,9 @@ func (g *cardGrid) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Childre
 		g.spans = map[string]geom.Rect{}
 	}
 	clear(g.spans)
-	// rows lays ms out from x in columns of cw, cols to a row, and moves y past them.
-	rows := func(ms []machines.ID, x, cw float32, cols int) {
+	// rows lays ms out from x in columns of cw, cols to a row, and moves y past them. wider is how much wider each
+	// card gets once the rail has slid where it goes, for its header to judge its words by.
+	rows := func(ms []machines.ID, x, cw, wider float32, cols int) {
 		for row := 0; row < len(ms); row += cols {
 			tallest := float32(0)
 			for col := 0; col < cols && row+col < len(ms); col++ {
@@ -548,6 +549,9 @@ func (g *cardGrid) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Childre
 					continue
 				}
 				placed[card] = true
+				if card.head != nil {
+					card.head.coming = wider
+				}
 				s := k.Layout(gunim.Constraints{Max: geom.Sz(cw, 1e6)})
 				card.size = s
 				card.placeAt(geom.Pt(x+float32(col)*(cw+cardGap), y), f)
@@ -583,13 +587,20 @@ func (g *cardGrid) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Childre
 			span()
 			continue
 		}
+		// to is the group's room once the rail has slid where it goes.
+		to := max(width+g.s.coming-x-pad, 1)
 		if len(gr.small) > 0 {
 			sw := min(room, smallWidth)
-			rows(gr.small, x, sw, max(1, int((room+cardGap)/(sw+cardGap))))
+			rows(gr.small, x, sw, min(to, smallWidth)-sw, max(1, int((room+cardGap)/(sw+cardGap))))
 		}
 		if len(gr.cards) > 0 {
+			// cw is a column's width for so many columns in room.
+			cw := func(room float32) float32 {
+				cols := max(1, int((room+cardGap)/(cardWidth+cardGap)))
+				return (room - float32(cols-1)*cardGap) / float32(cols)
+			}
 			cols := max(1, int((room+cardGap)/(cardWidth+cardGap)))
-			rows(gr.cards, x, (room-float32(cols-1)*cardGap)/float32(cols), cols)
+			rows(gr.cards, x, cw(room), cw(to)-cw(room), cols)
 		}
 		y += 8
 		span()
@@ -1156,8 +1167,6 @@ func (r *sideRow) layoutCard(c gunim.Constraints, f gunim.Frame, kids gunim.Chil
 	// laid anew at once.
 	laid := r.headH != nil
 	flipped := laid && r.headCompact != compact
-	// resized says the card is laid at another width than last time.
-	var resized bool
 	if len(r.chipFades) != len(r.chips) {
 		r.chipFades = make([]*anim.Float, len(r.chips))
 		r.rooms = make([]*anim.Float, len(r.chips))
@@ -1213,15 +1222,15 @@ func (r *sideRow) layoutCard(c gunim.Constraints, f gunim.Frame, kids gunim.Chil
 	}
 	clear(r.chipRects)
 	// layout lays button i out as wide as the room it takes, all of its
-	// width once its room is open, and returns that; one faded out is
-	// laid with no size, to take no click.
-	layout := func(i int) geom.Size {
+	// width once its room is open, and no wider than most; it returns
+	// that. One faded out is laid with no size, to take no click.
+	layout := func(i int, most float32) geom.Size {
 		if !place[i] {
 			kids.At(2 + i).Layout(gunim.Constraints{})
 			return geom.Size{}
 		}
 		k := kids.At(2 + i)
-		s := k.Layout(gunim.Constraints{Max: geom.Sz(c.Max.W, cardChipHeight)})
+		s := k.Layout(gunim.Constraints{Max: geom.Sz(max(most, 0), cardChipHeight)})
 		w := s.W * open[i]
 		switch {
 		case !in[i]:
@@ -1251,7 +1260,7 @@ func (r *sideRow) layoutCard(c gunim.Constraints, f gunim.Frame, kids gunim.Chil
 	// words come only once it is all there, as they fit, and go first.
 	words := func(on func(i int) bool) {
 		for i, word := range r.chipWords() {
-			say := on(i) && open[i] > 0.999 && r.rooms[i].Target() == 1
+			say := on(i) && open[i] > 0.99 && r.rooms[i].Target() == 1
 			r.chips[i].Label, r.chips[i].Tooltip = word, ""
 			if !say {
 				r.chips[i].Tooltip = word
@@ -1259,7 +1268,7 @@ func (r *sideRow) layoutCard(c gunim.Constraints, f gunim.Frame, kids gunim.Chil
 			// Folded or unfolded over frames where it shows; at once where
 			// it doesn't, as before it grows in.
 			u := r.w.cards.ui
-			if !laid || flipped || !in[i] || resized {
+			if !laid || flipped || !in[i] {
 				u = nil
 			}
 			r.chips[i].SetLabelFolded(!say, u)
@@ -1288,7 +1297,7 @@ func (r *sideRow) layoutCard(c gunim.Constraints, f gunim.Frame, kids gunim.Chil
 				x -= cardChipGap
 				continue
 			}
-			if s = layout(i); s.W == 0 {
+			if s = layout(i, c.Max.W); s.W == 0 {
 				continue
 			}
 			x -= s.W
@@ -1304,7 +1313,7 @@ func (r *sideRow) layoutCard(c gunim.Constraints, f gunim.Frame, kids gunim.Chil
 		// fill shows only under the pointer.
 		x := c.Max.W - cardPad + 4
 		for _, i := range []int{chipMore, chipGear} {
-			s := layout(i)
+			s := layout(i, c.Max.W)
 			if s.W == 0 {
 				continue
 			}
@@ -1320,10 +1329,11 @@ func (r *sideRow) layoutCard(c gunim.Constraints, f gunim.Frame, kids gunim.Chil
 		// the chip's.
 		y := h - cardPad - cardChipHeight
 		room := c.Max.W - 2*cardPad
-		// A card resized follows the window at once, as the rest of it
-		// does: its switch's words and its buttons' go or come in a frame.
-		resized = r.connRoom != 0 && r.connRoom != room
-		r.connRoom = room
+		// judge is the room the card will have once the Machines pane's
+		// rail has slid where it goes, which the words are judged by, so
+		// they stay as they will be while the card widens or narrows with
+		// the rail.
+		judge := room + r.coming
 		// The tags take their room too: the chip says less, and the
 		// buttons lose their words, before a tag gives way.
 		var tw float32
@@ -1341,9 +1351,9 @@ func (r *sideRow) layoutCard(c gunim.Constraints, f gunim.Frame, kids gunim.Chil
 			if local {
 				cs = geom.Size{}
 			} else {
-				cs = conn.Layout(gunim.Constraints{Max: geom.Sz(room, cardChipHeight)})
+				cs = conn.Layout(gunim.Constraints{Max: geom.Sz(judge, cardChipHeight)})
 			}
-			return natural(chipTerminal, !on)+natural(chipFiles, !on)+2*cardChipGap+cs.W+tw <= room
+			return natural(chipTerminal, !on)+natural(chipFiles, !on)+2*cardChipGap+cs.W+tw <= judge
 		}
 		// Short of room, the chip says less first: how long it has
 		// been connected, then its words, leaving the switch in the
@@ -1362,28 +1372,32 @@ func (r *sideRow) layoutCard(c gunim.Constraints, f gunim.Frame, kids gunim.Chil
 			fit(false)
 		}
 		// to is the switch as it stands once there, which the tags make
-		// room for.
+		// room for, and bare how narrow it goes, which the buttons leave
+		// it.
 		to := cs
+		var bare float32
 		if !local {
-			cs = r.connLay(conn, r.conn.sw.Bare, !laid || flipped || resized, room, f)
+			sw := r.conn.sw
+			was := sw.Bare
+			sw.Bare = true
+			bare = conn.Layout(gunim.Constraints{Max: geom.Sz(room, cardChipHeight)}).W + cardChipGap
+			sw.Bare = was
+			cs = r.connLay(conn, sw.Bare, !laid || flipped, room, f)
 		}
-		// The buttons' words come only once there is room for them by
-		// the others as they stand now: the switch going bare, a button
-		// growing in, still without its words. Terminal says its words
-		// first.
-		words(func(i int) bool {
-			if !fits {
-				return false
-			}
-			files := natural(chipFiles, true) * open[chipFiles]
-			if i == chipFiles {
-				files = natural(chipFiles, false)
-			}
-			return natural(chipTerminal, false)+files+2*cardChipGap+cs.W+tw <= room+0.5
-		})
+		// The buttons say their words as they will once there: the switch
+		// going bare takes only what they leave it, and a button growing
+		// in says its words once it is all there.
+		words(func(int) bool { return fits })
 		x = cardPad
 		for _, i := range []int{chipTerminal, chipFiles} {
-			s := layout(i)
+			// Narrower than it will be, the card cuts a button's words
+			// short rather than lay it on the switch, Terminal leaving
+			// Files its icon.
+			most := c.Max.W - cardPad - bare - x
+			if i == chipTerminal {
+				most -= (natural(chipFiles, true) + cardChipGap) * open[chipFiles]
+			}
+			s := layout(i, max(most, 0.01))
 			if s.W == 0 {
 				continue
 			}
@@ -1457,11 +1471,12 @@ func (r *sideRow) layoutCard(c gunim.Constraints, f gunim.Frame, kids gunim.Chil
 			continue
 		}
 		s := k.Layout(gunim.Constraints{Max: geom.Sz(c.Max.W, cardChipHeight)})
-		// No room left before the chip: this tag and those after it
-		// fade out where they stand, narrowed to the room left, so the
-		// chip widening never lies on one.
-		past = past || x+s.W > r.tagEnd+0.5
-		if past {
+		// No room left before the chip, judged by the room the card will
+		// have once the rail has slid away: this tag and those after it
+		// fade out where they stand. A tag is narrowed to before the chip
+		// as it stands, so the chip widening never lies on one.
+		past = past || x+s.W > r.tagEnd+r.coming+0.5
+		if past || x+s.W > cut {
 			s = k.Layout(gunim.Constraints{Max: geom.Sz(max(cut-x, 0.01), cardChipHeight)})
 		}
 		k.Place(geom.Pt(x, h-cardPad-cardChipHeight+(cardChipHeight-s.H)/2))
@@ -1606,8 +1621,15 @@ func (r *sideRow) paintCard(p *paint.Painter, f gunim.Frame, box geom.Size, kids
 			if t <= 0.01 {
 				continue
 			}
-			if t < 0.99 {
-				end := p.Layer(paint.LayerOpts{Opacity: t, Bounds: r.chipRects[c].Inset(geom.Uniform(-8))})
+			// One growing into its room, or shrinking out of it, draws
+			// inside it, its icon too.
+			growing := c < len(r.rooms) && r.rooms[c].Value() < 0.999
+			if t < 0.99 || growing {
+				box := r.chipRects[c].Inset(geom.Uniform(-8))
+				if growing {
+					box = r.chipRects[c]
+				}
+				end := p.Layer(paint.LayerOpts{Opacity: t, Bounds: box, Clip: growing})
 				kids.At(i).Paint(p)
 				end()
 				continue

@@ -213,19 +213,14 @@ func (c *connSwitch) changed(to cardState, u *gunim.UI) {
 }
 
 // letGo ends a press on the switch that began before its state changed
-// by itself: the press was meant for what the switch said then, so its
-// release does nothing. The switch hears it let go away from itself,
-// which springs its knob back and flips nothing; the real release then
-// finds no press. Nothing pressed, it hears nothing it acts on.
+// by itself, by the pointer, a finger or Space: the press was meant for
+// what the switch said then, so its release does nothing. u may be nil,
+// as from a layout.
 func (c *connSwitch) letGo(u *gunim.UI) {
 	if u == nil && c.w != nil && c.w.cards != nil {
 		u = c.w.cards.ui
 	}
-	if u == nil {
-		return
-	}
-	away := geom.Pt(-1e6, -1e6)
-	c.sw.Handle(input.PointerUp{Pos: away, Button: input.ButtonPrimary, Time: time.Now()}, u)
+	c.sw.CancelPress(u)
 }
 
 // act does what flipping the switch does in the machine's state.

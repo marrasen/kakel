@@ -3628,10 +3628,11 @@ type sideRow struct {
 	twin     *widget.Button
 	connEnd  float32
 	connLaid bool
-	// connWords runs from 0, the switch bare, to 1, saying its words,
-	// and connRoom is the bottom row's width it was laid in last.
+	// connWords runs from 0, the switch bare, to 1, saying its words.
+	// coming is how much wider the card gets once the Machines pane's
+	// rail has slid where it goes, which its words are judged by.
 	connWords *anim.Float
-	connRoom  float32
+	coming    float32
 	// conn is a card's status switch, which connects and disconnects;
 	// nil on this computer's card.
 	conn *connSwitch

@@ -112,9 +112,12 @@ older kakel lacks the hub's door key.
   neighbours as they fade in, so none lies on another, and a button's words come
   only once they fit. The switch's words fade as it runs short of room. The
   switch takes no click for a moment after it moves, or after its state changes
-  without you; a click it takes no notice of makes no sound. A click means what
-  the switch said as you pressed it. You can still undo your own **Connect** at
-  once. Cards no longer turn into lines for a moment as the window narrows. (#560)
+  without you; a click it takes no notice of makes no sound. A click, or Space,
+  means what the switch said as you pressed it. You can still undo your own
+  **Connect** at once. As the window narrows, cards keep their layout and words
+  while the Machines rail slides away, and fold their words over frames. Saying yes
+  to **Disconnect** after the connection has dropped no longer shows an error.
+  (#560)
 - **A guest sees your shared folder again.** Where you stopped sharing its files
   and shared them again at once, a guest whose page was busy could be left with
   an empty Files pane.

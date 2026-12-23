@@ -538,7 +538,7 @@ func TestFilesSaysItsWordsOnlyOnceItsRoomIsOpen(t *testing.T) {
 	publish(states["connected"])
 	grew := 0
 	for range 60 {
-		if open := head.rooms[chipFiles].Value(); open > 0.001 && open < 0.999 {
+		if open := head.rooms[chipFiles].Value(); open > 0.001 && open < 0.99 {
 			grew++
 			if !files.LabelFolded() {
 				t.Fatalf("Files says its words with %.2f of its room open", open)
@@ -633,5 +633,167 @@ func TestADisconnectCancelledInItsDialogIsNotTheUsersOwn(t *testing.T) {
 		if conn.held() == yes {
 			t.Errorf("said yes %v: the switch is held %v as the connection ends", yes, conn.held())
 		}
+	}
+}
+
+// Space held down on the switch as its state changes by itself, let up after, does nothing either: from off, lost or
+// connected, no intent, no dialog, no sound, and the switch is drawn as with no press.
+func TestSpaceHeldOnTheSwitchAsTheStateChangesByItselfDoesNothingAsItComesUp(t *testing.T) {
+	d2 := machines.NetID("d2")
+	run := func(name string, press bool) (string, []gunim.Intent, []gunim.Cue, bool) {
+		win, publish, dialing, connected := comingBack(t, 1100)
+		lost := dialing
+		lost.Dialing, lost.Dropped = nil, dialing.Dialing
+		off := dialing
+		off.Dialing = nil
+		from, to := map[string]app.State{"off": off, "lost": lost, "connected": connected}[name], dialing
+		if name == "connected" {
+			to = lost
+		}
+		publish(from)
+		settle()
+		waitOutHold()
+		sw := win.cards.cards[d2].head.conn.sw
+		lastUI.Focus(sw)
+		frames(10)
+		heard := &cues{}
+		lastWindow.SetCues(heard)
+		drainIntents()
+		if press {
+			lastWindow.Input(gi.KeyPress{Key: gi.KeySpace})
+		}
+		frames(2)
+		publish(to)
+		frames(2)
+		if press {
+			lastWindow.Input(gi.KeyRelease{Key: gi.KeySpace})
+		}
+		frames(60)
+		at, _ := lastUI.Bounds(sw)
+		return switchShapes(at), sentIntents(), heard.played, win.dialog != nil
+	}
+	for _, name := range []string{"off", "lost", "connected"} {
+		still, _, _, _ := run(name, false)
+		drawn, sent, played, asked := run(name, true)
+		if len(sent) > 0 || asked {
+			t.Errorf("from %s: Space let up after the change sent %#v, asked to disconnect: %v", name, sent, asked)
+		}
+		if len(played) > 0 {
+			t.Errorf("from %s: Space let up after the change played %v", name, played)
+		}
+		if drawn != still {
+			t.Errorf("from %s: the switch is drawn otherwise than with no press: left pressed", name)
+		}
+	}
+}
+
+// As the window narrows and the Machines pane's rail slides away, a card's buttons and its switch keep to the words they
+// will have once it has gone: none folds away and back, and the switch widens over frames into the room it gets.
+func TestWordsStayAsTheRailSlidesAway(t *testing.T) {
+	for _, p := range [][2]float32{{800, 600}, {760, 560}, {1000, 600}} {
+		states := cardStates(time.Now())
+		win, _, publish := windowStageOf(t, geom.Sz(p[0], 480))
+		publish(states["connected"])
+		settle()
+		lastWindow.Offscreen().Resize(geom.Sz(p[1], 480))
+		frames(80)
+		// How the cards stand once the rail has gone.
+		type look struct {
+			folded [4]bool
+			bare   bool
+		}
+		looks := func() map[machines.ID]look {
+			out := map[machines.ID]look{}
+			for m, card := range win.cards.cards {
+				h := card.head
+				if h == nil || h.conn == nil {
+					continue
+				}
+				var l look
+				for i, c := range h.chips {
+					l.folded[i] = c.LabelFolded()
+				}
+				// Where the switch is going: bare, or saying its words
+				l.bare = h.connWords != nil && h.connWords.Target() < 0.5
+				out[m] = l
+			}
+			return out
+		}
+		settled := looks()
+		win, _, publish = windowStageOf(t, geom.Sz(p[0], 480))
+		publish(states["connected"])
+		settle()
+		lastWindow.Offscreen().Resize(geom.Sz(p[1], 480))
+		widths := map[float32]bool{}
+		for f := range 40 {
+			frames(1)
+			for m, l := range looks() {
+				if l != settled[m] {
+					t.Fatalf("%v, frame %d: %s's words stand %+v, not as they will, %+v", p, f, m, l, settled[m])
+				}
+			}
+			r, _ := lastUI.Bounds(win.cards.cards[machines.NetID("d2")].head.conn.sw)
+			widths[r.Size().W] = true
+		}
+		if len(widths) > 1 && len(widths) < 4 {
+			t.Errorf("%v: the switch took %d widths as the rail slid: it jumped", p, len(widths))
+		}
+	}
+}
+
+// A window narrowed in one step folds a card's words over frames: the switch's words go as it narrows, not in a frame.
+func TestWordsFoldOverFramesAsTheWindowNarrowsInOneStep(t *testing.T) {
+	states := cardStates(time.Now())
+	win, _, publish := windowStageOf(t, geom.Sz(600, 480))
+	publish(states["connected"])
+	settle()
+	sw := win.cards.cards[machines.NetID("d2")].head.conn.sw
+	was, _ := lastUI.Bounds(sw)
+	lastWindow.Offscreen().Resize(geom.Sz(520, 480))
+	widths := map[float32]bool{}
+	for range 40 {
+		frames(1)
+		r, _ := lastUI.Bounds(sw)
+		widths[r.Size().W] = true
+	}
+	now, _ := lastUI.Bounds(sw)
+	if now.Size().W >= was.Size().W {
+		t.Fatalf("the switch is %v wide at 520, as at 600, %v, so this shows nothing", now.Size().W, was.Size().W)
+	}
+	if len(widths) < 4 {
+		t.Errorf("the switch narrowed by %d widths: its words went at once", len(widths))
+	}
+}
+
+// A button growing into a card's bottom row draws inside its room, its icon too: a clipping layer the size of the room
+// holds it on every frame it grows.
+func TestAButtonGrowingInDrawsInsideItsRoom(t *testing.T) {
+	states := cardStates(time.Now())
+	win, _, publish := windowStageOf(t, geom.Sz(520, 900))
+	publish(states["off"])
+	settle()
+	head := win.cards.cards[machines.NetID("d2")].head
+	publish(states["connected"])
+	grew := 0
+	for f := range 60 {
+		frames(1)
+		room := head.rooms[chipFiles].Value()
+		box := head.chipRects[chipFiles]
+		if room >= 0.999 || box.Size().W < 0.5 || head.chipFades[chipFiles].Value() <= 0.01 {
+			continue
+		}
+		grew++
+		held := false
+		for _, op := range lastWindow.Offscreen().Ops() {
+			if l, ok := op.(*paint.LayerOp); ok && l.Opts.Clip && l.Opts.Bounds == box {
+				held = true
+			}
+		}
+		if !held {
+			t.Fatalf("frame %d: Files, %.2f of its room open, %v, is drawn with nothing holding it inside", f, room, box)
+		}
+	}
+	if grew < 4 {
+		t.Fatalf("Files grew in over %d frames, so this shows nothing", grew)
 	}
 }
