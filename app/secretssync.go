@@ -400,8 +400,9 @@ func (a *app) secretsReported(out secretsLooked) {
 		}
 		s.told[id] = true
 		name := cmp.Or(out.names[id], "A note")
-		a.notice(NoticePlain, name+" stays on this computer only",
-			fmt.Sprintf("It is %s. Your other computers get notes of up to %d KiB.", sizeWords(size), network.MostSecretValue>>10), "")
+		a.secretNotice(NoticePlain, name+" stays on this computer only",
+			fmt.Sprintf("It is %s. Your other computers get notes of up to %d KiB.", sizeWords(size), network.MostSecretValue>>10),
+			"secrets: a note too large to sync stays on this computer only")
 	}
 	if w := rep.Words(); w != "" {
 		// Numbers alone: no name.

@@ -1163,8 +1163,10 @@ func (d *newcomer) secret() {
 		d.t.Fatalf("step %d: %s: turning syncing on asks nothing", d.n, at)
 	}
 	d.click(k, q, at, "Turn On", named("button", "Turn On"))
-	d.givesSecrets(d.laptop, d.lw, robinLaptop)
-	d.givesSecrets(d.office, d.ow, robinOffice)
+	// The desktop let the laptop in itself, so it knows its key and asks
+	// with no words; the workstation the laptop let in, it asks by them.
+	d.givesSecrets(d.laptop, d.lw, robinLaptop, false)
+	d.givesSecrets(d.office, d.ow, robinOffice, true)
 	d.synced = true
 	d.holdsSecret(d.laptop, d.lw)
 	d.holdsSecret(d.office, d.ow)
@@ -1176,9 +1178,10 @@ func (d *newcomer) secret() {
 // givesSecrets turns syncing on on l, called name, and has the desktop
 // give it the passwords. It joined before there was anything to sync, so
 // the desktop asks. Where the desktop didn't let it into the network itself,
-// as the workstation, both show four words, as for a join, and Robin picks
-// the laptop's on the desktop; then Allow.
-func (d *newcomer) givesSecrets(l *kakel, lw, name string) {
+// as the workstation (byWords), the question asks which four words it shows,
+// a button each for three sets, and Robin picks the one l shows; else it asks
+// with Allow. Either way the desktop says that l gets them.
+func (d *newcomer) givesSecrets(l *kakel, lw, name string, byWords bool) {
 	d.t.Helper()
 	const at = "#474"
 	k := d.desktop
@@ -1193,28 +1196,45 @@ func (d *newcomer) givesSecrets(l *kakel, lw, name string) {
 	if !ok {
 		d.t.Fatalf("step %d: not built yet: %s: the desktop doesn't ask whether to give %s the passwords", d.n, at, name)
 	}
-	// The desktop didn't let the laptop in, so it asks which four words the
-	// laptop shows: a button each for three sets, none picked, and Refuse
-	// with the keyboard. The laptop's set is the yes.
 	d.needs(k, win, at, "Refuse", named("button", "Refuse"))
-	right := d.needs(l, lsw, at, name+"'s four words", func(n node) bool { return n.shown() && fourWords.MatchString(n.Name) }).Name
-	var seen []string
-	for end := time.Now().Add(30 * time.Second); len(seen) < 3 && time.Now().Before(end); time.Sleep(200 * time.Millisecond) {
-		seen = seen[:0]
-		for _, n := range k.findAll(win, func(n node) bool { return n.shown() && fourWords.MatchString(n.Name) && n.Role == "button" }) {
-			if !slices.Contains(seen, n.Name) {
-				seen = append(seen, n.Name)
+	asksWords := len(k.findAll(win, saying("Which four words does "+name+" show?"))) > 0
+	switch {
+	case asksWords != byWords:
+		d.t.Fatalf("step %d: %s: the desktop asks about %s by its words %v, want %v", d.n, at, name, asksWords, byWords)
+	case byWords:
+		// A button each for three sets, none picked, and Refuse with the
+		// keyboard: the set l shows is the yes.
+		right := d.needs(l, lsw, at, name+"'s four words", func(n node) bool { return n.shown() && fourWords.MatchString(n.Name) }).Name
+		var seen []string
+		for end := time.Now().Add(30 * time.Second); len(seen) < 3 && time.Now().Before(end); time.Sleep(200 * time.Millisecond) {
+			seen = seen[:0]
+			for _, n := range k.findAll(win, func(n node) bool { return n.shown() && fourWords.MatchString(n.Name) && n.Role == "button" }) {
+				if !slices.Contains(seen, n.Name) {
+					seen = append(seen, n.Name)
+				}
 			}
 		}
+		if len(seen) != 3 || !slices.Contains(seen, right) {
+			d.t.Fatalf("step %d: %s: the desktop offers the sets %q, and %s shows %q: want three, one of them its", d.n, at, seen, name, right)
+		}
+		// A click in the first moment after a question came picks nothing.
+		time.Sleep(time.Second)
+		d.click(k, win, at, name+"'s words", named("button", right))
+	default:
+		d.click(k, win, at, "Allow", named("button", "Allow"))
 	}
-	if len(seen) != 3 || !slices.Contains(seen, right) {
-		d.t.Fatalf("step %d: %s: the desktop offers the sets %q, and %s shows %q: want three, one of them its", d.n, at, seen, name, right)
-	}
-	// A click in the first moment after a question came picks nothing.
-	time.Sleep(time.Second)
-	d.click(k, win, at, name+"'s words", named("button", right))
-	if _, ok := k.anyShows(saying(name+" doesn't get your secrets"), 3*time.Second); ok {
-		d.t.Fatalf("step %d: %s: the desktop says that %s doesn't get the passwords, though its words were picked", d.n, at, name)
+	// The desktop says that it gets them, and never that it doesn't.
+	gets, no := saying(name+" gets your passwords and notes"), saying(name+" doesn't get your secrets")
+	for end := time.Now().Add(longest); ; time.Sleep(200 * time.Millisecond) {
+		if _, ok := k.anyShows(no, 0); ok {
+			d.t.Fatalf("step %d: %s: the desktop says that %s doesn't get the passwords", d.n, at, name)
+		}
+		if _, ok := k.anyShows(gets, 0); ok {
+			break
+		}
+		if time.Now().After(end) {
+			d.t.Fatalf("step %d: %s: the desktop never says that %s gets the passwords", d.n, at, name)
+		}
 	}
 }
 

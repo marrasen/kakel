@@ -400,6 +400,9 @@ type Notice struct {
 	Close bool
 	// win is the window it shows in.
 	win int
+	// logged is what goes in the Window Log in its place, where it names
+	// a secret, which no log ever does: "" for what it says.
+	logged string
 }
 
 // NoticeButton is a button of a notice that asks: its label, and the
@@ -2526,6 +2529,12 @@ func (a *app) notice(kind NoticeKind, title, body, clip string) {
 	a.post(Notice{Title: title, Body: body, Kind: kind, Clipboard: clip})
 }
 
+// secretNotice is notice for one that names a secret: logged is what the
+// Window Log says instead, which names none.
+func (a *app) secretNotice(kind NoticeKind, title, body, logged string) {
+	a.post(Notice{Title: title, Body: body, Kind: kind, logged: logged})
+}
+
 // post shows n in the window in front, numbered after the last.
 func (a *app) post(n Notice) { a.postIn(a.frontID(), n) }
 
@@ -2538,9 +2547,12 @@ func (a *app) postIn(win int, n Notice) {
 	// Into the Window Log too, where it stays once the toast has gone:
 	// a failure is read again there, or copied. What it puts on the
 	// clipboard is not: that may be a secret.
-	if n.Body != "" {
+	switch {
+	case n.logged != "":
+		log.Print(n.logged)
+	case n.Body != "":
 		log.Printf("%s: %s", n.Title, n.Body)
-	} else {
+	default:
 		log.Print(n.Title)
 	}
 	a.notices++

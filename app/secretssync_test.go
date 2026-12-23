@@ -488,3 +488,39 @@ func TestASecondRemovalAddsToTheListWithRecentlyDeletedOnIt(t *testing.T) {
 		t.Errorf("the second removal's items aren't on it: %q", got)
 	}
 }
+
+// What is said of a secret names it, and the Window Log, which keeps what
+// was said, doesn't: saved, changed, copied, kept here, synced again,
+// removed and put back.
+func TestTheWindowLogNamesNoSecret(t *testing.T) {
+	desk, lap := syncedPair(t)
+	said := logged(t)
+	t.Cleanup(func() {
+		if t.Failed() {
+			for _, n := range desk.st.Notices {
+				t.Logf("said %s: %s", n.Title, n.Body)
+			}
+		}
+	})
+	id := func() string { return itemOf(t, desk, "Mortgage").ID }
+	step := func(in any, toast string) {
+		t.Helper()
+		if in != nil {
+			desk.handle(in)
+		}
+		waitAll(t, toast, func() bool { return lastSaid(desk, toast).Title != "" }, desk, lap)
+		waitAll(t, "the settling done", func() bool { return !desk.sync.looking }, desk, lap)
+	}
+	step(PutSecret{Name: "Mortgage", User: "robin", Kind: secrets.Password, Value: "m1"}, "Mortgage saved")
+	step(PutSecret{ID: id(), Name: "Mortgage", User: "robin", Kind: secrets.Password, Value: "m2", Was: "m1"}, "Mortgage changed")
+	step(CopySecret{ID: id()}, "Mortgage copied")
+	step(KeepSecretHere{ID: id(), OthersKeep: true}, "Mortgage is kept on this computer only")
+	step(LetSecretSync{ID: id()}, "Mortgage syncs with your other computers")
+	step(RemoveSecret{ID: id()}, "Mortgage removed")
+	desk.handle(ShowRecentlyDeleted{})
+	waitAll(t, "it listed", func() bool { return len(desk.st.Secrets.Sync.Deleted) > 0 }, desk, lap)
+	step(PutSecretBack{Record: desk.st.Secrets.Sync.Deleted[0].Record}, "Mortgage is back")
+	if strings.Contains(said.String(), "Mortgage") {
+		t.Errorf("the Window Log names the secret:\n%s", said.String())
+	}
+}

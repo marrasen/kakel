@@ -15,22 +15,6 @@ import (
 	"github.com/marrasen/kakel/app"
 )
 
-// nodeOf is the first node of type T in n, nil for none.
-func nodeOf[T gunim.Node](n gunim.Node) T {
-	var zero T
-	if x, ok := n.(T); ok {
-		return x
-	}
-	if c, ok := n.(interface{ Children() []gunim.Node }); ok {
-		for _, k := range c.Children() {
-			if x := nodeOf[T](k); any(x) != any(zero) {
-				return x
-			}
-		}
-	}
-	return zero
-}
-
 // sentOf are the intents of type T sent since the last look.
 func sentOf[T any]() []T {
 	var out []T

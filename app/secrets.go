@@ -820,7 +820,8 @@ func (a *app) putSecret(in PutSecret) {
 				if err != nil {
 					return err
 				}
-				a.notify(in.Name+" was removed on another computer", "What you typed is saved as a new "+in.Name+". The one removed is under Recently deleted for 30 days.", "")
+				a.secretNotice(NoticePlain, in.Name+" was removed on another computer", "What you typed is saved as a new "+in.Name+". The one removed is under Recently deleted for 30 days.",
+					"secrets: a secret edited here was removed on another computer: what was typed is saved as a new one")
 				a.secretUsedHere(put.ID)
 				a.secretsEdited()
 				return nil
@@ -845,7 +846,7 @@ func (a *app) putSecret(in PutSecret) {
 				if _, err := v.PutDetails(it); err != nil {
 					return err
 				}
-				a.worked(it.Name+" changed", "", "")
+				a.secretNotice(NoticeWorked, it.Name+" changed", "", "secrets: a secret changed")
 				a.secretUsedHere(it.ID)
 				a.secretsEdited()
 				return nil
@@ -856,11 +857,11 @@ func (a *app) putSecret(in PutSecret) {
 			return err
 		}
 		if in.ID != "" {
-			a.worked(it.Name+" changed", "", "")
+			a.secretNotice(NoticeWorked, it.Name+" changed", "", "secrets: a secret changed")
 			// Changed here, as the list after a removal asks.
 			a.secretsChanged(in.ID)
 		} else {
-			a.worked(it.Name+" saved", "", "")
+			a.secretNotice(NoticeWorked, it.Name+" saved", "", "secrets: a secret saved")
 		}
 		a.secretUsedHere(put.ID, in.ID)
 		a.secretsEdited()
@@ -879,7 +880,8 @@ func (a *app) secretsTypedBeside(v *secrets.Vault, it secrets.Item, in PutSecret
 	if err != nil {
 		return err
 	}
-	a.notify(it.Name+" was changed on another computer", "Both are kept. What you typed is "+beside.Name+".", "")
+	a.secretNotice(NoticePlain, it.Name+" was changed on another computer", "Both are kept. What you typed is "+beside.Name+".",
+		"secrets: a secret edited here was changed on another computer meanwhile: both are kept")
 	a.secretUsedHere(put.ID)
 	a.secretsEdited()
 	return nil
@@ -925,7 +927,7 @@ func (a *app) saidRemoved(gone []string) {
 	case len(gone) == 1 && gone[0] == "":
 		a.notify("That secret was removed from somewhere else already", "", "")
 	case len(gone) == 1:
-		a.worked(gone[0]+" removed", "", "")
+		a.secretNotice(NoticeWorked, gone[0]+" removed", "", "secrets: a secret removed")
 	case len(gone) > 1:
 		a.worked(strconv.Itoa(len(gone))+" secrets removed", "", "")
 	}
@@ -960,7 +962,8 @@ func (a *app) copySecret(id string) {
 			return
 		}
 		a.post(Notice{Title: it.Name + " copied",
-			Body: fmt.Sprintf("The clipboard clears in %d seconds.", ClipboardHolds), Clipboard: value, Forget: true})
+			Body: fmt.Sprintf("The clipboard clears in %d seconds.", ClipboardHolds), Clipboard: value, Forget: true,
+			logged: "secrets: a secret copied"})
 		a.copied, a.copiedAt = value, time.Now()
 	})
 }

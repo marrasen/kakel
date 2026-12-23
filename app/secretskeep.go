@@ -58,10 +58,10 @@ func (a *app) keepSecretHere(id string, othersKeep bool) {
 				case err == nil, errors.Is(err, netmember.ErrSyncAfter):
 					// It moved, also where the settling after failed: that
 					// is logged, and tried again with the next look.
-					a.worked(name+" is kept on this computer only", "", "")
+					a.secretNotice(NoticeWorked, name+" is kept on this computer only", "", "secrets: a secret is kept on this computer only")
 					a.netKickAll()
 				default:
-					a.failed("Couldn't keep "+name+" on this computer only", secretsWhy(err))
+					a.secretNotice(NoticeFailed, "Couldn't keep "+name+" on this computer only", secretsWhy(err), "Couldn't keep a secret on this computer only: "+secretsWhy(err))
 				}
 				a.showVault()
 				a.secretsLook()
@@ -88,10 +88,10 @@ func (a *app) letSecretSync(id string) {
 			a.toLoop(func() {
 				switch {
 				case err == nil, errors.Is(err, netmember.ErrSyncAfter):
-					a.worked(name+" syncs with your other computers", "", "")
+					a.secretNotice(NoticeWorked, name+" syncs with your other computers", "", "secrets: a secret syncs again")
 					a.netKickAll()
 				default:
-					a.failed("Couldn't sync "+name, secretsWhy(err))
+					a.secretNotice(NoticeFailed, "Couldn't sync "+name, secretsWhy(err), "Couldn't sync a secret again: "+secretsWhy(err))
 				}
 				a.showVault()
 				a.secretsLook()
@@ -208,7 +208,7 @@ func (a *app) putSecretBack(record string) {
 		name = a.sync.deleted[i].Name
 	}
 	others := namesOf(a, readersBut(a.sync.stand.Readers, a.net.info.Device))
-	a.withSecrets("Couldn't put "+name+" back", func(v *secrets.Vault) error {
+	a.withSecrets("Couldn't put the secret back", func(v *secrets.Vault) error {
 		u, err := a.netUnlocked(v, false)
 		if err != nil {
 			return err
@@ -217,13 +217,13 @@ func (a *app) putSecretBack(record string) {
 			_, err := m.RestoreSecret(u, v, record)
 			a.toLoop(func() {
 				if err != nil {
-					a.failed("Couldn't put "+name+" back", secretsWhy(err))
+					a.secretNotice(NoticeFailed, "Couldn't put "+name+" back", secretsWhy(err), "Couldn't put a secret back: "+secretsWhy(err))
 				} else {
 					body := ""
 					if len(others) > 0 {
 						body = "It goes back on " + wordsAnd(others) + " too."
 					}
-					a.worked(name+" is back", body, "")
+					a.secretNotice(NoticeWorked, name+" is back", body, "secrets: a secret was put back")
 					a.netKickAll()
 				}
 				a.showVault()
