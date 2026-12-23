@@ -15,7 +15,14 @@ import (
 // names a code or a key that opens nothing. Started again, the same click goes
 // on from there, and at the end everybody let in seals with one key, and the
 // code opens all that was ever sealed.
-func TestStoppedAtEveryStep(t *testing.T) {
+//
+// It takes minutes, so three tests share the clicks, for processes of their own.
+func TestStoppedAtEveryStep(t *testing.T)      { stoppedAtEveryStep(t, 0) }
+func TestStoppedAtEveryStepToo(t *testing.T)   { stoppedAtEveryStep(t, 1) }
+func TestStoppedAtEveryStepThree(t *testing.T) { stoppedAtEveryStep(t, 2) }
+
+// stoppedAtEveryStep plays every third click, from the one at from.
+func stoppedAtEveryStep(t *testing.T, from int) {
 	vaultOf := func(h *secretsHome, m *Member) network.VaultKey {
 		vk, err := m.VaultKeyOf(h.u(m))
 		if err != nil {
@@ -23,7 +30,7 @@ func TestStoppedAtEveryStep(t *testing.T) {
 		}
 		return vk
 	}
-	for _, op := range []struct {
+	for i, op := range []struct {
 		name string
 		// before sets the network up, do is the click, and again the same one
 		// after a start, when done says that it is called for.
@@ -109,6 +116,9 @@ func TestStoppedAtEveryStep(t *testing.T) {
 			},
 			func(h *secretsHome) bool { return h.laptop.Info.Device != h.was }, 2},
 	} {
+		if i%3 != from {
+			continue
+		}
 		t.Run(op.name, func(t *testing.T) {
 			n := 0
 			for ; ; n++ {

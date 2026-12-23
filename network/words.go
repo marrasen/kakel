@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"golang.org/x/crypto/argon2"
+
+	"github.com/marrasen/kakel/internal/unhurried"
 )
 
 // wordList has 2048 English words, each known by its first four letters: the
@@ -31,7 +33,11 @@ func FourWords(purpose string, parts ...[]byte) string {
 	for _, p := range parts {
 		in = append(binary.BigEndian.AppendUint32(in, uint32(len(p))), p...)
 	}
-	sum := argon2.IDKey(in, []byte("kakel-four-words-v1\x00"+purpose), wordsTime, wordsMemory, wordsThreads, 8)
+	time, memory := uint32(wordsTime), uint32(wordsMemory)
+	if unhurried.Off {
+		time, memory = 1, 8
+	}
+	sum := argon2.IDKey(in, []byte("kakel-four-words-v1\x00"+purpose), time, memory, wordsThreads, 8)
 	n := binary.BigEndian.Uint64(sum)
 	all := strings.Fields(wordList)
 	out := make([]string, 4)

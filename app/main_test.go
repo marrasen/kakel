@@ -9,6 +9,7 @@ import (
 
 	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/internal/testport"
+	"github.com/marrasen/kakel/internal/unhurried"
 )
 
 // The tests run in a home of their own, so a test that writes a
@@ -31,6 +32,7 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	joinAskEvery = 20 * time.Millisecond
+	unhurried.Off = true
 	pickHubPort = testHubPort
 	testhome.Main(m)
 }

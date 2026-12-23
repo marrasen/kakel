@@ -582,6 +582,7 @@ func TestAStopAtAnyWriteOfAKeptItemLosesNothing(t *testing.T) {
 	for _, c := range keptStops() {
 		for _, where := range []string{"network", "vault"} {
 			t.Run(c.name+", "+where, func(t *testing.T) {
+				t.Parallel()
 				for n := 0; n < 200; n++ {
 					p := newSecretsPlay(t)
 					p.letInAll()
@@ -590,7 +591,7 @@ func TestAStopAtAnyWriteOfAKeptItemLosesNothing(t *testing.T) {
 					if where == "vault" {
 						dir = filepath.Dir(p.files[p.laptop].path)
 					}
-					stopped, _ := stopAfter(dir, n, nil, do)
+					stopped, _ := stopAtWrite(p.laptop, dir, n, do)
 					p.reopen(p.laptop)
 					p.round()
 					p.round()

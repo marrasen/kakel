@@ -41,6 +41,7 @@ import (
 
 	"github.com/marrasen/kakel/internal/keyseal"
 	"github.com/marrasen/kakel/internal/newfile"
+	"github.com/marrasen/kakel/internal/unhurried"
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/relay"
 )
@@ -522,7 +523,7 @@ func writeWhole(path string, body []byte) error {
 	}
 	// On the disk before it takes the old one's name: after a power cut
 	// the name could else stand for an empty file.
-	if err := tmp.Sync(); err != nil {
+	if err := unhurried.Sync(tmp); err != nil {
 		_ = tmp.Close()
 		return err
 	}
@@ -534,7 +535,7 @@ func writeWhole(path string, body []byte) error {
 	}
 	// The new name too, where the system can: Windows can't sync a folder.
 	if d, err := os.Open(filepath.Dir(path)); err == nil {
-		_ = d.Sync()
+		_ = unhurried.Sync(d)
 		_ = d.Close()
 	}
 	return nil
@@ -613,8 +614,8 @@ func clientFor(rl network.Relay, key ed25519.PrivateKey) *relay.NetworkClient {
 }
 
 // answerWithin is how long a relay is given to answer before the next
-// in the roster is tried.
-const answerWithin = 10 * time.Second
+// in the roster is tried. A test shortens it.
+var answerWithin = 10 * time.Second
 
 // syncWithin is how long a full sync with one relay may take.
 const syncWithin = time.Minute
