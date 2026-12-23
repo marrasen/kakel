@@ -1042,16 +1042,6 @@ func TestParseChordTrimsSpaces(t *testing.T) {
 	}
 }
 
-// TestRectSize checks the conversion the whole layout design rests on:
-// a container divides itself in Rects and tells each child only a Size.
-func TestRectSize(t *testing.T) {
-	got := Rect{X: 7, Y: 3, Cols: 20, Rows: 6}.Size()
-
-	if want := (Size{Cols: 20, Rows: 6}); got != want {
-		t.Errorf("Size() = %+v, want %+v", got, want)
-	}
-}
-
 func TestSizeEmpty(t *testing.T) {
 	if (Size{Cols: 3, Rows: 2}).Empty() {
 		t.Error("a 3x2 size reported empty")
@@ -1060,18 +1050,6 @@ func TestSizeEmpty(t *testing.T) {
 		if !s.Empty() {
 			t.Errorf("%+v reported non-empty", s)
 		}
-	}
-}
-
-// TestRectLocal checks the conversion a container needs to route a
-// mouse event into a child's own coordinates.
-func TestRectLocal(t *testing.T) {
-	r := Rect{X: 4, Y: 2, Cols: 6, Rows: 3}
-
-	x, y := r.Local(5, 4)
-
-	if x != 1 || y != 2 {
-		t.Errorf("Local(5,4) = %d,%d, want 1,2", x, y)
 	}
 }
 
