@@ -226,7 +226,7 @@ func TestTheWrongWordsPickedRefuseTheLaptop(t *testing.T) {
 		}
 		ask := asks[0]
 		ask.Known = false
-		desk.secretsGiveAsk(desk.net.m, ask, "unknown")
+		desk.secretsGiveAsk(desk.ctx, desk.net.m, ask, "unknown")
 		waitAll(t, "the question with words", func() bool {
 			for _, x := range desk.st.Asks {
 				if len(x.Words) > 0 {
@@ -312,5 +312,140 @@ func TestASecretsFileThatIsBusyIsSaidInWordsOfItsOwn(t *testing.T) {
 	got := secretsWhy(fmt.Errorf("reading the secrets: %w", secrets.ErrBusy))
 	if got != SecretsBusy || strings.Contains(got, "this computer") {
 		t.Errorf("it says %q", got)
+	}
+}
+
+// syncTrio is a desktop that runs the hub and syncs, an office computer it
+// let in to the secrets, and a laptop that hears of it, not asking yet.
+func syncTrio(t *testing.T) (desk, office, lap *app) {
+	t.Helper()
+	desk, laps, _ := hubAndKakels(t, 2)
+	office, lap = laps[0], laps[1]
+	all := []*app{desk, office, lap}
+	for _, a := range all {
+		a.showVault()
+		waitAll(t, "the secrets open", func() bool { return a.st.Secrets.Open }, all...)
+	}
+	desk.handle(PutSecret{Name: "Bank", User: "robin", Kind: secrets.Password, Value: "correct horse"})
+	waitAll(t, "the password saved", func() bool { return hasItem(desk, "Bank") }, all...)
+	turnOn(t, desk, office)
+	laptopHears(t, desk, office)
+	office.handle(SecretsSyncOn{})
+	answerAsk(t, "Give "+office.net.info.DeviceName+" your secrets?", AskAnswered{Yes: true}, desk, office, lap)
+	waitAll(t, "the password on the office computer", func() bool { return hasItem(office, "Bank") }, all...)
+	waitAll(t, "the laptop to hear of it", func() bool {
+		lap.secretsLook()
+		return strings.Contains(lap.st.Secrets.Sync.Line, "has this on") || strings.Contains(lap.st.Secrets.Sync.Line, "have this on")
+	}, all...)
+	return desk, office, lap
+}
+
+// asksAbout is the question on a whether to give lap the secrets, a zero Ask
+// for none.
+func asksAbout(a, lap *app) Ask {
+	for _, q := range a.st.Asks {
+		if q.Title == "Give "+lap.net.info.DeviceName+" your secrets?" {
+			return q
+		}
+	}
+	return Ask{}
+}
+
+// rightWords is the yes to q, with the words lap shows where it asks for them.
+func rightWords(q Ask, lap *app) AskAnswered {
+	ans := AskAnswered{ID: q.ID, Yes: true}
+	if len(q.Words) > 0 {
+		ans.Answers = []string{lap.st.Secrets.Sync.Words}
+	}
+	return ans
+}
+
+// The laptop asks both computers that sync. Once one of them answered, or the
+// laptop took its question back, the question on the other closes, and that
+// is no answer of its own: the line on each says what came of it.
+func TestAQuestionAnsweredOnAnotherComputerCloses(t *testing.T) {
+	for _, how := range []string{"refused", "allowed", "taken back"} {
+		t.Run(how, func(t *testing.T) {
+			desk, office, lap := syncTrio(t)
+			all := []*app{desk, office, lap}
+			lap.handle(SecretsSyncOn{})
+			waitAll(t, "both asked", func() bool {
+				desk.secretsLook()
+				office.secretsLook()
+				// As its user sees it: the words shown, and the switch
+				// to be clicked again.
+				s := lap.st.Secrets.Sync
+				return asksAbout(desk, lap).ID != 0 && asksAbout(office, lap).ID != 0 && s.Words != "" && s.Busy == ""
+			}, all...)
+			switch how {
+			case "refused":
+				office.handle(AskAnswered{ID: asksAbout(office, lap).ID})
+			case "allowed":
+				office.handle(rightWords(asksAbout(office, lap), lap))
+			case "taken back":
+				lap.handle(SecretsSyncOff{})
+			}
+			t.Cleanup(func() {
+				if t.Failed() {
+					t.Logf("the laptop asks %+v; the desktop hears %+v\noffice said %+v\nlaptop %+v, said %+v", lap.net.m.Told().SecretsAsk, desk.sync.asks, office.st.Notices, lap.st.Secrets.Sync, lap.st.Notices)
+				}
+			})
+			waitAll(t, "the question on the desktop closed", func() bool {
+				desk.secretsLook()
+				return asksAbout(desk, lap).ID == 0
+			}, all...)
+			if no := desk.net.m.Told().SecretsNo; len(no) > 0 {
+				t.Errorf("the desktop refused, as its question closed: %q", no)
+			}
+			switch how {
+			case "refused":
+				waitAll(t, "the laptop told", func() bool { lap.secretsLook(); return strings.Contains(lap.st.Secrets.Sync.Line, " refused.") }, all...)
+				if by := lap.st.Secrets.Sync.Line; !strings.HasPrefix(by, office.net.info.DeviceName) {
+					t.Errorf("the laptop says %q", by)
+				}
+			case "allowed":
+				waitAll(t, "the password on the laptop", func() bool { return hasItem(lap, "Bank") }, all...)
+			}
+		})
+	}
+}
+
+// A Refuse on one computer and an Allow on another at the same moment end in
+// one state, which each says: the laptop is let in and the computer that
+// refused says so, or it is refused and the one that allowed says that it
+// asks no more.
+func TestARefuseAndAnAllowAtOnceEndInOneState(t *testing.T) {
+	desk, office, lap := syncTrio(t)
+	all := []*app{desk, office, lap}
+	lap.handle(SecretsSyncOn{})
+	waitAll(t, "both asked", func() bool {
+		desk.secretsLook()
+		office.secretsLook()
+		return asksAbout(desk, lap).ID != 0 && asksAbout(office, lap).ID != 0 && lap.st.Secrets.Sync.Words != ""
+	}, all...)
+	office.handle(AskAnswered{ID: asksAbout(office, lap).ID})
+	desk.handle(rightWords(asksAbout(desk, lap), lap))
+	settled := func() bool {
+		for _, a := range all {
+			a.secretsLook()
+		}
+		in := lap.sync.stand.Here && hasItem(lap, "Bank")
+		refused := strings.Contains(lap.st.Secrets.Sync.Line, " refused.")
+		switch {
+		case in:
+			return !refused && lastSaid(office, "gets your passwords and notes").Title != ""
+		case refused:
+			return lastSaid(desk, "no longer asks").Title != "" || lastSaid(desk, "gets your passwords and notes").Title == ""
+		}
+		return false
+	}
+	waitAll(t, "one state, said on all", settled, all...)
+	// And it stays so.
+	for range 10 {
+		pump(all...)
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !settled() {
+		t.Errorf("it changed again: the laptop in %v, says %q", lap.sync.stand.Here, lap.st.Secrets.Sync.Line)
 	}
 }

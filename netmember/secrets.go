@@ -789,6 +789,10 @@ type SecretsAsk struct {
 	refusal string
 }
 
+// ID names the question: another from the same computer, as it asks again,
+// has another.
+func (a SecretsAsk) ID() string { return a.refusal }
+
 // Words are the four words to show beside those on the other screen. It takes a
 // moment, so it isn't for the goroutine that draws.
 func (a SecretsAsk) Words() string { return a.words() }

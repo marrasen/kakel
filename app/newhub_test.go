@@ -267,6 +267,13 @@ func wokenUp(t *testing.T, a *app) *app {
 // network.
 func hubAndLaptop(t *testing.T) (desk, lap *app, port int) {
 	t.Helper()
+	desk, laps, port := hubAndKakels(t, 1)
+	return desk, laps[0], port
+}
+
+// hubAndKakels is hubAndLaptop with n laptops and desktops beside the hub.
+func hubAndKakels(t *testing.T, n int) (desk *app, laps []*app, port int) {
+	t.Helper()
 	quickNewHub(t)
 	was := hubPortOf
 	t.Cleanup(func() { hubPortOf = was })
@@ -291,16 +298,24 @@ func hubAndLaptop(t *testing.T) (desk, lap *app, port int) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lap = netApp(t)
-	t.Cleanup(lap.hubClose)
 	l := netLaptop{of: desk, m: desk.net.m, admin: admin}
-	l.joined(t, lap, network.RoleAdmin, desk)
-	waitAll(t, "both to reach the hub", func() bool {
-		desk.showNetwork()
-		lap.showNetwork()
-		return desk.st.Network.Reached && lap.st.Network.Reached && sameRoster(desk, lap)
-	}, desk, lap)
-	return desk, lap, desk.hub.port
+	all := []*app{desk}
+	for range max(n, 1) {
+		k := netApp(t)
+		t.Cleanup(k.hubClose)
+		l.joined(t, k, network.RoleAdmin, all...)
+		all = append(all, k)
+	}
+	waitAll(t, "all to reach the hub", func() bool {
+		for _, k := range all {
+			k.showNetwork()
+			if !k.st.Network.Reached || !sameRoster(desk, k) {
+				return false
+			}
+		}
+		return true
+	}, all...)
+	return desk, all[1:], desk.hub.port
 }
 
 // Move the hub here…: the laptop becomes the hub with the desktop's yes,

@@ -134,8 +134,13 @@ type secretsSync struct {
 	// vault key was made as it asked: its user is told to pick them then.
 	words string
 	fresh bool
-	// asked are the questions put to the user now, by device.
-	asked map[string]bool
+	// asked are the questions to give the secrets put to the user, by
+	// SecretsAsk.ID, each with what closes it: once the computer that asked
+	// is let in, refused, or took it back, somewhere else too.
+	asked map[string]context.CancelFunc
+	// refusedHere are the computers refused here, by device, until they
+	// are let in somewhere else.
+	refusedHere map[string]bool
 	// twice and added are the news of the first settling, said until
 	// seen: twice by name, as an item's ID changes as it moves.
 	twice []string
@@ -344,8 +349,16 @@ func (a *app) secretsLooked(m *netmember.Member, out secretsLooked) {
 		s.words, s.fresh = "", false
 		a.worked("Your passwords and notes are synced", "This computer has the same ones as your others now.", "")
 	}
-	if s.refused != "" && m.Told().SecretsAsk != nil {
+	if s.refused != "" && m.Told().SecretsAsk != nil && !out.stand.Here {
 		a.secretsRefused(m)
+	}
+	for id := range s.refusedHere {
+		// Refused here, and let in on another computer at the same time:
+		// it is in, and the no said here is said to be over.
+		if slices.Contains(out.stand.Readers, id) {
+			delete(s.refusedHere, id)
+			a.notify(a.kakelListed(id)+" gets your passwords and notes", "Another computer let it in after your no here. If that wasn't you, remove it from your network.", "")
+		}
 	}
 	a.secretsAskGive(m)
 	a.secretsSyncShown()
@@ -945,25 +958,33 @@ func (a *app) secretsTurnOff(m *netmember.Member, u netmember.Unlocked, v *secre
 // asked about yet: only where this computer has the secrets, and they are
 // open.
 func (a *app) secretsAskGive(m *netmember.Member) {
+	// Answered somewhere else, or taken back: the question closes.
+	for key, done := range a.sync.asked {
+		if !slices.ContainsFunc(a.sync.asks, func(ask netmember.SecretsAsk) bool { return ask.ID() == key }) {
+			done()
+			delete(a.sync.asked, key)
+		}
+	}
 	if !a.sync.stand.Here || a.sync.stand.Unagreed || a.secrets == nil || !a.st.Secrets.Open {
 		return
 	}
 	for _, ask := range a.sync.asks {
-		key := ask.Device + "\x00" + ask.At.String()
-		if a.sync.asked[key] {
+		key := ask.ID()
+		if _, asked := a.sync.asked[key]; asked {
 			continue
 		}
 		if a.sync.asked == nil {
-			a.sync.asked = map[string]bool{}
+			a.sync.asked = map[string]context.CancelFunc{}
 		}
-		a.sync.asked[key] = true
-		a.secretsGiveAsk(m, ask, key)
+		ctx, done := context.WithCancel(a.ctx)
+		a.sync.asked[key] = done
+		a.secretsGiveAsk(ctx, m, ask, key)
 	}
 }
 
 // secretsGiveAsk asks whether to give the computer that asks the secrets:
 // Refuse is what Enter does. With words it asks which it shows too.
-func (a *app) secretsGiveAsk(m *netmember.Member, ask netmember.SecretsAsk, key string) {
+func (a *app) secretsGiveAsk(ctx context.Context, m *netmember.Member, ask netmember.SecretsAsk, key string) {
 	name := a.kakelListed(ask.Device)
 	n := a.st.Secrets.Sync.Count
 	gets := fmt.Sprintf("It gets your %s, and this computer gets those saved there.", words.ManyOf(n, "password and note", "passwords and notes"))
@@ -988,19 +1009,23 @@ func (a *app) secretsGiveAsk(m *netmember.Member, ask netmember.SecretsAsk, key 
 		if ask.Another {
 			q.Text += "\n\nIt showed another key before. If you did not just do this, remove it."
 		}
-		ans, err := a.ask(a.ctx, q)
+		ans, err := a.ask(ctx, q)
 		a.toLoop(func() {
 			if a.net.m != m {
 				return
 			}
 			switch {
+			case a.gone:
+				// Closed as kakel quits: that is no answer, and it is asked
+				// again the next time.
+			case ctx.Err() != nil:
+				// Answered somewhere else, or taken back (secretsAskGive).
 			case errors.Is(err, errDeclined), err == nil && !ans.Yes:
 				// Refuse, or the question closed, which is a no too: Refuse
 				// is the default.
 				a.secretsRefuse(m, ask)
 			case err != nil:
-				// Gone with its window, or kakel: asked again at the next
-				// look.
+				// Gone with its window: asked again at the next look.
 				delete(a.sync.asked, key)
 			case right == "" || len(ans.Answers) > 0 && ans.Answers[len(ans.Answers)-1] == right:
 				a.secretsGive(m, ask, name)
@@ -1012,6 +1037,9 @@ func (a *app) secretsGiveAsk(m *netmember.Member, ask netmember.SecretsAsk, key 
 	}()
 }
 
+// errNoLongerAsks says that the computer a yes was for asks no more.
+var errNoLongerAsks = errors.New("it no longer asks")
+
 // secretsGive gives the computer that asked the secrets.
 func (a *app) secretsGive(m *netmember.Member, ask netmember.SecretsAsk, name string) {
 	a.withSecrets("Couldn't give "+name+" your secrets", func(v *secrets.Vault) error {
@@ -1020,8 +1048,18 @@ func (a *app) secretsGive(m *netmember.Member, ask netmember.SecretsAsk, name st
 			return err
 		}
 		a.netStep(func(ctx context.Context) error {
+			// Only while it still asks this: another computer may have
+			// refused it meanwhile, or it took the question back.
+			if !slices.ContainsFunc(m.SecretsAsks(), func(a netmember.SecretsAsk) bool { return a.ID() == ask.ID() }) {
+				return errNoLongerAsks
+			}
 			return m.GiveSecrets(ctx, u, ask.Device, ask.Vault)
 		}, func(err error) {
+			if errors.Is(err, errNoLongerAsks) {
+				a.notify(name+" no longer asks", "Another computer answered it, or it took its question back.", "")
+				a.secretsLook()
+				return
+			}
 			if err != nil {
 				a.failed("Couldn't give "+name+" your secrets", secretsWhy(err))
 			} else {
@@ -1038,6 +1076,11 @@ func (a *app) secretsRefuse(m *netmember.Member, ask netmember.SecretsAsk) {
 	a.netStep(func(ctx context.Context) error { return m.RefuseSecrets(ctx, ask) }, func(err error) {
 		if err != nil {
 			log.Printf("network: tell the computer that asked that it was refused: %v", err)
+		} else {
+			if a.sync.refusedHere == nil {
+				a.sync.refusedHere = map[string]bool{}
+			}
+			a.sync.refusedHere[ask.Device] = true
 		}
 		a.secretsLook()
 	})
