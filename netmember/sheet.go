@@ -545,9 +545,9 @@ func (m *Member) UseSheet(ctx context.Context, use SheetUse) (out Removal, err e
 				return out, err
 			}
 			if edited.Secrets != nil && len(edited.SecretsReaders()) == 0 && !nobody {
-				t.problem("Those who could open your synced passwords and notes were told of their removal before. This computer's secrets are locked, so only the new recovery sheet opens them now.")
+				t.problem("Those who could open your synced passwords, notes and SSH keys were told of their removal before. This computer's secrets are locked, so only the new recovery sheet opens them now.")
 			} else if use.Look.ownComes() && !comes {
-				t.problem("Those who could open your synced passwords and notes were told of their removal before, so the recovery sheet let this computer in to them.")
+				t.problem("Those who could open your synced passwords, notes and SSH keys were told of their removal before, so the recovery sheet let this computer in to them.")
 			}
 		}
 		if use.Heals && g.apart != nil {

@@ -54,7 +54,7 @@ func answerAsk(t *testing.T, title string, ans AskAnswered, a *app, others ...*a
 func turnOn(t *testing.T, desk, lap *app) {
 	t.Helper()
 	desk.handle(SecretsSyncOn{})
-	q := answerAsk(t, "Keep passwords and notes the same?", AskAnswered{Yes: true}, desk, lap)
+	q := answerAsk(t, "Keep passwords, notes and SSH keys the same?", AskAnswered{Yes: true}, desk, lap)
 	if q.Yes != "Turn On" || !slices.ContainsFunc(q.Facts, func(f AskFact) bool { return f.Name == "Your recovery sheet" }) {
 		t.Errorf("the question is %+v", q)
 	}
@@ -445,9 +445,9 @@ func TestARefuseAndAnAllowAtOnceEndInOneState(t *testing.T) {
 		refused := strings.Contains(lap.st.Secrets.Sync.Line, " refused.")
 		switch {
 		case in:
-			return !refused && lastSaid(office, "gets your passwords and notes").Title != ""
+			return !refused && lastSaid(office, "gets your passwords, notes and SSH keys").Title != ""
 		case refused:
-			return lastSaid(desk, "no longer asks").Title != "" || lastSaid(desk, "gets your passwords and notes").Title == ""
+			return lastSaid(desk, "no longer asks").Title != "" || lastSaid(desk, "gets your passwords, notes and SSH keys").Title == ""
 		}
 		return false
 	}
@@ -664,7 +664,7 @@ func TestTurningItOnFromAnOldLookSaysWhoMayOpenThemChanged(t *testing.T) {
 	lap.sync.stand = old
 	lap.handle(SecretsSyncOn{})
 	waitAll(t, "the laptop says so", func() bool {
-		return slices.ContainsFunc(lap.st.Notices, func(n Notice) bool { return n.Title == "Who may open your passwords and notes changed" })
+		return slices.ContainsFunc(lap.st.Notices, func(n Notice) bool { return n.Title == "Who may open your passwords, notes and SSH keys changed" })
 	}, all...)
 	if s := lap.st.Secrets.Sync; s.Words != "" || s.Busy != "" {
 		t.Errorf("after it, the laptop shows %+v", s)

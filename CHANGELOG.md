@@ -21,8 +21,13 @@ older kakel lacks the hub's door key.
 
 ### Added
 
-- **Passwords and notes on all your laptops and desktops.** A switch in
-  Secrets, and in Settings › Network, keeps them the same on each. It is off
+- **Passwords, notes and SSH keys on all your laptops and desktops.** A switch in
+  Secrets, and in Settings › Network, keeps them the same on each. An SSH key
+  goes with its passphrase as one item, and kakel signs in with it from memory
+  while your secrets are open, with no file written: after the key named for
+  the server, the one that let you in last time and your own keys, so a server
+  that takes few tries still lets you in, and one that hangs up is connected
+  to again with the rest. It is off
   until you turn it on; another computer gets them only after a yes on one that
   has them, and Refuse is the default. Your servers carry them sealed, and your
   recovery sheet opens them. Remove keeps an item 30 days under **Recently
@@ -30,8 +35,8 @@ older kakel lacks the hub's door key.
   the sync. A password from another computer asks before it is first used here,
   naming where it goes, unless this computer's own disk notes it was used,
   saved or typed here. After a computer that could read them is removed,
-  Secrets lists what to change. See USAGE.md › "Passwords and notes on all your
-  laptops and desktops".
+  Secrets lists what to change, the SSH keys first. See USAGE.md › "Passwords,
+  notes and SSH keys on all your laptops and desktops".
 - **Create a network, step by step.** Seven steps: the name, the hub, your
   router, your home's name on the internet, a passphrase for your secrets, what
   to share, and the recovery sheet. **Back** keeps what you typed, and if you
@@ -63,7 +68,7 @@ older kakel lacks the hub's door key.
   network, and say who stays, before anything changes. Once you have
   said so, it goes on also after kakel was closed. On a computer with no
   secrets yet, their passphrase is asked on the same page, as when you create
-  or join a network. Your synced passwords and notes come back with the copy a
+  or join a network. Your synced passwords, notes and SSH keys come back with the copy a
   server kept.
 - **Save a backup…** saves a file that brings the network back when no
   computer is left. Only the recovery code opens it. Settings › Network says

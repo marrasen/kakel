@@ -230,16 +230,16 @@ func (a *app) secretsNoted(rows []AskRow, look netmember.SheetLook, gone string)
 }
 
 const (
-	secretsMayWords = "It may open your synced passwords and notes"
-	secretsNotWords = "It may not open your synced passwords and notes"
+	secretsMayWords = "It may open your synced passwords, notes and SSH keys"
+	secretsNotWords = "It may not open your synced passwords, notes and SSH keys"
 	// secretsComeWords say that the sheet lets this computer in
 	// (netmember.SheetRow.SecretsCome).
-	secretsComeWords = "Your recovery sheet lets it open your synced passwords and notes, as no other computer that stays may open them"
+	secretsComeWords = "Your recovery sheet lets it open your synced passwords, notes and SSH keys, as no other computer that stays may open them"
 )
 
 // secretsEndWords say of a computer that stays in the network that the sheet
 // ends its access to the synced secrets (netmember.SheetRow.SecretsEnd).
-const secretsEndWords = "It loses your synced passwords and notes, as kakel can't tell whether you or somebody else let it in to them. " +
+const secretsEndWords = "It loses your synced passwords, notes and SSH keys, as kakel can't tell whether you or somebody else let it in to them. " +
 	"It keeps the copies it has. If it is yours, turn syncing on there again afterwards"
 
 func boolInt(b bool) int {
@@ -318,7 +318,7 @@ func (a *app) sheetListWords(look netmember.SheetLook, gone string) string {
 		out = append(out, hubNetName(a.net.info.Name)+" holds settings this version of kakel doesn't know. They are left out: "+unknownNames(look.Unknown)+".")
 	}
 	if a.net.recover.r != nil && look.Top != nil && look.Top.Secrets != nil {
-		out = append(out, "Your recovery sheet lets this computer open your synced passwords and notes too.")
+		out = append(out, "Your recovery sheet lets this computer open your synced passwords, notes and SSH keys too.")
 	}
 	if look.More {
 		out = append(out, "More computers were let in or removed than are listed here.")
@@ -543,9 +543,9 @@ func (a *app) lostWord(n netmember.News) string {
 	case netmember.NewsSheet:
 		return "The recovery sheet was replaced" + then
 	case netmember.NewsSecrets:
-		return named + " was given your synced passwords and notes" + then + "Give them to it again."
+		return named + " was given your synced passwords, notes and SSH keys" + then + "Give them to it again."
 	case netmember.NewsSecretsOff:
-		return named + " left your synced passwords and notes" + then + "It may open them still."
+		return named + " left your synced passwords, notes and SSH keys" + then + "It may open them still."
 	case netmember.NewsOther:
 		return "Something that this kakel doesn't know was changed" + then + "It is as it was."
 	}

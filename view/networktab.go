@@ -64,7 +64,7 @@ type networkTab struct {
 	// phoneSeq is the last NetPhoneAdd.Seq shown, and phonesWere how many
 	// phones there were as Add a phone opened.
 	phones *phoneList
-	// secretsSync is the member page's Passwords and notes, while it is
+	// secretsSync is the member page's Passwords, notes and SSH keys, while it is
 	// built.
 	secretsSync *syncKakels
 	addrs       *phoneAddrs

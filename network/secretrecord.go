@@ -47,7 +47,13 @@ const (
 	MostSecretLogin = 1024
 	// mostSecretFrom is the longest name of the computer that made a version.
 	mostSecretFrom = 256
+	// MostSecretKey is the largest key file of an SSH key that is synced. A
+	// larger one stays on its computer.
+	MostSecretKey = 32 << 10
 )
+
+// KindSSHKey is the kind of a synced SSH key: its key file and passphrase.
+const KindSSHKey = "ssh-key"
 
 // Errors of a synced secret.
 var (
@@ -60,21 +66,24 @@ var (
 )
 
 // SecretItem is a synced item, as its version has it. Kind is the vault's
-// kind: password or note, and kinds of a newer kakel's. Made and Changed are
-// Unix milliseconds.
+// kind: password, note or ssh-key, and kinds of a newer kakel's. Made and
+// Changed are Unix milliseconds.
 //
 // Fields this kakel doesn't know are kept in Unknown and go on with every copy
-// made of it. The name key is taken: an SSH key item's key file (#516).
+// made of it.
 type SecretItem struct {
-	Kind    string   `json:"kind"`
-	Name    string   `json:"name"`
-	User    string   `json:"user,omitempty"`
-	Value   string   `json:"value,omitempty"`
-	URL     string   `json:"url,omitempty"`
-	Notes   string   `json:"notes,omitempty"`
-	Logins  []string `json:"logins,omitempty"`
-	Made    int64    `json:"made,omitzero"`
-	Changed int64    `json:"changed,omitzero"`
+	Kind   string   `json:"kind"`
+	Name   string   `json:"name"`
+	User   string   `json:"user,omitempty"`
+	Value  string   `json:"value,omitempty"`
+	URL    string   `json:"url,omitempty"`
+	Notes  string   `json:"notes,omitempty"`
+	Logins []string `json:"logins,omitempty"`
+	// Key is an SSH key's private key file, byte for byte as it was on disk,
+	// locked with Value, its passphrase (#516). The two are one value.
+	Key     []byte `json:"key,omitempty"`
+	Made    int64  `json:"made,omitzero"`
+	Changed int64  `json:"changed,omitzero"`
 	// Unknown holds the fields a newer kakel wrote that this one does not know.
 	Unknown jsontext.Value `json:",embed"`
 }
@@ -158,6 +167,12 @@ func (it SecretItem) Check() error {
 		return bad("item name")
 	case !utf8.ValidString(it.Name + it.User + it.Value + it.URL + it.Notes + it.Kind):
 		return bad("text")
+	case it.Kind == KindSSHKey && (len(it.Key) == 0 || len(it.Key) > MostSecretKey):
+		return bad("key file")
+	case (it.Kind == "password" || it.Kind == "note") && len(it.Key) > 0:
+		// A key on a kind that has none: a kind this kakel doesn't know
+		// may have one, and is passed on as it came.
+		return bad("key file on a password or a note")
 	}
 	for _, l := range it.Logins {
 		if l == "" || len(l) > MostSecretLogin || !utf8.ValidString(l) {

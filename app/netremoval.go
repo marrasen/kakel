@@ -433,7 +433,7 @@ func (a *app) removalGo(rm *removal, code *network.RecoveryCode, rekey bool) {
 // in any more, only the sheet opens what there was, and no syncing ends.
 func (a *app) removalEndsSyncing(rm *removal, then func()) {
 	q := Ask{
-		Title: "Turn off syncing for passwords and notes?",
+		Title: "Turn off syncing for passwords, notes and SSH keys?",
 		Text: "A server can't keep it on when it uses the recovery sheet. Syncing ends in the whole network, and each laptop and desktop keeps the copies it has. " +
 			"What only a removed computer has is lost.",
 		Yes: "Turn Off", No: "Cancel", Danger: true, Wide: true,
@@ -445,7 +445,7 @@ func (a *app) removalEndsSyncing(rm *removal, then func()) {
 		}
 		q.Facts = []AskFact{{Label: "Synced by", Name: wordsAnd(names)}}
 	} else {
-		q.Title = "Lose the old synced passwords and notes?"
+		q.Title = "Lose the old synced passwords, notes and SSH keys?"
 		q.Text = "No computer syncs them now, and only your recovery sheet still opens the old ones. A server can't carry them over to the new sheet, so they are lost for good. " +
 			"To keep them, cancel, and use the sheet on a laptop or desktop. Each computer keeps the copies it has."
 		q.Yes = "Lose Them"
@@ -546,7 +546,7 @@ func nobodyAsk(why error) Ask {
 		todo = "To have this computer open them, cancel, try again, and unlock your secrets."
 	}
 	return Ask{
-		Title: "Go on without your synced passwords and notes?",
+		Title: "Go on without your synced passwords, notes and SSH keys?",
 		Text: "No computer that stays may open them, and this one can't be let in, as " + strings.TrimSuffix(why.Error(), ".") + ". " +
 			"Each computer keeps the copies it has, and the rest waits for your new recovery sheet, which still opens it. " + todo,
 		Yes: "Go On Without", No: "Cancel", Danger: true, Wide: true,
@@ -692,18 +692,13 @@ func (a *app) netRemove(rm *removal, req netmember.RemoveRequest, fresh ...phone
 	takeOut := a.netCarriedOut(going)
 	// Who could read the synced secrets before: each of them that goes
 	// could read them all.
-	// The roster says it as it is now; what the last look saw may be from
-	// before one was given the key.
+	// The roster in the store says it as it is when the removal starts: what
+	// the last look saw, and the roster the page shows, may be from before one
+	// was given the key.
+	me := a.net.info.Device
 	var readers []string
 	if a.sync.stand.Here {
-		readers = readersBut(a.sync.stand.Readers, a.net.info.Device)
-		if a.net.roster != nil {
-			for _, rd := range a.net.roster.SecretsReaders() {
-				if rd.Device != a.net.info.Device && !slices.Contains(readers, rd.Device) {
-					readers = append(readers, rd.Device)
-				}
-			}
-		}
+		readers = readersBut(a.sync.stand.Readers, me)
 	}
 	var out netmember.Removal
 	var look *netmember.SheetLook
@@ -711,6 +706,17 @@ func (a *app) netRemove(rm *removal, req netmember.RemoveRequest, fresh ...phone
 	var fates []phoneFate
 	a.netStep(func(ctx context.Context) (err error) {
 		takeOut(ctx)
+		if r, rerr := m.Roster(); rerr == nil {
+			var now []string
+			for _, rd := range r.SecretsReaders() {
+				now = append(now, rd.Device)
+			}
+			if slices.Contains(now, me) {
+				readers = slices.Compact(slices.Sorted(slices.Values(append(readers, readersBut(now, me)...))))
+			}
+		} else {
+			log.Printf("network: read who could open the synced secrets before the removal: %v", rerr)
+		}
 		switch {
 		case rm.d.ID != "":
 			out, err = m.Remove(ctx, req)

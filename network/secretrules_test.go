@@ -304,7 +304,7 @@ func TestSecretKeepsWhatItDoesntKnow(t *testing.T) {
 	ring := SecretsRing{key}
 	v := first()
 	v.Unknown = jsontext.Value(`{"history":[{"value":"old"}]}`)
-	v.Item.Unknown = jsontext.Value(`{"key":"-----BEGIN OPENSSH PRIVATE KEY-----"}`)
+	v.Item.Unknown = jsontext.Value(`{"totp":"otpauth://totp/OPENSSH"}`)
 	body, err := SealSecret("net", recordID, v, key)
 	if err != nil {
 		t.Fatal(err)
@@ -389,4 +389,55 @@ func FuzzSecretFromAThief(f *testing.F) {
 			}
 		}
 	})
+}
+
+// An SSH key's key file goes in the version with its passphrase, byte for
+// byte; one without a key file, or with one over 32 KiB, isn't a version; and
+// two that differ in their key files alone are two (row 30).
+func TestASyncedSSHKeyHoldsItsKeyFile(t *testing.T) {
+	key := NumberedKey{Epoch: 1, Key: SecretsKey{4}}
+	file := []byte("-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjE=\n-----END OPENSSH PRIVATE KEY-----\n\x00\xff")
+	v := first()
+	v.Item = &SecretItem{Kind: KindSSHKey, Name: "id_ed25519", Value: "its passphrase", Key: file}
+	body, err := SealSecret("net", recordID, v, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _, err := OpenSecret("net", recordID, body, SecretsRing{key})
+	if err != nil || !bytes.Equal(got.Item.Key, file) || got.Item.Value != "its passphrase" {
+		t.Fatalf("opened %v: %+v", err, got.Item)
+	}
+	other := got
+	o := *got.Item
+	o.Key = append(bytes.Clone(file), '\n')
+	other.Item = &o
+	if SameSecret(got, other) {
+		t.Error("two key files are the same content")
+	}
+	for _, k := range [][]byte{nil, make([]byte, MostSecretKey+1)} {
+		bad := *got.Item
+		bad.Key = k
+		if bad.Check() == nil {
+			t.Errorf("an SSH key with a key file of %d bytes is an item", len(k))
+		}
+	}
+	// The largest that syncs fits a version, with the longest notes.
+	big := SecretItem{Kind: KindSSHKey, Name: "id_rsa", Value: strings.Repeat("p", 1024), Key: make([]byte, MostSecretKey),
+		Notes: strings.Repeat("n", MostSecretValue-1024)}
+	if err := SecretItemFits(big); err != nil {
+		t.Errorf("the largest SSH key that syncs doesn't fit: %v", err)
+	}
+}
+
+// A password or a note never holds a key file: a record with one is refused.
+func TestAPasswordOrANoteWithAKeyFileIsRefused(t *testing.T) {
+	for _, kind := range []string{"password", "note"} {
+		it := SecretItem{Kind: kind, Name: "Bank", Value: "v", Key: []byte("-----BEGIN OPENSSH PRIVATE KEY-----")}
+		if err := it.Check(); !errors.Is(err, ErrMalformed) {
+			t.Errorf("a %s with a key file: %v", kind, err)
+		}
+	}
+	if err := (SecretItem{Kind: "totp", Name: "Bank", Key: []byte("x")}).Check(); err != nil {
+		t.Errorf("a kind this kakel doesn't know, with a key: %v", err)
+	}
 }

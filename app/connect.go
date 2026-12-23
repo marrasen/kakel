@@ -730,9 +730,12 @@ func (q asker) Passphrase(ctx context.Context, key remote.LockedKey) (string, er
 	// The one the secrets keep, the first time round: one the key has
 	// just refused is worth nothing twice.
 	if key.Wrong == 0 {
+		// The file's public key, read here, off the window's goroutine: an
+		// SSH key of the secrets is found by it (#516).
+		pub := remote.PublicOfKeyFile(key.Path)
 		kept := make(chan string, 1)
 		select {
-		case q.a.events <- func() { kept <- q.a.passphraseInHand(key.Path) }:
+		case q.a.events <- func() { kept <- q.a.passphraseInHand(key.Path, pub) }:
 		case <-ctx.Done():
 			return "", ctx.Err()
 		}
@@ -746,8 +749,8 @@ func (q asker) Passphrase(ctx context.Context, key remote.LockedKey) (string, er
 		}
 		// Kept in the secrets, which are locked: they are asked to open
 		// first, and the passphrase comes from them.
-		if q.unlockFor(ctx, hintOf("key", key.Path), AskFact{Label: "Saved for", Name: keyName(key.Path), Note: keyNote(key.Path)}) {
-			if pass := q.inHand(ctx, func() string { return q.a.passphraseInHand(key.Path) }); pass != "" {
+		if q.unlockFor(ctx, keyHints(key.Path, pub), AskFact{Label: "Saved for", Name: keyName(key.Path), Note: keyNote(key.Path)}) {
+			if pass := q.inHand(ctx, func() string { return q.a.passphraseInHand(key.Path, pub) }); pass != "" {
 				return pass, nil
 			}
 		}
@@ -848,7 +851,7 @@ func (q asker) password(ctx context.Context, user, host, said string) (string, e
 			if pass != "" {
 				return pass, nil
 			}
-			if !refused && q.unlockFor(ctx, hintOf("login", login), AskFact{Label: "Saved for", Name: login, Note: "its password"}) {
+			if !refused && q.unlockFor(ctx, []string{hintOf("login", login)}, AskFact{Label: "Saved for", Name: login, Note: "its password"}) {
 				if pass, _ := q.savedPassword(ctx, login); pass != "" {
 					return pass, nil
 				}

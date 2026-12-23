@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -16,9 +17,9 @@ import (
 	"github.com/marrasen/kakel/words"
 )
 
-// Syncing the passwords and notes, in the app (#474;
+// Syncing the passwords, notes and SSH keys, in the app (#474;
 // review/network-from-nothing-plan.md, "Syncing secrets"). One switch, in
-// Secrets and in Settings › Network: Keep passwords and notes the same on my
+// Secrets and in Settings › Network: Keep passwords, notes and SSH keys the same on my
 // laptops and desktops. It is off until the user turns it on. A computer that
 // turns it on where another has it on asks, and one that has them says yes,
 // always by its user's hand: Refuse is what Enter does there.
@@ -29,7 +30,7 @@ import (
 // in a line under the switch, and in lines that ask for a look, each with its
 // button. No secret, nor its name, is ever logged.
 
-// SecretsSync is how syncing the passwords and notes stands on this computer.
+// SecretsSync is how syncing the passwords, notes and SSH keys stands on this computer.
 type SecretsSync struct {
 	// Shown says the switch is shown: this kakel is a laptop or desktop in a
 	// network. On says it is on: this computer syncs them, or asks to.
@@ -49,9 +50,9 @@ type SecretsSync struct {
 	// Others are the other computers that may open them, by name.
 	Others []string
 	// Kakels are the other kakels of the network, as Settings › Network
-	// lists them under Passwords and notes, while this one syncs.
+	// lists them under Passwords, notes and SSH keys, while this one syncs.
 	Kakels []SecretsKakel
-	// Count is how many passwords and notes sync.
+	// Count is how many passwords, notes and SSH keys sync.
 	Count int
 	// Twice are the items kept twice, both of each two, by ID: the list
 	// shows only these after Show.
@@ -185,13 +186,20 @@ type secretsLooked struct {
 	// unsent counts the records in the outbox after it, not yet taken by a
 	// hub.
 	unsent int
-	// secretsWaiting counts, for each relay, the synced passwords and notes
+	// secretsWaiting counts, for each relay, the synced passwords, notes and SSH keys
 	// waiting to go to it (Member.SecretsWaiting).
 	secretsWaiting map[string]netmember.SecretsOwed
 	// counts is a.net.counts as the look began.
 	counts int
 	// mended says that MendSecrets put an edit in the outbox.
 	mended bool
+	// tried are the passphrases of key files tried as the look began, and
+	// stays says by ID which stay passphrases, and why (adoptKeyFiles).
+	tried map[string]bool
+	stays map[string]string
+	// adopted counts the passphrases that became SSH keys, and the SSH keys
+	// made one with others the same (JoinSameKeys).
+	adopted int
 }
 
 // secretsLook looks again at how syncing stands, and settles the synced
@@ -212,38 +220,51 @@ func (a *app) secretsLook() {
 		v = a.secrets
 	}
 	counts := a.net.counts
+	tried := maps.Clone(a.heldKeys.tried)
 	go func() {
-		out := a.secretsLookOff(m, v, info)
+		out := a.secretsLookOff(m, v, info, tried)
 		out.counts = counts
 		a.toLoop(func() { a.secretsLooked(m, out) })
 	}()
 }
 
 // secretsLookOff is the part of secretsLook off the program's goroutine.
-func (a *app) secretsLookOff(m *netmember.Member, v *secrets.Vault, info netmember.Info) secretsLooked {
+func (a *app) secretsLookOff(m *netmember.Member, v *secrets.Vault, info netmember.Info, tried map[string]bool) secretsLooked {
 	var out secretsLooked
 	out.stand = m.SecretsNow()
+	out.tried = tried
 	if v != nil && out.stand.Here {
 		u, err := unlockedOf(v, info)
 		if err != nil {
 			out.err = err
-			log.Printf("network: settling the synced passwords and notes: %v", err)
+			log.Printf("network: settling the synced passwords, notes and SSH keys: %v", err)
 		} else {
 			// A new key that is due first: it is a change of the network,
 			// made in its turn.
 			_ = a.net.mu.Do(a.ctx, func(ctx context.Context) error {
 				was := m.Waiting()
 				if _, err := m.MendSecrets(ctx, u); err != nil && !errors.Is(err, netmember.ErrSecretsNew) {
-					log.Printf("network: making the new key to the synced passwords and notes: %v", err)
+					log.Printf("network: making the new key to the synced passwords, notes and SSH keys: %v", err)
 				}
 				// It may take the question to be let in back, in this
 				// kakel's device record, for the next sync to send.
 				out.mended = m.Waiting() > was
 				return nil
 			})
+			// The passphrases of key files are SSH keys from here on: each
+			// with the file kakel reads to sign in with it (#516).
+			out.adopted, out.stays = a.adoptKeyFiles(v, tried)
 			// What the others brought is noted as it is written (syncFile).
 			out.rep, out.err = m.SettleSecrets(u, a.syncFile(v))
 			out.settled = out.err == nil
+			// One key file's passphrase made an SSH key on two computers
+			// at once is one SSH key, sent as such at the next look.
+			if n, err := v.JoinSameKeys(); err != nil {
+				log.Printf("secrets: making one of the SSH keys that are the same: %v", err)
+			} else if n > 0 {
+				log.Printf("secrets: %d SSH keys were the same as others, and are one with them now", n)
+				out.adopted += n
+			}
 			items, _ := v.ItemsRead()
 			out.large, out.names = map[string]int{}, map[string]string{}
 			for _, it := range items {
@@ -275,6 +296,18 @@ func (a *app) secretsLooked(m *netmember.Member, out secretsLooked) {
 	}
 	if a.net.m != m {
 		return
+	}
+	if out.stays != nil {
+		h := &a.heldKeys
+		if h.tried == nil {
+			h.tried = map[string]bool{}
+		}
+		if h.stays == nil {
+			h.stays = map[string]string{}
+		}
+		for id, why := range out.stays {
+			h.tried[id], h.stays[id] = true, why
+		}
 	}
 	a.secretsLocalRead()
 	s := &a.sync
@@ -322,7 +355,7 @@ func (a *app) secretsLooked(m *netmember.Member, out secretsLooked) {
 			}
 		}
 		a.secretsReported(out)
-		if r := out.rep; r.Added+r.Changed+r.Removed+r.PutBack+r.Joined > 0 {
+		if r := out.rep; r.Added+r.Changed+r.Removed+r.PutBack+r.Joined+out.adopted > 0 {
 			// What came is in the file: the list reads it again.
 			a.showVault()
 		}
@@ -339,7 +372,7 @@ func (a *app) secretsLooked(m *netmember.Member, out secretsLooked) {
 	if s.words != "" && out.stand.Here {
 		// Let in: the question is answered.
 		s.words, s.fresh = "", false
-		a.worked("Your passwords and notes are synced", "This computer has the same ones as your others now.", "")
+		a.worked("Your passwords, notes and SSH keys are synced", "This computer has the same ones as your others now.", "")
 	}
 	if s.refused != "" && m.Told().SecretsAsk != nil && !out.stand.Here {
 		a.secretsRefused(m)
@@ -349,7 +382,7 @@ func (a *app) secretsLooked(m *netmember.Member, out secretsLooked) {
 		// it is in, and the no said here is said to be over.
 		if slices.Contains(out.stand.Readers, id) {
 			delete(s.refusedHere, id)
-			a.notify(a.kakelListed(id)+" gets your passwords and notes", "Another computer let it in after your no here. If that wasn't you, remove it from your network.", "")
+			a.notify(a.kakelListed(id)+" gets your passwords, notes and SSH keys", "Another computer let it in after your no here. If that wasn't you, remove it from your network.", "")
 		}
 	}
 	a.secretsAskGive(m)
@@ -388,7 +421,7 @@ func (a *app) secretsReported(out secretsLooked) {
 	}
 	if w := rep.Words(); w != "" {
 		// Numbers alone: no name.
-		log.Printf("network: the synced passwords and notes: %s", w)
+		log.Printf("network: the synced passwords, notes and SSH keys: %s", w)
 	}
 }
 
@@ -457,12 +490,14 @@ func (a *app) netKickAll() {
 // secretsOpened is called as the secrets open: what changed while they were
 // locked is settled.
 func (a *app) secretsOpened() {
+	a.heldKeys.tried, a.heldKeys.stays = nil, nil
 	a.secretsLook()
 }
 
 // secretsEdited is called after the user changed the vault file here: the
-// change goes to the others.
+// change goes to the others. A passphrase of a key file is tried again.
 func (a *app) secretsEdited() {
+	a.heldKeys.tried, a.heldKeys.stays = nil, nil
 	a.secretsLook()
 }
 
@@ -488,10 +523,11 @@ func (a *app) secretsMarkItems() {
 	a.st.Secrets.Sync.Count = n
 }
 
-// syncsHere reports whether it is of a kind that syncs: a password or a note
-// that opens no key file here, and isn't kept on this computer only.
+// syncsHere reports whether it is of a kind that syncs: a password, a note or
+// an SSH key that opens no key file here, and isn't kept on this computer
+// only.
 func syncsHere(it SecretItem) bool {
-	return (it.Kind == secrets.Password || it.Kind == secrets.Note) && it.File == "" && !it.Here
+	return (it.Kind == secrets.Password || it.Kind == secrets.Note || it.Kind == secrets.SSHKey) && it.File == "" && !it.Here
 }
 
 // secretsSyncState is how syncing stands, for the window.
@@ -548,7 +584,7 @@ func (a *app) secretsSyncState() SecretsSync {
 		out.Line, out.Tone = capital(strings.TrimSuffix(secretsWhy(s.err), "."))+".", "unsure"
 	}
 	if s.look && s.stand.Here {
-		out.News = append(out.News, SecretsNews{Kind: NewsLook, Text: "Syncing was stopped and started again. Look at which computers may open your passwords and notes.", Button: "Show"})
+		out.News = append(out.News, SecretsNews{Kind: NewsLook, Text: "Syncing was stopped and started again. Look at which computers may open your passwords, notes and SSH keys.", Button: "Show"})
 	}
 	if len(s.twice) > 0 {
 		switch {
@@ -625,7 +661,7 @@ func (a *app) secretsLineOn(out *SecretsSync, others, laptops []string) {
 }
 
 // secretsKakels are the other kakels, as Settings › Network lists them under
-// Passwords and notes.
+// Passwords, notes and SSH keys.
 func (a *app) secretsKakels(others []string) []SecretsKakel {
 	var out []SecretsKakel
 	r := a.net.roster
@@ -739,7 +775,7 @@ func (a *app) secretsSyncOn() {
 		a.secretsLocalSave()
 	}
 	a.sync.refused = ""
-	a.withSecrets("Couldn't sync your passwords and notes", func(v *secrets.Vault) error {
+	a.withSecrets("Couldn't sync your passwords, notes and SSH keys", func(v *secrets.Vault) error {
 		if a.net.m != m {
 			return nil
 		}
@@ -765,8 +801,14 @@ func (a *app) secretsSyncOn() {
 // gets them, who can't read them, and the recovery sheet, which opens them
 // too. It runs on a goroutine of its own.
 func (a *app) secretsTurnOnAsk(m *netmember.Member, u netmember.Unlocked, shown netmember.SecretsStand, v *secrets.Vault) {
+	// What would become SSH keys is found as a settling would find it, here,
+	// off the program's goroutine: each key file is read and opened.
+	adopt, _, err := v.KeyFilesToAdopt(nil)
+	if err != nil {
+		log.Printf("secrets: count the passphrases of key files that become SSH keys: %v", err)
+	}
 	q := make(chan Ask, 1)
-	a.toLoop(func() { q <- a.turnOnAsk() })
+	a.toLoop(func() { q <- a.turnOnAsk(adopt) })
 	ans, err := a.ask(a.ctx, <-q)
 	if err != nil || !ans.Yes {
 		a.toLoop(func() { a.secretsSyncShown() })
@@ -793,7 +835,7 @@ func (a *app) secretsTurnOnAsk(m *netmember.Member, u netmember.Unlocked, shown 
 				// Another turned it on just now: this one asks.
 				a.secretsAsk(m, u, m.SecretsNow(), false, v)
 			case err != nil:
-				a.failed("Couldn't sync your passwords and notes", secretsWhy(err))
+				a.failed("Couldn't sync your passwords, notes and SSH keys", secretsWhy(err))
 			}
 			a.secretsLook()
 			a.secretsSyncShown()
@@ -802,7 +844,7 @@ func (a *app) secretsTurnOnAsk(m *netmember.Member, u netmember.Unlocked, shown 
 }
 
 // turnOnAsk is the question before syncing is turned on.
-func (a *app) turnOnAsk() Ask {
+func (a *app) turnOnAsk(adopt int) Ask {
 	var laptops, servers []string
 	if r := a.net.roster; r != nil {
 		for _, d := range r.Devices {
@@ -818,7 +860,7 @@ func (a *app) turnOnAsk() Ask {
 	}
 	slices.Sort(laptops)
 	slices.Sort(servers)
-	q := Ask{Title: "Keep passwords and notes the same?", Yes: "Turn On", Wide: true,
+	q := Ask{Title: "Keep passwords, notes and SSH keys the same?", Yes: "Turn On", Wide: true,
 		Text: "What you save, change or remove on one then comes to the others."}
 	if len(laptops) > 0 {
 		q.Facts = append(q.Facts, AskFact{Label: "Gets them", Name: wordsAnd(laptops), Note: "Turn this on there too, then say yes here."})
@@ -827,6 +869,19 @@ func (a *app) turnOnAsk() Ask {
 		q.Facts = append(q.Facts, AskFact{Label: "Can't read them", Name: servers[0], Note: "It is a server."})
 	} else if len(servers) > 1 {
 		q.Facts = append(q.Facts, AskFact{Label: "Can't read them", Name: wordsAnd(servers), Note: "They are servers."})
+	}
+	// The SSH keys go too, each with its passphrase: those there are, and
+	// the passphrases of key files that would become SSH keys, as adopt
+	// counts them (#516). Those that stay passphrases aren't counted.
+	keys := adopt
+	for _, it := range a.st.Secrets.Items {
+		if !it.Here && it.Kind == secrets.SSHKey {
+			keys++
+		}
+	}
+	if keys > 0 {
+		q.Facts = append(q.Facts, AskFact{Label: "Go too", Name: words.Count(keys, "SSH key"),
+			Note: "Each with its passphrase. To keep one on this computer only, choose Cancel, then Keep on this computer only in its ⋯ menu."})
 	}
 	q.Facts = append(q.Facts, AskFact{Label: "Opens them too", Name: "Your recovery sheet", Note: "Keep the paper where only you find it."})
 	return q
@@ -853,7 +908,7 @@ func (a *app) secretsAsk(m *netmember.Member, u netmember.Unlocked, shown netmem
 		a.sync.busy = ""
 		switch {
 		case errors.Is(err, netmember.ErrSecretsLook):
-			a.failed("Who may open your passwords and notes changed", "Look again, and turn this on once more.")
+			a.failed("Who may open your passwords, notes and SSH keys changed", "Look again, and turn this on once more.")
 		case err != nil:
 			a.failed("Couldn't ask your other computers", secretsWhy(err))
 		default:
@@ -868,10 +923,10 @@ func (a *app) secretsAsk(m *netmember.Member, u netmember.Unlocked, shown netmem
 func (a *app) secretsRefused(m *netmember.Member) {
 	by := a.kakelListed(a.sync.refused)
 	a.sync.words, a.sync.fresh = "", false
-	log.Printf("network: %s refused to give this computer the synced passwords and notes", by)
+	log.Printf("network: %s refused to give this computer the synced passwords, notes and SSH keys", by)
 	a.netStep(func(ctx context.Context) error { return m.StopAsking(ctx) }, func(err error) {
 		if err != nil {
-			log.Printf("network: take back the question to be let in to the synced passwords and notes: %v", err)
+			log.Printf("network: take back the question to be let in to the synced passwords, notes and SSH keys: %v", err)
 		}
 		a.secretsSyncShown()
 	})
@@ -909,15 +964,15 @@ func (a *app) secretsSyncOff() {
 		others := namesOf(a, readersBut(a.sync.stand.Readers, a.net.info.Device))
 		n := a.st.Secrets.Sync.Count
 		q := Ask{Title: "Turn it off on this computer?", Yes: "Turn Off", Wide: true,
-			Text: fmt.Sprintf("Your %s stay here.", words.ManyOf(n, "password and note", "passwords and notes"))}
+			Text: fmt.Sprintf("Your %s stay here.", words.ManyOf(n, "password, note or SSH key", "passwords, notes and SSH keys"))}
 		switch len(others) {
 		case 0:
 		case 1:
 			q.Text = fmt.Sprintf("Your %s stay here, and %s keeps its copies. What you change on one no longer reaches the other.",
-				words.ManyOf(n, "password and note", "passwords and notes"), others[0])
+				words.ManyOf(n, "password, note or SSH key", "passwords, notes and SSH keys"), others[0])
 		default:
 			q.Text = fmt.Sprintf("Your %s stay here, and %s keep their copies. What you change on one no longer reaches the others.",
-				words.ManyOf(n, "password and note", "passwords and notes"), wordsAnd(others))
+				words.ManyOf(n, "password, note or SSH key", "passwords, notes and SSH keys"), wordsAnd(others))
 		}
 		go func() {
 			ans, err := a.ask(a.ctx, q)
@@ -989,7 +1044,7 @@ func (a *app) secretsAskGive(m *netmember.Member) {
 func (a *app) secretsGiveAsk(ctx context.Context, m *netmember.Member, ask netmember.SecretsAsk, key string) {
 	name := a.kakelListed(ask.Device)
 	n := a.st.Secrets.Sync.Count
-	gets := fmt.Sprintf("It gets your %s, and this computer gets those saved there.", words.ManyOf(n, "password and note", "passwords and notes"))
+	gets := fmt.Sprintf("It gets your %s, and this computer gets those saved there.", words.ManyOf(n, "password, note or SSH key", "passwords, notes and SSH keys"))
 	go func() {
 		q := Ask{Title: "Give " + name + " your secrets?", Yes: "Allow", No: "Refuse", Careful: true, Wide: true}
 		var right string
@@ -1065,7 +1120,7 @@ func (a *app) secretsGive(m *netmember.Member, ask netmember.SecretsAsk, name st
 			if err != nil {
 				a.failed("Couldn't give "+name+" your secrets", secretsWhy(err))
 			} else {
-				a.worked(name+" gets your passwords and notes", "", "")
+				a.worked(name+" gets your passwords, notes and SSH keys", "", "")
 			}
 			a.secretsLook()
 		})
@@ -1096,7 +1151,7 @@ func (a *app) secretsLookAgain() {
 	if m == nil {
 		return
 	}
-	a.withSecrets("Couldn't sync your passwords and notes", func(v *secrets.Vault) error {
+	a.withSecrets("Couldn't sync your passwords, notes and SSH keys", func(v *secrets.Vault) error {
 		u, err := a.netUnlocked(v, false)
 		if err != nil {
 			return err
@@ -1108,7 +1163,7 @@ func (a *app) secretsLookAgain() {
 		}
 		slices.Sort(names)
 		q := Ask{Title: "Do you know these computers?", Yes: "Allow", No: "Cancel", Careful: true, Wide: true,
-			Text:  "Syncing your passwords and notes was stopped and started again, so this computer syncs none until you say yes. These may open them. If you don't know one, remove it from your network first.",
+			Text:  "Syncing your passwords, notes and SSH keys was stopped and started again, so this computer syncs none until you say yes. These may open them. If you don't know one, remove it from your network first.",
 			Facts: []AskFact{{Label: "May open them", Name: wordsAnd(names)}}}
 		go func() {
 			ans, err := a.ask(a.ctx, q)
@@ -1118,7 +1173,7 @@ func (a *app) secretsLookAgain() {
 				}
 				a.netStep(func(ctx context.Context) error { return m.AgreeSecrets(ctx, u, shown) }, func(err error) {
 					if err != nil {
-						a.failed("Couldn't sync your passwords and notes", secretsWhy(err))
+						a.failed("Couldn't sync your passwords, notes and SSH keys", secretsWhy(err))
 					} else {
 						a.sync.look = false
 					}
@@ -1164,7 +1219,7 @@ func (a *app) handleSecretsSync(in any) bool {
 }
 
 // netWaiting keeps n, the records waiting to go to a hub, and secrets, the
-// synced passwords and notes waiting for each, after a sync. Where the last
+// synced passwords, notes and SSH keys waiting for each, after a sync. Where the last
 // of those went to the hubs reached, the synced secrets are looked at again:
 // their line says "The same" from then on.
 func (a *app) netWaiting(n int, secrets map[string]netmember.SecretsOwed) {
@@ -1192,7 +1247,7 @@ func (a *app) secretsUnsent() bool {
 	return false
 }
 
-// secretsSetAside counts the synced passwords and notes a hub that is reached
+// secretsSetAside counts the synced passwords, notes and SSH keys a hub that is reached
 // won't take (netmember.SecretsOwed.Aside), and no other hub that is reached
 // has taken either: they reach no other computer, and the line says so, as
 // the hub's own row does. One another hub took goes through that one.

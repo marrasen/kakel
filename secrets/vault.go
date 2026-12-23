@@ -120,6 +120,9 @@ type Item struct {
 type entry struct {
 	Item
 	Value string `json:"value"`
+	// Key is an SSH key's private key file, as it was on disk, locked with
+	// Value (sshkey.go). In the sealed half, never in the list.
+	Key []byte `json:"key,omitempty"`
 }
 
 // contents is everything under the data key.
@@ -168,7 +171,7 @@ type contents struct {
 
 	Entries []entry `json:"entries"`
 
-	// Synced is what this vault keeps of syncing its passwords and notes
+	// Synced is what this vault keeps of syncing its passwords, notes and SSH keys
 	// with the user's other computers (sync.go).
 	Synced []SyncState `json:"synced,omitempty"`
 
@@ -196,6 +199,9 @@ type Vault struct {
 
 	mu   sync.Mutex
 	file *file
+	// holding counts the holds on key files a settling may not adopt yet
+	// (HoldAdoption).
+	holding map[string]int
 	// unread says the last look at the files didn't read them, as another
 	// process held them: what was read before stands (Unread).
 	unread bool
@@ -241,6 +247,9 @@ type Vault struct {
 
 	// now is the clock, for a test that wants times it chose.
 	now func() time.Time
+
+	// refuse says why a key can't be an SSH key item here (RefuseKeys).
+	refuse func(ssh.PublicKey) error
 }
 
 // Open reads the vault at path. It comes back locked.
@@ -887,20 +896,31 @@ func (v *Vault) VaultKeySecret(id string) (string, error) {
 // Matched on the file rather than on the item's name, so a passphrase
 // the user has renamed goes on opening the key it was saved for.
 // ErrNoSuchItem means the vault holds none for that file, which is the
-// ordinary answer for every key the user never saved one for.
+// ordinary answer for every key the user never saved one for. It reads
+// nothing of the key file: PassphraseForKey finds an SSH key by its public
+// key, worked out beforehand.
 func (v *Vault) PassphraseFor(keyFile string) (string, error) {
+	return v.PassphraseForKey(keyFile, nil)
+}
+
+// PassphraseForKey is PassphraseFor, or where no passphrase is saved for the
+// file, the passphrase of the SSH key whose public key is pub: one a passphrase
+// saved for it was made by the settling, or one added, here or on the computer
+// it came from. pub is the file's (KeyPublicOf), read by the caller off the
+// window's goroutine: nothing here reads the file. nil looks by the file alone.
+func (v *Vault) PassphraseForKey(keyFile string, pub ssh.PublicKey) (string, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if v.data == nil {
 		return "", ErrLocked
 	}
-	if keyFile == "" {
+	if keyFile == "" && pub == nil {
 		return "", ErrNoSuchItem
 	}
-	// A look at the file first, because the key this asks about may have
-	// been made in another window a moment ago: without it that window's
-	// passphrase is not here, and this one asks the user for one they
-	// were never shown.
+	// A look at the vault file first, because the key this asks about may
+	// have been made in another window a moment ago: without it that
+	// window's passphrase is not here, and this one asks the user for one
+	// they were never shown.
 	done, err := v.lockFiles()
 	if err != nil {
 		return "", err
@@ -908,13 +928,30 @@ func (v *Vault) PassphraseFor(keyFile string) (string, error) {
 	defer done()
 	v.refresh()
 	v.touch()
-	for _, e := range v.all() {
-		if e.File == keyFile {
-			return e.Value, nil
+	if keyFile != "" {
+		for _, e := range v.all() {
+			if e.File == keyFile {
+				return e.Value, nil
+			}
+		}
+	}
+	if pub != nil {
+		for _, e := range v.all() {
+			if e.Kind != SSHKey || e.Public == "" {
+				continue
+			}
+			if pk, _, _, _, err := ssh.ParseAuthorizedKey([]byte(e.Public)); err == nil && bytes.Equal(pk.Marshal(), pub.Marshal()) {
+				return e.Value, nil
+			}
 		}
 	}
 	return "", ErrNoSuchItem
 }
+
+// KeyPublicOf is the public key of the key file at path, for PassphraseForKey:
+// read without its passphrase, both it and its .pub regular files read within
+// a time limit, so never on the window's goroutine. nil where none says.
+func KeyPublicOf(path string) ssh.PublicKey { return publicOfKeyFile(path) }
 
 // PasswordFor is the secret that signs in at login, user@host, as the
 // item's Logins name it. ErrNoSuchItem means none does.
@@ -1003,6 +1040,9 @@ func (v *Vault) put(it Item, value string, want *uint64) (Item, error) {
 	if it.Kind == VaultKey {
 		return Item{}, errVaultKey
 	}
+	if it.Kind == SSHKey || v.isSSHKey(it.ID) {
+		return Item{}, errKeyAsValue
+	}
 	if err := v.onlyPassphraseFor(it); err != nil {
 		return Item{}, err
 	}
@@ -1058,25 +1098,24 @@ func (v *Vault) put(it Item, value string, want *uint64) (Item, error) {
 // only: never to the vault file. Only a password or a note is kept here.
 // The caller holds v.mu and the lock on the files.
 func (v *Vault) putHere(it Item, value string, now time.Time) (Item, error) {
-	if it.Kind != Password && it.Kind != Note {
-		return Item{}, errors.New("secrets: only a password or a note is kept on this computer only")
+	return v.putHereEntry(entry{Item: it, Value: value}, now)
+}
+
+// isSSHKey reports whether the item id is an SSH key. The caller holds v.mu.
+func (v *Vault) isSSHKey(id string) bool {
+	return id != "" && slices.ContainsFunc(v.all(), func(e entry) bool { return e.ID == id && e.Kind == SSHKey })
+}
+
+// keepKey is it, changed by PutDetails, with what of an SSH key only its key
+// says, as of: its kind and public key. A kind is never changed to or from an
+// SSH key. The caller holds v.mu.
+func keepKey(it Item, of entry) (Item, error) {
+	if (it.Kind == SSHKey) != (of.Kind == SSHKey) {
+		return Item{}, errKeyAsValue
 	}
-	if err := v.hereUsable(); err != nil {
-		return Item{}, err
+	if of.Kind == SSHKey {
+		it.Public, it.File, it.User, it.URL, it.Logins = of.Public, "", "", "", nil
 	}
-	id, err := newID()
-	if err != nil {
-		return Item{}, err
-	}
-	it.ID, it.Made, it.Here = id, now, false
-	was := cloneHere(v.here)
-	v.here = append(v.here, hereEntry{entry: entry{Item: it, Value: value}})
-	if err := v.saveHere(); err != nil {
-		v.here = was
-		return Item{}, err
-	}
-	v.noteHere()
-	it.Here = true
 	return it, nil
 }
 
@@ -1120,6 +1159,9 @@ func (v *Vault) putDetails(it Item, want *uint64) (Item, error) {
 		if it.Kind == VaultKey {
 			return Item{}, errVaultKey
 		}
+		if it, err = keepKey(it, v.here[h].entry); err != nil {
+			return Item{}, err
+		}
 		if err := v.onlyPassphraseFor(it); err != nil {
 			return Item{}, err
 		}
@@ -1142,6 +1184,9 @@ func (v *Vault) putDetails(it Item, want *uint64) (Item, error) {
 	}
 	if it.Kind == VaultKey {
 		return Item{}, errVaultKey
+	}
+	if it, err = keepKey(it, v.items[at]); err != nil {
+		return Item{}, err
 	}
 	if err := v.onlyPassphraseFor(it); err != nil {
 		return Item{}, err
@@ -1232,6 +1277,9 @@ func (v *Vault) AddKey(signer ssh.Signer, keyFile string) error {
 	want := Fingerprint(signer.PublicKey())
 	if slices.ContainsFunc(v.file.Slots, func(s slot) bool { return s.Fingerprint == want }) {
 		return fmt.Errorf("secrets: %s already unlocks the secrets", want)
+	}
+	if _, ok := v.syncedKeyOf(signer.PublicKey()); ok {
+		return ErrKeySynced
 	}
 	s, err := wrapFor(signer, v.data, keyFile)
 	if err != nil {
@@ -1341,8 +1389,9 @@ func (v *Vault) save() error {
 	// removal failed and lost the item anyway.
 	wrote := *v.file
 	wrote.Version = fileVersion
-	if len(v.synced) > 0 {
-		// An older kakel refuses it, and drops nothing.
+	if len(v.synced) > 0 || slices.ContainsFunc(v.items, func(e entry) bool { return e.Kind == SSHKey }) {
+		// An older kakel refuses it, and drops nothing: not the marks,
+		// nor an SSH key's file, which it doesn't know.
 		wrote.Version = syncedVersion
 	}
 	wrote.Nonce, wrote.Sealed = nonce, box

@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 
+	"golang.org/x/crypto/ssh"
+
 	"github.com/marrasen/kakel/secrets"
 )
 
@@ -319,9 +321,19 @@ func keepSignIn(v *secrets.Vault, in signIn) (said, id string, typed bool, err e
 	return it.Name + " saved in the secrets", put.ID, true, nil
 }
 
+// keyHints are the hints a key file may be kept under: its path, and the
+// fingerprint of pub, its key, where the file says it without its passphrase.
+func keyHints(path string, pub ssh.PublicKey) []string {
+	hints := []string{hintOf("key", path)}
+	if pk := pub; pk != nil {
+		hints = append(hints, hintOf("ssh-key", ssh.FingerprintSHA256(pk)))
+	}
+	return hints
+}
+
 // hintOf is the hash a login or a key file is hinted by: what the
 // settings keep of what the secrets keep, naming neither. kind is
-// "login" or "key".
+// "login", "key" (a key file's path) or "ssh-key" (a key's fingerprint).
 func hintOf(kind, what string) string {
 	if kind == "login" {
 		if user, host, ok := strings.Cut(what, "@"); ok {
@@ -343,6 +355,14 @@ func (a *app) noteSecretHints(items []secrets.Item) {
 		if it.File != "" {
 			hints = append(hints, hintOf("key", it.File))
 		}
+		// An SSH key by its fingerprint: the key file it opens, here or
+		// on the computer it came from by sync, is found by its public
+		// key (#516).
+		if it.Kind == secrets.SSHKey && it.Public != "" {
+			if pk, _, _, _, err := ssh.ParseAuthorizedKey([]byte(it.Public)); err == nil {
+				hints = append(hints, hintOf("ssh-key", ssh.FingerprintSHA256(pk)))
+			}
+		}
 		for _, l := range it.Logins {
 			hints = append(hints, hintOf("login", l))
 		}
@@ -361,7 +381,7 @@ func (a *app) noteSecretHints(items []secrets.Item) {
 // secret for hint, and reports whether they are open now. saved is what
 // they are opened for, which the question names. Declined, or nothing held, it reports false and
 // the question for the key or the password goes on as before.
-func (q asker) unlockFor(ctx context.Context, hint string, saved AskFact) bool {
+func (q asker) unlockFor(ctx context.Context, hints []string, saved AskFact) bool {
 	// Opening the secrets asks, on a context of its own: a connection
 	// that may ask nothing does without them.
 	if q.kept == nil || ctx.Value(noAsking{}) != nil {
@@ -369,7 +389,7 @@ func (q asker) unlockFor(ctx context.Context, hint string, saved AskFact) bool {
 	}
 	got := make(chan *secrets.Vault, 1)
 	select {
-	case q.a.events <- func() { got <- q.a.lockedHolding(hint) }:
+	case q.a.events <- func() { got <- q.a.lockedHolding(hints...) }:
 	case <-ctx.Done():
 		return false
 	}
@@ -398,11 +418,11 @@ func (q asker) unlockFor(ctx context.Context, hint string, saved AskFact) bool {
 // lockedHolding is the secrets, when they are locked, won't open without
 // asking, and hold a secret for hint, or may: before kakel has once seen
 // inside them, as after an update, any might. Nil otherwise.
-func (a *app) lockedHolding(hint string) *secrets.Vault {
+func (a *app) lockedHolding(hints ...string) *secrets.Vault {
 	if a.settings == nil {
 		return nil
 	}
-	if hints, known := a.settings.SecretHints(); known && !slices.Contains(hints, hint) {
+	if kept, known := a.settings.SecretHints(); known && !slices.ContainsFunc(hints, func(h string) bool { return slices.Contains(kept, h) }) {
 		return nil
 	}
 	v, err := a.vault()

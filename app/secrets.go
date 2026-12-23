@@ -61,6 +61,12 @@ type Secrets struct {
 	// (DismissSecretsNotice).
 	HereTrouble string
 	HereDismiss bool
+	// KeyTrouble says over the list what the user must do of an SSH key, as
+	// one that unlocks these secrets came from another computer: a line of
+	// its own, beside HereTrouble.
+	KeyTrouble string
+	// KeyForm answers the last SSH key form a window sent.
+	KeyForm KeyForm
 	// Sync is how syncing them with the other laptops and desktops stands.
 	Sync SecretsSync
 }
@@ -92,6 +98,11 @@ type SecretItem struct {
 	// that it is of a kind that would, and stays here as it can't, as a
 	// note too large.
 	Synced, Stays bool
+	// Fingerprint and KeyType are an SSH key's, and Sum tells its file and
+	// passphrase from another pair (ChangeSSHKey.Was). Trouble says why
+	// kakel doesn't sign with an SSH key, or why a passphrase of a key file
+	// isn't one, "" for nothing to say.
+	Fingerprint, KeyType, Sum, Trouble string
 }
 
 // SecretKey is something that opens the vault: a key, or the vault's
@@ -176,6 +187,8 @@ func (a *app) vault() (*secrets.Vault, error) {
 	if err := a.keepHere(v); err != nil {
 		return nil, err
 	}
+	// The network's own keys are never SSH keys in the secrets.
+	v.RefuseKeys(a.refuseKey)
 	a.secrets = v
 	go a.lockWhenUnused(a.ctx)
 	return v, nil
@@ -670,10 +683,11 @@ const vaultSettles = time.Second
 // secretsSame reports whether two readings of the vault show the same.
 func secretsSame(x, y Secrets) bool {
 	return x.Exists == y.Exists && x.Open == y.Open && x.Passphrase == y.Passphrase && x.LockAfter == y.LockAfter &&
-		x.HereTrouble == y.HereTrouble && x.HereDismiss == y.HereDismiss &&
+		x.HereTrouble == y.HereTrouble && x.HereDismiss == y.HereDismiss && x.KeyTrouble == y.KeyTrouble &&
 		slices.EqualFunc(x.Items, y.Items, func(a, b SecretItem) bool {
 			return a.ID == b.ID && a.Name == b.Name && a.User == b.User && a.File == b.File && a.Kind == b.Kind &&
-				a.Here == b.Here && slices.Equal(a.Logins, b.Logins)
+				a.Here == b.Here && slices.Equal(a.Logins, b.Logins) && a.Fingerprint == b.Fingerprint && a.Sum == b.Sum &&
+				a.Trouble == b.Trouble
 		}) && slices.Equal(x.Keys, y.Keys)
 }
 
@@ -697,11 +711,26 @@ func (a *app) publishVault() {
 	if s.Open {
 		items, _ := v.ItemsRead()
 		a.noteSecretHints(items)
+		sums := map[string]string{}
+		if keys, err := v.SSHKeys(); err == nil {
+			for _, k := range keys {
+				sums[k.ID] = secrets.KeySum(k.Key, k.Pass)
+			}
+		}
 		for _, it := range items {
-			s.Items = append(s.Items, secretItem(it))
+			si := secretItem(it)
+			si.Sum = sums[it.ID]
+			si.Trouble = cmp.Or(a.heldKeys.why[it.ID], a.heldKeys.stays[it.ID])
+			s.Items = append(s.Items, si)
 		}
 		// Logged where it is found (secrets.loadHere), and shown here.
 		s.HereTrouble, s.HereDismiss = v.HereNotice()
+		// A key that unlocks these secrets, come from another computer, is
+		// said over the list too, until it is out of the slots (#516).
+		unlocks := keyTrouble(secrets.ErrKeyUnlocksSecrets)
+		if slices.ContainsFunc(s.Items, func(it SecretItem) bool { return it.Trouble == unlocks }) {
+			s.KeyTrouble = unlocks
+		}
 		for _, k := range v.Keys() {
 			key := secretKey(k)
 			key.Removing = vaultkeys.RemovingCosts(v, k)
@@ -711,6 +740,7 @@ func (a *app) publishVault() {
 	}
 	opened := s.Open && !a.st.Secrets.Open
 	a.st.Secrets = s
+	a.sshKeysShown(v, s.Open)
 	if s.Open && v.Unread() {
 		// What was read before, as the files were busy: read again once
 		// they are free, whether the pane shows or not, as sign-ins, the
@@ -787,7 +817,28 @@ func (a *app) readVault(v *secrets.Vault) {
 
 // secretItem is an item as the window is sent it, without its value.
 func secretItem(it secrets.Item) SecretItem {
-	return SecretItem{ID: it.ID, Name: it.Name, User: it.User, File: it.File, Kind: it.Kind, Logins: it.Logins, Here: it.Here}
+	out := SecretItem{ID: it.ID, Name: it.Name, User: it.User, File: it.File, Kind: it.Kind, Logins: it.Logins, Here: it.Here}
+	if it.Kind == secrets.SSHKey {
+		if pk, _, _, _, err := ssh.ParseAuthorizedKey([]byte(it.Public)); err == nil {
+			out.Fingerprint, out.KeyType = ssh.FingerprintSHA256(pk), keyTypeName(pk.Type())
+		}
+	}
+	return out
+}
+
+// keyTypeName is an SSH key's type as people say it.
+func keyTypeName(t string) string {
+	switch {
+	case t == ssh.KeyAlgoED25519:
+		return "ED25519"
+	case t == ssh.KeyAlgoRSA:
+		return "RSA"
+	case strings.HasPrefix(t, "ecdsa-"):
+		return "ECDSA"
+	case t == "ssh-dss":
+		return "DSA"
+	}
+	return t
 }
 
 // secretKey is a slot as the pane lists it.
@@ -1064,7 +1115,17 @@ func (a *app) copySecret(id string) {
 			a.notify("A phone's key isn't copied", phoneKeyKept, "")
 			return
 		}
-		a.post(Notice{Title: it.Name + " copied",
+		title := it.Name + " copied"
+		if it.Kind == secrets.SSHKey {
+			// An SSH key's passphrase is what is copied: said so, and where
+			// it has none, nothing is.
+			if value == "" {
+				a.notify(it.Name+" has no passphrase", sshKeyNoPassphrase+" There is nothing to copy.", "")
+				return
+			}
+			title = "Passphrase of " + it.Name + " copied"
+		}
+		a.post(Notice{Title: title,
 			Body: fmt.Sprintf("The clipboard clears in %d seconds.", ClipboardHolds), Clipboard: value, Forget: true,
 			logged: "secrets: a secret copied"})
 		a.copied, a.copiedAt = value, time.Now()
@@ -1127,6 +1188,10 @@ func (a *app) typeSecret(id, into string) {
 			a.notify("A phone's key isn't typed", phoneKeyKept, "")
 			return
 		}
+		if it.Kind == secrets.SSHKey && value == "" {
+			a.notify(it.Name+" has no passphrase", sshKeyNoPassphrase+" There is nothing to type.", "")
+			return
+		}
 		sh := a.shells.Get(into)
 		if sh == nil || a.kindOfPane(into) != KindTerminal {
 			a.notify("No terminal to type into", "Click into a terminal first, then type the secret from here.", "")
@@ -1141,6 +1206,9 @@ func (a *app) typeSecret(id, into string) {
 		a.focusRaised(into)
 	})
 }
+
+// sshKeyNoPassphrase says of an SSH key with no passphrase what that means.
+const sshKeyNoPassphrase = "This key has no passphrase: anybody who has its file can use it."
 
 // adminKeyKept says why a network admin key is neither typed nor
 // edited: kakel made it, and the roster names it.
@@ -1164,9 +1232,18 @@ func (a *app) editSecret(id string) {
 			return
 		}
 		a.secretEdits++
+		si := secretItem(it)
+		if it.Kind == secrets.SSHKey {
+			// The form changes the key and passphrase it saw, by their sum,
+			// and never shows the passphrase: it isn't sent.
+			value = ""
+			if at := slices.IndexFunc(a.st.Secrets.Items, func(x SecretItem) bool { return x.ID == it.ID }); at >= 0 {
+				si.Sum, si.Trouble = a.st.Secrets.Items[at].Sum, a.st.Secrets.Items[at].Trouble
+			}
+		}
 		// One at a time: an older one not shown yet is not wanted.
 		a.secretEditing = []SecretEdit{{Seq: a.secretEdits, Value: value, win: win,
-			Item: secretItem(it)}}
+			Item: si}}
 	})
 }
 
@@ -1206,13 +1283,19 @@ func (a *app) revealSecret(id string) {
 			a.notify("A phone's key isn't shown", phoneKeyKept, "")
 			return
 		}
-		if value == "" {
+		title := it.Name
+		switch {
+		case it.Kind == secrets.SSHKey && value == "":
+			value = sshKeyNoPassphrase
+		case it.Kind == secrets.SSHKey:
+			title = "Passphrase of " + it.Name
+		case value == "":
 			value = "Nothing is saved under this name."
 		}
 		// As it was written: a recovery code in columns is read wrong
 		// when rewrapped to fit.
 		go func() {
-			_, _ = a.ask(a.ctx, Ask{Title: it.Name, Text: value, Yes: "Done", Plain: true, Preformatted: true})
+			_, _ = a.ask(a.ctx, Ask{Title: title, Text: value, Yes: "Done", Plain: true, Preformatted: true})
 		}()
 	})
 }
@@ -1303,6 +1386,9 @@ func (a *app) lockSecretsQuietly() (agentOpens bool) {
 		return false
 	}
 	v.Lock()
+	// The SSH keys of the secrets go with them, at once: unlocked in
+	// memory only while the secrets are open.
+	a.ring.ForgetHeld()
 	// The keys that open them go too, unlocked as they are: kept, they
 	// would open the secrets again at the next look, with no question.
 	for _, k := range v.Keys() {
@@ -1364,7 +1450,33 @@ func (a *app) addSecretsKey() {
 // chooseKeyToAdd asks which of spare to add, warns about it when
 // there is reason to, and adds it. It runs on a goroutine of its own.
 func (a *app) chooseKeyToAdd(v *secrets.Vault, spare []string) {
-	q := Ask{Title: "Add Secrets Key", Text: "Choose the key that opens the secrets too, such as another machine's.", Choose: keyChoices(v, spare)}
+	// A key that is an SSH key of the secrets that syncs is on the other
+	// computers: it isn't offered, and the question says so (#516).
+	text := "Choose the key that opens the secrets too, such as another machine's."
+	var synced []string
+	spare = slices.DeleteFunc(slices.Clone(spare), func(k string) bool {
+		pk := remote.PublicOfKeyFile(k)
+		if pk == nil {
+			return false
+		}
+		name, ok := v.SyncedKeyOf(pk)
+		if ok {
+			synced = append(synced, name)
+		}
+		return ok
+	})
+	if len(synced) > 0 {
+		text += " Not offered: " + wordsAnd(synced) + ", an SSH key in your secrets that goes to your other computers. It would let each of them open these secrets."
+		if len(synced) > 1 {
+			text = "Choose the key that opens the secrets too, such as another machine's. Not offered: " + wordsAnd(synced) +
+				", SSH keys in your secrets that go to your other computers. They would let each of them open these secrets."
+		}
+	}
+	if len(spare) == 0 {
+		a.notify("No key to add", text, "")
+		return
+	}
+	q := Ask{Title: "Add Secrets Key", Text: text, Choose: keyChoices(v, spare)}
 	ans, err := a.ask(a.ctx, q)
 	if err != nil || !ans.Yes {
 		return
@@ -1411,7 +1523,8 @@ func keyChoices(v *secrets.Vault, keys []string) []string {
 			label = k
 		}
 		if v != nil {
-			if _, err := v.PassphraseFor(k); err == nil {
+			// Off the window's goroutine, as keyChoices always is.
+			if _, err := v.PassphraseForKey(k, remote.PublicOfKeyFile(k)); err == nil {
 				label += " (its passphrase is in the secrets)"
 			}
 		}
@@ -1458,8 +1571,10 @@ func (a *app) addSecretsPassphrase(pass string) {
 
 // passphraseInHand is the passphrase the secrets keep for a key file,
 // when a key already unlocked opens them, or "". It never asks: the
-// key being unlocked may be the one the secrets need.
-func (a *app) passphraseInHand(keyFile string) string {
+// key being unlocked may be the one the secrets need. pub is the file's public
+// key, read off this goroutine by the caller (remote.PublicOfKeyFile), or nil:
+// nothing here reads the key file, which may be on a disk that hangs.
+func (a *app) passphraseInHand(keyFile string, pub ssh.PublicKey) string {
 	v, err := a.vault()
 	if err != nil || !v.Exists() {
 		return ""
@@ -1467,7 +1582,7 @@ func (a *app) passphraseInHand(keyFile string) string {
 	if v.Locked() && v.Unlock(a.ring.Signers()) != nil {
 		return ""
 	}
-	pass, err := v.PassphraseFor(keyFile)
+	pass, err := v.PassphraseForKey(keyFile, pub)
 	if err != nil {
 		return ""
 	}

@@ -1823,7 +1823,8 @@ is made once, when you click **Create** in step 6. Nothing is made before that.
    keeps your passwords, and the key that adds and removes computers. This
    step is left out when you have secrets already.
 6. **Share.** Whether your other computers may use this one, and which of your
-   saved machines they get. Passwords and key files stay on this computer.
+   saved machines they get. Sharing sends none of your passwords or key files:
+   those reach your other laptops and desktops only if you sync them in Secrets.
    With Everything on already your other computers can use this one, and the
    step says so: turn it off in the Sharing pane if they shouldn't.
    Click **Create**.
@@ -2343,14 +2344,14 @@ replace each key: make a new key, put its public key where the old one
 is (GitHub, your servers), and take the old one off. The removed kakel
 may have kept a copy.
 
-### Passwords and notes on all your laptops and desktops
+### Passwords, notes and SSH keys on all your laptops and desktops
 
-The passwords and notes in Secrets can be the same on your laptops and
-desktops. It is off until you turn it on: the switch **Keep passwords and notes
+The passwords, notes and SSH keys in Secrets can be the same on your laptops and
+desktops. It is off until you turn it on: the switch **Keep passwords, notes and SSH keys
 the same on my laptops and desktops** is at the top of Secrets, and in Settings ›
-Network under **Passwords and notes**. Keys, and the passphrases that open them,
-stay on each computer. Your servers carry the passwords sealed, and can't read
-them.
+Network under **Passwords, notes and SSH keys**. SSH keys kept in Secrets go too, each
+with its passphrase (see [SSH keys in Secrets](#ssh-keys-in-secrets)). Your
+servers carry them sealed, and can't read them.
 
 1. Turn it on, on one computer. The question says who gets them, who can't
    read them (your servers), and that **your recovery sheet opens them too**:
@@ -2386,7 +2387,8 @@ does; the Window Log says why.
   copies. **Sync with my
   laptops and desktops** in the same menu puts it back. See
   [Secrets kept on this computer only](#secrets-kept-on-this-computer-only).
-- A note larger than 60 KiB stays on this computer only, and is said so.
+- A note larger than 60 KiB, or a key file larger than 32 KiB, stays on this
+  computer only, and is said so.
 - **Remove** removes an item on all of them. For 30 days it is under
   **Recently deleted**, at the top of Secrets, on all of them, and **Put Back**
   brings it back everywhere. An item put back that a removed computer could
@@ -2406,8 +2408,10 @@ does; the Window Log says why.
   secrets again and again, opens the form again with what you typed, and says
   so: save again.
 - **When a computer that could read them is removed**, kakel says so, and
-  Secrets keeps a list of what it could read, the passwords that sign in to
-  your servers first. Change the important ones where you use them, then here
+  Secrets keeps a list of what it could read, the SSH keys first, then the
+  passwords that sign in to your servers. A key isn't changed by a new
+  passphrase: make a new key, put it on the servers that take the old one, and
+  take the old one off them, then tick it. Change the important ones where you use them, then here
   with **Edit**, which ticks them off; tick one yourself where it doesn't
   matter. The line *robin-laptop could read 45 of these. 3 are ticked off.*
   stays until you are done, also after a restart. If another computer that
@@ -2415,9 +2419,53 @@ does; the Window Log says why.
   could read too, and what was deleted since the first: what you changed with
   **Edit** is ticked off again, as that one could read the new password; what
   you ticked yourself stays ticked.
-- **Turning it off** on a computer leaves its passwords and notes there, and
+- **Turning it off** on a computer leaves its passwords, notes and SSH keys there, and
   the others keep their copies. What you change on one no longer reaches the
   other.
+
+#### SSH keys in Secrets
+
+An SSH key in Secrets is its key file, still locked, and the passphrase that
+opens it, kept as one. While your secrets are open, kakel signs in with it
+everywhere it signs in: connections, jump hosts, copies and tunnels. On your
+other computers it never writes it to a file: it is unlocked in memory only,
+and forgotten as the secrets lock.
+
+- **Add SSH Key** at the top of Secrets asks for the key file and its
+  passphrase. A passphrase saved for that file already comes with it, so leave
+  the field empty then. kakel checks that the passphrase opens the key and
+  says so plainly if it doesn't. The file stays where it is: kakel never
+  changes or removes a file in `~/.ssh`. While syncing is on, **Keep on this
+  computer only** keeps it out of the sync from the start. While syncing is
+  off, **Keep on this computer only** in a key's ⋯ menu does the same before
+  it is turned on.
+- **A passphrase you saved for a key file** becomes an SSH key, with the file
+  it opens, when syncing is on, and goes to your other computers. One whose file
+  isn't there, or that doesn't open it, stays a passphrase on this computer,
+  and its row says why.
+- **Edit** gives a key another name, or a new passphrase, which locks the key
+  file in Secrets anew. The others get the new file, and still sign in with it.
+  The file in `~/.ssh` keeps the old passphrase.
+- **Save as File…** in a key's ⋯ menu writes its key file, still locked, for
+  you alone to read. It never writes over a file that is there.
+- **Never kept as an SSH key:** the network's admin and device keys, keys
+  carried to a kakel, and a key that unlocks your secrets. Adding one says why.
+- **The order keys are tried in.** The key named for the server goes first,
+  then the one that let you in there last time, then your key files and your
+  SSH agent's keys, as before, and the SSH keys in Secrets after them. A server
+  that hangs up after too many keys it doesn't take is connected to again with
+  the keys not tried yet, twice at most. A password is asked for only once the
+  keys are used up.
+- **A key in Secrets twice.** Adding a key Secrets has already says so, and
+  adds nothing. The same key made an SSH key on two computers at once becomes
+  one at the next sync, where its passphrase is the same on both; with two
+  passphrases both stay, as each opens a file somewhere.
+- **A synced SSH key never unlocks your secrets**: it would let each of your
+  computers open them. Add a key kept on this computer only for that.
+  If a key that unlocks this computer's secrets comes from another computer,
+  kakel keeps it but doesn't sign in with it here, and says to add another way
+  to unlock them and remove that key from them.
+- A security key (`sk-…`) can't be kept: it signs only through your SSH agent.
 
 ### Ports of your kakels
 
@@ -2889,7 +2937,7 @@ only with the old sheet: save a new one.
    A backup file needs only the code: open it there.
    On a computer with no secrets yet, choose their passphrase on the same
    page, typed twice: they keep the network's new key, and your synced
-   passwords and notes once they are back. Secrets that are there but locked
+   passwords, notes and SSH keys once they are back. Secrets that are there but locked
    are unlocked when you click **Next**.
 2. This computer takes the place of the lost hub, on the same port. On your
    router, forward that UDP port to this computer. The page says to which

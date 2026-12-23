@@ -90,7 +90,7 @@ func TestShotsNetworkLeave(t *testing.T) {
 			Later: app.AskPart{Open: true, Prompt: "Recovery sheet", Text: "After this, your network is exactly this list. Ticked stays, and the rest is removed: untick what isn't yours. Home holds settings this version of kakel doesn't know. They are left out: \"strange\".", Rows: []app.AskRow{
 				{ID: "old", Label: "old-laptop, laptop or desktop", Fixed: true},
 				{ID: "a1", Label: "T3 Code of old-laptop at 10.98.99.2:3773", Detail: "For phones. Changed by old-laptop at 14:05.", Ticked: true, With: "old"},
-				{ID: "d1", Label: "robin-desktop (this computer)", Ticked: true, Fixed: true, Head: "In the network", Note: "It may not open your synced passwords and notes."},
+				{ID: "d1", Label: "robin-desktop (this computer)", Ticked: true, Fixed: true, Head: "In the network", Note: "It may not open your synced passwords, notes and SSH keys."},
 				{ID: "srv", Label: "robin-nas, server", Ticked: true},
 				{ID: "a2", Label: "Notes of robin-nas at 10.98.99.3:8080", Detail: "For phones, by the name notes.", Ticked: true, With: "srv"},
 				{ID: "names", Label: "Names for the phones' addresses", Ticked: true},
@@ -103,13 +103,13 @@ func TestShotsNetworkLeave(t *testing.T) {
 		// The last one that may open them was unticked.
 		st.Asks = slices.Clone(st.Asks)
 		st.Asks[0].Later.Rows = slices.Clone(st.Asks[0].Later.Rows)
-		st.Asks[0].Later.Rows[2].Note = "Your recovery sheet lets it open your synced passwords and notes, as no other computer that stays may open them."
+		st.Asks[0].Later.Rows[2].Note = "Your recovery sheet lets it open your synced passwords, notes and SSH keys, as no other computer that stays may open them."
 		publish(st)
 		moving("letin")
 		// A server asks this over it, when the network has synced secrets.
 		st.Asks = append([]app.Ask{}, st.Asks...)
 		st.Asks[0].Busy = "Waiting for your answer…"
-		st.Asks = append(st.Asks, app.Ask{ID: 3, Title: "Turn off syncing for passwords and notes?", Yes: "Turn Off", No: "Cancel", Danger: true, Wide: true,
+		st.Asks = append(st.Asks, app.Ask{ID: 3, Title: "Turn off syncing for passwords, notes and SSH keys?", Yes: "Turn Off", No: "Cancel", Danger: true, Wide: true,
 			Text: "A server can't keep it on when it uses the recovery sheet. Syncing ends in the whole network, and each laptop and desktop keeps the copies it has. " +
 				"What only a removed computer has is lost.",
 			Facts: []app.AskFact{{Label: "Synced by", Name: "robin-desktop and old-laptop"}}})

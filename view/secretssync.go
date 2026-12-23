@@ -18,14 +18,14 @@ import (
 	"github.com/marrasen/kakel/words"
 )
 
-// Syncing the passwords and notes (#474), as the Secrets pane and Settings ›
+// Syncing the passwords, notes and SSH keys (#474), as the Secrets pane and Settings ›
 // Network show it: the switch, a line of how it stands, the words to pick on
 // the other computer while this one asks, and lines that ask for a look. In
 // the pane, Recently deleted and the list of what a computer removed could
 // read are pages that slide in over the list, with Back.
 
 // syncSwitchLabel is what the switch is called, in the pane and in Settings.
-const syncSwitchLabel = "Keep passwords and notes the same on my laptops and desktops"
+const syncSwitchLabel = "Keep passwords, notes and SSH keys the same on my laptops and desktops"
 
 // syncStripPad is the room round the switch over the list, in line with the
 // bars.
@@ -365,8 +365,10 @@ type changePage struct {
 	title     *widget.Label
 	bar       *widget.ProgressBar
 	count     *widget.Label
+	keys      *widget.List
 	servers   *widget.List
 	others    *widget.List
+	keysAt    *widget.Fold
 	serversAt *widget.Fold
 	othersAt  *widget.Fold
 	all       *widget.Checkbox
@@ -374,7 +376,7 @@ type changePage struct {
 
 func newChangePage(p *secretsPane) *changePage {
 	c := &changePage{title: widget.NewLabel(""), bar: widget.NewProgressBar(), count: faintLabel(""),
-		servers: widget.NewList(), others: widget.NewList()}
+		keys: widget.NewList(), servers: widget.NewList(), others: widget.NewList()}
 	c.count.Fades = true
 	// A tick of its own, as the rows have: a button would need a verb that
 	// isn't one of kakel's.
@@ -393,10 +395,12 @@ func newChangePage(p *secretsPane) *changePage {
 		card.Padding = settingsTablePad
 		return widget.NewFold(headed(title, card), false)
 	}
+	// The SSH keys first: one takes the most to change (#516).
+	c.keysAt = group("SSH keys", c.keys)
 	c.serversAt, c.othersAt = group("They sign in to your servers", c.servers), group("Other passwords", c.others)
 	c.node = p.subPage(c.title, settingsPage(ntColumn(
 		widget.NewLabel("Change the important ones: first where you use them, as on the website, then here with Edit. That ticks them off. Tick one yourself if it doesn't matter."),
-		c.bar, count, foldsAt(c.serversAt, c.othersAt))))
+		c.bar, count, foldsAt(c.keysAt, c.serversAt, c.othersAt))))
 	return c
 }
 
@@ -411,9 +415,11 @@ func (c *changePage) show(ch *app.SecretsChange, u *gunim.UI) {
 	if ch.Total > 0 {
 		c.bar.SetValue(float32(ch.Ticked)/float32(ch.Total), u)
 	}
-	var servers, others []app.ChangeItem
+	var keys, servers, others []app.ChangeItem
 	for _, it := range ch.Items {
-		if it.Server {
+		if it.Key {
+			keys = append(keys, it)
+		} else if it.Server {
 			servers = append(servers, it)
 		} else {
 			others = append(others, it)
@@ -423,7 +429,7 @@ func (c *changePage) show(ch *app.SecretsChange, u *gunim.UI) {
 		l     *widget.List
 		f     *widget.Fold
 		items []app.ChangeItem
-	}{{c.servers, c.serversAt, servers}, {c.others, c.othersAt, others}} {
+	}{{c.keys, c.keysAt, keys}, {c.servers, c.serversAt, servers}, {c.others, c.othersAt, others}} {
 		widget.Sync(g.l, u, g.items, func(it app.ChangeItem) widget.Key { return widget.Key(it.ID) },
 			func(it app.ChangeItem) *changeRow { r := newChangeRow(it.ID); r.show(it, nil); return r },
 			func(r *changeRow, it app.ChangeItem, u *gunim.UI) { r.show(it, u) })
@@ -453,7 +459,9 @@ func newChangeRow(id string) *changeRow {
 func (r *changeRow) show(it app.ChangeItem, u *gunim.UI) {
 	r.Label, r.Detail = it.Name, it.About
 	r.SetChecked(it.Ticked, u)
-	r.edit.SetOpen(!it.Ticked && !it.Gone, u)
+	// An SSH key is changed by making a new one: a new passphrase on it,
+	// which Edit gives, leaves the key the removed computer had.
+	r.edit.SetOpen(!it.Ticked && !it.Gone && !it.Key, u)
 	if u != nil {
 		u.Invalidate()
 	}
@@ -517,6 +525,15 @@ func (p *secretsPane) moreItems(it app.SecretItem, ok bool) []widget.MenuItem {
 		{Label: "Show", Icon: icon.Eye, Disabled: !ok},
 		{Label: "Edit…", Icon: icon.Pencil, Disabled: !ok},
 	}
+	if ok && isSSHKey(it) {
+		items = append(items, widget.MenuItem{Label: "Save as File…", Icon: icon.Save})
+	}
+	// While in a network with syncing off, an SSH key, or a passphrase of a
+	// key file, which would become one and go as syncing is turned on, is
+	// kept here first: nothing has gone, so nothing is asked.
+	if ok && p.st.Sync.Shown && !p.st.Sync.Syncs && !it.Here && (isSSHKey(it) || it.File != "") {
+		items = append(items, widget.MenuItem{Label: "Keep on this computer only", Icon: icon.Monitor, Break: true})
+	}
 	switch {
 	case ok && it.Here && p.st.Sync.Syncs:
 		items = append(items, widget.MenuItem{Label: "Sync with my laptops and desktops", Icon: icon.RefreshCw, Break: true})
@@ -565,6 +582,10 @@ func (p *secretsPane) newMore() *widget.MenuButton {
 			return app.LetSecretSync{ID: it.ID}
 		case "Keep on this computer only…":
 			p.w.keepHereDialog(it, p.st.Sync.Others, u)
+		case "Keep on this computer only":
+			return app.KeepSSHKeyHere{ID: it.ID}
+		case "Save as File…":
+			p.w.saveSSHKeyDialog(it, u)
 		case "Remove…":
 			p.w.confirmRemoveSecret(it, u)
 		}
@@ -677,7 +698,7 @@ func removeWords(items []app.SecretItem, sy app.SecretsSync) string {
 	return ""
 }
 
-// syncKakels is the list under Passwords and notes in Settings › Network:
+// syncKakels is the list under Passwords, notes and SSH keys in Settings › Network:
 // each other kakel, and how it stands with the secrets.
 type syncKakels struct {
 	sw   *syncSwitch
@@ -687,7 +708,7 @@ type syncKakels struct {
 
 func newSyncKakels() *syncKakels {
 	s := &syncKakels{sw: newSyncSwitch(), list: widget.NewList()}
-	s.fold = widget.NewFold(section("Passwords and notes", "Those in Secrets. Keys, and the passphrases that open them, stay on each computer.",
+	s.fold = widget.NewFold(section("Passwords, notes and SSH keys", "Those in Secrets. Each SSH key goes with its passphrase.",
 		s.sw.node, s.list), false)
 	return s
 }

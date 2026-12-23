@@ -191,8 +191,8 @@ func TestWhatARowSaysChangesInItsPlace(t *testing.T) {
 	win, _, publish := windowStageOf(t, geom.Sz(1000, 900))
 	q := staysSheet(staysAsk(), 3)
 	const at = 3
-	notes := []string{"It may not open your synced passwords and notes.",
-		"Your recovery sheet lets it open your synced passwords and notes, as no other computer that stays may open them."}
+	notes := []string{"It may not open your synced passwords, notes and SSH keys.",
+		"Your recovery sheet lets it open your synced passwords, notes and SSH keys, as no other computer that stays may open them."}
 	says := func(note string) app.State {
 		q.Later.Rows = slices.Clone(q.Later.Rows)
 		q.Later.Rows[at].Note = note

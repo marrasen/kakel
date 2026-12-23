@@ -69,6 +69,17 @@ func ssItems(sync bool, here []string, more ...string) []app.SecretItem {
 	return out
 }
 
+// withKeys is items with two SSH keys among them, one that doesn't sign in.
+func withKeys(items []app.SecretItem) []app.SecretItem {
+	bad := skItem("id_cabin")
+	bad.Fingerprint, bad.KeyType, bad.Trouble = "SHA256:c2Vw7kLp7xQ2dKq1m8sYw1LkP0xZrB7nHc3JdE6uGa9", "RSA", "Its passphrase doesn't open the key."
+	out := append(slices.Clone(items), skItem("id_work"), bad)
+	slices.SortStableFunc(out, func(a, b app.SecretItem) int {
+		return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+	})
+	return out
+}
+
 // ssShot is one picture: the state, and what is done in the window after it.
 type ssShot struct {
 	name string
@@ -145,6 +156,14 @@ func ssShots() []ssShot {
 	later := alone
 	later.Change = change
 	later.News = []app.SecretsNews{{Kind: app.NewsChange, Text: "robin-laptop could read 26 of these. 3 are ticked off.", Button: "Show"}}
+	keysLater := later
+	keysChange := *change
+	keysChange.Total += 2
+	keysChange.Items = append([]app.ChangeItem{
+		{ID: "id_work", Name: "id_work", About: "Make a new key, put it on the servers that take this one, and take this one off them.", Key: true},
+		{ID: "id_cabin", Name: "id_cabin", About: "Make a new key, put it on the servers that take this one, and take this one off them.", Key: true}},
+		change.Items...)
+	keysLater.Change = &keysChange
 	now := time.Now()
 	deleted := on
 	deleted.Listed = 1
@@ -163,7 +182,7 @@ func ssShots() []ssShot {
 		{name: "01-secrets-off", st: ssSecrets(app.SecretsSync{Line: ssOff}, plain)},
 		{name: "02-network-off", st: ssNetwork(app.SecretsSync{Line: ssOff}, true)},
 		{name: "03-turn-on-question", st: ssSecrets(app.SecretsSync{Line: ssOff}, plain), then: ssAsk(app.Ask{
-			Title: "Keep passwords and notes the same?", Yes: "Turn On", Wide: true,
+			Title: "Keep passwords, notes and SSH keys the same?", Yes: "Turn On", Wide: true,
 			Text: "What you save, change or remove on one then comes to the others.",
 			Facts: []app.AskFact{{Label: "Gets them", Name: ssLaptop, Note: "Turn this on there too, then say yes here."},
 				{Label: "Can't read them", Name: "cabin", Note: "It is a server."},
@@ -173,12 +192,12 @@ func ssShots() []ssShot {
 		{name: "06-laptop-waits", st: ssSecrets(app.SecretsSync{On: true, Line: "Waiting for your yes on robin-desktop. Its secrets must be unlocked.", Tone: "busy"}, plain)},
 		{name: "07-give-question", st: ssSecrets(app.SecretsSync{On: true, Syncs: true, Line: "Only this computer has them so far. Turn this on in Secrets on robin-laptop too."}, ssItems(true, nil)), then: ssAsk(app.Ask{
 			Title: "Give robin-laptop your secrets?", Yes: "Allow", No: "Refuse", Careful: true, Wide: true,
-			Text: "It gets your 26 passwords and notes, and this computer gets those saved there.\n\nIf you didn't just do this on robin-laptop, choose Refuse, and remove it from your network."})},
+			Text: "It gets your 26 passwords, notes and SSH keys, and this computer gets those saved there.\n\nIf you didn't just do this on robin-laptop, choose Refuse, and remove it from your network."})},
 		{name: "08-laptop-after-a-no", st: ssSecrets(app.SecretsSync{Line: "robin-desktop refused. Turn this on to ask again.", Tone: "unsure"}, plain)},
 		{name: "09-shows-words", st: ssSecrets(app.SecretsSync{On: true, Line: "Waiting for your yes on robin-desktop. Pick these words there:", Tone: "busy", Words: "anchor lemon quiet stone"}, plain)},
 		{name: "10-pick-words", st: ssSecrets(app.SecretsSync{On: true, Syncs: true, Line: "Only this computer has them so far. Turn this on in Secrets on robin-laptop too."}, ssItems(true, nil)), then: ssAsk(app.Ask{
 			Title: "Give robin-laptop your secrets?", Yes: "Allow", No: "Refuse", Careful: true,
-			Text:  "It gets your 26 passwords and notes, and this computer gets those saved there. Which four words does robin-laptop show? If it shows others, choose Refuse: somebody else may be asking in its name.",
+			Text:  "It gets your 26 passwords, notes and SSH keys, and this computer gets those saved there. Which four words does robin-laptop show? If it shows others, choose Refuse: somebody else may be asking in its name.",
 			Words: []string{"window maple seven harbour", "anchor lemon quiet stone", "paper river candle north"}})},
 		{name: "11-first-merge", st: ssSecrets(merged, twice)},
 		{name: "12-kept-twice-in-the-list", st: ssSecrets(merged, twice), then: func(w *Window, u *gunim.UI) {
@@ -225,19 +244,56 @@ func ssShots() []ssShot {
 			Facts: []app.AskFact{{Label: "Goes to", Name: "admin@10.0.0.30", Note: "Away from home, this can be somebody else's computer."},
 				{Label: "Saved on", Name: ssDesktop}}})},
 		{name: "25-after-a-computer-is-removed", st: ssNetwork(alone, false), then: ssAsk(app.Ask{Title: "robin-laptop is removed from Home", Yes: "Show", No: "Close", Wide: true,
-			Text: "It could read your 26 passwords and notes. Change the important ones.\n\nSecrets keeps the list until you are done."})},
+			Text: "It could read your 26 passwords, notes and SSH keys. Change the important ones.\n\nSecrets keeps the list until you are done."})},
 		{name: "26-change-these", st: ssSecrets(later, synced), then: func(w *Window, u *gunim.UI) { ssClick(w.secrets.strip.news[2].button) }},
 		{name: "27-change-these-later", st: ssSecrets(later, synced)},
 		{name: "28-turn-off-question", st: ssSecrets(on, synced), then: ssAsk(app.Ask{
 			Title: "Turn it off on this computer?", Yes: "Turn Off", Wide: true,
-			Text: "Your 26 passwords and notes stay here, and robin-laptop keeps its copies. What you change on one no longer reaches the other."})},
+			Text: "Your 26 passwords, notes and SSH keys stay here, and robin-laptop keeps its copies. What you change on one no longer reaches the other."})},
 		{name: "30-cant-reach-the-others", st: ssSecrets(away, synced)},
 		{name: "31-network-trouble", st: ssNetwork(away, true), high: 960},
+		{name: "33-ssh-keys", st: ssSecrets(on, withKeys(synced)), then: func(w *Window, u *gunim.UI) {
+			w.secrets.table.SetCursor(secretKey(skItem("id_cabin")), u)
+		}},
+		{name: "34-add-ssh-key", st: ssSecrets(on, synced), then: func(w *Window, u *gunim.UI) { ssClick(w.secrets.addSSH) }},
+		{name: "35-ssh-key-edit", st: ssSecrets(on, withKeys(synced)), then: func(w *Window, u *gunim.UI) {
+			it := skItem("id_cabin")
+			it.Trouble = "Its passphrase doesn't open the key."
+			w.sshKeyForm(it, u)
+		}},
+		{name: "36-ssh-key-menu", st: ssSecrets(on, withKeys(synced)), menu: true, then: func(w *Window, u *gunim.UI) {
+			w.secrets.table.SetCursor(secretKey(skItem("id_work")), u)
+		}},
+		{name: "38-add-ssh-key-working", st: ssSecrets(on, synced), then: func(w *Window, u *gunim.UI) {
+			ssClick(w.secrets.addSSH)
+			settle()
+			sendKeyForm(w, u, "~/.ssh/id_work", "words")
+		}},
+		{name: "39-add-ssh-key-why", st: ssSecrets(on, synced), then: func(w *Window, u *gunim.UI) {
+			ssClick(w.secrets.addSSH)
+			settle()
+			sendKeyForm(w, u, "~/.ssh/id_wrok", "words")
+			settle()
+			w.keyFormAnswered(app.KeyForm{Seq: w.keyForm.seq, Why: "There is no file there."}, u)
+		}},
+		{name: "37-change-ssh-keys-first", st: ssSecrets(keysLater, withKeys(synced)), then: func(w *Window, u *gunim.UI) { ssClick(w.secrets.strip.news[2].button) }},
 		{name: "32-recover-asks-the-passphrase", st: func() app.State {
 			return app.State{Panes: []app.Pane{{ID: "p1", Kind: app.KindSettings, Title: "Settings"}}, Layout: boxLayout(&app.Box{Pane: "p1"}),
 				Focus: "p1", SettingsTab: app.SettingsTabNetwork, SettingsAsked: 1, Network: app.NetworkState{Recover: app.NetRecover{Pass: true}}}
 		}, high: 960, then: func(w *Window, u *gunim.UI) { w.settings.network.pick(ntRecover, u) }},
 	}
+}
+
+// sendKeyForm types what is given in the open key form's fields, in turn, and
+// presses its OK.
+func sendKeyForm(w *Window, u *gunim.UI, typed ...string) {
+	d := w.dialog
+	for i, f := range fieldsOf(d) {
+		if i < len(typed) {
+			f.SetText(typed[i], u)
+		}
+	}
+	u.Send(d, d.OnAccept(u))
 }
 
 // ssClick clicks the node n, wherever it is in the window.
@@ -380,5 +436,35 @@ func TestShotsSecretsNarrowing(t *testing.T) {
 		}
 		settle()
 		ssWrite(t, filepath.Join(dir, fmt.Sprintf("34-at-%d.png", int(w))), geom.Sz(w, 760))
+	}
+}
+
+// TestShotsKeyFormAnswerFoldsTheBarAway writes each frame of the Add SSH Key form
+// as its answer comes, for looking at the line with the bar folding away.
+// KAKEL_SHOTS names the folder, DISPLAY a private X server.
+func TestShotsKeyFormAnswerFoldsTheBarAway(t *testing.T) {
+	dir := os.Getenv("KAKEL_SHOTS")
+	if dir == "" {
+		t.Skip("KAKEL_SHOTS names no folder to write the pictures to")
+	}
+	size := geom.Sz(1000, 760)
+	win, _, publish := windowStageOf(t, size)
+	st := ssSecrets(ssOn(), ssItems(true, nil))()
+	publish(st)
+	settle()
+	ssClick(win.secrets.addSSH)
+	settle()
+	d := win.dialog
+	field(t, d, 0).SetText("~/.ssh/id_gone", lastUI)
+	sentIntents()
+	lastUI.Send(d, d.OnAccept(lastUI))
+	settle()
+	sent := sentOf[app.AddSSHKey]()
+	ssWrite(t, filepath.Join(dir, "keyform-0-working.png"), size)
+	st.Secrets.KeyForm = app.KeyForm{Seq: sent[0].Seq, Why: "There is no file there."}
+	publish(st)
+	for i := range 12 {
+		frames(1)
+		ssWrite(t, filepath.Join(dir, fmt.Sprintf("keyform-%02d.png", i+1)), size)
 	}
 }

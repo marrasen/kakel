@@ -56,18 +56,20 @@ type changeItem struct {
 type SecretsChange struct {
 	// Device is the computer removed.
 	Device string
-	// Items are those on it, those that sign in to servers first.
+	// Items are those on it: the SSH keys first, then those that sign in to
+	// servers.
 	Items []ChangeItem
 	// Ticked are how many are ticked off, of Total.
 	Ticked, Total int
 }
 
 // ChangeItem is an item on the list: About says who it signs in as, where,
-// and when it was ticked off. Server says it signs in to a server, and Gone
-// that it is under Recently deleted, so there is nothing here to edit.
+// and when it was ticked off, or what changing it takes. Server says it signs
+// in to a server, Key that it is an SSH key, and Gone that it is under
+// Recently deleted, so there is nothing here to edit.
 type ChangeItem struct {
-	ID, Name, About      string
-	Server, Ticked, Gone bool
+	ID, Name, About           string
+	Server, Key, Ticked, Gone bool
 }
 
 // Intents about the list.
@@ -90,7 +92,7 @@ func goneID(record string) string { return "gone:" + record }
 // now: an item that syncs, or one kept on this computer only, which they may
 // have kept a copy of. A note too large to sync never went.
 func (a *app) couldRead(it SecretItem) bool {
-	kind := (it.Kind == secrets.Password || it.Kind == secrets.Note) && it.File == ""
+	kind := (it.Kind == secrets.Password || it.Kind == secrets.Note || it.Kind == secrets.SSHKey) && it.File == ""
 	return kind && !a.sync.told[it.ID]
 }
 
@@ -125,13 +127,27 @@ func (a *app) secretsCouldRead(name string) {
 	a.secretsSyncShown()
 	// What was removed, it could read too: listed once Recently deleted is.
 	a.recentlyDeleted()
-	n := len(c.Items)
-	what := "your passwords and notes"
-	if n > 0 {
-		what = "your " + words.ManyOf(n, "password and note", "passwords and notes")
+	// The SSH keys first: one takes the most to change (#516).
+	n, keys := len(c.Items), 0
+	for _, it := range c.Items {
+		if at := slices.IndexFunc(a.st.Secrets.Items, func(x SecretItem) bool { return x.ID == it.ID }); at >= 0 && a.st.Secrets.Items[at].Kind == secrets.SSHKey {
+			keys++
+		}
+	}
+	what, change := "your passwords, notes and SSH keys", "Change the important ones."
+	switch {
+	case keys > 0 && n > keys:
+		what = "your " + words.Count(keys, "SSH key") + ", and " + words.ManyOf(n-keys, "password or note", "passwords and notes")
+	case keys > 0:
+		what = "your " + words.Count(keys, "SSH key")
+	case n > 0:
+		what = "your " + words.ManyOf(n, "password, note or SSH key", "passwords, notes and SSH keys")
+	}
+	if keys > 0 {
+		change = "Replace the SSH keys first: make new ones, and take the old ones off your servers. Then change the important passwords."
 	}
 	q := Ask{Title: name + " is removed from " + netName(a.net.info), Yes: "Show", No: "Close", Wide: true,
-		Text: "It could read " + what + ". Change the important ones.\n\nSecrets keeps the list until you are done."}
+		Text: "It could read " + what + ". " + change + "\n\nSecrets keeps the list until you are done."}
 	go func() {
 		ans, err := a.ask(a.ctx, q)
 		if err != nil || !ans.Yes {
@@ -223,8 +239,12 @@ func (a *app) secretsChangeState() *SecretsChange {
 			// in with it here any more.
 			continue
 		}
-		row := ChangeItem{ID: ci.ID, Name: it.Name, Ticked: ci.Ticked, Server: len(it.Logins) > 0}
+		row := ChangeItem{ID: ci.ID, Name: it.Name, Ticked: ci.Ticked, Server: len(it.Logins) > 0, Key: it.Kind == secrets.SSHKey}
 		about := it.User
+		if row.Key {
+			// Changing one takes a new key, put where this one signs in.
+			about, row.Server = sshKeyChange, false
+		}
 		if _, was := gone[ci.ID]; was {
 			about, row.Gone = "Recently deleted", true
 		}
@@ -249,6 +269,13 @@ func (a *app) secretsChangeState() *SecretsChange {
 		}
 	}
 	slices.SortStableFunc(out.Items, func(x, y ChangeItem) int {
+		// The SSH keys first: changing one takes the most.
+		if x.Key != y.Key {
+			if x.Key {
+				return -1
+			}
+			return 1
+		}
 		if x.Server != y.Server {
 			if x.Server {
 				return -1

@@ -18,6 +18,8 @@ import (
 
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
+
+	"github.com/marrasen/kakel/internal/keyfile"
 )
 
 // defaultIdentities are the key files tried when none were named.
@@ -89,6 +91,24 @@ type auth struct {
 
 	// at is how far up the ladder the connection has climbed.
 	at int
+
+	// login is user@host:port, which the key that let it in is noted for.
+	login string
+
+	// keys says what became of each key, by its public key, over the
+	// connections made for this one (keyorder.go). Guarded by mu.
+	keys keyLedger
+
+	// allowed are the ways in the server said it takes, last it said.
+	allowed []string
+	// pastKeys says a way in that isn't a key was tried: a password, or
+	// what the server asks.
+	pastKeys bool
+	// agentKeys are the keys the agent said it holds, and agentAsked says
+	// it was asked: an agent that holds none, or failed to say, has no key
+	// left to offer. Guarded by mu.
+	agentKeys  []ssh.Signer
+	agentAsked bool
 }
 
 // rung is one thing to try: a protocol method name, and how to build it
@@ -109,6 +129,10 @@ type rung struct {
 	what string
 
 	build func() ssh.AuthMethod
+
+	// left, where set, says whether this rung has a key not offered yet:
+	// one with none is passed over, saying nothing.
+	left func() bool
 }
 
 // next picks what to try after the last attempt failed.
@@ -121,6 +145,9 @@ func (a *auth) next(ctx *ssh.ClientAuthContext) (ssh.AuthMethod, error) {
 	if a.at == 0 {
 		saySo(a.saying, "it will accept "+strings.Join(ctx.AllowedMethods, ", "))
 	}
+	if len(ctx.AllowedMethods) > 0 {
+		a.allowed = slices.Clone(ctx.AllowedMethods)
+	}
 	for a.at < len(a.ladder) {
 		r := a.ladder[a.at]
 		a.at++
@@ -130,11 +157,17 @@ func (a *auth) next(ctx *ssh.ClientAuthContext) (ssh.AuthMethod, error) {
 		if !slices.Contains(ctx.AllowedMethods, r.method) {
 			continue
 		}
+		if r.left != nil && !r.left() {
+			continue
+		}
 		if !r.agent {
 			// Past the agent, so a watch on it is watching nothing. The
 			// rungs after this one can wait on the user for as long as
 			// they like.
 			a.done()
+		}
+		if r.method != methodPublicKey {
+			a.pastKeys = true
 		}
 		saySo(a.saying, "trying "+r.what)
 		return r.build(), nil
@@ -365,7 +398,14 @@ func (a *auth) noAgentToCarry(cfg Config) error {
 // at a time, so a machine with three keys does not ask three times for a
 // connection the first one would have made.
 func authMethods(ctx context.Context, cfg Config) (*auth, error) {
-	a := &auth{saying: cfg.Saying, wrong: cfg.Wrong, ring: cfg.Ring}
+	a := &auth{saying: cfg.Saying, wrong: cfg.Wrong, ring: cfg.Ring, login: cfg.User + "@" + cfg.addr()}
+
+	// Just after the secrets were unlocked, their SSH keys are still being
+	// opened: waited for a little, as a connection without them would ask
+	// for a passphrase they hold, or offer fewer keys.
+	if !cfg.NoRing && !cfg.Ring.WaitLoaded(ctx, LoadingWait) {
+		saySo(cfg.Saying, "the SSH keys in your secrets are still being opened, so this goes on without them")
+	}
 
 	var agentSigners func() ([]ssh.Signer, error)
 	switch why := cfg.Ring.AgentTrouble(); {
@@ -415,30 +455,77 @@ func authMethods(ctx context.Context, cfg Config) (*auth, error) {
 		a.ladder = append(a.ladder, rung{method: methodPublicKey, what: "this kakel's key in your network", build: func() ssh.AuthMethod {
 			return ssh.PublicKeysCallback(func() ([]ssh.Signer, error) {
 				saySo(cfg.Saying, "offering this kakel's key in your network, "+ssh.FingerprintSHA256(first.PublicKey()))
-				return []ssh.Signer{first}, nil
+				return a.offer([]ssh.Signer{first}), nil
 			})
 		}})
 	}
 
-	// The keys this window already has, first and separately from the
-	// agent's. An agent that will not answer must not take the key files
-	// down with it: they are what would have worked.
-	//
 	// A nil ring holds nothing, which is how NoRing leaves the keys
 	// already unlocked out without leaving out the key files.
 	ring := cfg.Ring
 	if cfg.NoRing {
 		ring = nil
 	}
-	if len(plain) > 0 || len(ring.Paths()) > 0 {
-		a.ladder = append(a.ladder, rung{method: methodPublicKey, what: "the keys already to hand", build: func() ssh.AuthMethod {
-			return ssh.PublicKeysCallback(func() ([]ssh.Signer, error) {
-				signers := append(ring.Signers(), plain...)
-				saySo(cfg.Saying, fmt.Sprintf("offering %d keys of its own", len(signers)))
-				a.offered(len(signers))
-				return signers, nil
-			})
-		}})
+	named := len(cfg.Identities) > 0 && !cfg.NoIdentities
+
+	// The keys are offered in this order, each once (#516):
+	//
+	//  1. the key named for this server: the file, unlocked or not, or the
+	//     secrets' copy of it;
+	//  2. the key that let this login in last time;
+	//  3. the other keys already to hand, and then the agent's, as before
+	//     the secrets held SSH keys;
+	//  4. the SSH keys in the secrets;
+	//  5. the key files that need a passphrase, asked for one at a time.
+	//
+	// A key file named for this server that needs its passphrase is asked
+	// for after every key in hand (1 to 4 but the agent's), and before the
+	// agent's: no question comes before a key that asks none would, and a
+	// slow agent doesn't hold up the key chosen.
+	//
+	// A server hangs up after a few keys it refuses (MaxAuthTries, 6 in
+	// OpenSSH), so the key likeliest to be let in goes first, and the
+	// secrets' keys, which go to every server, last.
+	//
+	// The secrets' copy of a key file goes where the file would: their key
+	// is that file's key, set up on another computer or locked here.
+	var filePubs []ssh.PublicKey
+	if !cfg.NoIdentities && ring != nil && len(ring.HeldSigners()) > 0 {
+		paths, _, _ := keyPaths(cfg)
+		for _, p := range paths {
+			if pk := PublicOfKeyFile(p); pk != nil {
+				filePubs = append(filePubs, pk)
+			}
+		}
+	}
+	heldFiles := func() []ssh.Signer {
+		var out []ssh.Signer
+		for _, s := range ring.HeldSigners() {
+			if slices.ContainsFunc(filePubs, func(n ssh.PublicKey) bool { return sameKey(n, s.PublicKey()) }) {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+	heldNamed := func() []ssh.Signer {
+		if !named {
+			return nil
+		}
+		return heldFiles()
+	}
+	namedFiles := func() []ssh.Signer {
+		var out []ssh.Signer
+		for _, p := range cfg.Identities {
+			if s := ring.signer(p); s != nil {
+				out = append(out, s)
+			}
+		}
+		return append(out, plain...)
+	}
+	if named && (len(plain) > 0 || len(namedFiles()) > 0 || len(heldNamed()) > 0) {
+		a.ladder = append(a.ladder, a.keysRung("the key named for this server", cfg.Saying, func() []ssh.Signer {
+			return append(namedFiles(), heldNamed()...)
+		}))
 	}
 
 	// The key files that need a passphrase, each a rung of its own.
@@ -447,45 +534,91 @@ func authMethods(ctx context.Context, cfg Config) (*auth, error) {
 			return
 		}
 		for _, path := range locked {
-			a.ladder = append(a.ladder, rung{method: methodPublicKey, what: "the private key " + path, build: func() ssh.AuthMethod {
-				return ssh.PublicKeysCallback(func() ([]ssh.Signer, error) {
-					// The user has this key, unlocked or not: one that
-					// would not unlock is no way round it to kakel's own.
-					a.offered(1)
-					signer, err := cfg.Ring.Unlock(ctx, path, cfg.Ask)
-					if err != nil {
-						err = fmt.Errorf("remote: private key %s: %w", path, err)
-						// Said and kept here. Returning it only would lose
-						// it: x/crypto counts a key that could not be
-						// offered as one more thing that did not work, and
-						// carries on to the next way of signing in without
-						// a word about it.
-						//
-						// Unless the connection was given up on, which is
-						// what a dismissed dialog does. That is the user's
-						// own decision, and the account of it is "given up
-						// on" rather than a key that went wrong.
-						if ctx.Err() == nil {
-							a.keyFailed(err)
+			pub := PublicOfKeyFile(path)
+			a.ladder = append(a.ladder, rung{method: methodPublicKey, what: "the private key " + path,
+				left: func() bool { return pub == nil || !a.wasTried(pub) }, build: func() ssh.AuthMethod {
+					return ssh.PublicKeysCallback(func() ([]ssh.Signer, error) {
+						// Offered already, on a connection the server hung up
+						// on for too many tries: not asked for again.
+						if pub != nil && a.wasTried(pub) {
+							return nil, nil
 						}
-						return nil, err
-					}
-					return []ssh.Signer{signer}, nil
-				})
-			}})
+						// The user has this key, unlocked or not: one that
+						// would not unlock is no way round it to kakel's own.
+						a.offered(1)
+						signer, err := cfg.Ring.Unlock(ctx, path, cfg.Ask)
+						if err != nil {
+							err = fmt.Errorf("remote: private key %s: %w", path, err)
+							// Said and kept here. Returning it only would lose
+							// it: x/crypto counts a key that could not be
+							// offered as one more thing that did not work, and
+							// carries on to the next way of signing in without
+							// a word about it.
+							//
+							// Unless the connection was given up on, which is
+							// what a dismissed dialog does. That is the user's
+							// own decision, and the account of it is "given up
+							// on" rather than a key that went wrong.
+							if ctx.Err() == nil {
+								a.keyFailed(err)
+							}
+							return nil, err
+						}
+						return a.offer([]ssh.Signer{signer}), nil
+					})
+				}})
 		}
 	}
-	// A key the server names goes before the agent's: it is the one the
-	// user chose, and an agent that answers slowly, or not at all, is
-	// not waited for when the chosen key signs in.
-	named := len(cfg.Identities) > 0 && !cfg.NoIdentities
+
+	// The key that let this login in last time, where it is to hand.
+	if fp := cfg.Ring.Worked(a.login); fp != "" {
+		var last ssh.Signer
+		for _, s := range append(ring.Signers(), plain...) {
+			if ssh.FingerprintSHA256(s.PublicKey()) == fp {
+				last = s
+				break
+			}
+		}
+		if last != nil {
+			a.ladder = append(a.ladder, a.keysRung("the key that let you in last time", cfg.Saying, func() []ssh.Signer {
+				return []ssh.Signer{last}
+			}))
+		}
+	}
+
+	// The keys this window already has, separately from the agent's. An
+	// agent that will not answer must not take the key files down with it:
+	// they are what would have worked.
+	if len(plain) > 0 || len(ring.FileSigners()) > 0 || (!named && len(heldFiles()) > 0) {
+		a.ladder = append(a.ladder, a.keysRung("the keys already to hand", cfg.Saying, func() []ssh.Signer {
+			out := append(ring.FileSigners(), plain...)
+			if !named {
+				out = append(out, heldFiles()...)
+			}
+			return out
+		}))
+	}
+
+	// The SSH keys in the secrets, after the user's own: they go to every
+	// server, and one that hangs up after a few keys must have seen the
+	// user's own first.
+	heldRung := func() {
+		if len(ring.HeldSigners()) > 0 {
+			a.ladder = append(a.ladder, a.keysRung("the SSH keys in your secrets", cfg.Saying, ring.HeldSigners))
+		}
+	}
+	// A key file named for this server that asks for its passphrase comes
+	// after every key in hand that asks nothing, and before the agent's,
+	// which may be slow to answer, as before (the key the user chose isn't
+	// held up by it).
 	if named {
+		heldRung()
 		addLocked()
 	}
 
 	if agentSigners != nil {
 		a.ladder = append(a.ladder, rung{method: methodPublicKey, agent: true,
-			what: "the keys the SSH agent holds", build: func() ssh.AuthMethod {
+			what: "the keys the SSH agent holds", left: a.agentLeft, build: func() ssh.AuthMethod {
 				return ssh.PublicKeysCallback(func() ([]ssh.Signer, error) {
 					// Listing is a read from memory, so it gets little
 					// time, and an agent that will not do it is one to
@@ -493,6 +626,9 @@ func authMethods(ctx context.Context, cfg Config) (*auth, error) {
 					a.holdTheAgentTo(agentListing, "to say what keys it holds", "", true)
 					saySo(cfg.Saying, "asking the SSH agent what keys it holds")
 					got, err := agentSigners()
+					a.mu.Lock()
+					a.agentKeys, a.agentAsked = got, true
+					a.mu.Unlock()
 					if err != nil {
 						// Said as well as returned: x/crypto keeps only
 						// the last attempt's error, so this one would be
@@ -510,8 +646,9 @@ func authMethods(ctx context.Context, cfg Config) (*auth, error) {
 						}
 						return nil, fmt.Errorf("remote: read the SSH agent: %w", err)
 					}
+					got = a.offer(got)
 					saySo(cfg.Saying, fmt.Sprintf(
-						"the agent holds %d keys, and they are being offered", len(got)))
+						"the agent holds %d keys not offered yet, and they are being offered", len(got)))
 					a.offered(len(got))
 					// Signing is allowed to be slow, and happens after
 					// this returns. Nothing is remembered about it: a
@@ -522,6 +659,10 @@ func authMethods(ctx context.Context, cfg Config) (*auth, error) {
 					return got, nil
 				})
 			}})
+	}
+
+	if !named {
+		heldRung()
 	}
 
 	if cfg.Ask == nil {
@@ -615,16 +756,9 @@ func identities(cfg Config) (plain []ssh.Signer, locked []string, err error) {
 	if cfg.NoIdentities {
 		return nil, nil, nil
 	}
-	paths, named := cfg.Identities, true
-	if len(paths) == 0 {
-		named = false
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return nil, nil, fmt.Errorf("remote: no home directory to look for keys in: %w", err)
-		}
-		for _, name := range defaultIdentities {
-			paths = append(paths, filepath.Join(home, ".ssh", name))
-		}
+	paths, named, err := keyPaths(cfg)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	for _, p := range paths {
@@ -635,11 +769,20 @@ func identities(cfg Config) (plain []ssh.Signer, locked []string, err error) {
 			continue
 		}
 		signer, needsPass, read, err := readIdentity(p)
+		heldHas := func(pub ssh.PublicKey) bool { return !cfg.NoRing && cfg.Ring.HoldsHeld(pub) }
 		switch {
 		case err == nil:
 			plain = append(plain, signer)
+		case needsPass && heldHas(publicOfLocked(p)):
+			// Locked here, and the secrets hold it unlocked: not asked for.
+			saySo(cfg.Saying, "the key "+p+" is the one the secrets hold, so its passphrase isn't asked for")
 		case needsPass:
 			locked = append(locked, p)
+		case named && !read && errors.Is(err, fs.ErrNotExist) && !cfg.NoRing && len(cfg.Ring.Held()) > 0:
+			// A key named for this server that isn't on this computer:
+			// the keys the secrets hold are offered in its place, as one
+			// of them is likely it, set up on another computer.
+			saySo(cfg.Saying, "the key "+p+" isn't on this computer, so the SSH keys in the secrets are offered")
 		case named:
 			return nil, nil, fmt.Errorf("remote: private key %s: %w", p, err)
 		case !read && !errors.Is(err, fs.ErrNotExist):
@@ -653,6 +796,33 @@ func identities(cfg Config) (plain []ssh.Signer, locked []string, err error) {
 	}
 	return plain, locked, nil
 }
+
+// keyPaths are the key files a connection looks at: those named, or the usual
+// ones in ~/.ssh. named says they were named.
+func keyPaths(cfg Config) (paths []string, named bool, err error) {
+	if len(cfg.Identities) > 0 {
+		return cfg.Identities, true, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, false, fmt.Errorf("remote: no home directory to look for keys in: %w", err)
+	}
+	for _, name := range defaultIdentities {
+		paths = append(paths, filepath.Join(home, ".ssh", name))
+	}
+	return paths, false, nil
+}
+
+// publicOfLocked is the public key of the locked key file at path, where the
+// file says it in the clear, as OpenSSH's own format does, or its .pub does:
+// nil where neither does.
+func publicOfLocked(path string) ssh.PublicKey { return PublicOfKeyFile(path) }
+
+// PublicOfKeyFile is the public key of the key file at path, read without its
+// passphrase: from the key where it isn't locked, from the clear header of
+// OpenSSH's format, or from the .pub beside it, each a regular file read
+// within a time limit (keyfile.Public). nil where none of them says.
+func PublicOfKeyFile(path string) ssh.PublicKey { return keyfile.Public(path) }
 
 // readIdentity loads one private key.
 //

@@ -110,7 +110,7 @@ import (
 // errSecretsUnnamed says that a key would be wrapped for a computer that nobody let
 // in. The checks before it say why in better words, so this is seen only where one
 // of them is missing.
-var errSecretsUnnamed = errors.New("a computer that nobody let in would be given the key to the synced passwords and notes, so nothing was done")
+var errSecretsUnnamed = errors.New("a computer that nobody let in would be given the key to the synced passwords, notes and SSH keys, so nothing was done")
 
 // secretsSeal names a secrets key by its number and check value.
 type secretsSeal struct {
@@ -456,7 +456,7 @@ func (m *Member) sheetReaders(srs []network.SignedRoster, rs []*network.Roster) 
 	yes, err := m.secretsYeses()
 	if err != nil {
 		// As a damaged file: it must not stop the sheet.
-		log.Printf("network: what you agreed to for the synced passwords and notes can't be read, so the recovery sheet goes by the list alone: %v", err)
+		log.Printf("network: what you agreed to for the synced passwords, notes and SSH keys can't be read, so the recovery sheet goes by the list alone: %v", err)
 		yes = nil
 	}
 	// Of the others it isn't known here what they turned off, and that this one

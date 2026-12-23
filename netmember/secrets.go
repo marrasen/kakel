@@ -64,45 +64,45 @@ import (
 // Errors about the synced secrets, for the user.
 var (
 	// ErrSecretsOff says that nobody syncs any.
-	ErrSecretsOff = errors.New("passwords and notes aren't synced in this network")
+	ErrSecretsOff = errors.New("passwords, notes and SSH keys aren't synced in this network")
 	// ErrSecretsOn says that syncing was turned on before, on another computer:
 	// this one has to ask to be let in.
-	ErrSecretsOn = errors.New("your other computers sync their passwords and notes already: ask one of them to let this one in")
+	ErrSecretsOn = errors.New("your other computers sync their passwords, notes and SSH keys already: ask one of them to let this one in")
 	// ErrNotReader says that this computer isn't let in.
-	ErrNotReader = errors.New("this computer isn't let in to the synced passwords and notes yet")
+	ErrNotReader = errors.New("this computer isn't let in to the synced passwords, notes and SSH keys yet")
 	// ErrSecretsClosed says that this computer is let in, and that the key put
 	// there for it doesn't open: it asks again.
-	ErrSecretsClosed = errors.New("the key to the synced passwords and notes doesn't open on this computer: " +
+	ErrSecretsClosed = errors.New("the key to the synced passwords, notes and SSH keys doesn't open on this computer: " +
 		"turn syncing on again here, or have another computer let it in again")
 	// ErrSecretsNew says that this computer is let in, and can't tell whether its
 	// user agreed to the key there is: somebody started the synced secrets anew,
 	// the user or a thief, or what this computer kept of it is gone. Nothing is
 	// sealed with it (secretstrust.go), until its user says yes (AgreeSecrets).
-	ErrSecretsNew = errors.New("this computer can't tell whether you agreed to how your passwords and notes are synced now, so it syncs none. " +
+	ErrSecretsNew = errors.New("this computer can't tell whether you agreed to how your passwords, notes and SSH keys are synced now, so it syncs none. " +
 		"That happens when syncing was stopped and started again, when stopping it here wasn't finished, and when kakel's folder here was put back from an older copy. " +
 		"Look at which computers may open them. If you know them all, say yes here. If not, first remove those that you don't know")
 	// ErrSecretsDue says that a new key has to be made before anything is sealed
 	// (MendSecrets): somebody who could open them left, or an older kakel made a
 	// new recovery sheet, which can't open them yet.
-	ErrSecretsDue = errors.New("the synced passwords and notes need a new key first, as a computer stopped syncing them or a new recovery sheet was made. " +
+	ErrSecretsDue = errors.New("the synced passwords, notes and SSH keys need a new key first, as a computer stopped syncing them or a new recovery sheet was made. " +
 		"kakel makes it on the next of your computers that syncs them and has its secrets unlocked")
 	// ErrSecretsLook says that who may open the secrets, or whose they are, isn't
 	// as the user was shown when they said yes: nothing was done.
-	ErrSecretsLook = errors.New("who may open your synced passwords and notes changed while you were looking, so nothing was done. Look again at who may open them now")
+	ErrSecretsLook = errors.New("who may open your synced passwords, notes and SSH keys changed while you were looking, so nothing was done. Look again at who may open them now")
 	// ErrSecretsNobody says that nobody who may open the secrets stays in the list
 	// that the sheet is to sign, and that this computer's vault key, to let it in,
 	// wasn't given. SheetUse.Nobody goes on all the same.
-	ErrSecretsNobody = errors.New("none of the computers that stay could open your synced passwords and notes after this: " +
+	ErrSecretsNobody = errors.New("none of the computers that stay could open your synced passwords, notes and SSH keys after this: " +
 		"unlock the secrets on this computer, so that it can, or go on without them")
 	// ErrSecretsServer says that the recovery sheet can't be used on a server
 	// now, as it would have to open the secrets there. EndSecrets goes on all the
 	// same, and syncing ends.
-	ErrSecretsServer = errors.New("this network has synced passwords and notes, and a server may not open them. " +
+	ErrSecretsServer = errors.New("this network has synced passwords, notes and SSH keys, and a server may not open them. " +
 		"Use the recovery sheet on a laptop or desktop, or go on without them here")
 	// ErrNoVaultKey says that a kakel that joins brought no vault key.
-	ErrNoVaultKey = errors.New("that computer's kakel is older and can't sync passwords and notes yet: update it, and it asks itself")
+	ErrNoVaultKey = errors.New("that computer's kakel is older and can't sync passwords, notes and SSH keys yet: update it, and it asks itself")
 
-	errSecretsRole  = errors.New("only a laptop or desktop syncs passwords and notes")
+	errSecretsRole  = errors.New("only a laptop or desktop syncs passwords, notes and SSH keys")
 	errOtherAdmin   = errors.New("the network has another admin key for this computer than your secrets do: remove it on another computer, and invite it again")
 	errNoVaultGiven = errors.New("this computer's vault key is needed for that: unlock the secrets first")
 )
@@ -287,7 +287,7 @@ func (m *Member) changeSecrets(ctx context.Context, u Unlocked, edit func(next *
 	})
 	if err != nil && len(yeses) > 0 && !MayStand(err) {
 		if err := m.agreeAgain(yeses); err != nil {
-			log.Printf("network: syncing the passwords and notes goes on here, and this computer asks its user about it first: %v", err)
+			log.Printf("network: syncing the passwords, notes and SSH keys goes on here, and this computer asks its user about it first: %v", err)
 		}
 	}
 	return after != nil && err == nil, err
