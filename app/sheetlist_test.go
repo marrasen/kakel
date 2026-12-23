@@ -268,8 +268,9 @@ func TestWhomAThiefRemovedCanBePutBack(t *testing.T) {
 	box := netApp(t)
 	netLaptop{of: desk, m: desk.net.m, admin: adminOf(t, desk)}.joined(t, box, network.RoleServer, desk, lap)
 	all := []*app{desk, lap, box}
-	waitAll(t, "all", func() bool { return sameAll(all...) && len(desk.net.names) >= 3 }, all...)
 	dev, server := lap.net.info.Device, box.net.info.Device
+	// Online too, so that it is seen to go off.
+	waitAll(t, "all", func() bool { return sameAll(all...) && len(desk.net.names) >= 3 && desk.net.online[server] }, all...)
 	// It is off, so it hears nothing: one that does drops its keys.
 	box.net.stop()
 	waitAll(t, "it to be off", func() bool { return !desk.net.online[server] }, desk, lap)

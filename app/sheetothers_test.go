@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/machines"
@@ -217,11 +216,11 @@ func TestOneThatHeardItsRemovalIsNotPutBack(t *testing.T) {
 		l := netLaptop{of: desk, m: desk.net.m, admin: adminOf(t, desk)}
 		l.joined(t, box, network.RoleServer, desk, lap)
 		all := []*app{desk, lap, box}
-		waitAll(t, "all", func() bool { return sameAll(all...) && len(desk.net.names) >= 3 }, all...)
 		server, thief := box.net.info.Device, lap.net.info.Device
+		waitAll(t, "all", func() bool { return sameAll(all...) && len(desk.net.names) >= 3 && desk.net.online[server] }, all...)
 		if !on {
 			box.net.stop()
-			forAWhile(t, time.Second, desk, lap)
+			waitAll(t, "it to be off", func() bool { return !desk.net.online[server] }, desk, lap)
 		}
 		thiefPushes(t, lap, adminOf(t, lap), func(r *network.Roster) { r.Drop(server) })
 		waitAll(t, "the desktop to hear", func() bool { _, in := desk.net.roster.Device(server); return !in && (!on || box.net.m == nil) }, all...)
