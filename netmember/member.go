@@ -458,11 +458,18 @@ var moveFolder = os.Rename
 func (m *Member) abandon() { _ = drop(m.Dir, m.Info.Network) }
 
 // Save writes member.json, with what another kakel on the folder changed in
-// it meanwhile, where this one changed nothing (keepOthers).
-func (m *Member) Save() error {
+// it meanwhile, where this one changed nothing (keepOthers). Where that one
+// moved to new keys, nothing is written (ErrOtherKeys), nor where the folder is
+// another's now (ErrNotOurs).
+func (m *Member) Save() error { return m.locked(m.saveLocked) }
+
+// saveLocked is Save, for a caller that holds the folder's lock.
+func (m *Member) saveLocked() error {
 	m.infoMu.Lock()
 	defer m.infoMu.Unlock()
-	m.keepOthers()
+	if err := m.keepOthers(); err != nil {
+		return err
+	}
 	b, err := json.MarshalIndent(m.Info, "", "\t")
 	if err != nil {
 		return err

@@ -330,7 +330,7 @@ func (m *Member) sent() {
 			i.Joining = &j
 		}
 	})
-	if err := m.ours(m.Save); err != nil {
+	if err := m.ours(m.saveLocked); err != nil {
 		log.Printf("network: note that the join is sent: %v", err)
 	}
 }

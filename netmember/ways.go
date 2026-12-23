@@ -183,12 +183,15 @@ const clocksApart = 5 * time.Minute
 
 // SetHubAway keeps who came in from outside last to the hub of the relay at address, as
 // the hub says. It reports whether that is news: a hub that started again may know less
-// than it has told, and the last visit doesn't go back in time.
+// than it has told, and the last visit doesn't go back in time. A visit the hub's clock
+// puts further ahead than clocksApart is kept as made then: this computer's clock may be
+// behind, and a time far ahead would keep every later visit out.
 func (m *Member) SetHubAway(address string, w relay.HubAway, now time.Time) bool {
 	last := now.Add(clocksApart).Unix()
-	if w.At <= 0 || w.At > last || w.By != "" && !network.ValidID(w.By) {
+	if w.At <= 0 || w.By != "" && !network.ValidID(w.By) {
 		return false
 	}
+	w.At = min(w.At, last)
 	waysBook.Lock()
 	defer waysBook.Unlock()
 	ways := waysLocked(m.Dir)

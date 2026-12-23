@@ -12,7 +12,7 @@ import (
 func TestWhoTheHubSaysCameFromOutside(t *testing.T) {
 	m, now := &Member{Dir: t.TempDir()}, time.Now()
 	by := network.NewID()
-	for _, w := range []relay.HubAway{{}, {By: by}, {By: "no\nID", At: now.Unix()}, {By: by, At: now.Add(48 * time.Hour).Unix()}, {By: by, At: now.Add(6 * time.Minute).Unix()}} {
+	for _, w := range []relay.HubAway{{}, {By: by}, {By: "no\nID", At: now.Unix()}} {
 		if m.SetHubAway("hub", w, now) {
 			t.Errorf("%+v is taken", w)
 		}
@@ -34,6 +34,14 @@ func TestWhoTheHubSaysCameFromOutside(t *testing.T) {
 	// Its clock may be a little ahead.
 	if !m.SetHubAway("hub", relay.HubAway{By: by, At: now.Add(4 * time.Minute).Unix()}, now) {
 		t.Error("a clock four minutes ahead is refused")
+	}
+	// One further ahead is kept as made at the most it may be ahead: this computer's
+	// clock may be behind.
+	if !m.SetHubAway("hub", relay.HubAway{By: by, At: now.Add(48 * time.Hour).Unix()}, now) {
+		t.Error("a clock two days ahead is refused")
+	}
+	if got, _ := m.HubAway("hub"); got.At != now.Add(clocksApart).Unix() {
+		t.Errorf("a visit two days ahead is kept at %v", time.Unix(got.At, 0))
 	}
 	// One from a time when the clocks were wrong doesn't hold up the next.
 	early := now.Add(-24 * time.Hour)
