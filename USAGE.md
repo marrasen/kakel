@@ -3605,8 +3605,9 @@ given: the others stay as they were, and it names those it kept. So
 `kakel -serve -install -hub-at robin-office.example.net` changes where the
 hub is looked for, and the service still offers its ports and shows its
 machines. To take an option away, give it empty, as `-show=`, `-relay=` or
-`-offer-port=`, or as `-home=false` for one that is on or off. To write
-the unit anew with only the options given, delete
+`-offer-port=`, as 0 for a port, or as `-home=false` for one that is on or
+off. `-hub=0` stops the hub, with its name and its TCP port. To write the
+unit anew with only the options given, delete
 `~/.config/systemd/user/kakel.service` first. A unit it can't read is left
 as it is, and the install says so.
 

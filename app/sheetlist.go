@@ -192,32 +192,38 @@ func (a *app) sheetRows(look netmember.SheetLook, gone string, now time.Time) []
 	}
 	head(off, "Not in the network now")
 	rows := slices.Concat(first, rest, off)
-	tellApart(rows, len(first)+len(rest))
+	tellApart(rows, len(first)+len(rest), gone)
 	return rows
 }
 
 // tellApart says, of rows that have the same label, which is which: those
-// before in are in the network, the others not. A computer removed isn't to be
-// taken for the one of its name in the network now, as a laptop stolen and
-// joined again. Said first under it, as the label stays on one line.
-func tellApart(rows []AskRow, in int) {
-	count := map[string]int{}
-	for _, r := range rows {
+// before in are in the network, but for gone, which is on its way out, and the
+// others not. A computer removed isn't to be taken for the one of its name in
+// the network now, as a laptop stolen and joined again. Said first under it, as
+// the label stays on one line.
+func tellApart(rows []AskRow, in int, gone string) {
+	stays := func(i int) bool { return i < in && (gone == "" || rows[i].ID != gone) }
+	count, there := map[string]int{}, map[string]int{}
+	for i, r := range rows {
 		count[r.Label]++
+		if stays(i) {
+			there[r.Label]++
+		}
 	}
 	for i, r := range rows {
 		name, _, _ := strings.Cut(r.Label, ",")
+		say := ""
 		switch {
-		case count[r.Label] < 2:
+		case count[r.Label] < 2 || there[r.Label] == 0:
 			continue
-		case i < in:
-			rows[i].Detail = "The " + name + " in the network now."
+		case !stays(i):
+			say = "Not the " + name + " in the network now."
+		case there[r.Label] == 1:
+			say = "The " + name + " in the network now."
 		default:
-			rows[i].Detail = "Not the " + name + " in the network now."
+			say = "In the network now."
 		}
-		if r.Detail != "" {
-			rows[i].Detail += " " + r.Detail
-		}
+		rows[i].Detail = strings.TrimSpace(say + " " + r.Detail)
 	}
 }
 

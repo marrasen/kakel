@@ -427,6 +427,40 @@ func TestInstallAgainOverItsOwnService(t *testing.T) {
 	}
 }
 
+// -hub=0 at an install has the service run no hub any more: the hub's other
+// options go too, and the rest stays.
+func TestAnInstallTakesTheHubAway(t *testing.T) {
+	before := []string{"-serve", "-hub-name", "home.example.net", "-hub", "24873", "-hub-tcp=false", "-show", "nas"}
+	path := filepath.Join(t.TempDir(), ServiceName)
+	if err := os.WriteFile(path, []byte(serviceUnit("/opt/kakel/kakel", before)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, off := range [][]string{{"-hub=0"}, {"--hub", "0"}} {
+		again := append([]string{"-serve", "-install"}, off...)
+		if _, err := ParseOptions(again); err != nil {
+			t.Fatalf("%q alone: %v", off, err)
+		}
+		args, kept, err := keptFlags(path, again)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if args, kept, err = withoutHub(args, kept); err != nil {
+			t.Fatal(err)
+		}
+		o, err := ParseOptions(unitArgs(args))
+		if err != nil || o.serve.hub != 0 || o.serve.hubName != "" || o.serve.show != "nas" || !slices.Equal(kept, []string{"-show"}) {
+			t.Errorf("%q leaves %q, kept %q: %v", off, args, kept, err)
+		}
+	}
+	if _, err := ParseOptions([]string{"-serve", "-hub=0"}); err == nil {
+		t.Error("a kakel that isn't installed takes port 0")
+	}
+	// An invite is spent once: also given as -join, the service has none.
+	if u := serviceUnit("/opt/kakel/kakel", []string{"-serve", "-install", "-join", "kakel://network?invite=x"}); strings.Contains(u, "invite") {
+		t.Errorf("the service joins again at each start:\n%s", u)
+	}
+}
+
 // A server installed with -offer-port, -show and -relay is told, after its
 // hub was taken over in another place, to type kakel -serve -install -hub-at
 // <name>. That changes -hub-at: the others stay, and are named, without the

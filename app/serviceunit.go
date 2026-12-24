@@ -97,9 +97,14 @@ func installService(ctx context.Context, out io.Writer, opts Options, args []str
 	if err != nil {
 		return err
 	}
+	if opts.serve.hub == 0 {
+		if args, kept, err = withoutHub(args, kept); err != nil {
+			return err
+		}
+	}
 	if len(kept) > 0 {
 		if opts, err = ParseOptions(args); err != nil {
-			return fmt.Errorf("kakel -serve -install, with %s from the service before: %w", wordsAnd(kept), err)
+			return fmt.Errorf("kakel -serve -install, with %s from the service before: %w. %s", wordsAnd(kept), err, takeAway)
 		}
 	}
 	if opts.serve.hub != 0 {
@@ -135,7 +140,7 @@ func installService(ctx context.Context, out io.Writer, opts Options, args []str
 	_, _ = fmt.Fprintf(out, "Wrote %s.\n", path)
 	if len(kept) > 0 {
 		// By name alone: -relay's URL holds a secret.
-		_, _ = fmt.Fprintf(out, "Kept from the service before: %s. To take one away, give it empty, as -show=, or =false, as -home=false.\n", strings.Join(kept, ", "))
+		_, _ = fmt.Fprintf(out, "Kept from the service before: %s. %s.\n", strings.Join(kept, ", "), takeAway)
 	}
 	name := strings.TrimSuffix(ServiceName, ".service")
 	began := time.Now()
@@ -443,6 +448,39 @@ func keptFlags(path string, args []string) (merged, kept []string, err error) {
 	return merged, kept, nil
 }
 
+// takeAway says how an option the service had is taken away.
+const takeAway = "To take one away, give it empty, as -show=, as 0 where it is a port, as -hub=0, or =false, as -home=false"
+
+// withoutHub is args and kept less the hub's flags, where args say -hub=0: the
+// service is to run no hub any more. Otherwise it is both as they are.
+func withoutHub(args, kept []string) (rest, still []string, err error) {
+	fs, err := flagWords(args)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, f := range fs {
+		if f.name != "hub" {
+			continue
+		}
+		// The last one counts, as the flags are read.
+		n := f.words[len(f.words)-1]
+		if _, v, eq := strings.Cut(n, "="); eq {
+			n = v
+		}
+		if port, err := strconv.Atoi(n); err != nil || port != 0 {
+			return args, kept, nil
+		}
+		hubs := []string{"hub", "hub-name", "hub-tcp"}
+		for _, w := range fs {
+			if !slices.Contains(hubs, w.name) {
+				rest = append(rest, w.words...)
+			}
+		}
+		return rest, slices.DeleteFunc(slices.Clone(kept), func(k string) bool { return slices.Contains(hubs, k[1:]) }), nil
+	}
+	return args, kept, nil
+}
+
 // flagWord is a flag on a command line: its name, and its words, the flag
 // with its value.
 type flagWord struct {
@@ -478,7 +516,7 @@ func flagWords(args []string) ([]flagWord, error) {
 	return out, nil
 }
 
-// serviceUnit is the unit that runs exe with args, less -install, -allow and -network-join.
+// serviceUnit is the unit that runs exe with args, less -install, -allow, -network-join and -join.
 func serviceUnit(exe string, args []string) string {
 	return "[Unit]\nDescription=" + serviceDescription + "\n\n" +
 		"[Service]\nExecStart=" + sysunit.ExecStart(exe, unitArgs(args)) + "\nRestart=on-failure\nRestartSec=5\n" +
@@ -488,7 +526,7 @@ func serviceUnit(exe string, args []string) string {
 }
 
 // unitArgs is args less -install, which the unit does not do again, -allow, whose keys are let in once rather than
-// again at every start, and -network-join, whose invite is spent once the join starts at install.
+// again at every start, and -network-join, whose invite is spent once the join starts at install, also given as -join.
 func unitArgs(args []string) []string {
-	return sysunit.Strip(args, []string{"install"}, []string{"allow", "network-join"})
+	return sysunit.Strip(args, []string{"install"}, []string{"allow", "network-join", "join"})
 }

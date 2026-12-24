@@ -300,13 +300,29 @@ func TestWhomAThiefRemovedCanBePutBack(t *testing.T) {
 func TestRowsOfTheSameNameAreToldApart(t *testing.T) {
 	rows := []AskRow{{ID: "d2", Label: "robin-laptop, laptop or desktop"}, {ID: "d3", Label: "robin-desktop, laptop or desktop"},
 		{ID: "d1", Label: "robin-laptop, laptop or desktop", Detail: "Removed by robin-desktop at 05:12."}, {ID: "d4", Label: "robin-cabin, server"}}
-	tellApart(rows, 2)
+	tellApart(rows, 2, "")
 	want := []string{"The robin-laptop in the network now.", "",
 		"Not the robin-laptop in the network now. Removed by robin-desktop at 05:12.", ""}
 	for i, r := range rows {
 		if r.Detail != want[i] {
 			t.Errorf("row %d says %q, want %q", i, r.Detail, want[i])
 		}
+	}
+}
+
+// As the stolen laptop is removed with the sheet, it is still in the network
+// while the list is made: its row isn't called the one in the network now.
+func TestTheRowOfTheOneBeingRemovedIsNotTheOneInTheNetwork(t *testing.T) {
+	rows := []AskRow{{ID: "old", Label: "robin-laptop, laptop or desktop", Detail: "Removed from the network."},
+		{ID: "new", Label: "robin-laptop, laptop or desktop"}}
+	tellApart(rows, 2, "old")
+	if rows[0].Detail != "Not the robin-laptop in the network now. Removed from the network." || rows[1].Detail != "The robin-laptop in the network now." {
+		t.Errorf("the rows say %q and %q", rows[0].Detail, rows[1].Detail)
+	}
+	two := []AskRow{{ID: "a", Label: "robin-laptop, laptop or desktop"}, {ID: "b", Label: "robin-laptop, laptop or desktop"}}
+	tellApart(two, 2, "")
+	if two[0].Detail != "In the network now." || two[1].Detail != "In the network now." {
+		t.Errorf("two in the network say %q and %q", two[0].Detail, two[1].Detail)
 	}
 }
 
