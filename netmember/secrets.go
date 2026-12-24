@@ -733,6 +733,20 @@ func (m *Member) StopAsking(ctx context.Context) error {
 	return m.SyncAll(ctx)
 }
 
+// AskRefused takes the question back, as another computer refused it, and
+// keeps the yes that came with it. Another may have let this one in at the
+// same moment: then the user's yes stands, and this computer syncs, rather
+// than saying it can't tell whether its user agreed.
+func (m *Member) AskRefused(ctx context.Context) error {
+	if m.Told().SecretsAsk == nil {
+		return nil
+	}
+	if err := m.sayAsk(nil); err != nil {
+		return err
+	}
+	return m.SyncAll(ctx)
+}
+
 // sayAsk puts a in this kakel's device record, as the question it asks. Where the
 // record isn't written, as this kakel lacks the data key just then, the question
 // stays as it was: kept, this kakel would wait for a yes to a question that the

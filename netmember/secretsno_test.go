@@ -45,3 +45,42 @@ func TestARefusalReachesTheComputerThatAsked(t *testing.T) {
 		t.Error("the laptop isn't asked the new question")
 	}
 }
+
+// One computer refuses and another lets in at the same moment: the computer
+// that asked takes its question back, as it was refused, and is let in all
+// the same. Its user's yes stands, so it syncs, rather than saying it can't
+// tell whether its user agreed and syncing none.
+func TestARefusalAndAYesAtOnceLeaveTheYes(t *testing.T) {
+	h := newSecretsHome(t)
+	h.on(h.desktop)
+	h.sync()
+	_, err := h.third.AskSecrets(ctxOf(t), h.u(h.third), h.third.SecretsNow())
+	h.must(err)
+	h.sync()
+	at := func(m *Member) SecretsAsk {
+		t.Helper()
+		asks := m.SecretsAsks()
+		if len(asks) != 1 {
+			t.Fatalf("%s is asked %+v", m.Info.DeviceName, asks)
+		}
+		return asks[0]
+	}
+	no, yes := at(h.desktop), at(h.laptop)
+	// The third hears of the no, then the yes is given, and the third takes
+	// its question back before it has synced the yes.
+	h.must(h.desktop.RefuseSecrets(ctxOf(t), no))
+	syncOK(t, h.desktop)
+	syncOK(t, h.third)
+	if by, ok := h.third.SecretsRefused(); !ok || by != h.desktop.Info.Device {
+		t.Fatalf("the third hears %q refused, %v", by, ok)
+	}
+	h.must(h.laptop.GiveSecrets(ctxOf(t), h.u(h.laptop), yes.Device, yes.Vault))
+	h.must(h.third.AskRefused(ctxOf(t)))
+	h.sync()
+	if _, err := h.third.MendSecrets(ctxOf(t), h.u(h.third)); err != nil {
+		t.Fatalf("let in, the third says: %v", err)
+	}
+	if h.seals(h.third) != h.seals(h.laptop) {
+		t.Error("the third seals with another key than the laptop")
+	}
+}
