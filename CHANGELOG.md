@@ -7,10 +7,14 @@ and the numbering follows [semantic versioning](https://semver.org/spec/v2.0.0.h
 While the major version is 0 the shape is still moving: a minor bump may
 change how something behaves.
 
-## Unreleased
+## v0.12.2-beta.33
 
 **Your own network, step by step.** Create a network now takes you through it,
 one page at a time, with what to type in your router and what each thing means.
+
+**Your secrets on all your computers.** Passwords, notes and SSH keys can be
+the same on each laptop and desktop, with their earlier values. It is off until
+you turn it on.
 
 **Your way back in.** If every laptop and desktop is lost, the recovery
 sheet brings your network back from any computer that is left, also a
@@ -85,6 +89,14 @@ older kakel lacks the hub's door key.
   will, as after its keys were lost. It moves the network's folder away,
   deletes nothing, and lets you create, join or recover a network. See
   USAGE.md › "Create a network".
+- **What a removed computer could read** is one list on all the laptops and
+  desktops that sync, with its ticks. Tick an item off on one, and it is ticked
+  off on the others. **Edit** ticks off by itself what you change. The list
+  holds no names and no passwords. With syncing off, it stays on that computer.
+- **Take over anyway** is for a hub that answers but won't give its place up,
+  as on a server somebody broke into. It asks for your recovery sheet, and the
+  old hub's computer is removed unless you tick it. See USAGE.md › "The old hub
+  answers, but won't give its place up".
 
 ### Changed
 
@@ -143,9 +155,20 @@ older kakel lacks the hub's door key.
   so computers you leave out can't read what comes after.
 - A hub now lets whoever has the recovery code read its sealed
   records, so the list can show names. The code could open them before too.
+- **`kakel -serve -install` keeps a `kakel.service` you wrote or changed
+  yourself**, as `kakel.service.bak`, says so, and goes on. Before, it was
+  written over.
+- **A computer or hub that stops answering shows as offline sooner**: at once
+  when kakel quits there, and within 25 seconds when it is cut off or asleep.
 
 ### Fixed
 
+- **Remember them for this share** keeps the key the guest signed in with. It
+  could, rarely, keep one that is gone once their kakel closes, and then the
+  guest was asked about again.
+- A wrong passphrase for an SSH key in the older PEM format is always called
+  that, and asked for again. About once in 256, kakel said that the file isn't
+  a key, and gave up signing in with it.
 - **A terminal opened on another kakel starts with its prompt once**, at the
   top, not after a screenful of blank lines, where its pane there was laid
   out smaller before the screen reached it.
