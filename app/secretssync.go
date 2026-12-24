@@ -987,15 +987,15 @@ func (a *app) secretsSyncOff() {
 		others := namesOf(a, readersBut(a.sync.stand.Readers, a.net.info.Device))
 		n := a.st.Secrets.Sync.Count
 		q := Ask{Title: "Turn it off on this computer?", Yes: "Turn Off", Wide: true,
-			Text: fmt.Sprintf("Your %s stay here.", words.ManyOf(n, "password, note or SSH key", "passwords, notes and SSH keys"))}
+			Text: fmt.Sprintf("Your %s stay here.", secretsCounted(n))}
 		switch len(others) {
 		case 0:
 		case 1:
 			q.Text = fmt.Sprintf("Your %s stay here, and %s keeps its copies. What you change on one no longer reaches the other.",
-				words.ManyOf(n, "password, note or SSH key", "passwords, notes and SSH keys"), others[0])
+				secretsCounted(n), others[0])
 		default:
 			q.Text = fmt.Sprintf("Your %s stay here, and %s keep their copies. What you change on one no longer reaches the others.",
-				words.ManyOf(n, "password, note or SSH key", "passwords, notes and SSH keys"), wordsAnd(others))
+				secretsCounted(n), wordsAnd(others))
 		}
 		go func() {
 			ans, err := a.ask(a.ctx, q)
@@ -1009,6 +1009,15 @@ func (a *app) secretsSyncOff() {
 		}()
 		return nil
 	})
+}
+
+// secretsCounted is n passwords, notes and SSH keys, as a sentence says them:
+// with no number where there are none yet, not "your 0 passwords".
+func secretsCounted(n int) string {
+	if n == 0 {
+		return "passwords, notes and SSH keys"
+	}
+	return words.ManyOf(n, "password, note or SSH key", "passwords, notes and SSH keys")
 }
 
 // secretsTurnOff takes this computer out of the synced secrets, and its
@@ -1089,7 +1098,7 @@ func (a *app) secretsAnsweredElsewhere(g *giveAsked) {
 func (a *app) secretsGiveAsk(ctx context.Context, m *netmember.Member, ask netmember.SecretsAsk, key string) {
 	name := a.kakelListed(ask.Device)
 	n := a.st.Secrets.Sync.Count
-	gets := fmt.Sprintf("It gets your %s, and this computer gets those saved there.", words.ManyOf(n, "password, note or SSH key", "passwords, notes and SSH keys"))
+	gets := fmt.Sprintf("It gets your %s, and this computer gets those saved there.", secretsCounted(n))
 	go func() {
 		q := Ask{Title: "Give " + name + " your secrets?", Yes: "Allow", No: "Refuse", Careful: true, Wide: true}
 		var right string
