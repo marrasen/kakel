@@ -1,6 +1,7 @@
 package view
 
 import (
+	"slices"
 	"strconv"
 
 	"github.com/marrasen/gunim"
@@ -177,6 +178,18 @@ func (t *networkTab) newHubPage() gunim.Node {
 	missingAt := widget.NewFold(missing, false)
 	router := widget.NewLabel("")
 	router.Fades = true
+	// Where the old hub's name leads: this place's address on the internet is
+	// asked for when it isn't known, and the page says so when the name leads
+	// to another place.
+	wanSays := newPhoneLine()
+	wan := ntField("The address your router here shows for the internet, as 203.0.113.20")
+	wan.OnChange = func(text string, _ *gunim.UI) gunim.Intent { return app.NetworkNewHubWAN{WAN: text} }
+	wanHead := widget.NewLabel("")
+	wanHead.Fades = true
+	wanAt := widget.NewFold(ntColumn(wanHead, wan, wanSays.fold), false)
+	elsewhere := widget.NewLabel("")
+	elsewhere.Fades, elsewhere.Color = true, widget.ToastWarningInk
+	elsewhereAt := widget.NewFold(elsewhere, false)
 	sheet := widget.NewTextArea()
 	sheet.Placeholder, sheet.Rows, sheet.MaxRows = "Your recovery sheet, or its code", 2, 7
 	next := widget.NewButton("Next")
@@ -204,6 +217,16 @@ func (t *networkTab) newHubPage() gunim.Node {
 				to += ", " + h.At
 			}
 			router.Text = "On your router, forward UDP port " + strconv.Itoa(h.Port) + " to " + to + ", and no longer to the old hub."
+			if h.Elsewhere != "" {
+				router.Text = "On the router here, forward UDP port " + strconv.Itoa(h.Port) + " to " + to + "."
+				elsewhere.Text = h.Elsewhere
+			}
+			if h.AskWAN {
+				wanHead.Text = "Your computers find the hub by " + h.Home + ". To see whether that leads here, look on the router's page for the address it shows for the internet, under WAN, Internet or Status."
+			}
+			wanSays.show(h.WANSays, u)
+			wanAt.SetOpen(h.AskWAN, u)
+			elsewhereAt.SetOpen(h.Elsewhere != "", u)
 		}
 		note.show("newhub", n, u)
 		for _, b := range []*widget.Button{next, without, cancel} {
@@ -218,7 +241,7 @@ func (t *networkTab) newHubPage() gunim.Node {
 	}
 	sheet.OnChange = func(_ string, u *gunim.UI) gunim.Intent { t.refresh(u); return nil }
 	return ntColumn(ntHead("Make this computer the hub"), about,
-		foldsAt(wait.node, missingAt), router,
+		foldsAt(wait.node, missingAt), router, foldsAt(wanAt, elsewhereAt),
 		widget.NewLabel("The recovery sheet shows your other computers that it is you. Its code is used up by this, and you get a new sheet."),
 		sheet, phones, note.fold, buttons(next, without, cancel))
 }
@@ -232,4 +255,51 @@ func missingWords(h *app.NetNewHub) string {
 		return "Not heard from: " + h.Missing[0] + ". If it removed a computer since " + h.Since + ", that computer could get back in."
 	}
 	return "Not heard from: " + wordList(h.Missing) + ". If one of them removed a computer since " + h.Since + ", that computer could get back in."
+}
+
+// hubMovedNote says which computers haven't come to the hub here, taken over in
+// another place, since it is known by another name, and what to do on each. It
+// grows in as the name changes, its lines fade to the computers still missing,
+// and it shrinks out once they all came.
+type hubMovedNote struct {
+	fold             *widget.Fold
+	says             *widget.Label
+	laptops, servers *widget.Fold
+	laptopSays       *widget.Label
+	serverSays       *widget.Label
+	command          *widget.Label
+}
+
+func newHubMovedNote() *hubMovedNote {
+	h := &hubMovedNote{says: widget.NewLabel(""), laptopSays: widget.NewLabel(""), serverSays: widget.NewLabel(""), command: ntMono("")}
+	h.says.Color = widget.ToastWarningInk
+	for _, l := range []*widget.Label{h.says, h.laptopSays, h.serverSays, h.command} {
+		l.Fades = true
+	}
+	h.laptops = widget.NewFold(h.laptopSays, false)
+	h.servers = widget.NewFold(ntColumn(h.serverSays, h.command), false)
+	h.fold = widget.NewFold(ntColumn(h.says, foldsAt(h.laptops, h.servers)), false)
+	return h
+}
+
+func (h *hubMovedNote) show(n app.NetworkState, u *gunim.UI) {
+	var mv *app.NetHubMoved
+	if n.Hub != nil {
+		mv = n.Hub.Moved
+	}
+	h.fold.SetOpen(mv != nil, u)
+	if mv == nil {
+		return
+	}
+	h.says.Text = "Not at the hub here yet: " + wordList(append(slices.Clone(mv.Laptops), mv.Servers...)) + ". They look for it at " + mv.Old +
+		". Turn that name on in the router here, and they all come by themselves. Or tell each where the hub is now:"
+	h.laptopSays.Text = "On " + wordList(mv.Laptops) + ": open kakel there. In Settings › Network, under Every hub, in order, type " + mv.Name +
+		" as the hub's new address, and click Connect. Or bring it here once."
+	h.serverSays.Text = "On " + wordList(mv.Servers) + ", type this over SSH. Or remove it, and join it again with a new invite."
+	h.command.Text = "kakel -serve -install -hub-at " + mv.Name
+	h.laptops.SetOpen(len(mv.Laptops) > 0, u)
+	h.servers.SetOpen(len(mv.Servers) > 0, u)
+	if u != nil {
+		u.Invalidate()
+	}
 }

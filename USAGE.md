@@ -1644,8 +1644,9 @@ the rest.
 
 Settings › Network › **The hub** says which computer is the hub. A laptop or
 desktop can take its place there. Afterwards, forward the UDP port on
-your router to the new hub, and no longer to the old one. The new hub
-keeps the old one's port and public name.
+your router to the new hub, and no longer to the old one: on the router
+where the new hub is, if that is another place. The new hub keeps the old
+one's port and public name.
 
 **The hub still runs.** On the computer that is to be the hub, click
 **Move the hub here…**. The old hub says yes to the change, so nobody is
@@ -1668,6 +1669,27 @@ If kakel is closed halfway, the move goes on when it starts again.
    from the network…** there.
 5. Your phones need new codes: the old hub's key went with it. Choose
    **Show the codes again…** from each phone's menu.
+
+**The new hub is in another place**, as when the hub at home was stolen,
+and the office computer takes its place. The public name it keeps, as
+`robin-home.example.net`, leads to the router at home, where the hub is no
+more. So **Make this computer the hub** looks the name up, and asks for the
+address the router here shows for the internet, if kakel doesn't know it.
+Where the two differ, the page says so before you go on, and again beside
+the new sheet. Then do one of these:
+
+- Turn the name on in the router here (DDNS), and off in the one at home.
+  Your computers find the hub by themselves.
+- Give this place's own name: **Change router and address…** under The
+  hub. Computers that meet the new hub learn it. Those away, which still
+  look at home, Settings › Network lists, with what to do on each. On a
+  laptop or desktop, type the new name as **The hub's new address** under
+  Every hub, in order, and click **Connect**, or bring it to the new hub's
+  place once. On a server, type
+
+      kakel -serve -install -hub-at robin-office.example.net
+
+  or remove it, and join it again with a new invite.
 
 **I don't have the sheet** goes on without it. That works only when no other
 hub of the network runs, as one of those takes a new hub only with
@@ -2001,7 +2023,12 @@ desktops](#passwords-notes-and-ssh-keys-on-all-your-laptops-and-desktops).
   hub](#another-computer-as-the-hub).
 - **A laptop is stolen.** On another computer, choose **Remove from
   network…** in the stolen one's ⋯ menu, under Your kakels. Then change
-  the passwords it had. See [Remove, replace and
+  the passwords it had: kakel lists those it could read. If the stolen
+  laptop was the hub, first click **Make this computer the hub** on another
+  laptop or desktop, as when the hub dies, and then **Remove robin-laptop
+  from the network…** beside the new recovery sheet. If that computer is in
+  another place, as the office, see [Another computer as the
+  hub](#another-computer-as-the-hub). See [Remove, replace and
   recover](#remove-replace-and-recover).
 - **Every laptop and desktop is lost.** Your recovery sheet brings the
   network back, with the help of a computer that is left, as the one in the

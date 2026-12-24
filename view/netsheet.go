@@ -110,6 +110,12 @@ func (t *networkTab) sheetPage() gunim.Node {
 		u.Invalidate()
 	})
 	parts := []gunim.Node{ntHead(title), widget.NewLabel(about), panel.node}
+	if s.Elsewhere != "" {
+		// The sheet says where the hub is found, and that is the old place.
+		elsewhere := widget.NewLabel(s.Elsewhere)
+		elsewhere.Color = widget.ToastWarningInk
+		parts = append(parts, elsewhere)
+	}
 	if s.Phones != "" {
 		parts = append(parts, widget.NewLabel("Your phones need new codes: "+s.Phones+". Choose Show the codes again… from each one's menu under Phones."))
 	}

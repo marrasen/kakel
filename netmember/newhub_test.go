@@ -699,3 +699,42 @@ func TestTheSheetWinsOverAnAdminKey(t *testing.T) {
 		t.Fatal("the two don't agree")
 	}
 }
+
+// The hub's computer is lost, and the desktop takes its place in another place,
+// which the home's name doesn't lead to. A server elsewhere doesn't find it at
+// the old addresses; given the new one, as kakel -serve -hub-at does, it does
+// (#475).
+func TestAServerFindsAHubElsewhereByHubAt(t *testing.T) {
+	h := newHubHome(t)
+	server := join(t, h.laptop, h.admin, network.RoleServer, "server")
+	server.SetHubAt(h.oldAddr(), h.old.at)
+	h.syncAll()
+	syncOK(t, server)
+	old := h.oldAddr()
+	_ = h.old.srv.Close()
+	// Another place: another address, here another port.
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := pc.LocalAddr().(*net.UDPAddr).Port
+	_ = pc.Close()
+	o := hubOf(t, h.desktop)
+	o.gather(port)
+	if err := h.desktop.TakeOverHub(ctxOf(t), TakeOverHub{Old: old, Hub: o.entry(port), Code: &h.code, Admin: h.admin2}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.desktop.FoundHub(o.srv); err != nil {
+		t.Fatal(err)
+	}
+	if asksNew(t, server) {
+		t.Fatal("the server found the hub at the old addresses: the test is no other place")
+	}
+	server.SetHubAt(old, []string{(&net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port}).String()})
+	if !asksNew(t, server) {
+		t.Fatal("given the new address, the server doesn't find the hub")
+	}
+	if roster(t, server).RelayByPin(o.srv.Pin()) == nil {
+		t.Error("the server's roster doesn't name the new hub")
+	}
+}

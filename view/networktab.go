@@ -479,6 +479,7 @@ func (t *networkTab) memberPage() gunim.Node {
 	lend := newNetLend()
 	hub := newHubHereSection(t)
 	hubElse := newHubElseSection()
+	moved := newHubMovedNote()
 	asks := newHubAskNote()
 	split := newSplitNote()
 	paper := newSheetSection(t.w)
@@ -489,6 +490,7 @@ func (t *networkTab) memberPage() gunim.Node {
 		secretsSync.show(n.Secrets, u)
 		hub.show(n, u)
 		hubElse.show(n, u)
+		moved.show(n, u)
 		asks.show(n, u)
 		split.show(n, u)
 		paper.show(n, u)
@@ -528,7 +530,7 @@ func (t *networkTab) memberPage() gunim.Node {
 	// What is used most comes first: Add a computer… at the head of the kakels, then
 	// the ports, used each day, and the switch for home. What is set up
 	// once follows: keys, lending, the relays, and this kakel's keys.
-	parts := []gunim.Node{pageHead(title, nil), folded(state.node, standing.node), foldsAt(fork.fold, split.fold), asks.node,
+	parts := []gunim.Node{pageHead(title, nil), folded(state.node, standing.node), foldsAt(fork.fold, split.fold, moved.fold), asks.node,
 		section("Your kakels", "Each kakel in the network, by the name it gave.", buttons(add), note.fold, list),
 		secretsSync.fold, phones.node, foldsAt(hub.node, hubElse.fold, paper.fold)}
 	parts = append(parts, ports.sections()...)
