@@ -4,7 +4,11 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/http"
+	"strconv"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/relay"
@@ -91,5 +95,161 @@ func TestTheSheetTakesTheHubFromOneThatRefuses(t *testing.T) {
 	}
 	if got := roster(t, h.desktop); got.RelayByPin(old.Pin) != nil {
 		t.Fatal("the old hub won its place back")
+	}
+}
+
+// takeOverAnyway has m take the old hub's place with the recovery sheet, as
+// Take over anyway does, while the old hub answers: the old hub's kakel is
+// left unticked. It returns where its hub answers.
+func (h *hubHome) takeOverAnyway(m *Member, o *ownHub, port int) (string, error) {
+	h.t.Helper()
+	old := roster(h.t, m).Relays[0]
+	o.gather(port)
+	look, err := m.Look(ctxOf(h.t), old.Address)
+	if err != nil {
+		return "", err
+	}
+	if row := look.Row(old.Hub.Device); row != nil {
+		row.Keep = false
+	}
+	admin := h.admin
+	if m == h.desktop {
+		admin = h.admin2
+	}
+	code := h.code
+	err = m.TakeOverHub(ctxOf(h.t), TakeOverHub{Old: old.Address, Hub: o.entry(port), Code: &code, Look: &look, Admin: admin})
+	return (&net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port}).String(), err
+}
+
+// The sheet used on two computers at once (#577, 18): the laptop and the
+// desktop both take over from a hub that refuses; then they meet, as on one
+// LAN. Each must hold that the network went two ways, or one side must win
+// on both: neither may go on alone as if all was well.
+func TestTheSheetOnTwoComputersAtOnce(t *testing.T) {
+	h := newHubHome(t)
+	refuseMove(t)
+	lo, do := hubOf(t, h.laptop), hubOf(t, h.desktop)
+	lport, dport := freeUDP(t), freeUDP(t)
+	var wg sync.WaitGroup
+	var lat, dat string
+	var lerr, derr error
+	wg.Go(func() { lat, lerr = h.takeOverAnyway(h.laptop, lo, lport) })
+	wg.Go(func() { dat, derr = h.takeOverAnyway(h.desktop, do, dport) })
+	wg.Wait()
+	if lerr != nil || derr != nil {
+		t.Logf("taking over at once: laptop %v, desktop %v", lerr, derr)
+	}
+	if lerr != nil && derr != nil {
+		t.Fatal("neither could take over")
+	}
+	if lerr == nil {
+		lo.found(lat)
+	}
+	if derr == nil {
+		do.found(dat)
+	}
+	// They meet: each finds the other's hub where the old hub's name leads.
+	hubOfRoster := func(m *Member) string {
+		for _, rl := range roster(t, m).Relays {
+			if rl.Hub != nil {
+				return rl.Address
+			}
+		}
+		return ""
+	}
+	h.desktop.SetHubAt(hubOfRoster(h.desktop), []string{lat, dat})
+	h.laptop.SetHubAt(hubOfRoster(h.laptop), []string{dat, lat})
+	for range 2 {
+		_, _ = h.desktop.AskNewHubs(ctxOf(t))
+		_, _ = h.laptop.AskNewHubs(ctxOf(t))
+	}
+	lr, dr := roster(t, h.laptop), roster(t, h.desktop)
+	_, lsplit := h.laptop.Split()
+	_, dsplit := h.desktop.Split()
+	same := string(lr.Hash()) == string(dr.Hash())
+	t.Logf("after they met: laptop v%d split=%v, desktop v%d split=%v, same roster=%v", lr.Version, lsplit, dr.Version, dsplit, same)
+	if !same && (!lsplit || !dsplit) {
+		t.Fatalf("the sheet used on two computers: they hold two networks, and the laptop says it went two ways: %v, the desktop: %v", lsplit, dsplit)
+	}
+}
+
+// Take over anyway from a hub that was healthy after all (#577, 18): its
+// program only said no, as an old one or a bug may. Its kakel is unticked,
+// so out of the network; it is told all the same, and stands down, and the
+// desktop it serves learns of the new hub there. It may be a thief's, so it
+// is given no version after the one the sheet signed: a change made later,
+// here a name for the new hub, doesn't reach it.
+func TestAHealthyHubTakenOverAnywayStandsDown(t *testing.T) {
+	h := newHubHome(t)
+	refuseMove(t)
+	o := hubOf(t, h.laptop)
+	port := freeUDP(t)
+	at, err := h.takeOverAnyway(h.laptop, o, port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.found(at)
+	signed := roster(t, h.laptop)
+	own := signed.RelayByPin(o.srv.Pin())
+	if err := h.laptop.SetHubHostFirst(ctxOf(t), h.admin, own.Address, "robin-office.example.net"); err != nil {
+		t.Fatal(err)
+	}
+	if roster(t, h.laptop).Version <= signed.Version {
+		t.Fatal("no later version")
+	}
+	olds, _, err := h.laptop.oldHubs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(olds) != 1 || olds[0].upto != signed.Version {
+		t.Fatalf("old hubs to tell: %+v, want one, up to version %d", olds, signed.Version)
+	}
+	if left, err := h.laptop.TellOldHubs(ctxOf(t)); left != 0 || err != nil {
+		t.Fatalf("telling the old hub: %d left, %v", left, err)
+	}
+	c := h.desktop.ClientOf(roster(t, h.desktop).Relays[0])
+	defer c.Close()
+	p, err := c.Rosters(ctxOf(t), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Top == nil || p.Top.Version != signed.Version {
+		t.Fatalf("the old hub serves version %v, want the sheet's, %d", p.Top, signed.Version)
+	}
+}
+
+// A hub that answers "try again in a moment" (#577, 18), as it holds pushes
+// while the recovery sheet is read elsewhere (relay/nethold.go), or fails as
+// with a disk it can't read, is busy, not one that says no: it is asked
+// again, and else said to be slow, not to turn the move down.
+func TestABusyHubIsNotSaidToTurnTheMoveDown(t *testing.T) {
+	wait := moveBusyWait
+	moveBusyWait = 10 * time.Millisecond
+	t.Cleanup(func() { moveBusyWait = wait })
+	for _, no := range []relay.NetRefusedError{
+		{Status: http.StatusServiceUnavailable, NetRefused: relay.NetRefused{Why: "the recovery sheet is being used; try again in a moment"}},
+		{Status: http.StatusInternalServerError, NetRefused: relay.NetRefused{Why: "the old hub couldn't read its WireGuard key"}},
+	} {
+		t.Run(strconv.Itoa(no.Status), func(t *testing.T) {
+			h := newHubHome(t)
+			was := pushMove
+			t.Cleanup(func() { pushMove = was })
+			tries := 0
+			pushMove = func(*relay.NetworkClient, context.Context, relay.RosterPush) (*network.HubYes, error) {
+				tries++
+				e := no
+				return nil, &e
+			}
+			old := roster(t, h.laptop).Relays[0]
+			o := hubOf(t, h.laptop)
+			err := h.laptop.MoveHub(ctxOf(t), h.admin, old.Address, o.entry(freeUDP(t)))
+			var refused *MoveRefusedError
+			if err == nil || errors.As(err, &refused) {
+				t.Fatalf("a hub that said %q is taken for one that turned the move down: %v", no.Why, err)
+			}
+			if tries < 2 {
+				t.Errorf("asked %d times", tries)
+			}
+		})
 	}
 }
