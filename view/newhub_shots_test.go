@@ -14,7 +14,8 @@ import (
 // TestShotsNewHub writes a new hub as Settings › Network shows it, with
 // frames of each change: the Hub section of a hub elsewhere, which goes
 // out of reach; the page that makes this computer the hub, as a kakel is
-// heard from and as a sheet is refused; the new recovery sheet; and the
+// heard from, as the old hub won't give its place up and as a sheet is
+// refused; the new recovery sheet; and the
 // question on another computer, its No, and Yes. Run with KAKEL_SHOTS and
 // DISPLAY set, as TestShots is.
 func TestShotsNewHub(t *testing.T) {
@@ -64,6 +65,13 @@ func TestShotsNewHub(t *testing.T) {
 		Missing: []string{"robin-office"}, Since: "18:40", Phones: true}
 	publish(st)
 	moving("heard")
+	// The old hub answers but won't give its place up: the sheet takes it.
+	st.Network.NewHub.Anyway = true
+	publish(st)
+	moving("anyway")
+	st.Network.NewHub.Anyway = false
+	publish(st)
+	settle()
 	// The old hub's name leads elsewhere: the page asks for this place's
 	// address, and then says so.
 	st.Network.NewHub.Home, st.Network.NewHub.AskWAN = "home.example.net", true
