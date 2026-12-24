@@ -229,12 +229,8 @@ func (a *app) secretsGoneCouldRead(readers, gone []string) {
 	a.secretsGoneCouldReadAs(readers, gone, false)
 }
 
-// secretsGoneCouldReadWait is secretsGoneCouldRead on a computer that the synced
-// secrets come to after it, as one that recovered the network.
-func (a *app) secretsGoneCouldReadWait(readers, gone []string) {
-	a.secretsGoneCouldReadAs(readers, gone, true)
-}
-
+// secretsGoneCouldReadAs is secretsGoneCouldRead, and wait says the synced
+// secrets come to this computer after it, as to one that recovered the network.
 func (a *app) secretsGoneCouldReadAs(readers, gone []string, wait bool) {
 	var read []string
 	for _, id := range gone {
