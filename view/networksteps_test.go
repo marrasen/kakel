@@ -549,7 +549,7 @@ func TestReachedOverIPv6SaysWhatItDoesNotShow(t *testing.T) {
 	tab, publish := stepsWindow(t, st)
 	settle()
 	says := openTexts(tab.pages)
-	for _, want := range []string{"Reached from outside over IPv6 only", "networks without IPv6 may not reach home", "Your router must forward"} {
+	for _, want := range []string{"Reached from outside over IPv6 only", "networks without IPv6 may not reach the hub", "Your router must forward"} {
 		if !strings.Contains(says, want) {
 			t.Errorf("%q isn't said: %s", want, says)
 		}
@@ -627,5 +627,18 @@ func TestTheLineNamesTheHubThatCantBeReached(t *testing.T) {
 	h.show(n, nil)
 	if h.top.Open() || strings.Contains(l.says.Text, "robin-desktop") {
 		t.Errorf("reached, it says %q, and the way on is open: %v", l.says.Text, h.top.Open())
+	}
+}
+
+// The hub in the office isn't told to be at home: what it can't test from
+// inside is said of the network the hub is on (#577, 9).
+func TestThePortForwardWordsDontSayHome(t *testing.T) {
+	for _, full := range []bool{true, false} {
+		h := newHubStanding(full)
+		for _, stands := range []string{hubNobody, hubSix} {
+			if s := h.meansOf(stands); strings.Contains(s, "home") {
+				t.Errorf("full %v, %s: %q", full, stands, s)
+			}
+		}
 	}
 }

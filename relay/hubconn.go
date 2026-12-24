@@ -35,6 +35,10 @@ const (
 	// hubBeatAgain is how long a beat waits for an answer the first time.
 	hubBeat      = 15 * time.Second
 	hubBeatAgain = time.Second
+	// hubBeatQuiet is how long after a beat was first said, with no answer
+	// to it or its tries, the hub is taken for quiet (hubBeats): its tries
+	// wait hubBeatAgain, and twice and four times that.
+	hubBeatQuiet = 7 * hubBeatAgain
 	hubIdle      = 30 * time.Second
 	// hubShake is how long a handshake may hear nothing.
 	hubShake = 5 * time.Second
@@ -116,29 +120,64 @@ func hubConfig(streamMost uint64) *quic.Config {
 // "I don't know this connection" (a stateless reset), and then it would
 // take hubIdle to notice. A beat that nothing answers is said again a few
 // times, as a hub that started again has many to answer at once.
-func hubBeats(c *quic.Conn, every time.Duration) {
+//
+// quiet, when not nil, is told that a beat went unanswered after all its tries,
+// some hubBeatQuiet after it was first said, and told again once the hub is
+// heard. Nothing is closed for it: on a bad line the hub may come back, and
+// the windows over it go on. The beats are what they were: nothing more is
+// sent for it.
+func hubBeats(c *quic.Conn, every time.Duration, quiet func(bool)) {
 	t := time.NewTicker(every)
 	defer t.Stop()
+	silent := false
+	tell := func(q bool) {
+		if q != silent {
+			silent = q
+			if quiet != nil {
+				quiet(q)
+			}
+		}
+	}
+	// back looks, while it is silent, whether the hub was heard since.
+	var back <-chan time.Time
+	heard := c.ConnectionStats().PacketsReceived
 	for {
 		select {
 		case <-c.Context().Done():
 			return
-		case <-t.C:
-			heard := c.ConnectionStats().PacketsReceived
-			for wait := hubBeatAgain; ; wait *= 2 {
-				_ = c.SendDatagram(make([]byte, 32))
-				if wait > 4*hubBeatAgain {
-					break
-				}
-				select {
-				case <-c.Context().Done():
-					return
-				case <-time.After(wait):
-				}
-				if c.ConnectionStats().PacketsReceived != heard {
-					break
-				}
+		case <-back:
+			if n := c.ConnectionStats().PacketsReceived; n != heard {
+				heard, back = n, nil
+				tell(false)
+			} else {
+				back = time.After(hubBeatAgain)
 			}
+			continue
+		case <-t.C:
+		}
+		heard = c.ConnectionStats().PacketsReceived
+		answered := false
+		for wait := hubBeatAgain; ; wait *= 2 {
+			_ = c.SendDatagram(make([]byte, 32))
+			if wait > 4*hubBeatAgain {
+				break
+			}
+			select {
+			case <-c.Context().Done():
+				return
+			case <-time.After(wait):
+			}
+			if n := c.ConnectionStats().PacketsReceived; n != heard {
+				heard, answered = n, true
+				break
+			}
+		}
+		switch {
+		case answered:
+			tell(false)
+		case !silent:
+			tell(true)
+			back = time.After(hubBeatAgain)
 		}
 	}
 }

@@ -891,10 +891,10 @@ func newHubStanding(full bool) *hubStanding {
 // how to try it.
 func (h *hubStanding) meansOf(stands string) string {
 	six := stands == hubSix
-	s := "kakel can't test the port forward from inside your home. "
+	s := "kakel can't test the port forward from inside the network the hub is on. "
 	if six {
 		s = "IPv6 doesn't need the port forward, so kakel doesn't know yet whether the forward works. " +
-			"Until it does, computers and phones on networks without IPv6 may not reach home. "
+			"Until it does, computers and phones on networks without IPv6 may not reach the hub. "
 	}
 	switch {
 	case h.full && six:

@@ -89,6 +89,9 @@ type NetNewHub struct {
 	Old  string
 	Port int
 	At   string
+	// Anyway says the old hub answers, and won't give its place up: only the
+	// recovery sheet takes it.
+	Anyway bool
 	// Heard are the kakels that swapped rosters with this one, and
 	// Missing the others. Since is when this kakel last reached the hub.
 	Heard, Missing []string
@@ -123,6 +126,9 @@ type becoming struct {
 	oldAt              []netip.Addr
 	oldLooked, askWAN  bool
 	wan, saidElsewhere string
+	// anyway says the old hub answers, and won't give its place up: it is
+	// taken with the recovery sheet alone (Take over anyway).
+	anyway bool
 }
 
 // Waits of a new hub. Tests shorten them.
@@ -155,6 +161,10 @@ var (
 	// may not be up yet, nor the new hub. Each wait after is twice as long,
 	// up to hubAskOften, which it stays at.
 	hubAskSoon, hubAskOften = 30 * time.Second, 10 * time.Minute
+	// hubStallFor is how long moving the hub here may keep failing, while
+	// the old hub answers, before kakel offers Take over anyway. A hub that is
+	// healthy and only slow gets the move through in that time.
+	hubStallFor = 2 * time.Minute
 	// hubPortOf is the port a hub that takes another's place has: the same
 	// one, which the others know. Tests run both on one computer, and
 	// pick another.
@@ -317,11 +327,19 @@ func (a *app) newHubStart() {
 		a.failed(what, a.hubCalledFirst(old)+" answers: use Move the hub here…, and nobody is asked anything.")
 		return
 	}
+	a.newHubBegin(old, false)
+}
+
+// newHubBegin has this kakel start becoming the hub in place of old. anyway
+// says old answers, and won't give its place up: then it takes the recovery
+// sheet.
+func (a *app) newHubBegin(old network.Relay, anyway bool) {
+	const what = "Couldn't start becoming the hub"
 	if _, err := a.hubFolderFor(old); err != nil {
 		a.failed(what, capital(err.Error()))
 		return
 	}
-	b := &becoming{old: old, name: a.hubCalled(old), since: a.hubSince(old), heard: map[string]bool{}}
+	b := &becoming{old: old, name: a.hubCalled(old), since: a.hubSince(old), heard: map[string]bool{}, anyway: anyway}
 	a.hub.becoming = b
 	if err := a.hubOpen(); err != nil {
 		a.hub.becoming, a.hub.problem = nil, ""
@@ -329,7 +347,11 @@ func (a *app) newHubStart() {
 		return
 	}
 	a.netProblem("newhub", nil)
-	log.Printf("hub: starting to take the place of %s: gathering", b.name)
+	if anyway {
+		log.Printf("hub: starting to take the place of %s, which answers and won't give it up: gathering", b.name)
+	} else {
+		log.Printf("hub: starting to take the place of %s: gathering", b.name)
+	}
 	a.hubLookOld(b)
 	// Somebody else may be the hub already, or be about to.
 	m := a.net.m
@@ -416,8 +438,12 @@ func (a *app) newHubGo(in NetworkNewHubGo) {
 	if b == nil || m == nil || a.net.busy != "" {
 		return
 	}
-	if h := a.net.relays[b.old.Address]; h != nil && h.reached {
+	if h := a.net.relays[b.old.Address]; h != nil && h.reached && !b.anyway {
 		a.netProblem("newhub", fmt.Errorf("now %s answers again. Click Cancel, and use Move the hub here…", b.name))
+		return
+	}
+	if in.Without && b.anyway {
+		a.netProblem("newhub", fmt.Errorf("%s answers still, so only your recovery sheet can take its place", b.name))
 		return
 	}
 	if !in.Without {
@@ -437,7 +463,10 @@ func (a *app) newHubGo(in NetworkNewHubGo) {
 				a.netProblem("newhub", err)
 				return
 			}
-			a.sheetListAsk(look, "Who stays in "+hubNetName(a.net.info.Name)+"?", "Make this computer the hub", false, func(look netmember.SheetLook) {
+			if b.anyway {
+				a.oldHubUnticked(&look, b.old)
+			}
+			a.sheetListAsk(look, "Who stays in "+hubNetName(a.net.info.Name)+"?", "Make this computer the hub", b.anyway, func(look netmember.SheetLook) {
 				a.newHubSheet(b, m, code, look)
 			}, func() {})
 		})
@@ -472,6 +501,98 @@ func (a *app) newHubGo(in NetworkNewHubGo) {
 
 const newHubBusy = "Making this computer the hub…"
 
+// oldHubUnticked leaves the kakel of the hub old unticked in look, the list
+// the recovery sheet signs: it won't give its place up, so it may be in a
+// thief's hands. Its user can tick it again.
+func (a *app) oldHubUnticked(look *netmember.SheetLook, old network.Relay) {
+	if old.Hub == nil || old.Hub.Device == "" {
+		return
+	}
+	if row := look.Row(old.Hub.Device); row != nil && !row.Fixed {
+		row.Keep = false
+	}
+}
+
+// hubMoveFailed takes that moving the hub here from old failed with err. It
+// offers Take over anyway when old answers and turned the move down, or kept
+// it from going through for hubStallFor: a hub that is only slow gets
+// through in that time. It reports whether it offered.
+func (a *app) hubMoveFailed(old network.Relay, name string, err error) bool {
+	if h := a.net.relays[old.Address]; h == nil || !h.reached {
+		a.hub.stuckSince = time.Time{}
+		return false
+	}
+	// One too old to move is to be updated first: Take over anyway is
+	// offered only once it hasn't been for hubStallFor, as for a slow one.
+	var no *netmember.MoveRefusedError
+	refused := errors.As(err, &no) && !no.Old
+	now := time.Now()
+	if a.hub.stuckSince.IsZero() || now.Sub(a.hub.stuckSince) > 10*hubStallFor {
+		// The first failure, or the first in a long while.
+		a.hub.stuckSince = now
+	}
+	if a.hub.declined || !refused && now.Sub(a.hub.stuckSince) < hubStallFor {
+		return false
+	}
+	a.hubOfferAnyway(old, name, err, refused)
+	return true
+}
+
+// hubOfferAnyway asks whether to take the place of the hub old, which answers
+// and won't give it up, with the recovery sheet. The question closes by itself
+// once the move goes through after all (hubMoveSettled).
+func (a *app) hubOfferAnyway(old network.Relay, name string, err error, refused bool) {
+	why := startSentence(name) + " answers, but turned the move down: " + err.Error() + "."
+	if !refused {
+		why = startSentence(name) + " answers, but hasn't taken the move in " + strconv.Itoa(int(hubStallFor/time.Minute)) + " minutes: " + err.Error() + "."
+	}
+	log.Printf("hub: %s won't give its place up: %v", name, err)
+	q := Ask{Title: "Take over from " + name + " anyway?", Icon: "network", Careful: true, Yes: "Take over anyway",
+		Text: why + "\n\n" +
+			"If it was stolen or broken into, your recovery sheet can take its place all the same. " +
+			"kakel also takes it off the network, unless you tick it again in the list that follows.\n\n" +
+			"If it is healthy after all, your network may go two ways for a while. Computers that haven't heard of the new hub keep to the old one. " +
+			"At home, they find the new hub within " + strconv.Itoa(int(hubAskOften/time.Minute)) + " minutes. " +
+			"Away, they find it once the hub's name leads here, or once you type this computer's address on them, with The hub's new address… in Settings › Network. " +
+			"Your phones need new codes."}
+	if a.hub.anyway != 0 && a.askChanges(a.hub.anyway, func(was *Ask) { was.Text = q.Text }) {
+		return
+	}
+	m := a.net.m
+	a.hub.anyway = a.askStays(q, func(ans AskAnswered) {
+		a.hub.anyway = 0
+		if !ans.Yes {
+			a.hub.declined = true
+			return
+		}
+		a.dropAsk(ans.ID)
+		if a.net.m != m {
+			return
+		}
+		if why := a.newHubWhy(); why != "" {
+			a.failed("Couldn't start becoming the hub", capital(why)+".")
+			return
+		}
+		r := a.net.roster
+		if r == nil || r.RelayByPin(old.Pin) == nil {
+			a.failed("Couldn't start becoming the hub", "The network has another hub by now.")
+			return
+		}
+		a.newHubBegin(*r.RelayByPin(old.Pin), true)
+		a.showNetwork()
+	})
+}
+
+// hubMoveSettled forgets that a move of the hub here failed, and closes Take
+// over anyway: the move went through, or the network has its hub another way.
+func (a *app) hubMoveSettled() {
+	a.hub.stuckSince = time.Time{}
+	if a.hub.anyway != 0 {
+		a.dropAsk(a.hub.anyway)
+		a.hub.anyway = 0
+	}
+}
+
 // newHubSheet goes on becoming the hub with code, and look, the list the
 // recovery sheet signs, as its user ticked it.
 func (a *app) newHubSheet(b *becoming, m *netmember.Member, code network.RecoveryCode, look netmember.SheetLook) {
@@ -500,8 +621,12 @@ func (a *app) newHubSign(b *becoming, look *netmember.SheetLook, keys sheetKeys,
 	var lost netmember.Lost
 	var problems []string
 	a.netProblem("newhub", nil)
+	hosts := slices.Clone(b.old.Hub.Hosts)
+	if b.anyway {
+		hosts = anywayHosts(hosts, a.hubHereWAN(b))
+	}
 	rl := network.Relay{Address: network.HubAddress(), Pin: srv.Pin(),
-		Hub: &network.Hub{Device: me, Port: port, Hosts: slices.Clone(b.old.Hub.Hosts), TCP: b.old.Hub.TCP}}
+		Hub: &network.Hub{Device: me, Port: port, Hosts: hosts, TCP: b.old.Hub.TCP}}
 	if key, ok := srv.WireGuardKey(); ok {
 		rl.WireGuard = &network.RelayWG{Key: key[:], Port: port}
 	}
@@ -558,6 +683,7 @@ func (a *app) newHubSign(b *becoming, look *netmember.SheetLook, keys sheetKeys,
 			return
 		}
 		elsewhere := a.hubElsewhere(b)
+		a.hubMoveSettled()
 		a.hubMovedHere(b)
 		a.hub.becoming = nil
 		if err != nil {
@@ -645,6 +771,32 @@ func (a *app) hubKeepQuietly(change func(k *hubKept)) {
 	}
 }
 
+// anywayHosts are the old hub's hosts, for a hub that takes its place
+// anyway: the old one answers still, and an address of its, as of a server
+// it is on, would lead every computer to it on and on. Names stay, as their
+// user moves them; an address goes, but for here, this place's own, which
+// takes its place when it is known.
+func anywayHosts(hosts []string, here netip.Addr) []string {
+	var out []string
+	dropped := false
+	for _, h := range hosts {
+		at, err := netip.ParseAddr(h)
+		if err == nil && (!here.IsValid() || at.Unmap() != here.Unmap()) {
+			dropped = true
+			continue
+		}
+		out = append(out, h)
+	}
+	if dropped && here.IsValid() && !slices.Contains(out, here.String()) {
+		out = append(out, here.String())
+	}
+	return out
+}
+
+// moveHub has the old hub give its place up. Tests swap it for an old hub
+// that won't.
+var moveHub = (*netmember.Member).MoveHub
+
 // hubMoveHere is Move the hub here…: both hubs are alive.
 func (a *app) hubMoveHere() {
 	const what = "Couldn't move the hub here"
@@ -663,6 +815,7 @@ func (a *app) hubMoveHere() {
 		return
 	}
 	m := a.net.m
+	a.hub.declined = false
 	q := Ask{Title: "Move the hub here?", Icon: "network",
 		Text: "This computer becomes " + hubNetName(a.net.info.Name) + "'s hub in place of " + name + ". Pick one that stays on. " +
 			"Your computers and phones find it by themselves.\n\n" + a.hubForwardWords(old.Hub.Port) +
@@ -682,7 +835,7 @@ func (a *app) hubMoveHere() {
 			rl := network.Relay{Address: network.HubAddress(), Pin: pin,
 				Hub: &network.Hub{Device: a.net.info.Device, Port: a.hubKept().Port, Hosts: slices.Clone(old.Hub.Hosts), TCP: old.Hub.TCP}}
 			a.netWithAdmin(what, "Moving the hub here…", func(ctx context.Context, m *netmember.Member, admin ed25519.PrivateKey) error {
-				if err := m.MoveHub(ctx, admin, old.Address, rl); err != nil {
+				if err := moveHub(m, ctx, admin, old.Address, rl); err != nil {
 					return err
 				}
 				return a.hubTakesOver(ctx, m)
@@ -722,14 +875,19 @@ func (a *app) hubMoveWent(m *netmember.Member, old network.Relay, name string, e
 	}
 	switch {
 	case err != nil && m.MovingHub() && !errors.Is(err, netmember.ErrNotMoved):
-		a.failed("The hub's move isn't over", "Not known yet whether "+name+" took it: "+err.Error()+". kakel goes on trying, also after it was closed.")
+		if !a.hubMoveFailed(old, name, err) {
+			a.failed("The hub's move isn't over", "Not known yet whether "+name+" took it: "+err.Error()+". kakel goes on trying, also after it was closed.")
+		}
 		a.hubMoveOn(m, old, name, hubMoveAgain)
 		return
 	case err != nil:
 		a.hub.port = 0
-		a.failed(what, capital(err.Error()))
+		if !a.hubMoveFailed(old, name, err) {
+			a.failed(what, capital(err.Error()))
+		}
 		return
 	}
+	a.hubMoveSettled()
 	if err := a.hubOpen(); err != nil {
 		a.failed("The hub moved here, but didn't start", capital(err.Error())+". Turn it on in Settings › Network once that is fixed.")
 		if r, rerr := m.Roster(); rerr == nil {
@@ -799,6 +957,7 @@ func (a *app) hubMoveOn(m *netmember.Member, old network.Relay, name string, wai
 			case a.net.m != m:
 				return
 			case !m.MovingHub():
+				a.hubMoveSettled()
 				log.Printf("hub: the move of the hub here is not tried again: the network has its hub another way")
 				return
 			case a.hub.becoming != nil:
@@ -813,10 +972,12 @@ func (a *app) hubMoveOn(m *netmember.Member, old network.Relay, name string, wai
 				}
 				if err != nil && m.MovingHub() && !errors.Is(err, netmember.ErrNotMoved) {
 					log.Printf("hub: the move of the hub here: %v", err)
+					a.hubMoveFailed(old, name, err)
 					a.hubMoveOn(m, old, name, hubMoveAgain)
 					return
 				}
 				if r, rerr := m.Roster(); err != nil && rerr == nil && r.RelayByPin(old.Pin) == nil {
+					a.hubMoveSettled()
 					log.Printf("hub: the move of the hub here ends: the network has its hub another way")
 					a.netKnows(r, m.Names())
 					return
@@ -1133,17 +1294,16 @@ func (a *app) netTellWatch(ctx context.Context, m *netmember.Member, nudge <-cha
 	}
 }
 
-// netHubAsks has the hub here go on asking, until ctx ends, whether
-// another took its place: as it started, nobody may have answered, nor the
-// new hub run yet. What answered can't tell that no other is the hub, as the
-// hub's addresses may lead back to this one: so it goes on, less and less
-// often.
+// netHubAsks goes on asking, until ctx ends, whether another hub took the
+// place of the one the roster names, less and less often. The hub here asks
+// so: as it started, nobody may have answered, nor the new hub run yet, and
+// the hub's addresses may lead back to this one. Every other kakel asks too,
+// while its hub answers: a hub that won't give its place up, taken over with
+// the recovery sheet, never tells it (#577). It finds the new hub on the LAN,
+// or once the hub's name leads there.
 func (a *app) netHubAsks(ctx context.Context, m *netmember.Member, soon, often time.Duration) {
 	for wait := soon; sleepFor(ctx, wait); wait = min(2*wait, often) {
-		r, err := m.Roster()
-		if err != nil || !slices.ContainsFunc(r.Relays, func(rl network.Relay) bool {
-			return rl.Hub != nil && rl.Hub.Device == m.Told().Device
-		}) {
+		if r, err := m.Roster(); err != nil || !slices.ContainsFunc(r.Relays, func(rl network.Relay) bool { return rl.Hub != nil }) {
 			continue
 		}
 		a.netAskNewHubs(ctx, m)
@@ -1502,7 +1662,7 @@ func (a *app) newHubState(n *NetworkState) {
 	}
 	n.HubAsk, n.HubNo = show(a.net.hubAsk), show(a.net.hubNo)
 	if b := a.hub.becoming; b != nil {
-		nh := &NetNewHub{Old: startSentence(b.name), Port: a.hub.port, At: hubAtHome(a.hub.port), Since: hubSinceWords(b.since, time.Now())}
+		nh := &NetNewHub{Old: startSentence(b.name), Port: a.hub.port, At: hubAtHome(a.hub.port), Since: hubSinceWords(b.since, time.Now()), Anyway: b.anyway}
 		nh.Phones = a.net.roster != nil && len(a.net.roster.Phones) > 0
 		for _, d := range a.net.roster.Devices {
 			if d.ID == a.net.info.Device || b.old.Hub != nil && d.ID == b.old.Hub.Device {

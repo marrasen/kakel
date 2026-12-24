@@ -351,7 +351,7 @@ yet*, with *It didn't work*, and *Reached from outside: \<computer\>, today at
 14:02*, or *Reached from outside over IPv6 only: …*, which is no proof of the port
 forward. **Change router and address…** goes through those two steps again, however
 the hub stands. Never *works* before somebody came in: kakel *can't test the port forward
-from inside your home*. Windows is named only on Windows.
+from inside the network the hub is on*: at the office too, not only at home. Windows is named only on Windows.
 
 The hub can run in the desktop's own kakel.
 On the network's page its section is **This computer's hub**, with the switch *This

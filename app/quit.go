@@ -1,6 +1,7 @@
 package app
 
 import (
+	"crypto/ed25519"
 	"slices"
 	"strings"
 	"sync"
@@ -10,6 +11,7 @@ import (
 	"github.com/marrasen/gunim/geom"
 	"github.com/marrasen/kakel/jobs"
 	"github.com/marrasen/kakel/machines"
+	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/settings"
 	"github.com/marrasen/kakel/words"
 )
@@ -132,6 +134,9 @@ func (a *app) hangUp() {
 	// The kakels online now were seen now: kept, so "last seen" says so
 	// after kakel starts again.
 	a.netSeenNow()
+	// Last, the hubs hear goodbye, so the others see this computer go offline
+	// at once, also as it is switched off.
+	defer a.netGoodbye()
 	// Agent shares stay on in the settings: on as kakel starts again.
 	a.leaveAgents()
 	var closers []func() error
@@ -162,6 +167,17 @@ func (a *app) hangUp() {
 	select {
 	case <-done:
 	case <-time.After(hangUpWait):
+	}
+}
+
+// netGoodbye closes this kakel's connections to the hubs, saying goodbye.
+// Without it a hub would see this computer online until it had been silent
+// for 30 seconds.
+func (a *app) netGoodbye() {
+	if m := a.net.m; m != nil {
+		if k := m.KeysNow(); k.Device != nil {
+			netmember.HubPool().CloseKey(k.Device.Public().(ed25519.PublicKey))
+		}
 	}
 }
 

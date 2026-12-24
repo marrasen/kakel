@@ -58,6 +58,9 @@ type NetworkClient struct {
 	// what its addresses lead to, and, an admin, takes the phones' status (EventPhones). A
 	// relay too old to know either ignores it.
 	Phones bool
+	// Names names a kakel by its device ID, as a stream to it that breaks
+	// says (FarLostError); "" or a nil Names names none.
+	Names func(device string) string
 
 	once   sync.Once
 	dialer Dialer
@@ -424,7 +427,7 @@ func (c *NetworkClient) Control(ctx context.Context) (*NetControl, error) {
 func (n *NetControl) Next(ctx context.Context) (NetEvent, error) {
 	_, b, err := n.ws.Read(ctx)
 	if err != nil {
-		return NetEvent{}, err
+		return NetEvent{}, hubLost(ctx, err)
 	}
 	var e NetEvent
 	if err := json.Unmarshal(b, &e); err != nil {
@@ -434,6 +437,30 @@ func (n *NetControl) Next(ctx context.Context) (NetEvent, error) {
 		n.c.tickets.note(e.Knock)
 	}
 	return e, nil
+}
+
+// HubLostError says the control socket to a hub broke under it, with no word
+// from the hub: it went off, stood down for another, or the way to it broke.
+// In its own words, "failed to get reader: failed to read frame header: EOF",
+// which says nothing to a person. Err is those words, for the log.
+type HubLostError struct{ Err error }
+
+func (e *HubLostError) Error() string {
+	return "the connection to the hub broke, and it hasn't answered since: it may be off, or another computer may have taken its place"
+}
+
+func (e *HubLostError) Unwrap() error { return e.Err }
+
+// hubLost is err, from reading the control socket, in words: one the hub
+// closed with a word of its own, or ctx ending, is as it is.
+func hubLost(ctx context.Context, err error) error {
+	if ctx.Err() != nil || websocket.CloseStatus(err) != -1 || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	if ne, ok := errors.AsType[net.Error](err); ok && ne.Timeout() {
+		return err
+	}
+	return &HubLostError{Err: err}
 }
 
 // Close closes the control socket.
@@ -464,7 +491,9 @@ func (c *NetworkClient) Join(ctx context.Context, device string) (net.Conn, erro
 		}
 		return nil, fmt.Errorf("hub %s: %w", c.where(), err)
 	}
-	return stream(ws, linkAddr(device)), nil
+	conn := stream(ws, linkAddr(device)).(*wsConn)
+	conn.device, conn.names = device, c.Names
+	return conn, nil
 }
 
 // openAgain opens the WebSocket at to with d, and once more when the

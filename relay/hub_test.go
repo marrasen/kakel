@@ -709,7 +709,7 @@ func TestHubCrashIsNoticedByItsReset(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	start := time.Now()
 	// The beat, which comes every hubBeat.
-	go hubBeats(l.c, 50*time.Millisecond)
+	go hubBeats(l.c, 50*time.Millisecond, nil)
 	select {
 	case <-l.c.Context().Done():
 	case <-time.After(5 * time.Second):
