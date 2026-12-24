@@ -77,6 +77,11 @@ type SecretsReport struct {
 	// says which, by their IDs in the vault file, and why (WhyNotSynced).
 	Here int
 	Out  []SecretOut
+	// List is what it found of the list of what removed computers could
+	// read (secretchange.go), and Records the synced record of each item of
+	// the vault file, and of each kept here, by item ID.
+	List    ListReport
+	Records map[string]string
 }
 
 // SecretOut is an item of the vault file that stays on this computer though it
@@ -265,6 +270,19 @@ type settling struct {
 	hist   []*network.Roster
 	heads  []network.SignedHead
 	called func(id string) string
+	// dt is how much of the time since the last settling counts, as age
+	// counts it.
+	dt int64
+	// waiting are the records that wait for a key, and gone and top what
+	// the roster versions here say of the computers removed (removedHere).
+	// Where they don't go back to the first, firstKey is the newest key of the
+	// first held, 0 where they do; earlier are the removals taken as before
+	// that first (listTaken).
+	waiting  map[string]bool
+	gone     map[string]uint64
+	top      uint64
+	firstKey uint64
+	earlier  map[string]bool
 }
 
 // secretsNotes is what this kakel notes of the synced secrets for itself, in
@@ -278,6 +296,10 @@ type secretsNotes struct {
 	// Wrote is, by record, a version made here from the vault file and put in
 	// the store, that the file doesn't say yet.
 	Wrote map[string]wroteNote `json:"wrote,omitempty"`
+	// Epoch is, by record, the oldest secrets key a copy of it was seen
+	// sealed with here: a computer removed that held that key could read it
+	// (secretchange.go).
+	Epoch map[string]uint64 `json:"epoch,omitempty"`
 }
 
 // wroteNote is a version made here from the vault file, as the store got it
@@ -320,7 +342,7 @@ func (m *Member) secretsNotes() (secretsNotes, error) {
 		log.Printf("network: the notes of the synced passwords, notes and SSH keys don't read, and are started anew")
 		return n, nil
 	}
-	for part, into := range map[string]any{"tick": &n.Tick, "gone": &n.Gone, "wrote": &n.Wrote} {
+	for part, into := range map[string]any{"tick": &n.Tick, "gone": &n.Gone, "wrote": &n.Wrote, "epoch": &n.Epoch} {
 		if v, ok := parts[part]; ok && json.Unmarshal(v, into) != nil {
 			log.Printf("network: the notes of the synced passwords, notes and SSH keys don't read (%s): what does is kept", part)
 		}
@@ -366,7 +388,9 @@ func (m *Member) settleSecrets(u Unlocked, f SecretsFile) (SecretsReport, error)
 	if err := st.load(); err != nil {
 		return rep, err
 	}
-	// The pages of the histories are settled apart from the items (#517).
+	// The list of what removed computers could read, and the pages of the
+	// histories, are settled apart from the items (#517, #577).
+	list := st.takeList()
 	hist, _ := st.takePages()
 	// apart are the earlier values each record keeps of what was split off
 	// it in this settling: both changes made apart are in its History.
@@ -628,6 +652,11 @@ func (m *Member) settleSecrets(u Unlocked, f SecretsFile) (SecretsReport, error)
 			return rep, err
 		}
 	}
+	st.waiting = waiting
+	st.noteEpochs(waiting, splitFrom)
+	if err := st.settleList(list); err != nil {
+		return rep, err
+	}
 	for id, cs := range settled {
 		if _, w := waiting[id]; w {
 			continue
@@ -737,6 +766,8 @@ func (m *Member) settleSecrets(u Unlocked, f SecretsFile) (SecretsReport, error)
 	if err := f.ApplySync(view.Saves, change); err != nil {
 		return rep, err
 	}
+	st.listItems(waiting)
+	rep.Records = recordsOf(change, view, r.Network)
 	// The file says all that was made from it now.
 	st.notes.Wrote = nil
 	if err := m.putSecretsNotes(st.notes); err != nil {
@@ -1078,6 +1109,7 @@ func (st *settling) age() {
 		dt = min(max(st.now-st.notes.Tick, 0), mostJump.Milliseconds())
 	}
 	st.notes.Tick = max(st.notes.Tick, st.now)
+	st.dt = dt
 	gone := map[string]int64{}
 	for _, id := range slices.Sorted(maps.Keys(st.final)) {
 		end := st.final[id]

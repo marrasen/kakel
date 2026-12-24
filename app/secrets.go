@@ -763,6 +763,10 @@ func (a *app) publishVault() {
 		s.LockAfter = v.LockAfter()
 	}
 	opened := s.Open && !a.st.Secrets.Open
+	// Whoever publishes a change reads History again: a read of the files
+	// that comes back later finds the list as it was, and wouldn't.
+	s.histories = a.st.Secrets.histories
+	changed := !secretsSame(a.st.Secrets, s)
 	a.st.Secrets = s
 	if !s.Open {
 		// Locked, what History showed is forgotten, with the page.
@@ -771,6 +775,9 @@ func (a *app) publishVault() {
 		}
 	}
 	a.publishHistory()
+	if changed && s.Open {
+		a.historyAgain()
+	}
 	a.sshKeysShown(v, s.Open)
 	if s.Open && v.Unread() {
 		// What was read before, as the files were busy: read again once
@@ -835,8 +842,6 @@ func (a *app) readVault(v *secrets.Vault) {
 			a.publishVault()
 			if secretsSame(was, a.st.Secrets) {
 				a.quiet = true
-			} else {
-				a.historyAgain()
 			}
 			if a.vaultRead.again {
 				a.vaultRead.again = false

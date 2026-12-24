@@ -182,6 +182,21 @@ type secretsSync struct {
 	// local is what is kept on disk (secretslocal.go).
 	local secretsLocal
 	read  bool
+	// records are the synced records of the items, by item ID, and
+	// handed is the list as the last look handed it in: what comes back
+	// stamps the ticks made here that it held (SecretChange.Sent).
+	handed network.SecretChange
+	// listGone and listUnknown the records on the list gone for good and
+	// unknown here, as the last settling found them: nil before one
+	// (secretschange.go). listEarlier are the removals on it from before
+	// what this computer's roster versions go back to. reminding are the
+	// computers on the list asked about now.
+	records                            map[string]string
+	listGone, listUnknown, listEarlier []string
+	reminding                          map[string]*reminder
+	// toldTooLarge says the user was told that the list is too long to
+	// sync.
+	toldTooLarge bool
 }
 
 // secretsLooked is what a look found, off the program's goroutine.
@@ -237,15 +252,20 @@ func (a *app) secretsLook() {
 	}
 	counts := a.net.counts
 	tried, edits := maps.Clone(a.heldKeys.tried), a.heldKeys.edits
+	// The list as this computer knows it, a copy of its own: joined with
+	// the others' as the look settles (secretschange.go).
+	a.secretsLocalRead()
+	list := a.changeSet().Tidy()
+	a.sync.handed = list
 	go func() {
-		out := a.secretsLookOff(m, v, info, tried)
+		out := a.secretsLookOff(m, v, info, tried, list)
 		out.counts, out.edits = counts, edits
 		a.toLoop(func() { a.secretsLooked(m, out) })
 	}()
 }
 
 // secretsLookOff is the part of secretsLook off the program's goroutine.
-func (a *app) secretsLookOff(m *netmember.Member, v *secrets.Vault, info netmember.Info, tried map[string]bool) secretsLooked {
+func (a *app) secretsLookOff(m *netmember.Member, v *secrets.Vault, info netmember.Info, tried map[string]bool, list network.SecretChange) secretsLooked {
 	var out secretsLooked
 	out.stand = m.SecretsNow()
 	out.tried = tried
@@ -271,7 +291,7 @@ func (a *app) secretsLookOff(m *netmember.Member, v *secrets.Vault, info netmemb
 			// with the file kakel reads to sign in with it (#516).
 			out.adopted, out.stays = a.adoptKeyFiles(v, tried)
 			// What the others brought is noted as it is written (syncFile).
-			out.rep, out.err = m.SettleSecrets(u, a.syncFile(v))
+			out.rep, out.err = m.SettleSecretsList(u, a.syncFile(v), list)
 			out.settled = out.err == nil
 			// One key file's passphrase made an SSH key on two computers
 			// at once is one SSH key, sent as such at the next look.
@@ -358,13 +378,11 @@ func (a *app) secretsLooked(m *netmember.Member, out secretsLooked) {
 	if out.rep.Sent > 0 || out.mended {
 		a.netKickAll()
 	}
-	came := false
 	switch {
 	case out.settled:
 		s.err = nil
 		if out.rep.Waiting == 0 && out.rep.WaitHere == 0 && !a.secretsUnsent() && a.secretsSetAside() == 0 {
 			s.checked = time.Now()
-			came = true
 			for _, id := range s.had {
 				if a.net.online[id] {
 					if s.same == nil {
@@ -380,10 +398,8 @@ func (a *app) secretsLooked(m *netmember.Member, out secretsLooked) {
 			// What came is in the file: the list reads it again.
 			a.showVault()
 		}
-		if came {
-			// Once what came is among the items: the list is made of those.
-			a.secretsCameHere()
-		}
+		// The list, as the others have it too.
+		a.secretsListCame(out.rep)
 	case out.err != nil && !errors.Is(out.err, netmember.ErrSecretsOff) && !errors.Is(out.err, netmember.ErrNotReader):
 		s.err = out.err
 		s.look = errors.Is(out.err, netmember.ErrSecretsNew)
@@ -401,6 +417,11 @@ func (a *app) secretsLooked(m *netmember.Member, out secretsLooked) {
 	}
 	if s.refused != "" && m.Told().SecretsAsk != nil && !out.stand.Here {
 		a.secretsRefused(m)
+	}
+	if !out.stand.Here {
+		// Syncing is off here: no settling comes to ask about the list,
+		// so a question open as kakel ended is asked again now.
+		a.remindChange()
 	}
 	for id := range s.refusedHere {
 		// Refused here, and let in on another computer at the same time:
@@ -627,7 +648,7 @@ func (a *app) secretsSyncState() SecretsSync {
 	if c := a.secretsChangeState(); c != nil {
 		out.Change = c
 		out.News = append(out.News, SecretsNews{Kind: NewsChange,
-			Text:   fmt.Sprintf("%s could read %d of these. %s ticked off.", c.Device, c.Total, isAre(c.Ticked)),
+			Text:   fmt.Sprintf("%s could read %d of these. %s ticked off.", c.Device, c.Total, isAre(c.Ticked)) + elsewhereSaid(c.Elsewhere),
 			Button: "Show"})
 	}
 	out.ShowChange = s.showChange
@@ -951,7 +972,7 @@ func (a *app) secretsRefused(m *netmember.Member) {
 	by := a.kakelListed(a.sync.refused)
 	a.sync.words, a.sync.fresh = "", false
 	log.Printf("network: %s refused to give this computer the synced passwords, notes and SSH keys", by)
-	a.netStep(func(ctx context.Context) error { return m.StopAsking(ctx) }, func(err error) {
+	a.netStep(func(ctx context.Context) error { return m.AskRefused(ctx) }, func(err error) {
 		if err != nil {
 			log.Printf("network: take back the question to be let in to the synced passwords, notes and SSH keys: %v", err)
 		}
@@ -980,7 +1001,15 @@ func (a *app) secretsSyncOff() {
 		return
 	}
 	if !a.sync.stand.Here {
-		a.secretsSyncShown()
+		// No question, as after a refusal: the yes that came with the
+		// last one goes all the same, so no later let-in syncs without
+		// asking.
+		a.netStep(func(ctx context.Context) error { return m.StopAsking(ctx) }, func(err error) {
+			if err != nil {
+				a.failed("Couldn't turn it off", secretsWhy(err))
+			}
+			a.secretsSyncShown()
+		})
 		return
 	}
 	a.withSecrets("Couldn't turn it off", func(v *secrets.Vault) error {
@@ -1308,6 +1337,13 @@ func (a *app) handleSecretsSync(in any) bool {
 			a.sync.twice, a.sync.added, a.sync.split = nil, 0, ""
 		case NewsChange:
 			a.sync.showChange = false
+			// The list was shown: its computers aren't asked about here
+			// again.
+			var keys []string
+			for _, r := range a.changeOpen() {
+				keys = append(keys, r.Key())
+			}
+			a.changeSeen(keys...)
 		}
 	case KeepSecretHere:
 		a.keepSecretHere(in.ID, in.OthersKeep)
@@ -1320,7 +1356,7 @@ func (a *app) handleSecretsSync(in any) bool {
 	case TickSecretChange:
 		a.tickSecretChange(in.ID, in.On)
 	case TickAllSecretChanges:
-		a.tickAllSecretChanges()
+		a.tickAllSecretChanges(in.Off)
 	default:
 		return false
 	}
@@ -1393,4 +1429,13 @@ func isAre(n int) string {
 		return "1 is"
 	}
 	return itoa(n) + " are"
+}
+
+// elsewhereSaid says that n more on the list, not ticked off, are on the
+// user's other computers: "" for none.
+func elsewhereSaid(n int) string {
+	if n == 0 {
+		return ""
+	}
+	return " " + words.ManyOf(n, "more is", "more are") + " on your other computers."
 }

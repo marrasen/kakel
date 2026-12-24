@@ -187,6 +187,11 @@ type contents struct {
 	// Here notes, for each computer that keeps items on itself only, how
 	// many: no name, and no value (here.go, hereNote).
 	Here []hereNote `json:"here,omitempty"`
+
+	// Joined are the joins of copies of one SSH key made in the last 30
+	// days, by item ID (JoinedInto): so another kakel on the same file
+	// follows a join it didn't make.
+	Joined []joinNote `json:"joined,omitempty"`
 }
 
 // ErrLocked says the vault has not been opened yet.
@@ -212,8 +217,9 @@ type Vault struct {
 	// (HoldAdoption).
 	holding map[string]int
 	// joined are the items that went as they were joined into another, by
-	// the ID of that one (JoinedInto): only while it is open.
+	// the ID of that one (JoinedInto), and joins those the file notes.
 	joined map[string]string
+	joins  []joinNote
 	// unread says the last look at the files didn't read them, as another
 	// process held them: what was read before stands (Unread).
 	unread bool
@@ -528,6 +534,7 @@ func (v *Vault) readContents(data []byte) error {
 	v.synced = c.Synced
 	v.notes = c.Here
 	v.saves = c.Saves
+	v.takeJoins(c.Joined)
 	v.seen = max(v.seen, c.Saves)
 	v.lockAfter = time.Duration(c.LockAfter) * time.Second
 	v.touch()
@@ -620,6 +627,7 @@ func (v *Vault) refresh() {
 	v.synced = c.Synced
 	v.notes = c.Here
 	v.saves = c.Saves
+	v.takeJoins(c.Joined)
 	v.lockAfter = time.Duration(c.LockAfter) * time.Second
 }
 
@@ -708,6 +716,7 @@ func (v *Vault) Lock() {
 	}
 	v.items = nil
 	v.synced = nil
+	v.joins = nil
 	for i := range v.here {
 		v.here[i].Value = ""
 	}
@@ -1403,7 +1412,9 @@ func (v *Vault) save() error {
 			items[i].Kind = PhoneKey // isVaultKey
 		}
 	}
-	raw, err := json.Marshal(contents{Saves: v.saves, LockAfter: int64(v.lockAfter / time.Second), Entries: items, Synced: v.synced, Here: notes})
+	now := time.Now()
+	v.joins = slices.DeleteFunc(slices.Clone(v.joins), func(j joinNote) bool { return joinOld(j, v.saves, now) })
+	raw, err := json.Marshal(contents{Saves: v.saves, LockAfter: int64(v.lockAfter / time.Second), Entries: items, Synced: v.synced, Here: notes, Joined: v.joins})
 	if err != nil {
 		v.saves = was
 		return fmt.Errorf("secrets: write %s: %w", v.path, err)

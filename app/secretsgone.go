@@ -84,6 +84,7 @@ func (a *app) watchGone(w goneWatch) {
 		err = os.MkdirAll(filepath.Dir(path), 0o700)
 	}
 	if err == nil {
+		a.goneWatches.Add(1)
 		err = os.WriteFile(path, b, 0o600)
 	}
 	if err != nil {
@@ -105,29 +106,35 @@ func (a *app) watchGoneOf(m *netmember.Member, me string, had []string) goneWatc
 }
 
 // unwatchGone takes the file away, once the change didn't stand or its list is
-// made, off the program's goroutine.
+// made: off the program's goroutine, and only once the list is on the disk, so
+// that no stop between loses it, nor makes it twice (#577).
 func (a *app) unwatchGone() {
 	path, err := a.goneWatchPath()
 	if err != nil {
 		return
 	}
-	go func() {
+	gen := a.goneWatches.Load()
+	a.secretsLocalSaveThen(func() {
+		if a.goneWatches.Load() != gen {
+			// Another change kept the file anew since: it is that one's.
+			return
+		}
 		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			log.Printf("network: take away who could open the synced secrets before the change: %v", err)
 		}
-	}()
+	})
 }
 
-// goneListed makes the list of what those of gone that were among w's readers
-// could read, and takes the file away.
+// goneListed puts those of gone that were among w's readers on the list of
+// what they could read, and takes the file away.
 func (a *app) goneListed(w goneWatch, gone []string) {
-	a.secretsGoneCouldReadAs(w.Readers, gone, w.Wait)
+	a.secretsGoneCouldRead(w.Readers, gone)
 	a.unwatchGone()
 }
 
 // goneAfterStart makes the list for a change that kakel ended in, once m, its
-// network, is open: of those it dropped, the ones the list doesn't name yet.
-// The file is read here, as the network opens.
+// network, is open: of those it dropped, the ones the list doesn't have yet, by
+// their IDs (#577). The file is read here, as the network opens.
 func (a *app) goneAfterStart(m *netmember.Member) {
 	path, err := a.goneWatchPath()
 	if err != nil {
@@ -149,17 +156,8 @@ func (a *app) goneAfterStart(m *netmember.Member) {
 		// Another network's, or none yet: left for its own.
 		return
 	default:
-		gone := w.goneIn(r)
-		a.secretsLocalRead()
-		if c := a.sync.local.Change; c != nil {
-			gone = slices.DeleteFunc(gone, func(id string) bool { return slices.Contains(c.Devices, a.kakelCalled(id)) })
-		}
-		if w.Wait && !m.SecretsNow().Here {
-			// A recovery that didn't let this computer in to them: it has
-			// nothing to list.
-			gone = nil
-		}
-		a.secretsGoneCouldReadAs(w.Readers, gone, w.Wait)
+		gone := slices.DeleteFunc(w.goneIn(r), a.changeHas)
+		a.secretsGoneCouldRead(w.Readers, gone)
 	}
 	a.unwatchGone()
 }

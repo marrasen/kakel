@@ -2793,9 +2793,24 @@ does; the Window Log says why.
   could read them is removed before you are done, the list takes in what it
   could read too, and what was deleted since the first: what you changed with
   **Edit** is ticked off again, as that one could read the new password; what
-  you ticked yourself stays ticked. The list is kept only on the computer
-  that removed it, and is lost with that computer: if that one is lost too
-  before you are done, change the rest from memory.
+  you ticked yourself stays ticked. Each of your computers that has your
+  passwords, notes and SSH keys has the same list, and asks you about it once.
+  A tick on one shows on the others. **All of them are changed** ticks off
+  what that computer shows: if another computer has items this one hasn't
+  got yet, the line says *2 more are on your other computers*, and the list
+  stays until those are ticked off too. Taking the tick off **All of them are
+  changed** unticks what you ticked by hand, not what **Edit** ticked; where
+  a click would change nothing, it is greyed out and says why. So the
+  list stays if the computer that removed is lost too. Once all is ticked off,
+  the list goes, and comes back if a tick is taken off on another computer,
+  or an item it could read comes in late. An earlier value put back from
+  History is no longer ticked off, as the removed computer may have read it.
+  The list holds no name and no password: only which items are on it, sealed
+  like them, so a computer removed can't read it, nor say that you are done,
+  nor put a computer on it. A computer recovered from a newer sheet keeps a
+  removal from before it too, as *a computer removed earlier* where it has
+  no name. Each network has a list of its own. With syncing off, the list is
+  kept on that computer alone.
 - **Turning it off** on a computer leaves its passwords, notes and SSH keys there, and
   the others keep their copies. What you change on one no longer reaches the
   other.

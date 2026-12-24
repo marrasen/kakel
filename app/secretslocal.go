@@ -7,10 +7,12 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 
 	"github.com/marrasen/kakel/conf"
 	"github.com/marrasen/kakel/internal/newfile"
+	"github.com/marrasen/kakel/network"
 )
 
 // What this computer keeps of syncing the secrets, on its own disk: in
@@ -37,9 +39,26 @@ type secretsLocal struct {
 	// before (secretsfirst.go).
 	Places    map[string][]string `json:"places,omitempty"`
 	PlaceFrom map[string]string   `json:"placeFrom,omitempty"`
-	// Change is what a computer removed could read, to change, nil for
-	// none (secretschange.go).
-	Change *changeList `json:"change,omitempty"`
+	// Lists are the lists of what removed computers could read, by network
+	// ID, as this computer knows each, with the ticks made here that the
+	// others may not have yet: the same on every computer of the network
+	// that syncs the secrets, and this computer's alone where syncing is
+	// off (secretschange.go). The file goes by the vault, which may go from
+	// one network to another: no network's list goes to another. Seen
+	// are the computers on it whose question the user saw here
+	// (network.ChangeRemoved.Key). Change is the list as a kakel kept it
+	// before lists were synced, to carry over.
+	// Settled are the computers on it that a settling put together with
+	// the others' copies: before, this computer may lack what the others
+	// know of it, and doesn't call it done.
+	Lists   map[string]network.SecretChange `json:"lists,omitempty"`
+	Seen    []string                        `json:"seen,omitempty"`
+	Settled []string                        `json:"settled,omitempty"`
+	Change  *changeList                     `json:"change,omitempty"`
+	// Edited are the items changed with Edit whose records the list didn't
+	// have yet, by item ID, each with when, in Unix seconds: the next
+	// settling that says the record ticks it off (editsCame).
+	Edited map[string]int64 `json:"edited,omitempty"`
 	// Refused is the kakel that refused this one's question to be let in,
 	// by device ID, until the switch is turned on again or it is let in.
 	Refused string `json:"refused,omitempty"`
@@ -86,7 +105,15 @@ func (a *app) secretsLocalRead() {
 // waits for the disk: what it holds is taken now, and a write taken later
 // goes over it. A failure is logged: what it holds is for the user's sake,
 // and nothing is lost by it that the vault holds.
-func (a *app) secretsLocalSave() {
+//
+// The list in the file is joined with the one written there, as another kakel
+// on the same vault file may have written its ticks meanwhile.
+func (a *app) secretsLocalSave() { a.secretsLocalSaveThen(nil) }
+
+// secretsLocalSaveThen is secretsLocalSave, and then, once what it holds is on
+// the disk, by this write or a later one, then runs, off the program's
+// goroutine. Where the write failed it doesn't.
+func (a *app) secretsLocalSaveThen(then func()) {
 	a.secretsLocalRead()
 	path, err := a.secretsLocalPath()
 	var b []byte
@@ -107,17 +134,60 @@ func (a *app) secretsLocalSave() {
 		defer w.mu.Unlock()
 		if n < w.wrote {
 			// A later one is on the disk already.
+			if w.ok && then != nil {
+				then()
+			}
 			return
 		}
 		w.wrote = n
 		err := os.MkdirAll(filepath.Dir(path), 0o700)
 		if err == nil {
-			err = newfile.Replace(path, b, 0o600)
+			err = newfile.Replace(path, joinedLocal(path, b), 0o600)
 		}
-		if err != nil {
+		if w.ok = err == nil; err != nil {
 			log.Printf("secrets: keep what syncing keeps here: %v", err)
+			return
+		}
+		if then != nil {
+			then()
 		}
 	})
+}
+
+// joinedLocal is b, what the file is to hold, with the list in it joined with
+// the one the file at path holds, and the computers seen there: another kakel
+// on the same vault file may have written them. b as it is where the file
+// doesn't read.
+func joinedLocal(path string, b []byte) []byte {
+	disk, err := newfile.ReadShared(path)
+	if err != nil {
+		return b
+	}
+	var was, now secretsLocal
+	if json.Unmarshal(disk, &was) != nil || json.Unmarshal(b, &now) != nil || len(was.Lists) == 0 && len(was.Seen) == 0 && len(was.Settled) == 0 {
+		return b
+	}
+	for net, c := range was.Lists {
+		if now.Lists == nil {
+			now.Lists = map[string]network.SecretChange{}
+		}
+		now.Lists[net] = network.JoinChange(c, now.Lists[net])
+	}
+	for _, k := range was.Seen {
+		if !slices.Contains(now.Seen, k) {
+			now.Seen = append(now.Seen, k)
+		}
+	}
+	for _, k := range was.Settled {
+		if !slices.Contains(now.Settled, k) {
+			now.Settled = append(now.Settled, k)
+		}
+	}
+	out, err := json.MarshalIndent(now, "", "  ")
+	if err != nil {
+		return b
+	}
+	return out
 }
 
 // localWrites are the writes of the file under way: one at a time, the
@@ -126,4 +196,6 @@ type localWrites struct {
 	mu           sync.Mutex
 	wg           sync.WaitGroup
 	taken, wrote uint64
+	// ok says the last write got to the disk.
+	ok bool
 }

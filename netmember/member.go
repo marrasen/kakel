@@ -104,6 +104,11 @@ type Info struct {
 	// SecretsAsk is this kakel's question to be let in to the synced secrets,
 	// which its device record carries, nil for none.
 	SecretsAsk *VaultAsk `json:"secretsAsk,omitempty"`
+	// SecretsRefused says that another computer refused this kakel's question,
+	// and that the yes its user gave with it waits for a sync to say whether a
+	// computer let it in at the same moment: if none did, it is taken back
+	// (AskRefused).
+	SecretsRefused bool `json:"secretsRefused,omitempty"`
 	// SecretsNo are the questions to be let in to the synced secrets that this
 	// kakel's user refused, as RefuseSecrets keeps them: its device record
 	// carries them, so the computer that asked can say so.
@@ -310,6 +315,9 @@ type Member struct {
 	// secretsNews is what OnSecretsCame set (secretrecords.go).
 	secretsMu   sync.Mutex
 	secretsNews atomic.Pointer[func()]
+	// secretsList is the list of what removed computers could read as the
+	// app last handed it, under secretsMu (secretchange.go).
+	secretsList network.SecretChange
 	// secretsOut are the items of the vault file that can't be synced, as the
 	// last settling found, so that each is logged once.
 	secretsOut map[string]SecretOut

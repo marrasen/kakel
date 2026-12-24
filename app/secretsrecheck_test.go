@@ -80,7 +80,7 @@ func TestASecondRemovalUnticksWhatTheSecondComputerCouldRead(t *testing.T) {
 	putNow(t, desk, PutSecret{Name: "Mail", Kind: secrets.Password, Value: "m"})
 	waitAll(t, "Mail on the laptop", func() bool { lap.secretsLook(); return hasItem(lap, "Mail") }, all...)
 	// The laptop is stolen: removed. The list has Bank.
-	desk.secretsCouldRead(lap.net.info.DeviceName)
+	desk.secretsCouldReadAs([]removedKakel{{ID: lap.net.info.Device, Name: lap.net.info.DeviceName}})
 	answerAsk(t, lap.net.info.DeviceName+" is removed from "+netName(desk.net.info), AskAnswered{}, desk, office)
 	t.Logf("after the first: %+v", desk.st.Secrets.Sync.Change)
 	// Bank changed on the desktop: ticked off, and the new value syncs to
@@ -106,7 +106,7 @@ func TestASecondRemovalUnticksWhatTheSecondComputerCouldRead(t *testing.T) {
 		return slices.ContainsFunc(desk.sync.deleted, func(d DeletedItem) bool { return d.Name == "Gym" })
 	}, desk, office)
 	// The office computer is found to be gone too: removed.
-	desk.secretsCouldRead(office.net.info.DeviceName)
+	desk.secretsCouldReadAs([]removedKakel{{ID: office.net.info.Device, Name: office.net.info.DeviceName}})
 	answerAsk(t, office.net.info.DeviceName+" is removed from "+netName(desk.net.info), AskAnswered{}, desk, office)
 	c := desk.st.Secrets.Sync.Change
 	t.Logf("after the second: %+v", c)

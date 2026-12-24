@@ -125,7 +125,7 @@ func TestAnItemPutBackStaysOnTheListOfWhatToChange(t *testing.T) {
 	desk.handle(RemoveSecret{ID: itemOf(t, desk, "Old").ID})
 	waitAll(t, "it removed", func() bool { return !hasItem(desk, "Old") }, desk, lap)
 	time.Sleep(10 * time.Millisecond)
-	desk.secretsCouldRead("robin-laptop")
+	fakeRemoval(desk, "robin-laptop")
 	answerAsk(t, "robin-laptop is removed from "+netName(desk.net.info), AskAnswered{}, desk, lap)
 	listed := func() []ChangeItem {
 		if c := desk.st.Secrets.Sync.Change; c != nil {
@@ -152,14 +152,10 @@ func TestAnItemPutBackStaysOnTheListOfWhatToChange(t *testing.T) {
 // A second removal after a restart, with an item changed and then removed
 // between the two: nothing stays ticked, and what was removed is listed.
 func TestASecondRemovalAfterARestartListsWhatWasRemovedBetween(t *testing.T) {
-	desk, lap := syncedPair(t)
+	desk, office, lap := readersTrio(t)
 	putOn(t, desk, secrets.Item{Name: "Gym", Kind: secrets.Password}, "g")
-	putOn(t, desk, secrets.Item{Name: "Mail", Kind: secrets.Password}, "m")
-	waitAll(t, "Gym synced", func() bool {
-		return hasItem(desk, "Gym") && itemOf(t, desk, "Gym").Synced && hasItem(desk, "Mail") && itemOf(t, desk, "Mail").Synced
-	}, desk, lap)
-	desk.secretsCouldRead("robin-laptop")
-	answerAsk(t, "robin-laptop is removed from "+netName(desk.net.info), AskAnswered{}, desk, lap)
+	waitAll(t, "Gym on the laptop", func() bool { lap.secretsLook(); return hasItem(lap, "Gym") }, desk, lap)
+	first := removeOn(t, desk, office, lap)
 	putNow(t, desk, PutSecret{ID: itemOf(t, desk, "Bank").ID, Name: "Bank", User: "robin", Kind: secrets.Password, Value: "nv", Was: "correct horse"})
 	putNow(t, desk, PutSecret{ID: itemOf(t, desk, "Gym").ID, Name: "Gym", Kind: secrets.Password, Value: "g2", Was: "g"})
 	waitAll(t, "both ticked", func() bool {
@@ -167,21 +163,28 @@ func TestASecondRemovalAfterARestartListsWhatWasRemovedBetween(t *testing.T) {
 		c := desk.st.Secrets.Sync.Change
 		return c != nil && c.Ticked == 2
 	}, desk, lap)
+	waitAll(t, "Gym's new value on the laptop", func() bool {
+		lap.secretsLook()
+		lv, _ := lap.vault()
+		v, _ := lv.Peek(itemOf(t, lap, "Gym").ID)
+		return v == "g2"
+	}, desk, lap)
 	desk.handle(RemoveSecret{ID: itemOf(t, desk, "Gym").ID})
 	waitAll(t, "Gym removed", func() bool { return !hasItem(desk, "Gym") }, desk, lap)
 	waitAll(t, "Gym under Recently deleted", func() bool {
 		desk.recentlyDeleted()
 		return slices.ContainsFunc(desk.sync.deleted, func(d DeletedItem) bool { return d.Name == "Gym" })
 	}, desk, lap)
-	time.Sleep(10 * time.Millisecond)
 	desk.sync.writes.wg.Wait()
 	desk.sync.local, desk.sync.read = secretsLocal{}, false
-	desk.secretsCouldRead("robin-office")
-	answerAsk(t, "robin-office is removed from "+netName(desk.net.info), AskAnswered{}, desk, lap)
-	c := desk.st.Secrets.Sync.Change
-	if c == nil {
-		t.Fatal("no list")
-	}
+	second := removeOn(t, desk, lap)
+	var c *SecretsChange
+	waitAll(t, "the list of both", func() bool {
+		desk.secretsLook()
+		desk.secretsSyncShown()
+		c = desk.st.Secrets.Sync.Change
+		return c != nil && c.Device == first+" and "+second
+	}, desk)
 	for _, it := range c.Items {
 		if it.Ticked {
 			t.Errorf("%s stays ticked after the second removal: %+v", it.Name, it)
@@ -189,9 +192,6 @@ func TestASecondRemovalAfterARestartListsWhatWasRemovedBetween(t *testing.T) {
 	}
 	if !slices.ContainsFunc(c.Items, func(it ChangeItem) bool { return it.Name == "Gym" && it.Gone }) {
 		t.Errorf("Gym, changed then removed between the two, is not on the list: %+v", c)
-	}
-	if c.Device != "robin-laptop and robin-office" {
-		t.Errorf("the list is of %q", c.Device)
 	}
 }
 

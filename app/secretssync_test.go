@@ -471,14 +471,12 @@ func TestARefuseAndAnAllowAtOnceEndInOneState(t *testing.T) {
 // computer removed could read it, and a second removal adds to the list
 // rather than starting another: what was ticked off stays ticked.
 func TestASecondRemovalAddsToTheListWithRecentlyDeletedOnIt(t *testing.T) {
-	desk, lap := syncedPair(t)
+	desk, office, lap := readersTrio(t)
 	putOn(t, desk, secrets.Item{Name: "Old", Kind: secrets.Password}, "o")
 	waitAll(t, "it synced", func() bool { return hasItem(desk, "Old") && itemOf(t, desk, "Old").Synced }, desk, lap)
 	desk.handle(RemoveSecret{ID: itemOf(t, desk, "Old").ID})
 	waitAll(t, "it removed", func() bool { return !hasItem(desk, "Old") }, desk, lap)
-	time.Sleep(10 * time.Millisecond)
-	desk.secretsCouldRead("robin-laptop")
-	answerAsk(t, "robin-laptop is removed from "+netName(desk.net.info), AskAnswered{}, desk, lap)
+	first := removeOn(t, desk, office, lap)
 	names := func() []string {
 		var out []string
 		if c := desk.st.Secrets.Sync.Change; c != nil {
@@ -490,19 +488,27 @@ func TestASecondRemovalAddsToTheListWithRecentlyDeletedOnIt(t *testing.T) {
 		return out
 	}
 	waitAll(t, "Recently deleted on the list", func() bool {
+		desk.recentlyDeleted()
+		desk.secretsSyncShown()
 		return slices.ContainsFunc(names(), func(n string) bool { return n == "Old|Recently deleted" })
 	}, desk, lap)
 	desk.handle(TickSecretChange{ID: itemOf(t, desk, "Bank").ID, On: true})
-	putOn(t, desk, secrets.Item{Name: "New", Kind: secrets.Password}, "n")
-	waitAll(t, "it saved", func() bool { return hasItem(desk, "New") }, desk, lap)
-	desk.secretsCouldRead("robin-office")
-	answerAsk(t, "robin-office is removed from "+netName(desk.net.info), AskAnswered{}, desk, lap)
-	c := desk.st.Secrets.Sync.Change
-	if c == nil || c.Device != "robin-laptop and robin-office" || c.Ticked != 1 || c.Total != 3 {
-		t.Fatalf("after the second, the list is %+v: %q", c, names())
+	if c := desk.st.Secrets.Sync.Change; c == nil || c.Ticked != 1 {
+		t.Fatalf("Bank ticked, the list is %+v", c)
 	}
-	if got := names(); !slices.ContainsFunc(got, func(n string) bool { return strings.HasPrefix(n, "New|") }) {
-		t.Errorf("the second removal's items aren't on it: %q", got)
+	// New, saved after the first removal, the laptop could read.
+	putOn(t, desk, secrets.Item{Name: "New", Kind: secrets.Password}, "n")
+	waitAll(t, "New on the laptop", func() bool { lap.secretsLook(); return hasItem(lap, "New") }, desk, lap)
+	second := removeOn(t, desk, lap)
+	waitAll(t, "New on the list", func() bool {
+		desk.secretsLook()
+		desk.secretsSyncShown()
+		return slices.ContainsFunc(names(), func(n string) bool { return strings.HasPrefix(n, "New|") })
+	}, desk)
+	c := desk.st.Secrets.Sync.Change
+	// Bank was ticked off for the first alone: the second could read it.
+	if c == nil || c.Device != first+" and "+second || c.Ticked != 0 || c.Total != 4 {
+		t.Fatalf("after the second, the list is %+v: %q", c, names())
 	}
 }
 
@@ -741,7 +747,8 @@ func TestAHubTakenOverListsWhatTheOneLeftOutCouldRead(t *testing.T) {
 
 	// kakel ended as the change stood, before the list was made: the next
 	// start makes it, once.
-	lap.sync.local.Change = nil
+	waitAll(t, "the answer taken", func() bool { return len(lap.sync.reminding) == 0 }, lap)
+	lap.sync.local.Lists, lap.sync.local.Seen = nil, nil
 	lap.watchGone(w)
 	lap.goneAfterStart(lap.net.m)
 	answerAsk(t, name+" is removed from Home", AskAnswered{Yes: false}, lap)
@@ -759,13 +766,16 @@ func TestAHubTakenOverListsWhatTheOneLeftOutCouldRead(t *testing.T) {
 }
 
 // On a computer that recovered the network, the synced secrets come after the
-// question: the list waits for them, and is filled once a settling after a sync
-// left nothing waiting (#475).
-func TestTheListWaitsForTheSecretsAfterARecovery(t *testing.T) {
+// question: the list has what is here, and takes each item as it comes, once a
+// settling says which record it is (#475, #577).
+func TestTheListTakesTheSecretsAsTheyComeAfterARecovery(t *testing.T) {
 	desk, lap := syncedPair(t)
-	desk.secretsCouldReadAs([]string{"robin-office"}, true)
+	waitAll(t, "the records known", func() bool { desk.secretsLook(); return desk.sync.records[itemOf(t, desk, "Bank").ID] != "" }, desk, lap)
+	// As if none of them had come yet.
+	desk.sync.records = map[string]string{}
+	fakeRemoval(desk, "robin-office")
 	if c := desk.secretsChangeState(); c != nil {
-		t.Fatalf("the list is filled before the secrets came: %+v", c)
+		t.Fatalf("the list has what didn't come yet: %+v", c)
 	}
 	answerAsk(t, "robin-office is removed from "+netName(desk.net.info), AskAnswered{}, desk, lap)
 	waitAll(t, "the list", func() bool {

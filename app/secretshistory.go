@@ -416,8 +416,14 @@ func (a *app) putEarlierBack(id, earlier string) {
 					a.historyFailed(what, err)
 					return
 				}
-				a.secretNotice(NoticeWorked, it.Name+" is as it was", "What it was until now is under History.",
-					"secrets: an earlier value put back")
+				body := "What it was until now is under History."
+				if a.secretsPutBackOnList(id) {
+					// The value put back may be one a computer removed
+					// could read.
+					body = "It is no longer ticked off in the list of what " + a.changeWho() +
+						" could read: the value put back may be one it could read. What it was until now is under History."
+				}
+				a.secretNotice(NoticeWorked, it.Name+" is as it was", body, "secrets: an earlier value put back")
 				a.secretsEdited()
 				a.showVault()
 				a.historyAgain()
