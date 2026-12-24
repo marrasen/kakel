@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -84,20 +85,33 @@ func (c *wsConn) Close() error {
 // computer at the other end went away, or the way to it, which may be this
 // computer's own line or the hub. In its own words, "failed to get reader:
 // failed to read frame header: EOF", which says nothing to a person. Err is
-// those words, for the log. Device is the kakel at the other end, and Name
-// its name, when they are known.
+// those words, for the log. Device is the kakel at the other end, when known:
+// its name is looked up once, as the error is said.
 type FarLostError struct {
-	Err          error
-	Device, Name string
+	Err    error
+	Device string
+	names  func(string) string
+	once   sync.Once
+	name   string
 }
 
 // Error says that the computer at the other end can't be reached, not that
 // it doesn't answer: the way there may be what broke.
 func (e *FarLostError) Error() string {
-	if e.Name != "" {
-		return e.Name + " can't be reached"
+	if n := e.Name(); n != "" {
+		return n + " can't be reached"
 	}
 	return "the computer at the other end can't be reached"
+}
+
+// Name is the name of the kakel at the other end, "" when it isn't known.
+func (e *FarLostError) Name() string {
+	e.once.Do(func() {
+		if e.names != nil && e.Device != "" {
+			e.name = e.names(e.Device)
+		}
+	})
+	return e.name
 }
 
 func (e *FarLostError) Unwrap() error { return e.Err }
@@ -113,10 +127,7 @@ func (c *wsConn) lost(err error) error {
 	if ne, ok := errors.AsType[net.Error](err); ok && ne.Timeout() {
 		return err
 	}
-	lost := &FarLostError{Err: err, Device: c.device}
-	if c.names != nil && c.device != "" {
-		lost.Name = c.names(c.device)
-	}
+	lost := &FarLostError{Err: err, Device: c.device, names: c.names}
 	if !c.saidLost.Swap(true) {
 		// The words shown name no cause: the log keeps it.
 		log.Printf("relay: the stream to %s broke: %v", cmp.Or(c.device, c.far.String()), err)

@@ -98,3 +98,22 @@ func TestABrokenControlSocketSaysTheHubDoesntAnswer(t *testing.T) {
 		srv.Close()
 	}
 }
+
+// The name of the kakel at the other end is looked up only when the error is
+// said, and once: a lookup reads every device record (#577, 7).
+func TestABrokenStreamLooksTheNameUpOnceWhenSaid(t *testing.T) {
+	looked := 0
+	c := &wsConn{far: linkAddr("d2"), device: "d2", names: func(string) string { looked++; return "robin-desktop" }}
+	err := c.lost(io.ErrUnexpectedEOF)
+	if looked != 0 {
+		t.Fatalf("looked the name up %d times before the error was said", looked)
+	}
+	for range 3 {
+		if err.Error() != "robin-desktop can't be reached" {
+			t.Fatalf("it says %q", err.Error())
+		}
+	}
+	if looked != 1 {
+		t.Errorf("looked the name up %d times", looked)
+	}
+}
