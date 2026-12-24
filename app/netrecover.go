@@ -1291,6 +1291,15 @@ func (a *app) recoverSign(r *netmember.Rescue, req netmember.RescueSign) {
 	var m *netmember.Member
 	var out netmember.Removal
 	var hubErr error
+	// Who could open the synced secrets, of those the list leaves out: this
+	// computer opens them after it, and so did they.
+	var readers []string
+	if top := req.Look.Top; top != nil {
+		for _, rd := range top.SecretsReaders() {
+			readers = append(readers, rd.Device)
+		}
+	}
+	here := false
 	a.netStep(func(ctx context.Context) error {
 		if len(req.Hub.Pin) > 0 {
 			a.recoverHubOn(true)
@@ -1302,6 +1311,7 @@ func (a *app) recoverSign(r *netmember.Rescue, req netmember.RescueSign) {
 			}
 			return err
 		}
+		here = m.SecretsNow().Here
 		hubErr = a.recoverFound(m, srv, port)
 		return nil
 	}, func(err error) {
@@ -1333,6 +1343,11 @@ func (a *app) recoverSign(r *netmember.Rescue, req netmember.RescueSign) {
 		a.net.recover = recoverHere{fills: re.fills}
 		a.netProblem(recoverForm, nil)
 		a.recoverDone(m, out.Lost, hubErr, req.Look.Top != nil && !hasHub(req.Look.Top))
+		if here {
+			// What they could read comes here with the next syncs: the list
+			// is filled once it has.
+			a.secretsGoneCouldReadWait(readers, devicesOf(out.Gone))
+		}
 	})
 }
 

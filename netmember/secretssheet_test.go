@@ -151,3 +151,32 @@ func TestAHubTakenOverAsksFirst(t *testing.T) {
 		t.Errorf("with its vault key it stands %+v", now)
 	}
 }
+
+// A laptop that could open the synced secrets is stolen, and the desktop takes the
+// hub over with the sheet, leaving it out. What is sealed after is sealed with a new
+// key, which the one left out never had (#475).
+func TestAHubTakenOverMakesANewSecretsKey(t *testing.T) {
+	h := newSecretsHome(t)
+	h.on(h.desktop, h.third)
+	before := h.seals(h.desktop)
+	look := shownTo(t, h.desktop)
+	look.Drop(h.laptop.Info.Device)
+	old, port := h.oldAddr(), h.old.line.Port
+	_ = h.old.srv.Close()
+	o := hubOf(t, h.desktop)
+	o.gather(port)
+	u := h.u(h.desktop)
+	h.must(h.desktop.TakeOverHub(ctxOf(t), TakeOverHub{Old: old, Hub: o.entry(port), Code: &h.code, Look: look,
+		Admin: u.Admin, Vault: u.Vault, OldVaults: u.Old}))
+	r := roster(t, h.desktop)
+	if _, in := r.Secrets.Reader(h.laptop.Info.Device); in {
+		t.Fatal("the laptop left out may still open the secrets")
+	}
+	after := h.seals(h.desktop)
+	if after.Epoch <= before.Epoch {
+		t.Errorf("the desktop seals with key %d after it, as before", after.Epoch)
+	}
+	if ring, _ := h.ringOf(h.laptop); slices.Contains(ring, after) {
+		t.Error("the laptop left out has the new key")
+	}
+}

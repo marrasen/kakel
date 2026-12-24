@@ -420,19 +420,7 @@ func (a *app) newHubGo(in NetworkNewHubGo) {
 				return
 			}
 			a.sheetListAsk(look, "Who stays in "+hubNetName(a.net.info.Name)+"?", "Make this computer the hub", false, func(look netmember.SheetLook) {
-				if a.hub.becoming != b || a.net.busy != "" {
-					return
-				}
-				a.sheetWithKeys("Couldn't make this computer the hub", look, func(keys sheetKeys) {
-					if a.hub.becoming != b || a.net.busy != "" {
-						return
-					}
-					a.newHubSign(b, &look, keys, func(step func(context.Context, *netmember.Member, ed25519.PrivateKey, *network.RecoveryCode) error, done func(error)) {
-						a.net.busy = newHubBusy
-						a.netStep(func(ctx context.Context) error { return step(ctx, m, nil, &code) }, done)
-					})
-				}, func() {})
-				a.showNetwork()
+				a.newHubSheet(b, m, code, look)
 			}, func() {})
 		})
 		return
@@ -466,11 +454,31 @@ func (a *app) newHubGo(in NetworkNewHubGo) {
 
 const newHubBusy = "Making this computer the hub…"
 
+// newHubSheet goes on becoming the hub with code, and look, the list the
+// recovery sheet signs, as its user ticked it.
+func (a *app) newHubSheet(b *becoming, m *netmember.Member, code network.RecoveryCode, look netmember.SheetLook) {
+	if a.hub.becoming != b || a.net.busy != "" {
+		return
+	}
+	a.sheetWithKeys("Couldn't make this computer the hub", look, func(keys sheetKeys) {
+		if a.hub.becoming != b || a.net.busy != "" {
+			return
+		}
+		a.newHubSign(b, &look, keys, func(step func(context.Context, *netmember.Member, ed25519.PrivateKey, *network.RecoveryCode) error, done func(error)) {
+			a.net.busy = newHubBusy
+			a.netStep(func(ctx context.Context) error { return step(ctx, m, nil, &code) }, done)
+		})
+	}, func() {})
+	a.showNetwork()
+}
+
 // newHubSign is newHubGo's signing, run by run, off the program's
 // goroutine. look is the list the recovery sheet signs, nil without one, and keys
 // what it lets this computer in to the synced secrets with.
 func (a *app) newHubSign(b *becoming, look *netmember.SheetLook, keys sheetKeys, run func(step func(context.Context, *netmember.Member, ed25519.PrivateKey, *network.RecoveryCode) error, done func(error))) {
 	srv, port, me, m0 := a.hub.srv, a.hub.port, a.net.info.Device, a.net.m
+	// Who goes, of those who could open the synced secrets: the list unticked.
+	readers, gone := a.secretsHad(), []string(nil)
 	var lost netmember.Lost
 	var problems []string
 	a.netProblem("newhub", nil)
@@ -495,12 +503,13 @@ func (a *app) newHubSign(b *becoming, look *netmember.SheetLook, keys sheetKeys,
 		if code != nil {
 			admin = keys.Admin
 		}
+		readers = secretsReadersOf(m, me, readers)
 		if err := m.TakeOverHub(ctx, netmember.TakeOverHub{Old: b.old.Address, Hub: rl, Admin: admin, Code: code, Look: look, Lost: &lost,
 			Vault: keys.Vault, OldVaults: keys.Old, Nobody: keys.nobody, Problems: &problems}); err != nil {
 			a.hubKeepQuietly(func(k *hubKept) { k.On = false })
 			return err
 		}
-		signed = true
+		signed, gone = true, goneFrom(m, readers)
 		if now, _ := m.Roster(); now != nil {
 			if own := now.RelayByPin(rl.Pin); own != nil {
 				a.hubOnLoopback(m, *own, port)
@@ -534,6 +543,7 @@ func (a *app) newHubSign(b *becoming, look *netmember.SheetLook, keys sheetKeys,
 		a.newHubIs(m0, r, b.old, b.name)
 		a.sheetSaidLost(lost)
 		a.sheetTrouble(problems)
+		a.secretsGoneCouldRead(readers, gone)
 		if code, ok := m0.NewCode(); ok {
 			sheet := &newSheet{old: b.name, phones: a.phonesRescan()}
 			if d := b.old.Hub.Device; d != "" {
@@ -1247,12 +1257,14 @@ func (a *app) networkHealAs(m *netmember.Member, code network.RecoveryCode, look
 	srv := a.hub.srv
 	var lost netmember.Lost
 	var problems []string
+	me, readers, gone := a.net.info.Device, a.secretsHad(), []string(nil)
 	a.netStep(func(ctx context.Context) error {
+		readers = secretsReadersOf(m, me, readers)
 		out, err := m.HealSplit(ctx, code, &look, keys.Unlocked, keys.nobody)
 		if err != nil {
 			return err
 		}
-		lost, problems = out.Lost, out.Problems
+		lost, problems, gone = out.Lost, out.Problems, devicesOf(out.Gone)
 		if r, err := m.Roster(); err == nil && srv != nil {
 			if _, named := a.hubNamed(r); named {
 				// The hub here takes it from its own kakel.
@@ -1277,6 +1289,7 @@ func (a *app) networkHealAs(m *netmember.Member, code network.RecoveryCode, look
 		}
 		a.sheetSaidLost(lost)
 		a.sheetTrouble(problems)
+		a.secretsGoneCouldRead(readers, gone)
 		a.net.split = nil
 		if sp, parted := m.Split(); parted {
 			a.net.split = &sp
