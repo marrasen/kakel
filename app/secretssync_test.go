@@ -286,7 +286,8 @@ func TestARemovedComputerLeavesAListToChangeThatEditTicksOff(t *testing.T) {
 	q := removeClick(t, desk, lap.net.info.Device)
 	desk.handle(asIs(q, "", nil, nil))
 	told := answerAsk(t, name+" is removed from Home", AskAnswered{Yes: false}, desk, lap)
-	if !strings.Contains(told.Text, "Change the important ones") || told.Yes != "Show" {
+	if !strings.Contains(told.Text, "Change the important ones") || told.Yes != "Show" ||
+		!strings.Contains(told.Text, "If it was stolen or lost, or you don't know who has it now") || !strings.Contains(told.Text, "If it only broke") {
 		t.Errorf("the question is %+v", told)
 	}
 	c := desk.st.Secrets.Sync.Change

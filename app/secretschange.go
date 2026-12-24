@@ -157,8 +157,12 @@ func (a *app) secretsCouldReadAs(name string, wait bool) {
 	if keys > 0 {
 		change = "Replace the SSH keys first: make new ones, and take the old ones off your servers. Then change the important passwords."
 	}
+	// Only where somebody else may have it: one that only broke reads nothing
+	// any more (#475).
 	q := Ask{Title: name + " is removed from " + netName(a.net.info), Yes: "Show", No: "Close", Wide: true,
-		Text: "It could read " + what + ". " + change + "\n\nSecrets keeps the list until you are done."}
+		Text: "It could read " + what + ". If it was stolen or lost, or you don't know who has it now, somebody else may read them too. " + change +
+			"\n\nIf it only broke, and nobody else can have it, there is nothing to change: tick All of them are changed in the list." +
+			"\n\nSecrets keeps the list until you are done."}
 	go func() {
 		ans, err := a.ask(a.ctx, q)
 		if err != nil || !ans.Yes {

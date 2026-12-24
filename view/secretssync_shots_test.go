@@ -244,7 +244,8 @@ func ssShots() []ssShot {
 			Facts: []app.AskFact{{Label: "Goes to", Name: "admin@10.0.0.30", Note: "Away from home, this can be somebody else's computer."},
 				{Label: "Saved on", Name: ssDesktop}}})},
 		{name: "25-after-a-computer-is-removed", st: ssNetwork(alone, false), then: ssAsk(app.Ask{Title: "robin-laptop is removed from Home", Yes: "Show", No: "Close", Wide: true,
-			Text: "It could read your 26 passwords, notes and SSH keys. Change the important ones.\n\nSecrets keeps the list until you are done."})},
+			Text: "It could read your 26 passwords, notes and SSH keys. If it was stolen or lost, or you don't know who has it now, somebody else may read them too. Change the important ones." +
+				"\n\nIf it only broke, and nobody else can have it, there is nothing to change: tick All of them are changed in the list.\n\nSecrets keeps the list until you are done."})},
 		{name: "26-change-these", st: ssSecrets(later, synced), then: func(w *Window, u *gunim.UI) { ssClick(w.secrets.strip.news[2].button) }},
 		{name: "27-change-these-later", st: ssSecrets(later, synced)},
 		{name: "28-turn-off-question", st: ssSecrets(on, synced), then: ssAsk(app.Ask{

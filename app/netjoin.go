@@ -204,8 +204,14 @@ func (a *app) handleNetworkJoin(in any) bool {
 // joinTyped keeps what is typed and picked. An invite that is another than a link
 // brought is the user's own.
 func (a *app) joinTyped(d JoinDraft) {
-	a.join.link = a.join.link && strings.TrimSpace(d.Invite) == strings.TrimSpace(a.joinDraft().Invite)
+	same := strings.TrimSpace(d.Invite) == strings.TrimSpace(a.joinDraft().Invite)
+	a.join.link = a.join.link && same
 	a.join.draft = &d
+	if !same {
+		// What went wrong was of the invite before.
+		a.netProblem("join", nil)
+		a.showNetwork()
+	}
 }
 
 // joinWaitsWords is what is said to another invite while a join waits.
@@ -713,10 +719,15 @@ func (a *app) netLetIn(m *netmember.Member) {
 	}
 	a.sayServedNetwork("\n%s let this computer in. It is there as %s.\n%s\n", inSentence(to), m.Told().DeviceName, notLetInServer)
 	a.netTake(m)
+	a.unpost(joinFailedKey)
 	a.worked("This computer is in "+to, "The others list it as "+m.Told().DeviceName+". "+notLetInThere, "")
 	a.joinThrough()
 	a.showNetwork()
 }
+
+// joinFailedKey keys the notice of a join that nobody let in: the next join
+// that works takes it away.
+const joinFailedKey = "join-failed"
 
 // notLetInThere is what to do where this computer is in, and nobody let it in: the
 // invite was swapped on its way for one to a network of somebody else's
@@ -742,7 +753,8 @@ func (a *app) netNotLetIn(m *netmember.Member, st netmember.JoinStand) {
 	a.join.link = false
 	a.join.fills++
 	a.netProblem("join", errors.New(title+". "+why))
-	a.failed(title, why)
+	// It goes once a join works (netLetIn).
+	a.post(Notice{Title: title, Body: why, Kind: NoticeFailed, Key: joinFailedKey})
 	a.sayServedNetwork("\n%s. %s\n", title, why)
 	if a.net.serveWhenIn && a.join.typed && a.serving.server == nil {
 		a.stopWith = fmt.Errorf("-network-join: %s", lowerFirst(title))

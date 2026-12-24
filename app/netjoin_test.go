@@ -746,3 +746,29 @@ func TestOneRemovedBeforeItHeardIsTold(t *testing.T) {
 		})
 	}
 }
+
+// After a join that nobody let in, the form's error goes as another invite is
+// pasted, and the notice of it goes once a join works (#475).
+func TestAJoinThatWorksTakesTheOldErrorAway(t *testing.T) {
+	a, b := wordsJoin(t, NetworkJoin{Passphrase: "four small boats", Use: true})
+	a.handle(AskAnswered{ID: letInAsked(a).ID})
+	waitAll(t, "the one that asked to hear", func() bool { return !b.st.Network.Joining && b.st.Network.Problem != "" && !b.net.leaving }, a, b)
+	if !slices.ContainsFunc(b.st.Notices, func(n Notice) bool { return n.Key == joinFailedKey && n.Kind == NoticeFailed }) {
+		t.Fatalf("no notice says that it wasn't let in: %+v", b.st.Notices)
+	}
+	link := inviteFrom(t, a, network.RoleAdmin).Link
+	b.handle(NetworkJoinNote{Draft: JoinDraft{Invite: link, Use: true}})
+	if p := b.st.Network.Problem; p != "" {
+		t.Errorf("with another invite pasted, the form says %q", p)
+	}
+	in := NetworkJoin{Invite: link, Use: true}
+	if b.st.Network.Join.Pass {
+		in.Passphrase = "four small boats"
+	}
+	b.handle(in)
+	waitAll(t, "the question", func() bool { return asksToLetIn(a) && b.st.Network.Joining }, a, b)
+	a.handle(AskAnswered{ID: letInAsked(a).ID, Yes: true, Answers: []string{b.st.Network.Join.Words}})
+	waitAll(t, "the notice taken away", func() bool {
+		return slices.ContainsFunc(b.st.Notices, func(n Notice) bool { return n.Key == joinFailedKey && n.Close })
+	}, a, b)
+}
