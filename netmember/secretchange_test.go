@@ -328,3 +328,31 @@ func TestAnItemSplitFromAnotherHasThatOnesKey(t *testing.T) {
 		t.Errorf("an item made here has the key %d, not the newest 3", got)
 	}
 }
+
+// The list holds thousands of items no record has, as a changed program
+// could make up, each ticked a number of times of its own under an old key,
+// so that no two pack alike: too many to fit. They go before the list is said
+// to be too long, and the item that is real is on the desktop.
+func TestMadeUpItemsGoBeforeTheListIsTooLong(t *testing.T) {
+	p := newSecretsPlay(t)
+	p.letInAll()
+	p.put(p.laptop, "GitHub", "one")
+	p.round()
+	gh := p.recordOf(p.laptop, "GitHub")
+	mine := p.removeThird()
+	for i := range network.MostChangeItems - 1 {
+		mine.Items = append(mine.Items, network.ChangeItem{ID: network.NewID(), Epoch: 1,
+			Marks: []network.ChangeMark{{Removal: p.third.Info.Device, N: uint64(1000 + i), Ticked: true, K: 1}}})
+	}
+	if got := p.listOf(p.laptop, mine); got.TooLarge {
+		t.Fatalf("the made-up items made the list too long to sync")
+	}
+	p.round(p.laptop, p.desktop)
+	got := p.listOf(p.desktop, network.SecretChange{})
+	if got.List == nil || !slices.Contains(itemsOf(got.List), gh) {
+		t.Fatalf("the desktop hasn't the list with GitHub on it: %v", itemsOf(got.List))
+	}
+	if n := len(got.List.Items); n != 1 {
+		t.Errorf("the desktop's list holds %d items, of which 1 is real", n)
+	}
+}

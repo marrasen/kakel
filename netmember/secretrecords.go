@@ -275,9 +275,14 @@ type settling struct {
 	dt int64
 	// waiting are the records that wait for a key, and gone and top what
 	// the roster versions here say of the computers removed (removedHere).
-	waiting map[string]bool
-	gone    map[string]uint64
-	top     uint64
+	// Where they don't go back to the first, firstKey is the newest key of the
+	// first held, 0 where they do; earlier are the removals taken as before
+	// that first (listTaken).
+	waiting  map[string]bool
+	gone     map[string]uint64
+	top      uint64
+	firstKey uint64
+	earlier  map[string]bool
 }
 
 // secretsNotes is what this kakel notes of the synced secrets for itself, in

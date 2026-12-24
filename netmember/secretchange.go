@@ -39,6 +39,10 @@ type ListReport struct {
 	// TooLarge says that it doesn't fit one record, and what changed here
 	// stays here.
 	TooLarge bool
+	// Earlier are the removals on it, by key, that this computer's roster
+	// versions don't go back to, as it was recovered from a newer sheet:
+	// whatever name they have came from another computer.
+	Earlier []string
 	// Gone are the items on it that hold no removal open: their records
 	// are gone for good, removed over 30 days ago or joined into another,
 	// or this computer holds no record of them, so they aren't among the
@@ -119,6 +123,17 @@ func (st *settling) removedHere() (gone map[string]uint64, top uint64) {
 	for _, d := range st.r.Devices {
 		in[d.ID] = true
 	}
+	// Recovered from a newer sheet, the versions here begin after it: a
+	// computer removed before isn't named in any.
+	if len(hist) == 0 || hist[0].Version > 1 {
+		st.firstKey = max(st.r.Epoch, 1)
+		for _, v := range hist {
+			if v.Network == st.r.Network && v.Secrets != nil {
+				st.firstKey = max(v.Secrets.Epoch, 1)
+				break
+			}
+		}
+	}
 	for _, v := range append(hist, st.r) {
 		if v.Network != st.r.Network {
 			continue
@@ -169,17 +184,37 @@ func (st *settling) heldEpochs(rs []network.ChangeRemoved) map[string]uint64 {
 // the copy: so a computer still in, as one stolen, can't put on the list one
 // that was never in, nor say what it held. One that the versions here don't
 // name yet waits: the copy is read again at each settling.
+//
+// But where the versions here don't go back to the first, as on a computer
+// recovered from a newer sheet, a removal of a computer not in now that they
+// don't name is taken as one from before them: dropped, it would go off
+// every other computer's list too, and back, at each settling. What it held
+// is as the copy says, up to the newest key of the first version here, as
+// it was out before that. A thief could put one on the list so: it is done
+// once ticked off.
 func (st *settling) listTaken(c network.SecretChange, seal uint64) network.SecretChange {
 	c = c.Taken(seal)
 	gone, _ := st.removedHere()
 	names := st.m.Names()
+	in := map[string]bool{}
+	for _, d := range st.r.Devices {
+		in[d.ID] = true
+	}
 	rs := c.Removed[:0:0]
 	for _, r := range c.Removed {
 		e, ok := gone[r.Device]
-		if !ok {
+		switch {
+		case ok:
+			r.Epoch = e
+		case st.firstKey > 0 && !in[r.Device]:
+			r.Epoch = min(r.Epoch, st.firstKey)
+			if st.earlier == nil {
+				st.earlier = map[string]bool{}
+			}
+			st.earlier[r.Key()] = true
+		default:
 			continue
 		}
-		r.Epoch = e
 		if n := names[r.Device]; n != "" {
 			r.Name = n
 		}
@@ -278,18 +313,31 @@ func (st *settling) reportList(c network.SecretChange, waits bool) {
 	if !c.Empty() {
 		st.rep.List.List = &c
 	}
+	st.rep.List.Earlier = nil
+	for _, r := range c.Removed {
+		if st.earlier[r.Key()] {
+			st.rep.List.Earlier = append(st.rep.List.Earlier, r.Key())
+		}
+	}
 }
 
-// listFits is the version of c to write: where it doesn't fit one record, the
-// removals that are done are dropped, the oldest first, with the items that
-// matter to no other, until it fits. A removal that isn't done is never
-// dropped: then it doesn't fit, and says so.
+// listFits is the version of c to write: where it doesn't fit one record a
+// hub takes, the items that hold nothing open go first, as no record here
+// has them: made up, or of records gone. Then the removals that are done,
+// the oldest first, with the items that matter to no other, until it fits.
+// A removal that isn't done is never dropped: then it doesn't fit, and says
+// so.
 func (st *settling) listFits(c network.SecretChange) (network.SecretVersion, error) {
 	for {
 		end := network.NewChangeVersion(c, st.m.Info.Device, st.m.Info.DeviceName, st.now)
 		err := end.Fits()
 		if err == nil || !errors.Is(err, network.ErrSecretTooLarge) {
 			return end, err
+		}
+		if slices.ContainsFunc(c.Items, func(it network.ChangeItem) bool { return st.listGone(it.ID) }) {
+			log.Printf("network: the list of what removed computers could read is near its limit: the items no record here has are dropped from it")
+			c.Items = slices.DeleteFunc(slices.Clone(c.Items), func(it network.ChangeItem) bool { return st.listGone(it.ID) })
+			continue
 		}
 		undone := c.Undone(st.listGone)
 		i := slices.IndexFunc(network.ByWhen(c.Removed), func(r network.ChangeRemoved) bool {

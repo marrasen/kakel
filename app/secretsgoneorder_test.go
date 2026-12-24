@@ -5,8 +5,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/network"
 )
 
@@ -184,5 +186,23 @@ func TestAnotherNetworksFileOfWhoWasInIsLeft(t *testing.T) {
 	}
 	if !isThere(t, at) {
 		t.Error("another network's file is taken away")
+	}
+}
+
+// A removal from before what this computer's roster versions go back to, with
+// no name, is called "a computer removed earlier": its ID says nothing here.
+// One with a name keeps it, and one the versions name is called by its ID.
+func TestARemovalFromBeforeThisComputersVersionsIsARemovedEarlier(t *testing.T) {
+	a := &app{}
+	early, known := strings.Repeat("e", 32), strings.Repeat("d", 32)
+	a.sync.listEarlier = []string{early}
+	if got := a.cmpName(network.ChangeRemoved{Device: early}); got != "a computer removed earlier" {
+		t.Errorf("with no name it is %q", got)
+	}
+	if got := a.cmpName(network.ChangeRemoved{Device: early, Name: "robin-old"}); got != "robin-old" {
+		t.Errorf("with its name it is %q", got)
+	}
+	if got := a.cmpName(network.ChangeRemoved{Device: known}); got != netmember.Nameless(known) {
+		t.Errorf("one the versions name is %q", got)
 	}
 }

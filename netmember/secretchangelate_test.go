@@ -3,7 +3,9 @@ package netmember
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"golang.org/x/crypto/ssh"
@@ -83,5 +85,85 @@ func TestAComputerThatJoinedAfterTheRemovalHasTheList(t *testing.T) {
 	}
 	if sent != 0 {
 		t.Errorf("the list is written %d times over three rounds after it settled", sent)
+	}
+}
+
+// The third is removed, and the list is on the laptop and the desktop. Then
+// the desktop holds only the newest roster version, as a computer recovered
+// from a sheet made after the removal does: none of its versions names the
+// third. It keeps the removal, as one from before its versions, says so, and
+// doesn't write it off the laptop's list; the record comes to rest.
+func TestAComputerWhoseVersionsBeginAfterARemovalKeepsIt(t *testing.T) {
+	p := newSecretsPlay(t)
+	p.letInAll()
+	p.put(p.laptop, "GitHub", "one")
+	p.round()
+	p.listOf(p.laptop, p.removeThird())
+	p.round(p.laptop, p.desktop)
+	if got := p.listOf(p.desktop, network.SecretChange{}); got.List == nil || len(got.List.Undone(noneGone)) != 1 {
+		t.Fatalf("the desktop has no list: %+v", got.List)
+	}
+	// The desktop as recovered: its versions begin at the newest, and it
+	// remembers no list. Its user said yes to how the secrets are synced as
+	// it was recovered: to the version it begins with. A sync fills in the
+	// versions before from the hub, so they go again before each settling.
+	forget := func() {
+		t.Helper()
+		dir := filepath.Join(p.desktop.Dir, storeDir, "roster")
+		names, err := os.ReadDir(dir)
+		p.must(err)
+		for _, n := range names[:len(names)-1] {
+			p.must(os.Remove(filepath.Join(dir, n.Name())))
+		}
+		hist, err := p.desktop.Store.History()
+		p.must(err)
+		if len(hist) != 1 || hist[0].Version == 1 {
+			t.Fatalf("the desktop's versions: %d", len(hist))
+		}
+		_, err = p.desktop.changeYeses(func(was secretsYeses) secretsYeses { return append(was, yesTo(hist[0])) })
+		p.must(err)
+	}
+	forget()
+	p.desktop.secretsList = network.SecretChange{}
+	desktop := func() ListReport {
+		t.Helper()
+		syncOK(t, p.desktop)
+		forget()
+		rep := p.settle(p.desktop)
+		syncOK(t, p.desktop)
+		return rep.List
+	}
+	third := p.third.Info.Device
+	sent := 0
+	var got ListReport
+	for i := range 6 {
+		rep := p.settle(p.laptop)
+		syncOK(t, p.laptop)
+		got = desktop()
+		if i >= 3 {
+			sent += rep.Sent
+		}
+	}
+	if got.List == nil || len(got.List.Undone(noneGone)) != 1 {
+		t.Errorf("the desktop lost the removal: %+v", got.List)
+	}
+	if !slices.Contains(got.Earlier, third) {
+		t.Errorf("the desktop doesn't say the removal is from before its versions: %v", got.Earlier)
+	}
+	if got := p.listOf(p.laptop, network.SecretChange{}); got.List == nil || len(got.List.Undone(noneGone)) != 1 {
+		t.Errorf("the laptop lost the removal: %+v", got.List)
+	} else if len(got.Earlier) != 0 {
+		t.Errorf("the laptop, whose versions go back to the first, says %v is from before them", got.Earlier)
+	}
+	for range 3 {
+		sent += p.settle(p.laptop).Sent
+		syncOK(t, p.laptop)
+		syncOK(t, p.desktop)
+		forget()
+		sent += p.settle(p.desktop).Sent
+		syncOK(t, p.desktop)
+	}
+	if sent != 0 {
+		t.Errorf("the list is written %d times in the rounds after it settled", sent)
 	}
 }

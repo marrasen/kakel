@@ -67,3 +67,40 @@ func TestTheListFromAfarMovesAtEachStep(t *testing.T) {
 	step("ticked", &app.SecretsChange{Device: ssLaptop, Total: 1, Ticked: 1, Elsewhere: 1, Items: []app.ChangeItem{ticked}})
 	step("done", nil)
 }
+
+// All of them are changed can't be clicked where a click would change
+// nothing, and its tick spring back: every one here ticked by Edit, which it
+// doesn't untick, and every one here ticked while the rest are on other
+// computers. It says why, and comes back once a click would do something.
+func TestAllOfThemIsOffWhereAClickWouldChangeNothing(t *testing.T) {
+	win, _, publish := windowStageOf(t, geom.Sz(1000, 760))
+	sy := ssOn()
+	bank := app.ChangeItem{ID: "Bank", Name: "Bank", About: "robin"}
+	show := func(ch *app.SecretsChange) *changePage {
+		t.Helper()
+		sy.Change = ch
+		publish(ssSecrets(sy, ssItems(true, nil))())
+		settle()
+		return win.secrets.change
+	}
+	show(&app.SecretsChange{Device: ssLaptop, Total: 1, Items: []app.ChangeItem{bank}})
+	win.secrets.openChange(lastUI)
+	settle()
+	if c := win.secrets.change; c.all.Disabled || c.all.Checked() || c.all.Detail != "" {
+		t.Errorf("with one to tick, All of them is disabled %v, ticked %v, saying %q", c.all.Disabled, c.all.Checked(), c.all.Detail)
+	}
+	edited := bank
+	edited.Ticked, edited.About = true, "robin · changed today"
+	c := show(&app.SecretsChange{Device: ssLaptop, Total: 1, Ticked: 1, Items: []app.ChangeItem{edited}})
+	if !c.all.Disabled || !c.all.Checked() || c.all.Detail == "" {
+		t.Errorf("all ticked by Edit, All of them is disabled %v, ticked %v, saying %q", c.all.Disabled, c.all.Checked(), c.all.Detail)
+	}
+	c = show(&app.SecretsChange{Device: ssLaptop, Total: 1, Ticked: 1, ByHand: 1, Elsewhere: 2, Items: []app.ChangeItem{edited}})
+	if !c.all.Disabled || c.all.Checked() || c.all.Detail == "" {
+		t.Errorf("all here ticked, 2 on other computers: All of them is disabled %v, ticked %v, saying %q", c.all.Disabled, c.all.Checked(), c.all.Detail)
+	}
+	c = show(&app.SecretsChange{Device: ssLaptop, Total: 1, Ticked: 1, ByHand: 1, Items: []app.ChangeItem{edited}})
+	if c.all.Disabled || !c.all.Checked() || c.all.Detail != "" {
+		t.Errorf("one ticked by hand: All of them is disabled %v, ticked %v, saying %q", c.all.Disabled, c.all.Checked(), c.all.Detail)
+	}
+}

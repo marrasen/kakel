@@ -184,11 +184,12 @@ type secretsSync struct {
 	handed network.SecretChange
 	// listGone and listUnknown the records on the list gone for good and
 	// unknown here, as the last settling found them: nil before one
-	// (secretschange.go). reminding are the computers on the list asked
-	// about now.
-	records               map[string]string
-	listGone, listUnknown []string
-	reminding             map[string]*reminder
+	// (secretschange.go). listEarlier are the removals on it from before
+	// what this computer's roster versions go back to. reminding are the
+	// computers on the list asked about now.
+	records                            map[string]string
+	listGone, listUnknown, listEarlier []string
+	reminding                          map[string]*reminder
 	// toldTooLarge says the user was told that the list is too long to
 	// sync.
 	toldTooLarge bool

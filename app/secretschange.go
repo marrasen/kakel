@@ -73,6 +73,9 @@ type SecretsChange struct {
 	// Elsewhere are how many more, not ticked off, this computer hasn't
 	// got: the user's other computers have them.
 	Elsewhere int
+	// ByHand are how many of those ticked off were ticked by hand, not by
+	// Edit: those All of them are changed ticks on again.
+	ByHand int
 }
 
 // ChangeItem is an item on the list: ID is its own, or goneID of its record
@@ -210,7 +213,7 @@ func (a *app) remindChange() {
 			// Asked once a settling says what it could read here.
 			continue
 		}
-		names, keys = append(names, cmpName(r)), append(keys, r.Key())
+		names, keys = append(names, a.cmpName(r)), append(keys, r.Key())
 	}
 	if len(keys) == 0 {
 		return
@@ -312,10 +315,15 @@ func (a *app) dropDoneAsks() {
 	}
 }
 
-// cmpName is what the computer removed r is called.
-func cmpName(r network.ChangeRemoved) string {
-	if r.Name != "" {
+// cmpName is what the computer removed r is called: with no name, one
+// removed before what this computer's roster versions go back to is "a
+// computer removed earlier", as no ID of it says anything here.
+func (a *app) cmpName(r network.ChangeRemoved) string {
+	switch {
+	case r.Name != "":
 		return r.Name
+	case slices.Contains(a.sync.listEarlier, r.Key()):
+		return "a computer removed earlier"
 	}
 	return netmember.Nameless(r.Device)
 }
@@ -425,7 +433,7 @@ func (a *app) secretsListCame(rep netmember.SecretsReport) {
 	a.carryChange()
 	s := &a.sync
 	s.records = rep.Records
-	s.listGone, s.listUnknown = rep.List.Gone, rep.List.Unknown
+	s.listGone, s.listUnknown, s.listEarlier = rep.List.Gone, rep.List.Unknown, rep.List.Earlier
 	was := a.changeSet()
 	c := was
 	if rep.List.List != nil {
@@ -595,7 +603,7 @@ func (a *app) secretsChangeState() *SecretsChange {
 	}
 	var names []string
 	for _, r := range network.ByWhen(open) {
-		names = append(names, cmpName(r))
+		names = append(names, a.cmpName(r))
 	}
 	out := &SecretsChange{Device: words.And(names)}
 	for _, ci := range c.Items {
@@ -643,6 +651,9 @@ func (a *app) secretsChangeState() *SecretsChange {
 		out.Total++
 		if ticked {
 			out.Ticked++
+			if !ci.ByEdit(open) {
+				out.ByHand++
+			}
 		}
 	}
 	if out.Total == 0 {
@@ -869,7 +880,7 @@ func (a *app) changeDone(wasOpen bool, who string) bool {
 func (a *app) changeWho() string {
 	var names []string
 	for _, r := range network.ByWhen(a.changeOpen()) {
-		names = append(names, cmpName(r))
+		names = append(names, a.cmpName(r))
 	}
 	return words.And(names)
 }

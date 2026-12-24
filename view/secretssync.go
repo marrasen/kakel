@@ -400,6 +400,7 @@ func newChangePage(p *secretsPane) *changePage {
 	// A tick of its own, as the rows have: a button would need a verb that
 	// isn't one of kakel's.
 	all := widget.NewCheckbox("All of them are changed")
+	all.DetailFades = true
 	all.OnChange = func(on bool, _ *gunim.UI) gunim.Intent {
 		return app.TickAllSecretChanges{Off: !on}
 	}
@@ -432,7 +433,21 @@ func (c *changePage) show(ch *app.SecretsChange, u *gunim.UI) {
 		c.count.Text += ". " + words.ManyOf(ch.Elsewhere, "more is", "more are") + " on your other computers"
 	}
 	// Ticked only where all are: not while some on other computers wait.
-	c.all.SetChecked(ch.Total > 0 && ch.Ticked == ch.Total && ch.Elsewhere == 0, u)
+	// Where a click would change nothing, and the tick spring back, it
+	// can't be clicked, and says why.
+	here := ch.Total > 0 && ch.Ticked == ch.Total
+	c.all.SetChecked(here && ch.Elsewhere == 0, u)
+	c.all.Disabled, c.all.Detail, c.all.Why = false, "", ""
+	switch {
+	case here && ch.Elsewhere > 0:
+		c.all.Disabled = true
+		c.all.Detail = "Every one here is. Tick the rest off on your other computers."
+		c.all.Why = c.all.Detail
+	case here && ch.ByHand == 0:
+		c.all.Disabled = true
+		c.all.Detail = "Edit ticked off each one. To change one again, untick it in its row."
+		c.all.Why = c.all.Detail
+	}
 	if ch.Total > 0 {
 		// Those on other computers count too: the bar isn't full while they
 		// wait.

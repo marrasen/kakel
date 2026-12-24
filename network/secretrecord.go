@@ -39,9 +39,11 @@ const (
 	// value.
 	mostSecretPlain = 192 << 10
 	// mostChangePlain is the same of the list of what removed computers
-	// could read (secretchange.go): the most items, each with its ticks,
-	// sealed, still fit a record (maxSigned).
-	mostChangePlain = 512 << 10
+	// could read (secretchange.go). Its box is base64 in the record's body,
+	// and the record's data base64 again in the box a hub gets: so the hub's
+	// most (relay.MostRecordBytes, 256 KiB) is some 16/9 of this, and a
+	// little more. The most items, each ticked off once, fit.
+	mostChangePlain = 128 << 10
 	// MostSecrets is how many synced secrets a network has, deleted ones
 	// counted. A new one past it stays on its computer.
 	MostSecrets = 5000

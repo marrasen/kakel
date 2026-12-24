@@ -650,8 +650,10 @@ func TestATickCountAtTheTopCantKeepAnItemOnTheList(t *testing.T) {
 
 // A computer in the network fills the list's record with ticks unlike each
 // other, one for each item: the most items a network holds, each with its own
-// count. The others must still be able to write the list, or a tick made on
-// one stays there ("too long to sync").
+// count, stamped with a key above any. No list of so many counts fits a
+// record a hub takes, but the others don't take a tick of a key above the
+// copy's seal: what they take fits, so they still write the list, and a tick
+// made on one doesn't stay there ("too long to sync").
 func TestTheMostItemsFitWithCountsUnlikeEachOther(t *testing.T) {
 	devs := idsOf("ddd", 3)
 	c := SecretChange{}
@@ -665,7 +667,7 @@ func TestTheMostItemsFitWithCountsUnlikeEachOther(t *testing.T) {
 		}
 		c.Items = append(c.Items, ChangeItem{ID: id, Epoch: 1, At: 1798120481 + int64(i), Marks: ms})
 	}
-	c = c.Tidy()
+	c = c.Tidy().Taken(9)
 	v := NewChangeVersion(c, devs[0], strings.Repeat("x", mostSecretFrom), 1798120481566)
 	if err := v.Fits(); err != nil {
 		b, _ := c.MarshalJSON()

@@ -271,8 +271,10 @@ func (c *SecretChange) SetTicks(ids []string, on, edit bool, at int64, keys []st
 			marks[j] = ChangeMark{Removal: k, N: min(marks[j].N+1, MostMarkN), Ticked: on, Edit: on && edit, from: from}
 		}
 		it.Marks = marks
-		if on {
-			it.At = at
+		if on && edit {
+			// When Edit changed it, which its row says: to the quarter
+			// hour, as it is written. A tick by hand says no day.
+			it.At = at - at%atStep
 		}
 		items[i] = tidyItem(it, rm)
 	}
@@ -549,28 +551,48 @@ func changeBytes(c SecretChange) string {
 
 // changeWire is the record as JSON: the removals, the sets that the items
 // name, and the items, both packed, so the most items fit one record with
-// their ticks. A set is its length and its numbers, each a uvarint: for marks,
-// for each, the removal's index, N, its bits and K in turn; for Also, the
-// removals' indexes. Items alike in their ticks name one set.
+// their ticks, and that record a hub. A set is its length and its numbers,
+// each a uvarint: for marks, for each, the removal's index, N, its bits and K
+// in turn; for Also, the removals' indexes. Items alike in their ticks name
+// one set.
+//
+// The items are their count, the quarter hour the earliest was ticked off
+// in, then the parts items share: their kinds, each its bits, Epoch and the
+// sets it names. Then each item's kind, the IDs' bytes, and last, for the
+// items of a kind that has one, when each was ticked off, in quarter hours
+// after the earliest. So an item costs its ID and a byte, and two or three
+// more where Edit ticked it.
 type changeWire struct {
 	Removed []ChangeRemoved `json:"removed,omitempty"`
 	Sets    []byte          `json:"sets,omitempty"`
 	Items   []byte          `json:"items,omitempty"`
 }
 
-// The bits of an item's first byte, packed, and of a mark.
+// The bits of an item, packed, and of a mark.
 const (
 	itemShort = 1 << iota
 	itemMarks
 	itemAlso
+	itemAt
+	itemBits = itemShort | itemMarks | itemAlso | itemAt
 
 	markTicked = 1
 	markEdit   = 2
 )
 
-// MarshalJSON writes c in its one order, packed: each item is its bits, its
-// ID's bytes, then Epoch and At, and the sets of its marks and its Also, each
-// a uvarint.
+// atStep is how finely when an item was ticked off is kept, in seconds: a
+// quarter hour, which every time zone is a whole number of, so the day it
+// says is right.
+const atStep = 15 * 60
+
+// itemKind is the part of an item that items alike share.
+type itemKind struct {
+	flags       byte
+	epoch       uint64
+	marks, also uint64
+}
+
+// MarshalJSON writes c in its one order, packed (changeWire).
 func (c SecretChange) MarshalJSON() ([]byte, error) {
 	c = c.Tidy()
 	w := changeWire{Removed: c.Removed}
@@ -593,26 +615,28 @@ func (c SecretChange) MarshalJSON() ([]byte, error) {
 		w.Sets = append(w.Sets, b...)
 		return i
 	}
+	if len(c.Items) == 0 {
+		return jsonv2.Marshal(w)
+	}
+	base := int64(0)
+	for _, it := range c.Items {
+		if q := max(it.At, 0) / atStep; q > 0 && (base == 0 || q < base) {
+			base = q
+		}
+	}
+	var kindsOut, which, ids, ats []byte
+	kinds := map[itemKind]uint64{}
 	for _, it := range c.Items {
 		id, err := hexBytes(it.ID)
 		if err != nil {
 			return nil, err
 		}
-		flags := byte(0)
+		k := itemKind{epoch: it.Epoch}
 		if len(id) < idLen {
-			flags |= itemShort
+			k.flags |= itemShort
 		}
 		if len(it.Marks) > 0 {
-			flags |= itemMarks
-		}
-		if len(it.Also) > 0 {
-			flags |= itemAlso
-		}
-		w.Items = append(w.Items, flags)
-		w.Items = append(w.Items, id...)
-		w.Items = binary.AppendUvarint(w.Items, it.Epoch)
-		w.Items = binary.AppendUvarint(w.Items, uint64(max(it.At, 0)))
-		if len(it.Marks) > 0 {
+			k.flags |= itemMarks
 			var s []uint64
 			for _, m := range it.Marks {
 				bits := uint64(0)
@@ -624,16 +648,41 @@ func (c SecretChange) MarshalJSON() ([]byte, error) {
 				}
 				s = append(s, index[m.Removal], m.N, bits, m.K)
 			}
-			w.Items = binary.AppendUvarint(w.Items, set(s))
+			k.marks = set(s)
 		}
 		if len(it.Also) > 0 {
+			k.flags |= itemAlso
 			var s []uint64
-			for _, k := range it.Also {
-				s = append(s, index[k])
+			for _, r := range it.Also {
+				s = append(s, index[r])
 			}
-			w.Items = binary.AppendUvarint(w.Items, set(s))
+			k.also = set(s)
 		}
+		q := max(it.At, 0) / atStep
+		if q > 0 {
+			k.flags |= itemAt
+			ats = binary.AppendUvarint(ats, uint64(q-base))
+		}
+		i, ok := kinds[k]
+		if !ok {
+			i = uint64(len(kinds))
+			kinds[k] = i
+			kindsOut = append(kindsOut, k.flags)
+			kindsOut = binary.AppendUvarint(kindsOut, k.epoch)
+			if k.flags&itemMarks != 0 {
+				kindsOut = binary.AppendUvarint(kindsOut, k.marks)
+			}
+			if k.flags&itemAlso != 0 {
+				kindsOut = binary.AppendUvarint(kindsOut, k.also)
+			}
+		}
+		which = binary.AppendUvarint(which, i)
+		ids = append(ids, id...)
 	}
+	w.Items = binary.AppendUvarint(w.Items, uint64(len(c.Items)))
+	w.Items = binary.AppendUvarint(w.Items, uint64(base))
+	w.Items = binary.AppendUvarint(w.Items, uint64(len(kinds)))
+	w.Items = slices.Concat(w.Items, kindsOut, which, ids, ats)
 	return jsonv2.Marshal(w)
 }
 
@@ -676,7 +725,12 @@ func (c *SecretChange) UnmarshalJSON(b []byte) error {
 		}
 		return w.Removed[i].Key(), true
 	}
+	out := SecretChange{Removed: w.Removed}
 	p := w.Items
+	if len(p) == 0 {
+		*c = out
+		return nil
+	}
 	errShort := errors.New("short")
 	uv := func() (uint64, error) {
 		v, n := binary.Uvarint(p)
@@ -686,37 +740,63 @@ func (c *SecretChange) UnmarshalJSON(b []byte) error {
 		p = p[n:]
 		return v, nil
 	}
-	out := SecretChange{Removed: w.Removed}
-	for len(p) > 0 {
-		if len(out.Items) >= MostChangeItems {
-			return bad("too many items")
+	n, err := uv()
+	if err != nil || n == 0 || n > MostChangeItems {
+		return bad("too many items")
+	}
+	base, err := uv()
+	if err != nil || base > 1<<62/atStep {
+		return bad("items")
+	}
+	nk, err := uv()
+	if err != nil || nk == 0 || nk > n {
+		return bad("items")
+	}
+	kinds := make([]itemKind, 0, nk)
+	for range nk {
+		if len(p) == 0 {
+			return bad("item")
 		}
-		flags := p[0]
+		k := itemKind{flags: p[0]}
 		p = p[1:]
-		n := idLen
-		if flags&itemShort != 0 {
-			n = idLen / 2
-		}
-		if len(p) < n {
+		if k.flags&^itemBits != 0 {
 			return bad("item")
 		}
-		it := ChangeItem{ID: fmt.Sprintf("%x", p[:n])}
-		p = p[n:]
-		var at uint64
-		var err error
-		if it.Epoch, err = uv(); err != nil {
+		if k.epoch, err = uv(); err != nil {
 			return bad("item")
 		}
-		if at, err = uv(); err != nil || at > 1<<62 {
-			return bad("item")
-		}
-		it.At = int64(at)
-		if flags&itemMarks != 0 {
-			i, err := uv()
-			if err != nil || i >= uint64(len(sets)) || len(sets[i])%4 != 0 {
+		if k.flags&itemMarks != 0 {
+			if k.marks, err = uv(); err != nil || k.marks >= uint64(len(sets)) || len(sets[k.marks])%4 != 0 {
 				return bad("marks")
 			}
-			s := sets[i]
+		}
+		if k.flags&itemAlso != 0 {
+			if k.also, err = uv(); err != nil || k.also >= uint64(len(sets)) {
+				return bad("also")
+			}
+		}
+		kinds = append(kinds, k)
+	}
+	shared := make([]itemKind, 0, n)
+	for range n {
+		i, err := uv()
+		if err != nil || i >= nk {
+			return bad("item")
+		}
+		shared = append(shared, kinds[i])
+	}
+	for _, r := range shared {
+		size := idLen
+		if r.flags&itemShort != 0 {
+			size = idLen / 2
+		}
+		if len(p) < size {
+			return bad("item")
+		}
+		it := ChangeItem{ID: fmt.Sprintf("%x", p[:size]), Epoch: r.epoch}
+		p = p[size:]
+		if r.flags&itemMarks != 0 {
+			s := sets[r.marks]
 			for j := 0; j < len(s); j += 4 {
 				k, ok := key(s[j])
 				if !ok {
@@ -725,12 +805,8 @@ func (c *SecretChange) UnmarshalJSON(b []byte) error {
 				it.Marks = append(it.Marks, ChangeMark{Removal: k, N: s[j+1], Ticked: s[j+2]&markTicked != 0, Edit: s[j+2]&markEdit != 0, K: s[j+3]})
 			}
 		}
-		if flags&itemAlso != 0 {
-			i, err := uv()
-			if err != nil || i >= uint64(len(sets)) {
-				return bad("also")
-			}
-			for _, j := range sets[i] {
+		if r.flags&itemAlso != 0 {
+			for _, j := range sets[r.also] {
 				k, ok := key(j)
 				if !ok {
 					return bad("also")
@@ -739,6 +815,19 @@ func (c *SecretChange) UnmarshalJSON(b []byte) error {
 			}
 		}
 		out.Items = append(out.Items, it)
+	}
+	for i, r := range shared {
+		if r.flags&itemAt == 0 {
+			continue
+		}
+		at, err := uv()
+		if err != nil || at > 1<<62/atStep-base-1 {
+			return bad("item")
+		}
+		out.Items[i].At = int64(base+at) * atStep
+	}
+	if len(p) > 0 {
+		return bad("more than its items")
 	}
 	*c = out
 	return nil
