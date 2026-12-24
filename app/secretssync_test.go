@@ -741,3 +741,29 @@ func TestTheListWaitsForTheSecretsAfterARecovery(t *testing.T) {
 		return c != nil && slices.ContainsFunc(c.Items, func(it ChangeItem) bool { return it.Name == "Bank" })
 	}, desk, lap)
 }
+
+// A computer let in to the synced secrets isn't warned about itself: the news
+// that it may open them is for the others (#475).
+func TestAComputerIsNotWarnedAboutItself(t *testing.T) {
+	desk, lap := syncedPair(t)
+	me := lap.net.info.Device
+	waitAll(t, "the laptop told of the change", func() bool {
+		r := lap.net.roster
+		if r == nil || r.Secrets == nil {
+			return false
+		}
+		_, in := r.Secrets.Reader(me)
+		return in && slices.Equal(lap.net.told, r.Hash())
+	}, desk, lap)
+	// Both are called the same in a test: told apart by key.
+	d, _ := lap.net.roster.Device(me)
+	self := lap.kakelTold(me)
+	if !strings.Contains(self, startOfKey(d)) {
+		t.Fatalf("the laptop is called %q", self)
+	}
+	for _, n := range lap.st.Notices {
+		if strings.HasPrefix(n.Title, self+" may open your synced passwords") {
+			t.Errorf("the laptop is told %+v", n)
+		}
+	}
+}
