@@ -58,6 +58,9 @@ type NetworkClient struct {
 	// what its addresses lead to, and, an admin, takes the phones' status (EventPhones). A
 	// relay too old to know either ignores it.
 	Phones bool
+	// Names names a kakel by its device ID, as a stream to it that breaks
+	// says (FarLostError); "" or a nil Names names none.
+	Names func(device string) string
 
 	once   sync.Once
 	dialer Dialer
@@ -464,7 +467,9 @@ func (c *NetworkClient) Join(ctx context.Context, device string) (net.Conn, erro
 		}
 		return nil, fmt.Errorf("hub %s: %w", c.where(), err)
 	}
-	return stream(ws, linkAddr(device)), nil
+	conn := stream(ws, linkAddr(device)).(*wsConn)
+	conn.device, conn.names = device, c.Names
+	return conn, nil
 }
 
 // openAgain opens the WebSocket at to with d, and once more when the

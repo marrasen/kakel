@@ -309,14 +309,19 @@ func (m *Member) doorKey() []byte {
 // when it has that.
 func (m *Member) clientAs(rl network.Relay, key ed25519.PrivateKey) *relay.NetworkClient {
 	rl = m.current(rl)
+	var c *relay.NetworkClient
 	if rl.Hub == nil {
-		return clientFor(rl, key)
+		c = clientFor(rl, key)
+	} else {
+		waysBook.Lock()
+		w := waysLocked(m.Dir)
+		lan, at, tcpFirst := slices.Clone(w.LAN[rl.Address]), slices.Clone(w.At[rl.Address]), w.TCPFirst[rl.Address]
+		waysBook.Unlock()
+		c = hubClient(rl, key, m.doorKey(), append(at, lan...), tcpFirst, m.wonBy(rl.Address))
 	}
-	waysBook.Lock()
-	w := waysLocked(m.Dir)
-	lan, at, tcpFirst := slices.Clone(w.LAN[rl.Address]), slices.Clone(w.At[rl.Address]), w.TCPFirst[rl.Address]
-	waysBook.Unlock()
-	return hubClient(rl, key, m.doorKey(), append(at, lan...), tcpFirst, m.wonBy(rl.Address))
+	// A stream to a kakel that breaks says which one.
+	c.Names = func(device string) string { return m.Names()[device] }
+	return c
 }
 
 // ClientAtHome is a client of the hub of rl at at alone, one of its

@@ -1,10 +1,12 @@
 package relay
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"sync/atomic"
 	"time"
@@ -63,6 +65,12 @@ type wsConn struct {
 	cancel context.CancelFunc
 	far    net.Addr
 	closed atomic.Bool
+	// saidLost says the stream breaking was logged.
+	saidLost atomic.Bool
+	// device is the kakel at the other end, as Join opened it, and names
+	// names it: "" and nil for a stream accepted, or to a phone.
+	device string
+	names  func(string) string
 }
 
 func (c *wsConn) Close() error {
@@ -72,13 +80,26 @@ func (c *wsConn) Close() error {
 	return err
 }
 
-// FarLostError says a stream through a hub or relay broke under it, as the
-// computer at the other end went away, or the way to it: in its own words,
-// "failed to get reader: failed to read frame header: EOF", which says
-// nothing to a person. Err is those words, for the log.
-type FarLostError struct{ Err error }
+// FarLostError says a stream through a hub or relay broke under it: the
+// computer at the other end went away, or the way to it, which may be this
+// computer's own line or the hub. In its own words, "failed to get reader:
+// failed to read frame header: EOF", which says nothing to a person. Err is
+// those words, for the log. Device is the kakel at the other end, and Name
+// its name, when they are known.
+type FarLostError struct {
+	Err          error
+	Device, Name string
+}
 
-func (e *FarLostError) Error() string { return "the computer at the other end doesn't answer" }
+// Error says that the computer at the other end can't be reached, not that
+// it doesn't answer: the way there may be what broke.
+func (e *FarLostError) Error() string {
+	if e.Name != "" {
+		return e.Name + " can't be reached"
+	}
+	return "the computer at the other end can't be reached"
+}
+
 func (e *FarLostError) Unwrap() error { return e.Err }
 
 // lost is err, from reading or writing c, in words: one that the stream ending
@@ -87,13 +108,20 @@ func (c *wsConn) lost(err error) error {
 	// A stream that ended as it should gives io.EOF itself; one cut under it
 	// gives one that wraps it.
 	if err == nil || err == io.EOF || c.closed.Load() || errors.Is(err, net.ErrClosed) { //nolint:errorlint // io.EOF itself, as Read gives it
-
 		return err
 	}
 	if ne, ok := errors.AsType[net.Error](err); ok && ne.Timeout() {
 		return err
 	}
-	return &FarLostError{Err: err}
+	lost := &FarLostError{Err: err, Device: c.device}
+	if c.names != nil && c.device != "" {
+		lost.Name = c.names(c.device)
+	}
+	if !c.saidLost.Swap(true) {
+		// The words shown name no cause: the log keeps it.
+		log.Printf("relay: the stream to %s broke: %v", cmp.Or(c.device, c.far.String()), err)
+	}
+	return lost
 }
 
 func (c *wsConn) Read(p []byte) (int, error) {

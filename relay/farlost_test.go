@@ -14,9 +14,11 @@ import (
 )
 
 // A stream through a hub that breaks under it, as the computer at the other
-// end goes away, says so in words, not as "failed to get reader: failed to read
-// frame header" (#577, 7). One that ends as it should still ends with io.EOF.
-func TestABrokenStreamSaysTheOtherEndDoesntAnswer(t *testing.T) {
+// end goes away, or the way there, says which computer can't be reached, not
+// "failed to get reader: failed to read frame header" (#577, 7): not that it
+// doesn't answer, as the line here or the hub may be what broke. What it broke
+// with is kept for the log. One that ends as it should still ends with io.EOF.
+func TestABrokenStreamSaysWhichComputerCantBeReached(t *testing.T) {
 	for _, polite := range []bool{false, true} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			ws, err := websocket.Accept(w, r, nil)
@@ -34,13 +36,14 @@ func TestABrokenStreamSaysTheOtherEndDoesntAnswer(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		c := stream(ws, linkAddr("robin-desktop"))
+		c := stream(ws, linkAddr("d2")).(*wsConn)
+		c.device, c.names = "d2", func(id string) string { return map[string]string{"d2": "robin-desktop"}[id] }
 		_, err = c.Read(make([]byte, 10))
 		var lost *FarLostError
 		switch {
 		case polite && !errors.Is(err, io.EOF):
 			t.Errorf("a stream that ended as it should says %v", err)
-		case !polite && (!errors.As(err, &lost) || err.Error() != "the computer at the other end doesn't answer"):
+		case !polite && (!errors.As(err, &lost) || err.Error() != "robin-desktop can't be reached" || lost.Device != "d2"):
 			t.Errorf("a broken stream says %v", err)
 		case !polite && !strings.Contains(errors.Unwrap(err).Error(), "failed to get reader"):
 			t.Errorf("what it broke with is lost for the log: %v", errors.Unwrap(err))
@@ -48,5 +51,14 @@ func TestABrokenStreamSaysTheOtherEndDoesntAnswer(t *testing.T) {
 		_ = c.Close()
 		cancel()
 		srv.Close()
+	}
+}
+
+// A stream whose far end has no known name says the computer at the other end
+// can't be reached.
+func TestABrokenStreamToOneWithNoNameSaysSo(t *testing.T) {
+	e := &FarLostError{Err: io.ErrUnexpectedEOF, Device: "d9"}
+	if e.Error() != "the computer at the other end can't be reached" {
+		t.Errorf("it says %q", e.Error())
 	}
 }
