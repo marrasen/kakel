@@ -208,6 +208,7 @@ func TestWrongWordsLetNobodyIn(t *testing.T) {
 // nothing.
 func TestCancelTakesTheQuestionAway(t *testing.T) {
 	a, b := wordsJoin(t, NetworkJoin{Passphrase: "four small boats", Use: true})
+	link := b.net.info.Joining.Invite
 	b.handle(NetworkCancelJoin{})
 	waitAll(t, "the question to go", func() bool { return !asksToLetIn(a) && !b.net.leaving }, a, b)
 	waitAll(t, "that it says so", func() bool {
@@ -221,6 +222,12 @@ func TestCancelTakesTheQuestionAway(t *testing.T) {
 	}
 	if len(a.net.roster.Devices) != 1 {
 		t.Error("it was let in")
+	}
+	// The same invite again says what became of it: nobody else used it.
+	b.handle(NetworkJoin{Invite: link, Passphrase: "four small boats", Use: true})
+	waitAll(t, "an answer", func() bool { return b.net.busy == "" && b.st.Network.Problem != "" }, a, b)
+	if p := b.st.Network.Problem; !strings.Contains(p, "was cancelled before anybody let it in") || strings.Contains(p, "None of these") {
+		t.Errorf("the same invite again says %q", p)
 	}
 }
 
@@ -623,7 +630,7 @@ func TestTheSameInviteAfterACancelTheHubMissed(t *testing.T) {
 	for end := time.Now().Add(15 * time.Second); !b.st.Network.Joining && time.Now().Before(end); {
 		b.handle(NetworkJoin{Invite: link, Use: true})
 		waitAll(t, "an answer", func() bool { return b.net.busy == "" }, c, b)
-		if strings.Contains(b.st.Network.Problem, "used already") {
+		if strings.Contains(b.st.Network.Problem, "used already") || strings.Contains(b.st.Network.Problem, "was cancelled") {
 			return // refused in words: that is fine
 		}
 	}

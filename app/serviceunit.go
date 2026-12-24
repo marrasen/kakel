@@ -100,16 +100,10 @@ func installService(ctx context.Context, out io.Writer, opts Options, args []str
 	if err := allowKeyFiles(s.allowedAt, opts.serve.allow); err != nil {
 		return err
 	}
-	saidLinger := false
-	linger := func() {
-		if !saidLinger {
-			saidLinger = true
-			sayLinger(out, s)
-		}
-	}
+	linger := func() { sayLinger(out, s) }
 	if opts.networkJoin != "" {
 		// It waits until somebody lets this computer in.
-		if err := joinAtInstall(ctx, out, s.root, opts.networkJoin, linger); err != nil {
+		if err := joinAtInstall(ctx, out, s.root, opts.networkJoin); err != nil {
 			return err
 		}
 	}
@@ -139,8 +133,16 @@ func installService(ctx context.Context, out io.Writer, opts Options, args []str
 			"Once that is put right, start it again:\n\n  systemctl --user restart %s\n\n", name, name)
 		return fmt.Errorf("kakel -serve -install: the service is written, but it ended as it started: %s", why)
 	}
-	_, _ = fmt.Fprintf(out, "Started it, and it starts with the computer.\n\n")
-	linger()
+	// It starts with the computer only where the user's services run
+	// with nobody logged in: else the sudo line says how, after this.
+	if on, err := s.lingers(); err == nil && on {
+		_, _ = fmt.Fprintf(out, "Started it, and it starts with the computer.\n\n")
+	} else {
+		if err != nil {
+			log.Printf("kakel -serve -install: couldn't tell whether the service keeps running after you log out: %v", err)
+		}
+		_, _ = fmt.Fprintf(out, "Started it. It stops when you log out. To keep it running, and have it start with the computer, type this once:\n\n  %s\n\n", sysunit.Linger)
+	}
 	if opts.serve.hub != 0 {
 		for _, say := range firewallCheck(ctx, opts.serve.hub, opts.serve.hubTCP) {
 			_, _ = fmt.Fprintf(out, "%s\n\n", say)

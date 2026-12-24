@@ -1064,10 +1064,7 @@ func (a *app) netApprove(m *netmember.Member, e netmember.Asking, name string, e
 // this computer in: here, where the user is, rather than in the journal. With an
 // error nobody did, and nothing of the join is left. In the network already, it
 // says so and joins nothing.
-//
-// waits is called before it waits: kakel goes on as its SSH connection ends, and what
-// it prints then is read by nobody.
-func joinAtInstall(ctx context.Context, out io.Writer, root, invite string, waits func()) error {
+func joinAtInstall(ctx context.Context, out io.Writer, root, invite string) error {
 	if err := netmember.DropHalfJoined(root, time.Now()); err != nil {
 		log.Printf("network: remove what a join cut short left: %v", err)
 	}
@@ -1075,7 +1072,6 @@ func joinAtInstall(ctx context.Context, out io.Writer, root, invite string, wait
 	if err != nil || m.Joined() {
 		return err
 	}
-	waits()
 	sayWaiting(out, m, "Ctrl+C cancels it.")
 	for sleepFor(ctx, joinAskEvery) {
 		st, err := m.StandOfJoin(ctx, time.Now())

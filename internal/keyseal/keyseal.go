@@ -49,7 +49,7 @@ func (h How) Words() string {
 	case Keyring:
 		return "sealed with a key in the system keyring"
 	}
-	return "in a file only you can read: this computer has no keyring kakel can use, so the disk's own encryption is what guards it"
+	return "in a file only you can read, as this computer has no keyring for them"
 }
 
 // Off keeps every secret in a plain file, for tests: they must not
@@ -172,9 +172,14 @@ func sealed(path, id string, secret []byte) file {
 		switch {
 		case err == nil:
 			f = sealed
-		case err != errNoStore: //nolint:errorlint // Bare, it means this computer has no keyring at all: nothing to say.
-			// A keyring, or a bus to one, that failed: say why, as the
-			// keys go in a plain file instead. The log is the Window Log.
+		case err == errNoStore: //nolint:errorlint // Bare, it means this computer has no keyring at all: nothing to say.
+		case errors.Is(err, errNoStore):
+			// No keyring answered, as on a server with no desktop: one
+			// sentence, which a person reads where -serve -install runs.
+			log.Printf("No system keyring answered, so kakel keeps its keys in a file only you can read.")
+		default:
+			// A keyring that failed: say why, as the keys go in a plain
+			// file instead. The log is the Window Log.
 			log.Printf("keyseal: the system keyring didn't take the key for %s, so it is kept in a plain file: %v", path, err)
 		}
 	}

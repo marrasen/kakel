@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -206,5 +207,25 @@ func TestASecondFileLeavesTheFirstOnesKey(t *testing.T) {
 	reads(t, first, "id", "the first", Keyring)
 	if len(s.items) != 1 {
 		t.Errorf("the keyring has %d keys left, for one file", len(s.items))
+	}
+}
+
+// A bus that isn't there, as on a server with no desktop, keeps the keys in a
+// plain file, and says so in one plain sentence: no D-Bus words.
+func TestNoKeyringIsSaidPlainly(t *testing.T) {
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path="+filepath.Join(t.TempDir(), "no-bus"))
+	var said strings.Builder
+	was := log.Writer()
+	log.SetOutput(&said)
+	t.Cleanup(func() { log.SetOutput(was) })
+	wasOff := Off
+	Off = false
+	t.Cleanup(func() { Off = wasOff })
+	if how, err := Write(filepath.Join(t.TempDir(), "keys"), "id", []byte("f")); err != nil || how != Plain {
+		t.Fatal(how, err)
+	}
+	if got := said.String(); !strings.Contains(got, "No system keyring answered, so kakel keeps its keys in a file only you can read.") ||
+		strings.Contains(got, "dial") || strings.Contains(got, "no-bus") {
+		t.Errorf("it said %q", got)
 	}
 }
