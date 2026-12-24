@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -1070,23 +1071,29 @@ func (a *app) secretsAskGive(m *netmember.Member) {
 			a.sync.asked = map[string]*giveAsked{}
 		}
 		ctx, done := context.WithCancel(a.ctx)
-		a.sync.asked[key] = &giveAsked{done: done, device: ask.Device, name: a.kakelListed(ask.Device)}
+		a.sync.asked[key] = &giveAsked{done: done, device: ask.Device, vault: ask.Vault.Key, name: a.kakelListed(ask.Device)}
 		a.secretsGiveAsk(ctx, m, ask, key)
 	}
 }
 
-// giveAsked is a question whether to give a computer the secrets: done closes
-// it, and here says it was answered here.
+// giveAsked is a question whether to give a computer the secrets, which asks
+// with the vault key vault: done closes it, and here says it was answered
+// here.
 type giveAsked struct {
 	done         context.CancelFunc
 	device, name string
+	vault        []byte
 	here         bool
 }
 
 // secretsAnsweredElsewhere says that the question g closed, as another
 // computer answered it, or the one that asked took it back.
 func (a *app) secretsAnsweredElsewhere(g *giveAsked) {
-	if r := a.net.roster; r != nil && slices.ContainsFunc(r.SecretsReaders(), func(rd network.SecretsReader) bool { return rd.Device == g.device }) {
+	// Let in with the key it asked with: one that reads them with another,
+	// as before it asked again, isn't.
+	if r := a.net.roster; r != nil && slices.ContainsFunc(r.SecretsReaders(), func(rd network.SecretsReader) bool {
+		return rd.Device == g.device && bytes.Equal(rd.Vault.Key, g.vault)
+	}) {
 		a.notify("Done: "+g.name+" gets your secrets", "Another of your computers let it in, so this one doesn't ask any more.", "")
 		return
 	}
