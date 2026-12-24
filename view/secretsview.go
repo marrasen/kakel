@@ -72,8 +72,8 @@ type secretsPane struct {
 	// Syncing (#474): the switch and its lines over the list, the row's
 	// menu, Recently deleted in the header, and the pages that slide in over
 	// the list. page names the page shown, "" for the list; twice says the
-	// list shows only the items kept twice. shownChange is the last
-	// SecretsSync.ShowChange seen, and seen says a state was.
+	// list shows only the items kept twice. askedChange says the pane has
+	// opened the list that SecretsSync.ShowChange asks for.
 	strip       *secretsStrip
 	more        *widget.MenuButton
 	recent      *widget.Button
@@ -83,8 +83,7 @@ type secretsPane struct {
 	history     *historyPage
 	page        string
 	twice       bool
-	shownChange uint64
-	seen        bool
+	askedChange bool
 	// stage is the step the pane has taken to fit its width (secretsWhole
 	// and on), and tips the tooltips given the buttons whose labels fold.
 	// width is the width it was fitted to, and u the window's, as show last

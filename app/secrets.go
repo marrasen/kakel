@@ -111,6 +111,8 @@ type SecretItem struct {
 	Fingerprint, KeyType, Sum, Trouble string
 	// Earlier is how many earlier values it has, under History (#517).
 	Earlier int
+	// Made is when it was made, on whichever computer.
+	Made time.Time
 }
 
 // SecretKey is something that opens the vault: a key, or the vault's
@@ -849,7 +851,7 @@ func (a *app) readVault(v *secrets.Vault) {
 // secretItem is an item as the window is sent it, without its value.
 func secretItem(it secrets.Item) SecretItem {
 	out := SecretItem{ID: it.ID, Name: it.Name, User: it.User, File: it.File, Kind: it.Kind, Logins: it.Logins, Here: it.Here,
-		Earlier: it.Earlier}
+		Earlier: it.Earlier, Made: it.Made}
 	if it.Kind == secrets.SSHKey {
 		if pk, _, _, _, err := ssh.ParseAuthorizedKey([]byte(it.Public)); err == nil {
 			out.Fingerprint, out.KeyType = ssh.FingerprintSHA256(pk), keyTypeName(pk.Type())

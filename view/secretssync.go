@@ -418,7 +418,7 @@ func newChangePage(p *secretsPane) *changePage {
 	c.keysAt = group("SSH keys", c.keys)
 	c.serversAt, c.othersAt = group("They sign in to your servers", c.servers), group("Other passwords", c.others)
 	c.node = p.subPage(c.title, settingsPage(ntColumn(
-		widget.NewLabel("Change the important ones: first where you use them, as on the website, then here with Edit. That ticks them off. Tick one yourself if it doesn't matter. It could also read their earlier values, under History."),
+		widget.NewLabel("Change the important ones: first where you use them, as on the website, then here with Edit. That ticks them off. Tick one yourself if it doesn't matter. Their earlier values, under History, could be read too."),
 		c.bar, count, foldsAt(c.keysAt, c.serversAt, c.othersAt))))
 	return c
 }
@@ -527,13 +527,13 @@ func (p *secretsPane) showSync(st app.Secrets, u *gunim.UI) {
 		p.page == "history" && p.history.gone(st.History):
 		p.back(u)
 	}
-	if sy.ShowChange != p.shownChange {
-		if p.shownChange != 0 || p.seen {
-			p.openChange(u)
-		}
-		p.shownChange = sy.ShowChange
+	if !sy.ShowChange {
+		p.askedChange = false
+	} else if !p.askedChange && sy.Change != nil {
+		p.askedChange = true
+		p.openChange(u)
+		u.Send(p.change.all, app.SecretsNewsSeen{Kind: app.NewsChange})
 	}
-	p.seen = true
 }
 
 // moreItems are the row's menu, for the item it:

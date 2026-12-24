@@ -730,11 +730,11 @@ func TestAHubTakenOverListsWhatTheOneLeftOutCouldRead(t *testing.T) {
 // left nothing waiting (#475).
 func TestTheListWaitsForTheSecretsAfterARecovery(t *testing.T) {
 	desk, lap := syncedPair(t)
-	desk.secretsCouldReadAs("robin-office", true)
-	answerAsk(t, "robin-office is removed from "+netName(desk.net.info), AskAnswered{}, desk, lap)
+	desk.secretsCouldReadAs([]string{"robin-office"}, true)
 	if c := desk.secretsChangeState(); c != nil {
 		t.Fatalf("the list is filled before the secrets came: %+v", c)
 	}
+	answerAsk(t, "robin-office is removed from "+netName(desk.net.info), AskAnswered{}, desk, lap)
 	waitAll(t, "the list", func() bool {
 		desk.secretsLook()
 		c := desk.secretsChangeState()

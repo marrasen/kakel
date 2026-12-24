@@ -1576,16 +1576,7 @@ func (d *newcomer) remove() {
 	if d.synced {
 		// "It lists the synced passwords to change": the workstation
 		// could read them.
-		win, ok := l.anyShows(saying("Change the important ones"), longest)
-		if !ok {
-			d.t.Fatalf("step %d: not built yet: #474: removing %s, which could read the synced passwords, lists none to change", d.n, robinOffice)
-		}
-		d.click(l, win, "#474", "Show", named("button", "Show"))
-		list, ok := l.anyShows(saying(robinOffice+" could read these"), longest)
-		if !ok {
-			d.t.Fatalf("step %d: #474: Show opens no list of what %s could read", d.n, robinOffice)
-		}
-		d.needs(l, list, "#474", secretName+" among the passwords to change", saying(secretName))
+		d.listsToChange(l, "#474", robinOffice)
 	}
 	removed := func() string {
 		if st := k.state(); st.Network.ID != "" || !slices.Contains(st.Notices, "This kakel was removed from "+networkName) {
@@ -1635,6 +1626,23 @@ func (d *newcomer) remove() {
 	}
 	gone()
 	k.stop()
+}
+
+// listsToChange has k ask to look at what who, gone from the network, could
+// read, and shows it, in the window it returns.
+func (d *newcomer) listsToChange(k *kakel, issue, who string) string {
+	d.t.Helper()
+	win, ok := k.anyShows(saying("Change the important ones"), longest)
+	if !ok {
+		d.t.Fatalf("step %d: %s: %s could read the synced passwords, and is gone, and none are listed to change", d.n, issue, who)
+	}
+	d.click(k, win, issue, "Show", named("button", "Show"))
+	list, ok := k.anyShows(saying(who+" could read these"), longest)
+	if !ok {
+		d.t.Fatalf("step %d: %s: Show opens no list of what %s could read", d.n, issue, who)
+	}
+	d.needs(k, list, issue, secretName+" among the passwords to change", saying(secretName))
+	return list
 }
 
 // removeFrom has k remove dev with Remove from network… on its card.
@@ -1732,6 +1740,12 @@ func (d *newcomer) lost() {
 	d.saysWhoStays(k, np, robinDesktop, robinLaptop)
 	d.keepSheet(k, np, at)
 	d.recovered(k, at)
+	if d.synced {
+		// A thief, not a fire, may have them: what they could read.
+		list := d.listsToChange(k, "#475", robinDesktop+" and "+robinLaptop)
+		// Changed, the list ends, and Secrets is back.
+		d.click(k, list, "#475", "All of them are changed", named("checkbox", "All of them are changed"))
+	}
 	d.asksNothing(k, at)
 	d.opens(k, d.fw, robinCabin)
 	if d.synced {

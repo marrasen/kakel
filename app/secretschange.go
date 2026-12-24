@@ -39,6 +39,10 @@ type changeList struct {
 	// Wait says that the synced secrets aren't here yet, as on a computer
 	// that recovered the network: the list is filled once they came.
 	Wait bool `json:"wait,omitempty"`
+	// Came says that it waited. A computer that recovered the network has
+	// its secrets from the others, one after the other: what comes after the
+	// list was filled is on it too, where it was made before.
+	Came bool `json:"came,omitempty"`
 }
 
 // who are the computers removed, as said.
@@ -107,12 +111,14 @@ func (a *app) couldRead(it SecretItem) bool {
 // read, those under Recently deleted too. One removed while the list is there
 // adds to it. It is called on the program's goroutine, once the removal
 // stands.
-func (a *app) secretsCouldRead(name string) { a.secretsCouldReadAs(name, false) }
+func (a *app) secretsCouldRead(name string) { a.secretsCouldReadAs([]string{name}, false) }
 
-// secretsCouldReadAs is secretsCouldRead, and wait says that the synced secrets
+// secretsCouldReadAs is secretsCouldRead for all of names, and wait says that the synced secrets
 // come here later: the list is filled once they did (secretsCameHere).
-func (a *app) secretsCouldReadAs(name string, wait bool) {
+func (a *app) secretsCouldReadAs(names []string, wait bool) {
 	a.secretsLocalRead()
+	// Asked for by hand from here on, not by a question before this one.
+	a.sync.showChange = false
 	c := a.sync.local.Change
 	if c == nil {
 		c = &changeList{At: time.Now(), Wait: wait}
@@ -128,10 +134,12 @@ func (a *app) secretsCouldReadAs(name string, wait bool) {
 			}
 		}
 	}
-	c.Wait = c.Wait || wait
+	c.Wait, c.Came = c.Wait || wait, c.Came || wait
 	c.Removed = c.removals() + 1
-	if !slices.Contains(c.Devices, name) {
-		c.Devices = append(c.Devices, name)
+	for _, name := range names {
+		if !slices.Contains(c.Devices, name) {
+			c.Devices = append(c.Devices, name)
+		}
 	}
 	a.secretsChangeFill()
 	a.secretsLocalSave()
@@ -159,9 +167,17 @@ func (a *app) secretsCouldReadAs(name string, wait bool) {
 	}
 	// Only where somebody else may have it: one that only broke reads nothing
 	// any more (#475).
-	q := Ask{Title: name + " is removed from " + netName(a.net.info), Yes: "Show", No: "Close", Wide: true,
-		Text: "It could read " + what + ". If it was stolen or lost, or you don't know who has it now, somebody else may read them too. " + change +
-			"\n\nIf it only broke, and nobody else can have it, there is nothing to change: tick All of them are changed in the list." +
+	title, could := wordsAnd(names)+" is removed from ", "It could read "
+	stolen := "If it was stolen or lost, or you don't know who has it now"
+	broke := "If it only broke, and nobody else can have it"
+	if len(names) > 1 {
+		title, could = wordsAnd(names)+" are removed from ", "They could read "
+		stolen = "If one was stolen or lost, or you don't know who has it now"
+		broke = "If they only broke, and nobody else can have them"
+	}
+	q := Ask{Title: title + netName(a.net.info), Yes: "Show", No: "Close", Wide: true,
+		Text: could + what + ". " + stolen + ", somebody else may read them too. " + change +
+			"\n\n" + broke + ", there is nothing to change: tick All of them are changed in the list." +
 			"\n\nSecrets keeps the list until you are done."}
 	go func() {
 		ans, err := a.ask(a.ctx, q)
@@ -247,7 +263,7 @@ func (a *app) secretsGoneCouldReadAs(readers, gone []string, wait bool) {
 	}
 	if len(read) > 0 {
 		log.Printf("network: %s could open the synced passwords, notes and SSH keys before it went: Secrets lists them to change", wordsAnd(read))
-		a.secretsCouldReadAs(wordsAnd(read), wait)
+		a.secretsCouldReadAs(read, wait)
 	}
 }
 
@@ -268,9 +284,7 @@ func (a *app) secretsCameHere() {
 // showSecretsChange opens Secrets on the list.
 func (a *app) showSecretsChange() {
 	a.showSecretsPane(func(string) {
-		a.secretsLocalRead()
-		a.sync.local.Shows++
-		a.secretsLocalSave()
+		a.sync.showChange = true
 		a.secretsSyncShown()
 	})
 }
@@ -296,19 +310,20 @@ func (a *app) secretsChangeFill() {
 			added = true
 		}
 	}
-	if c.removals() > c.Filled {
-		for _, it := range a.st.Secrets.Items {
-			if a.couldRead(it) {
-				add(it.ID)
-			}
-		}
-		c.Filled, added = c.removals(), true
-	}
-	// Removed before the last computer was: it could read them too.
 	last := c.Last
 	if last.IsZero() {
 		last = c.At
 	}
+	fill := c.removals() > c.Filled
+	for _, it := range a.st.Secrets.Items {
+		if a.couldRead(it) && (fill || c.Came && !it.Here && it.Made.Before(last)) {
+			add(it.ID)
+		}
+	}
+	if fill {
+		c.Filled, added = c.removals(), true
+	}
+	// Removed before the last computer was: it could read them too.
 	for _, d := range a.sync.deleted {
 		if d.Gone.Before(last) && !slices.Contains(c.Gone, d.Record) {
 			c.Gone = append(c.Gone, d.Record)
