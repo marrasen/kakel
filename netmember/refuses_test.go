@@ -322,3 +322,19 @@ func TestAHubTakenOutIsToldForAWhile(t *testing.T) {
 		t.Fatalf("after %v the old hub is still to be told: %+v", tellRemovedFor, olds)
 	}
 }
+
+// Only a true no is a refusal (#577, 18): what kakel's own hub answers when it
+// turns a move down, and a 4xx that no kakel hub answers. A 400 from a healthy
+// hub out of step, a 409, a 429 and a 5xx are not.
+func TestOnlyATrueNoIsARefusal(t *testing.T) {
+	for status, want := range map[int]bool{
+		http.StatusForbidden: true, http.StatusTeapot: true, http.StatusUnauthorized: true,
+		http.StatusBadRequest: false, http.StatusConflict: false, http.StatusTooManyRequests: false,
+		http.StatusNotFound: false, http.StatusInternalServerError: false, http.StatusServiceUnavailable: false,
+	} {
+		err := &relay.NetRefusedError{Status: status, NetRefused: relay.NetRefused{Why: "no"}}
+		if got := refusedMove(err); got != want {
+			t.Errorf("%d: refused %v, want %v", status, got, want)
+		}
+	}
+}

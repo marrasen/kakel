@@ -699,14 +699,24 @@ var errHubTooOld = errors.New("the hub runs an older kakel or kakel-relay, which
 // again; each try waits twice the one before. Tests shorten it.
 var moveBusyWait = time.Second
 
-// refusedMove reports whether the hub answered err with a true no: a 4xx,
-// but not a conflict, which is tried again, nor "too often", nor a door it
-// doesn't know (tooOld). A 5xx says it is busy or failed, not no.
+// refusedMove reports whether the hub answered err with a true no: what
+// kakel's own hub answers when it turns a move down, 403, or a 4xx that no
+// kakel hub answers, as from a program that was changed. A 400 is a push out
+// of step, a 409 a conflict that is tried again, 404 a hub too old (tooOld),
+// 429 one asked too often, and a 5xx one busy or failing: none is a no.
 func refusedMove(err error) bool {
 	var ref *relay.NetRefusedError
-	return errors.As(err, &ref) && ref.Status >= 400 && ref.Status < 500 && !ref.Conflict() &&
-		ref.Status != http.StatusTooManyRequests && ref.Status != http.StatusNotFound
+	if !errors.As(err, &ref) || ref.Status < 400 || ref.Status >= 500 {
+		return false
+	}
+	return ref.Status == http.StatusForbidden || !slices.Contains(kakelHubSays, ref.Status)
 }
+
+// kakelHubSays are the 4xx a kakel hub answers on any door.
+var kakelHubSays = []int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusMethodNotAllowed,
+	http.StatusNotAcceptable, http.StatusProxyAuthRequired, http.StatusConflict, http.StatusGone, http.StatusLengthRequired,
+	http.StatusRequestEntityTooLarge, http.StatusMisdirectedRequest, http.StatusUnprocessableEntity,
+	http.StatusFailedDependency, http.StatusUpgradeRequired, http.StatusTooManyRequests}
 
 // tooOld reports whether the hub answered err as one too old to know the door.
 func tooOld(err error) bool {
