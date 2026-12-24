@@ -62,9 +62,18 @@ func TestAHubTakenOverInAnotherPlaceSaysSo(t *testing.T) {
 	}
 	lap.handle(NetworkNewHubGo{Sheet: code})
 	waitAll(t, "the new sheet", func() bool { return lap.st.Network.Sheet != nil }, lap)
-	if s := lap.st.Network.Sheet; s.Elsewhere != h.Elsewhere {
-		t.Errorf("the sheet's page says %q", s.Elsewhere)
+	if s := lap.st.Network.Sheet; s.Elsewhere != h.Elsewhere || s.OldDevice != desk.net.info.Device {
+		t.Errorf("the sheet's page says %q, and offers to remove %q", s.Elsewhere, s.OldDevice)
 	}
+	// Removed, the old one is offered no more.
+	was := lap.net.roster
+	gone := was.Next()
+	gone.Drop(desk.net.info.Device)
+	lap.net.roster = &gone
+	if s := lap.sheetState(); s == nil || s.OldDevice != "" {
+		t.Errorf("removed, the sheet's page offers %+v", s)
+	}
+	lap.net.roster = was
 	if n := lastSaid(lap, "hub now"); !strings.HasPrefix(n.Body, "On the router here, forward UDP port") || strings.Contains(n.Body, "old hub") {
 		t.Errorf("it says %+v", n)
 	}

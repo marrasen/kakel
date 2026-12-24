@@ -1283,6 +1283,10 @@ func (a *app) typeTarget() (id, title string) {
 	if a.shells.Get(a.lastTerminal) == nil || a.kindOfPane(a.lastTerminal) != KindTerminal {
 		return "", ""
 	}
+	if _, gone := a.removedFrom[a.lastTerminal]; gone {
+		// On a kakel removed from the network: nothing gets there (#475).
+		return "", ""
+	}
 	for _, p := range a.st.Panes {
 		if p.ID != a.lastTerminal {
 			continue

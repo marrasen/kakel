@@ -132,6 +132,12 @@ func (a *app) sheetState() *NetSheet {
 	if n := a.net.sheet; n != nil {
 		out.First, out.Again, out.Old, out.OldDevice, out.Phones = n.first, n.again, n.old, n.oldDevice, n.phones
 		out.Elsewhere = n.elsewhere
+		if r := a.net.roster; out.OldDevice != "" && r != nil {
+			if _, in := r.Device(out.OldDevice); !in {
+				// Removed already: nothing to offer.
+				out.OldDevice = ""
+			}
+		}
 	}
 	return out
 }
