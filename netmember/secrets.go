@@ -720,7 +720,15 @@ func (m *Member) AskSecrets(ctx context.Context, u Unlocked, shown SecretsStand)
 // in between, this computer asks its user before it uses what it is given.
 func (m *Member) StopAsking(ctx context.Context) error {
 	if m.Told().SecretsAsk == nil {
-		return nil
+		// No question, as one refused: the yes goes all the same, where
+		// this computer isn't let in.
+		if r, err := m.Roster(); err != nil || !m.readsIn(r) {
+			if _, err := m.disagree(); err != nil {
+				return err
+			}
+		}
+		m.Change(func(i *Info) { i.SecretsRefused = false })
+		return m.Save()
 	}
 	if r, err := m.Roster(); err != nil || !m.readsIn(r) {
 		if _, err := m.disagree(); err != nil {
@@ -733,18 +741,47 @@ func (m *Member) StopAsking(ctx context.Context) error {
 	return m.SyncAll(ctx)
 }
 
-// AskRefused takes the question back, as another computer refused it, and
-// keeps the yes that came with it. Another may have let this one in at the
-// same moment: then the user's yes stands, and this computer syncs, rather
-// than saying it can't tell whether its user agreed.
+// AskRefused takes the question back, as another computer refused it. Another
+// may have let this one in at the same moment: so the yes that came with the
+// question stays until a sync says whether one did (refusalSettles). If none
+// did, it is taken back, so that no later let-in syncs without the user's
+// say; a stop between leaves it to the next sync.
 func (m *Member) AskRefused(ctx context.Context) error {
 	if m.Told().SecretsAsk == nil {
 		return nil
+	}
+	m.Change(func(i *Info) { i.SecretsRefused = true })
+	if err := m.Save(); err != nil {
+		return err
 	}
 	if err := m.sayAsk(nil); err != nil {
 		return err
 	}
 	return m.SyncAll(ctx)
+}
+
+// refusalSettles takes back the yes of a refused question once the roster is
+// as the relay has it: unless the roster lets this computer in, or its user
+// asked again since.
+func (m *Member) refusalSettles() {
+	told := m.Told()
+	if !told.SecretsRefused {
+		return
+	}
+	r, err := m.Roster()
+	if err != nil {
+		return
+	}
+	if told.SecretsAsk == nil && !m.readsIn(r) {
+		if _, err := m.disagree(); err != nil {
+			log.Printf("network: take back the yes to a question that was refused: %v", err)
+			return
+		}
+	}
+	m.Change(func(i *Info) { i.SecretsRefused = false })
+	if err := m.Save(); err != nil {
+		log.Printf("network: note that the yes to a question that was refused is settled: %v", err)
+	}
 }
 
 // sayAsk puts a in this kakel's device record, as the question it asks. Where the

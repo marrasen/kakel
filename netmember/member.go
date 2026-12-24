@@ -104,6 +104,11 @@ type Info struct {
 	// SecretsAsk is this kakel's question to be let in to the synced secrets,
 	// which its device record carries, nil for none.
 	SecretsAsk *VaultAsk `json:"secretsAsk,omitempty"`
+	// SecretsRefused says that another computer refused this kakel's question,
+	// and that the yes its user gave with it waits for a sync to say whether a
+	// computer let it in at the same moment: if none did, it is taken back
+	// (AskRefused).
+	SecretsRefused bool `json:"secretsRefused,omitempty"`
 	// SecretsNo are the questions to be let in to the synced secrets that this
 	// kakel's user refused, as RefuseSecrets keeps them: its device record
 	// carries them, so the computer that asked can say so.

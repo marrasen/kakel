@@ -44,7 +44,9 @@ import (
 // each group kept or taken whole, but for those taken by key or by item: a
 // change of the one kakel's and a change of the other's beside it both stay.
 var sharedFields = []func(mine, seen, disk *Info){
-	whole(func(i *Info) any { return i.SecretsAsk }, func(to, from *Info) { to.SecretsAsk = from.SecretsAsk }),
+	whole(func(i *Info) any { return []any{i.SecretsAsk, i.SecretsRefused} }, func(to, from *Info) {
+		to.SecretsAsk, to.SecretsRefused = from.SecretsAsk, from.SecretsRefused
+	}),
 	whole(func(i *Info) any { return i.Name }, func(to, from *Info) { to.Name = from.Name }),
 	whole(func(i *Info) any { return i.DeviceName }, func(to, from *Info) { to.DeviceName = from.DeviceName }),
 	whole(func(i *Info) any { return []string{i.ServeKey, i.ServeSig, i.CodeHash} }, func(to, from *Info) {

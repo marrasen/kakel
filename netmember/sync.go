@@ -163,6 +163,9 @@ func (m *Member) Sync(ctx context.Context, c *relay.NetworkClient, since uint64)
 	if err := m.syncRoster(ctx, c, full, &rep); err != nil {
 		return since, rep, err
 	}
+	// The roster is as the relay has it: a refused question's yes goes,
+	// unless a computer let this one in meanwhile.
+	m.refusalSettles()
 	// A removal started a new epoch: its key, wrapped for this kakel.
 	if err := m.fetchKeys(ctx, c); err != nil {
 		rep.Problems = append(rep.Problems, fmt.Sprintf("Couldn't take the new data key from the hub at %s: %v.", where, err))
