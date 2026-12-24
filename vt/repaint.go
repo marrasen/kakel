@@ -110,9 +110,18 @@ func writeCells(b *strings.Builder, g *grid.Grid, r *rest) {
 			last, first = c, false
 		}
 	}
+	// Down to the last row that shows something, or that a row above runs on to. The rows under it are what the
+	// clear left, and a line feed for each would scroll a far end with fewer rows than this one, as one still at
+	// the size it asked for before it laid out, pushing the top of the screen out of sight (#577).
+	upto := -1
+	for y := range rows {
+		if lastShowing(g, y, cols, r != nil) >= 0 || r != nil && y > 0 && g.At(cols-1, y-1).Wrapped {
+			upto = y
+		}
+	}
 	// ran says the row before runs on to this one.
 	ran := false
-	for y := range rows {
+	for y := range upto + 1 {
 		if y > 0 && !ran {
 			b.WriteString("\r\n")
 		}
