@@ -333,9 +333,14 @@ func (a *app) netRemoved(m *netmember.Member) {
 		if len(stays) > 0 {
 			body = "Another kakel of yours took it out of the network. To come back, join with a new invite.\n\n" + strings.Join(stays, "\n\n")
 		}
-		a.post(Notice{Title: "This kakel was removed from " + name, Body: body, Kind: NoticeFailed})
+		a.post(Notice{Title: "This kakel was removed from " + name, Body: body, Kind: NoticeFailed, Key: netRemovedKey})
+		a.net.removedSaid = true
 	})
 }
+
+// netRemovedKey keys the notice that this kakel was removed from its network:
+// it goes once this kakel is in one again (netTake).
+const netRemovedKey = "net-removed"
 
 // networkLeave asks, then removes this kakel's own copy of the network. It is
 // the way out when nobody can remove this kakel, or tell it that it was

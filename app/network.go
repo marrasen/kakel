@@ -339,6 +339,9 @@ type netHere struct {
 	// meanwhile may hand it over once more.
 	codeKept string
 	busy     string
+	// removedSaid says the notice that this kakel was removed shows: it goes
+	// once this kakel is in a network again (netRemovedKey).
+	removedSaid bool
 	// leaving says that what this kakel kept of a network it let go of is
 	// being removed, and whenOut is what the user asked for since (netForget).
 	leaving bool
@@ -755,6 +758,11 @@ func (a *app) netOpened(root string, m *netmember.Member) {
 // netTake takes m as this kakel's network, and starts keeping in touch:
 // waiting for approval, or holding the control socket.
 func (a *app) netTake(m *netmember.Member) {
+	if a.net.removedSaid && m.Joined() {
+		// In again: that it was removed is old news.
+		a.net.removedSaid = false
+		a.unpost(netRemovedKey)
+	}
 	a.netTakes(m)
 	// What led here was said where it was done
 	a.newsTold(a.net.roster)
