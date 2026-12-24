@@ -1491,7 +1491,7 @@ func (a *app) hubLastWindowGone() {
 	}
 	log.Printf("hub: kakel has no window left and no tray to stay in: asking whether to stop the hub")
 	a.askToLeave("Exit", func() {
-		if len(a.liveWins()) == 0 && !a.gone {
+		if len(a.shownWins()) == 0 && !a.gone {
 			a.newWindow(func() {})
 		}
 	})

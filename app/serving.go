@@ -1167,7 +1167,14 @@ func (a *app) openOnHow(from ssh.PublicKey, host, command, dir string, in bool, 
 		err error
 	}
 	done := make(chan result, 1)
-	then := func(id string, err error) { done <- result{id, err} }
+	// Noted as opened for the other kakel as it is placed, on the program's goroutine, before anything settles
+	// where it goes: one opened while no window shows here stays off this screen (#577)
+	then := func(id string, err error) {
+		if err == nil && id != "" {
+			a.noteOpenedFor(id, from)
+		}
+		done <- result{id, err}
+	}
 	_, err := onApp(a, func() (struct{}, error) {
 		defer a.openingFor(from)()
 		machine, err := a.servedMachine(host)
