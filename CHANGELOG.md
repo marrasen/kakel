@@ -21,6 +21,14 @@ older kakel lacks the hub's door key.
 
 ### Added
 
+- **Every item in Secrets keeps its earlier values.** **History** in a row's
+  ⋯ menu lists them, the newest first, with when and on which computer each
+  was replaced and what changed, and Show, Copy and Put Back for each. Put Back keeps what it
+  replaces. **Forget History…** clears them here and on all your laptops and
+  desktops, also those off at the time. They sync with the item, and stay on
+  this computer for an item kept here. A vault file with a history is refused
+  by an older kakel rather than losing it. See USAGE.md › "Earlier values:
+  History".
 - **Passwords, notes and SSH keys on all your laptops and desktops.** A switch in
   Secrets, and in Settings › Network, keeps them the same on each. An SSH key
   goes with its passphrase as one item, and kakel signs in with it from memory

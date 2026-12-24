@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -111,6 +112,10 @@ type Item struct {
 	// never synced. It is never written: where the item is says it.
 	Here bool `json:"-"`
 
+	// Earlier counts its earlier values (history.go), as the list shows it.
+	// It is never written: the history says it.
+	Earlier int `json:"-"`
+
 	Made    time.Time `json:"made"`
 	Changed time.Time `json:"changed"`
 }
@@ -123,6 +128,10 @@ type entry struct {
 	// Key is an SSH key's private key file, as it was on disk, locked with
 	// Value (sshkey.go). In the sealed half, never in the list.
 	Key []byte `json:"key,omitempty"`
+	// History is its earlier values, the oldest first, and Forgot the IDs of
+	// those forgotten here (history.go).
+	History []Earlier `json:"history,omitempty"`
+	Forgot  []string  `json:"forgot,omitempty"`
 }
 
 // contents is everything under the data key.
@@ -202,6 +211,9 @@ type Vault struct {
 	// holding counts the holds on key files a settling may not adopt yet
 	// (HoldAdoption).
 	holding map[string]int
+	// joined are the items that went as they were joined into another, by
+	// the ID of that one (JoinedInto): only while it is open.
+	joined map[string]string
 	// unread says the last look at the files didn't read them, as another
 	// process held them: what was read before stands (Unread).
 	unread bool
@@ -250,6 +262,10 @@ type Vault struct {
 
 	// refuse says why a key can't be an SSH key item here (RefuseKeys).
 	refuse func(ssh.PublicKey) error
+
+	// computer is what this computer is called, as its earlier values say
+	// (SetComputer).
+	computer atomic.Pointer[string]
 }
 
 // Open reads the vault at path. It comes back locked.
@@ -768,7 +784,9 @@ func (v *Vault) ItemsRead() ([]Item, error) {
 func (v *Vault) sortedItems() []Item {
 	out := make([]Item, 0, len(v.items)+len(v.here))
 	for _, e := range v.all() {
-		out = append(out, e.Item)
+		it := e.Item
+		it.Earlier = shownEarlier(e.History)
+		out = append(out, it)
 	}
 	slices.SortFunc(out, func(a, b Item) int {
 		if n := strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)); n != 0 {
@@ -1052,7 +1070,11 @@ func (v *Vault) put(it Item, value string, want *uint64) (Item, error) {
 		// Kept on this computer only: changed in its own file.
 		was := cloneHere(v.here)
 		it.Made, it.Here = v.here[h].Made, false
-		v.here[h].entry = entry{Item: it, Value: value}
+		next, err := v.changed(v.here[h].entry, entry{Item: it, Value: value})
+		if err != nil {
+			return Item{}, err
+		}
+		v.here[h].entry = next
 		if err := v.saveHere(); err != nil {
 			v.here = was
 			return Item{}, err
@@ -1082,7 +1104,11 @@ func (v *Vault) put(it Item, value string, want *uint64) (Item, error) {
 	if at < 0 {
 		v.items = append(v.items, entry{Item: it, Value: value})
 	} else {
-		v.items[at] = entry{Item: it, Value: value}
+		next, err := v.changed(v.items[at], entry{Item: it, Value: value})
+		if err != nil {
+			return Item{}, err
+		}
+		v.items[at] = next
 	}
 	if err := v.save(); err != nil {
 		// The file is what the vault is. A change that did not reach it
@@ -1167,7 +1193,12 @@ func (v *Vault) putDetails(it Item, want *uint64) (Item, error) {
 		}
 		it.Made, it.Changed, it.Here = v.here[h].Made, v.now(), false
 		was := cloneHere(v.here)
-		v.here[h].Item = it
+		next := v.here[h].entry
+		next.Item = it
+		if next, err = v.changed(v.here[h].entry, next); err != nil {
+			return Item{}, err
+		}
+		v.here[h].entry = next
 		if err := v.saveHere(); err != nil {
 			v.here = was
 			return Item{}, err
@@ -1195,7 +1226,12 @@ func (v *Vault) putDetails(it Item, want *uint64) (Item, error) {
 	it.Changed = v.now()
 
 	was := slices.Clone(v.items)
-	v.items[at].Item = it
+	next := v.items[at]
+	next.Item = it
+	if next, err = v.changed(v.items[at], next); err != nil {
+		return Item{}, err
+	}
+	v.items[at] = next
 	if err := v.save(); err != nil {
 		v.items = was
 		return Item{}, err
@@ -1389,9 +1425,12 @@ func (v *Vault) save() error {
 	// removal failed and lost the item anyway.
 	wrote := *v.file
 	wrote.Version = fileVersion
-	if len(v.synced) > 0 || slices.ContainsFunc(v.items, func(e entry) bool { return e.Kind == SSHKey }) {
+	if len(v.synced) > 0 || slices.ContainsFunc(v.items, func(e entry) bool { return e.Kind == SSHKey || len(e.History) > 0 }) {
 		// An older kakel refuses it, and drops nothing: not the marks,
-		// nor an SSH key's file, which it doesn't know.
+		// nor an SSH key's file, nor the earlier values, which it doesn't
+		// know. The IDs of those forgotten alone don't count where the
+		// file holds no sync: they matter only for pages a first settling
+		// sent before it stopped short of writing the file.
 		wrote.Version = syncedVersion
 	}
 	wrote.Nonce, wrote.Sealed = nonce, box

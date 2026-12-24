@@ -69,7 +69,7 @@ func (w *lostAll) die(t *testing.T) {
 	t.Helper()
 	_ = w.l.srv.Close()
 	w.desk.net.stop()
-	waitAll(t, "the box to lose the hub", func() bool { w.box.showNetwork(); return !w.box.st.Network.Reached }, w.box)
+	waitAllFor(t, losesHubWithin, "the box to lose the hub", func() bool { w.box.showNetwork(); return !w.box.st.Network.Reached }, w.box)
 }
 
 // recoverPass is the passphrase of the secrets typed on the Recover form,

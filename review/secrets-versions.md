@@ -34,9 +34,10 @@ network's seal, its body is sealed again with the secrets key. Inside that are:
 | `item` | kind, name, user, value, address, notes, places to sign in, made, changed. Empty in a *marker* |
 
 Fields a kakel doesn't know are kept as they came, in the version and in the
-item, and go on with every copy it makes. Two names are taken already:
+item, and go on with every copy it makes. Three names are taken already:
 
-- `history` on the version: the earlier values of #517.
+- `of`, `page` and `history` on the version: a *page* of the earlier values of
+  #517, which is a record of its own (rows 34 to 49, `secret-history.md`).
 - `key` on the item: the private key file of an SSH key item (#516), as it is
   on disk, still locked, whose passphrase is its `value`: one value, which a
   change replaces whole (review/ssh-keys-sync.md). An item of kind `ssh-key`
@@ -54,12 +55,11 @@ way, so a newer kakel's fields never need a change of these rules:
 - A field on both otherwise is the later version's (by `at`, then by ID).
 
 So a newer kakel puts what has to survive a join in a list of members that each
-stand alone. #517 keeps `history` as a list of earlier versions, each with its
-own ID, time and computer, and shows them sorted by time: two changes made apart
-then have both histories, on every kakel, also one that doesn't know `history`.
-It keeps the list small enough that a version fits; one that doesn't fit is
-never written, and its copies wait (row 19). The fields of the item take part in
-"same content", so two items that differ there are both kept, never joined.
+stand alone. #517 first meant to keep the earlier values so, as `history` on the
+version. A version is at most 192 KiB, and that holds three SSH keys: the
+history is in pages of its own instead (`secret-history.md`), and the item's
+record never holds it. The fields of the item take part in "same content", so
+two items that differ there are both kept, never joined.
 
 The secrets box is bound to the network, the record's ID, the secrets epoch and
 its purpose. It is padded to 256 bytes, 1, 4, 16 or 64 KiB, and then to the
@@ -179,6 +179,34 @@ laptop's file).
 | 32 | an SSH key given a new passphrase | another new passphrase, apart | both kept, as row 6, each with the file it locks: no passphrase is ever kept with a file it doesn't open | `TestTwoPassphrasesSetApartAreBothKeptAndBothOpen`, `TestPassphrasesChangedApartAreBothKeptAndNeitherLocksTheKey` |
 | 33 | an SSH key kept on this computer only | any | as row 26: neither its file, nor a new passphrase, nor the file locked anew leaves this computer | `TestAnSSHKeyKeptHereNeverLeaves`, `TestAnSSHKeyKeptOnThisComputerOnlyNeverLeavesIt` |
 
+## Earlier values (#517)
+
+Each item keeps its earlier values, whole, until **Forget History**
+(`secret-history.md`). In the vault file each item has `history` and `forgot`;
+in the sync, the history of record R is in *pages*: records of kind `secret`
+whose IDs are made from R and the page's number, each a set of earlier values
+and tombstones (the ID of one forgotten). A join of two copies is the union, a
+tombstone wins over its value, and one set always fills the same pages.
+
+| # | What the kakel holds | What comes, or is done | What it does | Test |
+|---|---|---|---|---|
+| 34 | an item | changed here: any field, a new passphrase, import with Replace | the vault keeps the item as it was, whole, as an earlier value, with when and on which computer. An edit that changes nothing keeps none | `TestEveryChangeKeepsTheEarlierValue`, `TestAnEditThatChangesNothingKeepsNoEarlierValue` |
+| 35 | an item with earlier values | Put Back of one | the item is as that one was, and what it replaced is an earlier value. An SSH key's key and passphrase go back together; an earlier passphrase isn't put back on a key | `TestPutBackKeepsWhatItReplaced`, `TestAnSSHKeyIsPutBackWithItsPassphrase` |
+| 36 | earlier values, syncing | a settling | they go in the record's pages, written before the record, and the others put them in their vault files. Where a page of the record waits for a key, the record waits with it, so a record never goes out before the values it replaced | `TestHistoryGoesToTheOthers`, `TestARecordWaitsWithItsPages` |
+| 37 | pages of R | a copy of one, or two copies in any order | the union: every value and tombstone of either, a tombstone over its value. The same set fills the same pages on every kakel; a page no longer needed is written empty | `TestPagesJoinAsAUnion`, `TestPagesAreTheSameWhateverTheOrder`, `TestHistoryEndsTheSameInAnyOrder` |
+| 38 | earlier values | Forget History | they leave the item, and their IDs go in `forgot`; the settling makes them tombstones in the pages, and writes every page without them. A computer locked or off then does the same at its next unlock. An ID forgotten anywhere is forgotten wherever it is: in any record's pages, in pages a stop left with no record, and in an earlier value that stayed on another computer, whose ID went with no value | `TestForgetHistoryClearsItEverywhere`, `TestForgetHistoryReachesAComputerThatWasOff`, `TestForgetReachesAValueThatStayedHere`, `TestForgetReachesPagesAStopLeftWithNoRecord` |
+| 39 | tombstones | a copy of a page from before them: a computer away for months, a hub that puts an old copy back, a network backup file | the tombstones win, and the page is written over: the forgotten value never comes back. A value replaced apart from the forgetting has another ID, and is kept | `TestAForgottenValueNeverComesBack`, `TestAValueReplacedApartFromTheForgettingIsKept` |
+| 40 | A | B, apart, other content (row 6) | the one that stays has the earlier values of both, and the other's value as an earlier value too, as made on its computer, with an ID made from that version: both changes are in History on every computer. The item of its own starts with none. Row 5: one version, both histories | `TestTwoChangesApartAreBothInHistory`, `TestTheSameChangeApartJoinsTheHistories` |
+| 41 | a removed item (rows 7 to 13) | Restore, or 30 days | the history stays while the item is in Recently deleted, also the values that stayed on this computer, and comes back with Restore. With the marker (row 11) the values leave the pages and the tombstones stay. An item that comes back after (rows 9, 13) has the history the computer that brings it holds, less what was forgotten anywhere | `TestHistoryStaysWhileRemovedAndGoesWithTheItem`, `TestRestoreBringsBackHistoryThatStayedHere`, `TestAForgottenValueDoesntComeBackWithAnItemBroughtBack` |
+| 42 | an item with earlier values | Keep on this computer only | they go with it into `secrets-here.json`, and so do those made while it is kept. None of them is ever in the vault file or a page. The others keep the pages of the record it was, as they keep its copy. What it had forgotten as it was kept is forgotten in those pages too, where the tombstones hadn't gone yet: the IDs alone. Forget History once it is kept does the same with the values it had from before: those IDs go to the others as tombstones, also where it is removed after. What it made while kept never leaves | `TestAKeptItemsHistoryNeverLeaves`, `TestAStopAtAnyWriteOfAKeptItemsHistoryLeaksNothing`, `TestAForgettingBeforeKeepHereReachesTheOthers`, `TestAForgettingOnAKeptItemReachesTheOthers` |
+| 43 | an item kept here, with earlier values | Sync with my laptops and desktops | asked: ticked, its earlier values go with it, as the file's own. Unticked, they are forgotten, here and on the others: the IDs of those from before it was kept go as tombstones. What was forgotten, while it was kept or before, stays forgotten: the IDs go, and no value | `TestLetSyncSendsTheHistoryOnlyWhenTicked`, `TestForgottenWhileKeptStaysForgotten` |
+| 44 | earlier values | past 5,000 pages or 32 MiB, as the pages hold them, or one too large for a page, or past 2 MiB new in one settling | it stays in this computer's vault file, said under History and logged by the item's ID; the edit syncs as ever. Its ID, time and computer go, with no value, within 1 MiB and 8 pages more, so Forget on another computer reaches it. Past the 2 MiB step it waits for the next settling, not said. Pages emptied of an item gone for good no longer count. Computers that settle at once, each before it has the others' pages, may go past 32 MiB together, by at most the 2 MiB step each; the next settling, which sees all of it, adds nothing more, and nothing is lost. The hub's 64 MiB leaves that room above the 32 | `TestHistoryPastTheLimitsStaysHereAndTheEditSyncs`, `TestTheLimitsCountWhatThePagesHold`, `TestOneSettlingAddsAStepOfNewValues` |
+| 45 | earlier values | a backup of the vault file put back, a stop at any write, two computers that share the file | nothing is lost and nothing forgotten comes back: the backup's history joins the pages, a stop is put right by the next settling and sync, also where it kept pages out of the outbox and another computer's page, written later and holding nothing they don't, reached the hub first, and two devices read the same IDs | `TestHistorySurvivesABackupOfTheVaultFile`, `TestAStopAtAnyWriteLosesNoHistory`, `TestPagesAStopKeptBackGoOverALaterPageTheyHold`, `TestTwoComputersSharingAFileKeepOneHistory` |
+| 46 | a vault file with earlier values | an older kakel | the file is version 2, and so is `secrets-here.json` with them: an older kakel refuses it, and drops nothing. A file with its history forgotten and no sync is version 1 again | `TestAFileWithHistoryIsRefusedByAnOlderKakel`, `TestAKeptFileWithHistoryIsVersionTwo`, `TestAFileWithItsHistoryForgottenAndNeverSyncedIsVersionOne` |
+| 47 | an item | a settling, a rename by kakel, a passphrase made an SSH key, two copies of one key joined, a move to or from this computer only | no earlier value is made. Joined keys have both histories | `TestBookkeepingKeepsNoEarlierValue`, `TestJoinedKeysKeepBothHistories` |
+| 48 | pages | a copy by a computer removed since (row 28), or sealed with an earlier secrets key (row 15) | the removed one's values are taken by IDs not known here only, its tombstones never: a stolen laptop can't forget anything, nor change an earlier value. Two values with one ID and other content (only a forging member makes them): the first by its bytes is kept on every kakel, and the clash is logged by record. A record at a page's ID that isn't a page is junk, written over and logged | `TestARemovedComputerCantForget`, `TestARemovedComputerCantChangeAnEarlierValue`, `TestPagesAreSealedAgainWithANewKey`, `TestARecordAtAPageIDDoesntStopTheHistory` |
+| 49 | two SSH keys of one key and passphrase | joined (`ssh-keys-sync.md`) | the one of the lower record stays, the same on every computer, with both histories. The other's record ends as gone, a version marked joined with no item, naming the record it went into (`into`, lower than its own), made from the version it ends and that record: two that join at once write one version, as both keep the lowest, and one that joins later ends the same. Nothing goes to Recently deleted. An edit apart on the one that went wins, as over a removal (rows 8, 9), and is joined again with its edit. A computer that has the join from another follows `into`, again where that was joined, and brings the earlier values its copy has only here to the record the key lives on in, whatever its passphrase now: its item in the file; the item kept here that was it, where they stay; its Recently deleted entry where it was removed, also here while kept here; nowhere where it is gone for good. With that record not here yet, its copy keeps its mark and waits, never sent as a key of its own: a key given a new passphrase or removed after a join never comes back from a computer that was away. What was forgotten of either never comes back, also to a computer away for the join | `TestJoinedSSHKeysEndAsOne`, `TestTwoThatJoinAtOnceMakeOneVersion`, `TestAnEditApartOnAJoinedKeyIsKept`, `TestAJoinElsewhereKeepsTheEarlierValuesOnlyHere`, `TestAForgottenValueOfAJoinedKeyNeverComesBack`, `TestThreeCopiesJoinedElsewhereKeepTheValuesOnlyHere`, `TestAJoinWhereTheKeyThatStaysIsKeptHereSettles`, `TestAJoinWhereTheKeyThatStaysWasRemovedHereSettles`, `TestAComputerAwayDuringAJoinAndAForgetGetsNothingBack`, `TestAStopAtAnyWriteOfAJoinLosesNothing`, `TestAJoinOnASharedFileSettles`, `TestAJoinedCopyStaysGoneWhereTheKeyThatStaysHasANewPassphrase`, `TestAJoinWhereTheKeptKeyHasANewPassphraseKeepsOne`, `TestAKeyRemovedAfterAJoinStaysRemovedOnAComputerAway`, `TestThreeCopiesJoinedInTwoStepsWhileOneIsAway`, `TestJoinedIntoFollowsOnlyDownwards`, `TestAJoinIntoAKeptKeyRemovedElsewhereKeepsTheValueOnlyHere`, `TestARemovalAfterAJoinWhileAwayAndRestoreKeepsTheValueOnlyHere` |
+
 The store's copy goes first, and then the file. A stop between the two leaves
 the file a step behind the store, which the next settle puts right (row 20). The
 user's own edit was in the file before either. A stop at any write of a settling, or of
@@ -191,8 +219,15 @@ Within the store the copy held is written before the outbox. A stop between the
 two leaves the outbox with an older edit of this kakel's: where the hub holds a
 copy that was settled here, and the copy held is this kakel's and newer, the
 next sync sends the copy held in that edit's place, and takes the older edits
-out once the hub holds it. An edit of a secret never goes over the hub's copy by
-the clock, also where a head says the hub holds the record back.
+out once the hub holds it. Where the stop leaves no edit of the record in the
+outbox, the next full sync gives the hub the copy held over its copy settled
+here, as for any record the hub lacks, and so also where that copy was made
+later on an older one: the copy held is what came of it, and the clock doesn't
+say which goes. A page another computer wrote later, holding nothing the pages
+held don't, settles to them and is never written again, so it would otherwise
+keep them from the others for good (`TestPagesAStopKeptBackGoOverALaterPageTheyHold`).
+An edit of a secret never goes over the hub's copy by the clock, also where a
+head says the hub holds the record back.
 
 A file with synced items has version 2, so an older kakel refuses it, as it
 does today for a newer file, and drops nothing.

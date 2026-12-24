@@ -2,6 +2,7 @@ package secrets
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/binary"
@@ -402,7 +403,11 @@ func (v *Vault) putSSHKey(it Item, key []byte, pass string, ok func() error) (It
 		}
 		was := cloneHere(v.here)
 		e.Made, e.Here = v.here[h].Made, false
-		v.here[h].entry = e
+		next, err := v.changed(v.here[h].entry, e)
+		if err != nil {
+			return Item{}, err
+		}
+		v.here[h].entry = next
 		if err := v.saveHere(); err != nil {
 			v.here = was
 			return Item{}, err
@@ -429,6 +434,11 @@ func (v *Vault) putSSHKey(it Item, key []byte, pass string, ok func() error) (It
 			return Item{}, ErrNotAnSSHKey
 		}
 		e.Made = v.items[at].Made
+		next, err := v.changed(v.items[at], e)
+		if err != nil {
+			return Item{}, err
+		}
+		e = next
 		if it.Here && v.sent(it.ID) {
 			// Made an SSH key and sent by a settling since it was read:
 			// said, never moved here as though it never left.
@@ -898,12 +908,16 @@ func sumOfKey(key []byte, pass string) string {
 
 // JoinSameKeys makes one SSH key of those that are the same key with the same
 // passphrase: one key file's passphrase made an SSH key on two computers, each
-// before it had the other's (#516, review/ssh-keys-sync.md). The one made
-// first stays, the earliest ID where two were made at once, so each computer
-// keeps the same one; the logins and the notes of the others join it, and
-// their names, where they differ, are said in its notes. Keys the same but with
-// passphrases that differ stay apart: each opens a file somewhere, and kakel
-// signs with the key once. It says how many went.
+// before it had the other's, or two passphrases set apart made the same again
+// (#516, review/ssh-keys-sync.md). The one of the lowest synced record stays,
+// so every computer keeps the same one, and of those not synced the one made
+// first, then the lowest ID; the logins, notes and histories of
+// the others join it, and their names, where they differ, are said in its
+// notes. Where one that goes is a synced record's, its mark stays, saying it
+// was joined, so the sync ends that record as joined, not removed, on every
+// computer (netmember). Keys the same but with passphrases that differ stay
+// apart: each opens a file somewhere, and kakel signs with the key once. It
+// says how many went.
 func (v *Vault) JoinSameKeys() (int, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -929,21 +943,50 @@ func (v *Vault) JoinSameKeys() (int, error) {
 		k := same{string(pk.Marshal()), e.Value}
 		groups[k] = append(groups[k], i)
 	}
-	was := slices.Clone(v.items)
+	// record is the lowest synced record an item is marked as, "" for none:
+	// the same on every computer, where an item's own ID isn't.
+	record := func(id string) string {
+		out := ""
+		for _, st := range v.synced {
+			for _, mk := range st.Marks {
+				if mk.Item == id && !mk.Gone() && (out == "" || mk.Record < out) {
+					out = mk.Record
+				}
+			}
+		}
+		return out
+	}
+	was, wasSynced := slices.Clone(v.items), slices.Clone(v.synced)
 	gone := map[int]bool{}
+	// into is the item each that goes was joined into.
+	into := map[string]string{}
 	for _, at := range groups {
 		if len(at) < 2 {
 			continue
 		}
 		slices.SortFunc(at, func(a, b int) int {
-			if c := v.items[a].Made.Compare(v.items[b].Made); c != 0 {
-				return c
+			// A synced one first, the lowest record: so every computer
+			// keeps the same, as a record's ID is the same everywhere and
+			// an item's own Made isn't (each keeps the one it had). Of
+			// those not synced, which no other computer has, the one made
+			// first.
+			ra, rb := record(v.items[a].ID), record(v.items[b].ID)
+			if ra == "" {
+				ra = "~"
 			}
-			return strings.Compare(v.items[a].ID, v.items[b].ID)
+			if rb == "" {
+				rb = "~"
+			}
+			return cmp.Or(strings.Compare(ra, rb), cmp.Compare(v.items[a].Made.UnixMilli(), v.items[b].Made.UnixMilli()),
+				strings.Compare(v.items[a].ID, v.items[b].ID))
 		})
 		keep := &v.items[at[0]]
 		for _, i := range at[1:] {
 			other := v.items[i]
+			if !joinsInto(v.synced, other.ID, keep.ID) {
+				continue
+			}
+			into[other.ID] = keep.ID
 			for _, l := range other.Logins {
 				if !slices.Contains(keep.Logins, l) {
 					keep.Logins = append(keep.Logins, l)
@@ -966,6 +1009,10 @@ func (v *Vault) JoinSameKeys() (int, error) {
 				keep.Notes += "Also named " + other.Name + "."
 				keep.Changed = time.Now()
 			}
+			// Both histories, so nothing either held is lost, and what
+			// either forgot stays forgotten (#517).
+			keep.Forgot = joinForgot(keep.Forgot, other.Forgot)
+			keep.History = joinHistory(keep.History, other.History, keep.Forgot)
 			gone[i] = true
 		}
 	}
@@ -973,15 +1020,85 @@ func (v *Vault) JoinSameKeys() (int, error) {
 		return 0, nil
 	}
 	var items []entry
+	goneIDs := map[string]bool{}
 	for i, e := range v.items {
-		if !gone[i] {
+		if gone[i] {
+			goneIDs[e.ID] = true
+		} else {
 			items = append(items, e)
 		}
 	}
+	// The marks of those that went say so: the join is sent as such.
+	v.synced = slices.Clone(v.synced)
+	for s := range v.synced {
+		st := v.synced[s].clone()
+		for m, mk := range st.Marks {
+			if goneIDs[mk.Item] {
+				st.Marks[m].Joined, st.Marks[m].Into = true, markedAs(st, into[mk.Item])
+			}
+		}
+		v.synced[s] = st
+	}
 	v.items = items
 	if err := v.save(); err != nil {
-		v.items = was
+		v.items, v.synced = was, wasSynced
 		return 0, err
 	}
+	for from, to := range into {
+		v.noteJoined(from, to)
+	}
 	return len(gone), nil
+}
+
+// markedAs is the record the item id is marked as in st, not gone, "" for
+// none.
+func markedAs(st SyncState, id string) string {
+	for _, mk := range st.Marks {
+		if mk.Item == id && !mk.Gone() {
+			return mk.Record
+		}
+	}
+	return ""
+}
+
+// joinsInto reports whether the item other may be joined into keep: in each
+// network where other is a synced record, keep is one too, of a lower ID. The
+// join then names the record it went into, and a chain of joins always ends,
+// as each goes lower.
+func joinsInto(synced []SyncState, other, keep string) bool {
+	for _, st := range synced {
+		if o := markedAs(st, other); o != "" {
+			if k := markedAs(st, keep); k == "" || k >= o {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// noteJoined notes that the item from went as it was joined into the item to,
+// for JoinedInto. The caller holds the lock.
+func (v *Vault) noteJoined(from, to string) {
+	if v.joined == nil {
+		v.joined = map[string]string{}
+	}
+	v.joined[from] = to
+}
+
+// JoinedInto is the item that the item id went into as it was joined with
+// another copy of its SSH key, here or by a sync: the end of a chain of
+// joins, "" where it wasn't joined while this vault was open. A page open on
+// it follows it there.
+func (v *Vault) JoinedInto(id string) string {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	to := ""
+	for range len(v.joined) + 1 {
+		next, ok := v.joined[id]
+		if !ok {
+			break
+		}
+		to, id = next, next
+	}
+	return to
 }

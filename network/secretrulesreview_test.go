@@ -26,18 +26,17 @@ func TestThreeApartSettleTheSameWithAnyHeld(t *testing.T) {
 	}
 }
 
-// Fields a kakel doesn't know: a newer kakel's field on the version, as the
-// history of #517, is kept from both sides when two with the same item are
+// Fields a kakel doesn't know: a newer kakel's field on the version is kept from both sides when two with the same item are
 // joined.
 func TestUnknownVersionFieldsOfBothAreKept(t *testing.T) {
 	o := first()
 	a := edit(o, laptopID, "laptop", 2000, "same")
 	b := edit(o, desktopID, "desktop", 3000, "same")
-	a.Unknown = jsontext.Value(`{"history":["from-a"]}`)
-	b.Unknown = jsontext.Value(`{"history":["from-b"]}`)
+	a.Unknown = jsontext.Value(`{"attachments":["from-a"]}`)
+	b.Unknown = jsontext.Value(`{"attachments":["from-b"]}`)
 	end, _ := SettleSecret(recordID, &a, []SecretVersion{b})
 	if !strings.Contains(string(end.Unknown), "from-a") || !strings.Contains(string(end.Unknown), "from-b") {
-		t.Errorf("joined, the history is %s", end.Unknown)
+		t.Errorf("joined, the unknown fields are %s", end.Unknown)
 	}
 }
 

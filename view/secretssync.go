@@ -263,12 +263,31 @@ func (p *secretsPane) back(u *gunim.UI) {
 	was := p.page
 	p.page = ""
 	p.pages.Show(p.col, geom.Pt(-1, 0), u)
+	if was == "history" {
+		// What it showed is forgotten, values and all, here and by the app.
+		p.history.wipe()
+		u.Send(p.table, app.CloseSecretHistory{})
+	}
 	switch {
 	case was == "deleted" && slices.Contains(p.head.shown, gunim.Node(p.recent)):
 		u.FocusFirstLaidOut(p.recent)
 	default:
 		u.FocusFirstLaidOut(p.table)
 	}
+}
+
+// focusTarget is what takes the keyboard in the pane, where nothing in it
+// has it: the list, or the page shown over it.
+func (p *secretsPane) focusTarget() gunim.Node {
+	switch p.page {
+	case "deleted":
+		return p.deleted.table
+	case "history":
+		return p.history.focusTarget()
+	case "change":
+		return p.change.all
+	}
+	return p.table
 }
 
 // open slides the page called name in, from the right, with the keyboard on
@@ -399,7 +418,7 @@ func newChangePage(p *secretsPane) *changePage {
 	c.keysAt = group("SSH keys", c.keys)
 	c.serversAt, c.othersAt = group("They sign in to your servers", c.servers), group("Other passwords", c.others)
 	c.node = p.subPage(c.title, settingsPage(ntColumn(
-		widget.NewLabel("Change the important ones: first where you use them, as on the website, then here with Edit. That ticks them off. Tick one yourself if it doesn't matter."),
+		widget.NewLabel("Change the important ones: first where you use them, as on the website, then here with Edit. That ticks them off. Tick one yourself if it doesn't matter. It could also read their earlier values, under History."),
 		c.bar, count, foldsAt(c.keysAt, c.serversAt, c.othersAt))))
 	return c
 }
@@ -502,8 +521,10 @@ func (p *secretsPane) showSync(st app.Secrets, u *gunim.UI) {
 	p.strip.show(sy, p.twice, u)
 	p.deleted.show(sy, inTree(u, p.deleted.node))
 	p.change.show(sy.Change, inTree(u, p.change.node))
+	p.history.show(st.History, inTree(u, p.history.node))
 	switch {
-	case p.page == "change" && sy.Change == nil, p.page == "deleted" && !sy.Syncs, p.page != "" && !st.Open:
+	case p.page == "change" && sy.Change == nil, p.page == "deleted" && !sy.Syncs, p.page != "" && !st.Open,
+		p.page == "history" && p.history.gone(st.History):
 		p.back(u)
 	}
 	if sy.ShowChange != p.shownChange {
@@ -524,6 +545,7 @@ func (p *secretsPane) moreItems(it app.SecretItem, ok bool) []widget.MenuItem {
 		{Label: "Copy", Icon: icon.Copy, Disabled: !ok},
 		{Label: "Show", Icon: icon.Eye, Disabled: !ok},
 		{Label: "Edit…", Icon: icon.Pencil, Disabled: !ok},
+		{Label: "History", Icon: icon.History, Disabled: !ok},
 	}
 	if ok && isSSHKey(it) {
 		items = append(items, widget.MenuItem{Label: "Save as File…", Icon: icon.Save})
@@ -578,7 +600,14 @@ func (p *secretsPane) newMore() *widget.MenuButton {
 			return app.RevealSecret{ID: it.ID}
 		case "Edit…":
 			return app.EditSecret{ID: it.ID}
+		case "History":
+			p.openHistory(it, u)
 		case "Sync with my laptops and desktops":
+			if it.Earlier > 0 {
+				// Its earlier values go too only where the user says so.
+				p.w.letSyncDialog(it, u)
+				return nil
+			}
 			return app.LetSecretSync{ID: it.ID}
 		case "Keep on this computer only…":
 			p.w.keepHereDialog(it, p.st.Sync.Others, u)

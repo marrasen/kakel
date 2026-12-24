@@ -49,6 +49,13 @@ func waitAllFor(t *testing.T, within time.Duration, what string, ok func() bool,
 	}
 }
 
+// losesHubWithin is how long a kakel may take to notice that its hub stopped.
+// The hub says goodbye, but over UDP a goodbye can be lost: then the kakel
+// notices once the hub has been silent for 30 seconds. All kakels of a test
+// share one pool of connections, so one that looks for the hub on the LAN gives
+// the others new sockets too, maybe just as the goodbye comes.
+const losesHubWithin = 45 * time.Second
+
 // joined has a, a kakel of role, join l's network and l approve it.
 func (l netLaptop) joined(t *testing.T, a *app, role network.Role, others ...*app) {
 	t.Helper()

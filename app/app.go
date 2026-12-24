@@ -960,6 +960,12 @@ type app struct {
 	// hubAsked is set once hubAlone has asked, until kakel is no longer
 	// alone with the hub.
 	hubAsked bool
+	// history is the History page's (#517).
+	history map[int]*secretHistory
+	// keepingHere are the IDs of items on their way to be kept on this
+	// computer only: a History open on one follows it to its new ID, and
+	// doesn't say it was removed meanwhile.
+	keepingHere map[string]bool
 	// copied is the last secret put on the clipboard, and copiedAt when.
 	copied   string
 	copiedAt time.Time
@@ -1972,7 +1978,10 @@ func (a *app) publish() {
 }
 
 func (a *app) handle(in gunim.Intent) {
-	if a.handleTab(in) || a.handleOverview(in) || a.handleServers(in) || a.handleSharing(in) || a.handleNetwork(in) || a.handleShared(in) || a.handleSecretsSync(in) {
+	// A History page goes with its window's Secrets tab, however that
+	// goes: closed, or moved to another window.
+	defer a.historiesGone()
+	if a.handleTab(in) || a.handleOverview(in) || a.handleServers(in) || a.handleSharing(in) || a.handleNetwork(in) || a.handleShared(in) || a.handleSecretsSync(in) || a.secretsHistoryIntent(in) {
 		return
 	}
 	var err error
@@ -3185,6 +3194,10 @@ func (a *app) remove(id string) {
 		log.Printf("closed %s", a.paneForLog(p))
 	}
 	a.phonePaneClosed(a.st.Panes[i].Kind)
+	if a.st.Panes[i].Kind == KindSecrets {
+		// What its History showed goes with the tab (historiesGone).
+		defer a.historiesGone()
+	}
 	if w := a.ownerOf(id); w != nil {
 		// Read now, while the pane is there to say: a window whose last
 		// pane closes is a file manager window still as it goes.

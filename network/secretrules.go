@@ -24,6 +24,23 @@ const SecretsKeptGone = 30 * 24 * time.Hour
 type SplitSecret struct {
 	ID      string
 	Version SecretVersion
+	// Was is the version as it was, before it was named after its computer:
+	// the record it was split from keeps its item as an earlier value (#517).
+	Was SecretVersion
+}
+
+// SplitEarlier is the earlier value that the record a split was made of
+// keeps of it: the other's item, as made on its computer, so that its History
+// holds both changes made apart. Its ID is made from the record's, the
+// version's and what its item says, so every kakel makes the same, and two
+// with one version ID and other content (row 17) make two.
+func SplitEarlier(record string, sp SplitSecret) (SecretEarlier, bool) {
+	if sp.Was.Item == nil || !ValidID(sp.Was.V) {
+		return SecretEarlier{}, false
+	}
+	it := *sp.Was.Item
+	it.Logins = slices.Clone(it.Logins)
+	return SecretEarlier{ID: EarlierID("apart", record, sp.Was.V, contentOf(sp.Was)), At: sp.Was.At, By: sp.Was.By, From: sp.Was.From, Item: &it}, true
 }
 
 // SettleSecret settles the record id: held is the version held, nil for none,
@@ -148,7 +165,7 @@ func ownItem(id string, v SecretVersion, from string) SplitSecret {
 	sid := madeID("split", id, contentOf(split))
 	split.V = madeID("split-version", sid, v.V)
 	split.Line = joinLines([]string{v.V}, v.Line)
-	return SplitSecret{ID: sid, Version: split}
+	return SplitSecret{ID: sid, Version: split, Was: v}
 }
 
 // LeftSecret is v, a version of the record id, kept as an item of its own: one
@@ -318,6 +335,20 @@ func SecretOn(v SecretVersion, by, from string, at int64) SecretVersion {
 	next.Line = joinLines([]string{v.V}, v.Line)
 	next.By, next.From, next.At = by, from, max(at, v.At+1)
 	return next
+}
+
+// SecretJoined is the version on v that says its item was joined with another
+// the same, of the record into: two copies of one SSH key with one
+// passphrase, made one (secrets.Vault.JoinSameKeys). It is gone with nothing
+// of the item, as a marker, and isn't in Recently deleted: what it held lives
+// on in into. Its ID is made from v's and into, so two kakels that join on the
+// same version make one, as each keeps the lowest record, and a change made
+// apart from it is kept, as from a removal (rows 8, 9).
+func SecretJoined(v SecretVersion, into, by, from string, at int64) SecretVersion {
+	j := SecretOn(v, by, from, at)
+	j.V = madeID("joined", v.V, into)
+	j.Gone, j.GoneAt, j.Joined, j.Into, j.Item = true, 0, true, into, nil
+	return j
 }
 
 // SecretMarker is the marker that a removal turns into after SecretsKeptGone:

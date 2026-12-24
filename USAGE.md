@@ -2394,6 +2394,8 @@ does; the Window Log says why.
   brings it back everywhere. An item put back that a removed computer could
   read stays on the list of what to change. An item kept on this computer only
   is removed here alone. **Back**, Escape or Alt+Left goes back to the list.
+- **History** in a row's ⋯ menu lists the values an item had, on all of them.
+  See [Earlier values: History](#earlier-values-history).
 - **Before a password from another computer is first used here**, kakel asks:
   *Use the password nas on this computer?* It names where it goes, and where it
   was saved. Away from home, an address such as 10.0.0.30 can be somebody else's
@@ -2458,14 +2460,66 @@ and forgotten as the secrets lock.
   keys are used up.
 - **A key in Secrets twice.** Adding a key Secrets has already says so, and
   adds nothing. The same key made an SSH key on two computers at once becomes
-  one at the next sync, where its passphrase is the same on both; with two
-  passphrases both stay, as each opens a file somewhere.
+  one at the next sync, where its passphrase is the same on both, with the
+  notes, places to sign in and earlier values of both; every computer keeps
+  the same one, and the other isn't in Recently deleted, as you removed
+  nothing. With two passphrases both stay, as each opens a file somewhere.
 - **A synced SSH key never unlocks your secrets**: it would let each of your
   computers open them. Add a key kept on this computer only for that.
   If a key that unlocks this computer's secrets comes from another computer,
   kakel keeps it but doesn't sign in with it here, and says to add another way
   to unlock them and remove that key from them.
 - A security key (`sk-…`) can't be kept: it signs only through your SSH agent.
+
+#### Earlier values: History
+
+Each item keeps every value it had, until you forget them. **History** in a
+row's ⋯ menu lists them, the newest first, each with when and on which
+computer it was replaced, and what the change changed: *Password changed*,
+*Name and notes changed, was named Work mail*, *User changed, was for robin*.
+A new passphrase on an SSH key says *Passphrase changed*: it is the same
+key. Of a value kept before kakel noted what changed, the row says nothing
+of it. It works with syncing off too.
+
+- **Show** folds the value open under its row, and **Hide** folds it away.
+  **Copy** puts it on the clipboard for 30 seconds, as Copy of the item does.
+  For an SSH key, they show and copy its passphrase. Where the notes or the
+  places to sign in changed, Show shows what they were too. Back, the lock,
+  or closing the Secrets tab or moving it to another window hides every
+  value again.
+- **Put Back** makes the item as it was then: every field, and for an SSH key
+  the key and its passphrase together. That is a change too, so what it
+  replaces goes into History. An earlier passphrase of a key file that has
+  since become an SSH key can be shown and copied, but not put back.
+- **Forget History…** asks first. It clears the history here and on all your
+  other laptops and desktops, also those that are off or locked now: they
+  forget it as they are next reached and unlocked. It can't be undone. A value
+  replaced on another computer before it heard of the forgetting is kept. If
+  a value comes in while it asks, nothing is forgotten, and it says so: ask
+  again.
+- Every field counts: a new name, user or note keeps the item as it was. A
+  save that changes nothing keeps nothing. Syncing, and kakel naming an item
+  after its computer, as *GitHub (robin-laptop)*, keep nothing either.
+- Two changes made apart on two computers are both in History on both, each
+  saying what it changed.
+- An item under **Recently deleted** keeps its history, and **Put Back**
+  brings it back with it. Removed for good, it goes with the item.
+- **An item kept on this computer only** keeps its history on this computer
+  only too. **Forget History…** on it forgets those it had before it was kept
+  on your other laptops and desktops too. **Sync with my laptops and
+  desktops** then asks: the tick **Send its earlier values too** is off.
+  Unticked, they are forgotten, here and on the others.
+- **The export** has no history, and says so where an item has one. A
+  backup of the vault file has the history as it was.
+- **Limits.** Your network holds a great many earlier values, up to 32 MiB.
+  Past that, or for one too large by itself, they stay on this computer, and
+  History says so. The change itself syncs as ever, and Forget History on
+  another computer still reaches them.
+- **After a computer is removed**, the list of what to change says that it
+  could also read the earlier values.
+- A kakel from before History refuses a vault file that has one, rather than
+  drop it. Update all your kakels.
+- Agents never see an earlier value: no tool of kakel's MCP server reads one.
 
 ### Ports of your kakels
 

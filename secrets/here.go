@@ -46,8 +46,14 @@ import (
 // called, in this computer's private folder.
 const HereName = "secrets-here.json"
 
-// hereVersion is the format of HereName.
-const hereVersion = 1
+// hereVersion is the format of HereName, and hereHistoryVersion its format
+// where an item in it has earlier values, or one removed had forgotten some
+// (history.go): a kakel that doesn't know them refuses the file, and drops
+// none.
+const (
+	hereVersion        = 1
+	hereHistoryVersion = 2
+)
 
 // hereExtra binds the file's seal to what it is: the vault file's can't
 // stand in for it.
@@ -94,6 +100,12 @@ type Kept struct {
 	Record  string   `json:"record,omitempty"`
 	Version string   `json:"version,omitempty"`
 	From    []string `json:"from,omitempty"`
+	// Forgot are the IDs of the earlier values the item kept here has
+	// forgotten, as SyncedView gives them: no value, so that the record it
+	// was forgets the same where its pages hold them, those from before it
+	// was kept (#517). Those made while it was kept were never in a page.
+	// Not written in the file: the item's own Forgot is.
+	Forgot []string `json:"forgot,omitempty"`
 }
 
 // HereGone is the synced record of an item kept here that Remove took from
@@ -105,6 +117,10 @@ type HereGone struct {
 	Version string `json:"version,omitempty"`
 	// At is when it was removed, in Unix milliseconds.
 	At int64 `json:"at"`
+	// Forgot are the IDs of the earlier values the item had forgotten: those
+	// from before it was kept are forgotten on the others too, though it
+	// was removed before the settling that says so (#517).
+	Forgot []string `json:"forgot,omitempty"`
 }
 
 // Keep is an item that goes from the vault file to this computer's own file
@@ -278,8 +294,8 @@ func (v *Vault) readHere() (hereContents, []byte, error) {
 	if err := json.Unmarshal(raw, &f); err != nil {
 		return hereContents{}, nil, fmt.Errorf("read %s: %w", v.herePath, err)
 	}
-	if f.Version > hereVersion {
-		return hereContents{}, nil, fmt.Errorf("%s was written by a newer kakel (version %d, this one reads %d)", v.herePath, f.Version, hereVersion)
+	if f.Version > hereHistoryVersion {
+		return hereContents{}, nil, fmt.Errorf("%s was written by a newer kakel (version %d, this one reads %d)", v.herePath, f.Version, hereHistoryVersion)
 	}
 	plain, err := unseal(v.data, f.Nonce, f.Sealed, hereExtra)
 	if err != nil {
@@ -411,7 +427,12 @@ func (v *Vault) saveHere() error {
 	if err != nil {
 		return err
 	}
-	out, err := json.MarshalIndent(hereFile{Version: hereVersion, Nonce: nonce, Sealed: box}, "", "  ")
+	version := hereVersion
+	if slices.ContainsFunc(v.here, func(e hereEntry) bool { return hasHistory([]entry{e.entry}) }) ||
+		slices.ContainsFunc(v.hereGone, func(g HereGone) bool { return len(g.Forgot) > 0 }) {
+		version = hereHistoryVersion
+	}
+	out, err := json.MarshalIndent(hereFile{Version: version, Nonce: nonce, Sealed: box}, "", "  ")
 	if err != nil {
 		return fmt.Errorf("secrets: write %s: %w", v.herePath, err)
 	}

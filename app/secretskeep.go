@@ -26,7 +26,12 @@ type (
 		OthersKeep bool
 	}
 	// LetSecretSync syncs the item ID, kept on this computer only, again.
-	LetSecretSync struct{ ID string }
+	// History sends its earlier values with it; without it they are
+	// forgotten here (#517).
+	LetSecretSync struct {
+		ID      string
+		History bool
+	}
 	// ShowRecentlyDeleted lists what was removed in the last 30 days.
 	ShowRecentlyDeleted struct{}
 	// PutSecretBack puts the item Record, under Recently deleted, back.
@@ -51,11 +56,17 @@ func (a *app) keepSecretHere(id string, othersKeep bool) {
 		if err != nil {
 			return err
 		}
+		if a.keepingHere == nil {
+			a.keepingHere = map[string]bool{}
+		}
+		a.keepingHere[id] = true
 		go func() {
-			_, _, err := m.KeepSecretHere(u, a.syncFile(v), id, othersKeep)
+			to, _, err := m.KeepSecretHere(u, a.syncFile(v), id, othersKeep)
 			a.toLoop(func() {
+				delete(a.keepingHere, id)
 				switch {
 				case err == nil, errors.Is(err, netmember.ErrSyncAfter):
+					a.historyFollows(id, to)
 					// It moved, also where the settling after failed: that
 					// is logged, and tried again with the next look.
 					a.secretNotice(NoticeWorked, name+" is kept on this computer only", "", "secrets: a secret is kept on this computer only")
@@ -72,7 +83,7 @@ func (a *app) keepSecretHere(id string, othersKeep bool) {
 }
 
 // letSecretSync syncs the item id, kept on this computer only, again.
-func (a *app) letSecretSync(id string) {
+func (a *app) letSecretSync(id string, history bool) {
 	m, ok := a.syncing()
 	if !ok {
 		return
@@ -84,7 +95,7 @@ func (a *app) letSecretSync(id string) {
 			return err
 		}
 		go func() {
-			_, err := m.LetSecretSync(u, a.syncFile(v), id)
+			_, err := m.LetSecretSyncWith(u, a.syncFile(v), id, history)
 			a.toLoop(func() {
 				switch {
 				case err == nil, errors.Is(err, netmember.ErrSyncAfter):
