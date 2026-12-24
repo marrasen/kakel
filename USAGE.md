@@ -2228,13 +2228,13 @@ stands:
 - **Works at home only**: you skipped the router. Click **Set up away from
   home…** to do it now.
 - **Nobody has come in from outside yet**: kakel can't test the port forward
-  from inside your home. Turn on your phone's hotspot, connect a laptop of
+  from inside the network the hub is on. Turn on your phone's hotspot, connect a laptop of
   your network to it, and open kakel there.
 - **Reached from outside**, with who came in and when: the port forward works.
 - **Reached from outside over IPv6 only**: somebody came in, but IPv6 doesn't
   need the port forward, so kakel doesn't know yet whether the forward works.
   Until it does, computers and phones on networks without IPv6 may not reach
-  home.
+  the hub.
 - **The hub runs, but Windows keeps the others out**: the lines under it say
   why, and **Open Windows settings** opens the place to change it.
 - **The hub is off.**
