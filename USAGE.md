@@ -1862,13 +1862,13 @@ kakel asks one thing per page:
 6. **What does this computer share?** Leave **Let my other computers
    use this one** ticked, and click **Create**.
 
-On Windows, Windows now asks whether kakel may use the network, in a
-window called **Windows Security Alert**. Leave **Private networks**
-ticked, and click **Allow access**. Without that, your other computers
-can't reach the hub.
+Windows now asks whether kakel may use the network. Click **Allow**, or
+**Allow access** in older versions of Windows; if there is a box for
+**Private networks**, tick it. Without that, your other computers can't
+reach the hub.
 
-7. **Your recovery sheet.** It is your way back in if every computer is
-   lost. Print it or write it down, and keep the paper away from your
+7. **Your recovery sheet.** It is your way back in if your laptops and
+   desktops are all lost. Print it or write it down, and keep the paper away from your
    computers. **Copy** puts it on the clipboard, **Save as a file…**
    writes it to a file. Tick **I have it on paper**, and click **Next**.
 
@@ -1927,7 +1927,8 @@ At home, install kakel on the laptop, as in step 1.
 
 The laptop says **This computer is in Home**. On Windows, it then asks
 **Let your kakels at home reach this one directly?**: click
-**Continue**, and **Allow access** in the window Windows shows next.
+**Continue**, and then **Allow** or **Allow access** in Windows' own
+question.
 
 More: [Add a computer](#add-a-computer) and [The four
 words](#the-four-words).
@@ -2002,8 +2003,11 @@ desktops](#passwords-notes-and-ssh-keys-on-all-your-laptops-and-desktops).
   network…** in the stolen one's ⋯ menu, under Your kakels. Then change
   the passwords it had. See [Remove, replace and
   recover](#remove-replace-and-recover).
-- **Every computer is lost.** Your recovery sheet brings the network
-  back. See [Everything is lost](#everything-is-lost).
+- **Every laptop and desktop is lost.** Your recovery sheet brings the
+  network back, with the help of a computer that is left, as the one in the
+  cabin, or of a backup file. The sheet alone can't. If you have no server,
+  make that file now: **Save a backup…** under Recovery sheet in Settings ›
+  Network. See [Everything is lost](#everything-is-lost).
 
 ## Your kakel network
 

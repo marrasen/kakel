@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"net"
 	"os"
@@ -447,7 +448,7 @@ func launch(dir, mode string) error {
 			}
 		}
 	case "docker":
-		args := []string{"run", "-d", "--name", "kakel-lab-" + uid, "--network", "none",
+		args := []string{"run", "-d", "--name", fmt.Sprintf("kakel-lab-%s-%08x", uid, crc32.ChecksumIEEE([]byte(dir))), "--network", "none",
 			"--cap-add", "NET_ADMIN", "--cap-add", "SYS_ADMIN", "--cap-add", "SYS_PTRACE", "--security-opt", "apparmor=unconfined", "--security-opt", "systempaths=unconfined",
 			"--memory", "6g", "--memory-swap", "6g", "--tmpfs", "/tmp:exec,mode=1777",
 			"-v", "/usr:/usr:ro", "-v", "/etc:/etc:ro", "-v", dir + ":" + dir}
