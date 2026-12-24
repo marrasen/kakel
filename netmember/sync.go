@@ -1528,9 +1528,14 @@ func (s *syncer) refill(ctx context.Context) error {
 			if !(sl.Revision > rel.Revision || sl.Revision == rel.Revision && sl.Epoch > rel.Epoch) {
 				continue
 			}
-			if sl.Revision > rel.Revision && s.apartFromHeld(sl, rel) {
+			if sl.Revision > rel.Revision && sl.Kind != network.KindSecret && s.apartFromHeld(sl, rel) {
 				// The relay's copy was made apart from the copy held, and
-				// later: it is never written over (clash).
+				// later: it is never written over (clash). Not so a synced
+				// secret's: the relay's copy was settled here, with the
+				// secrets open, and the copy held is what came of it (above),
+				// whatever the clock says. A page a stop kept out of the
+				// outbox goes so over a later one that holds nothing it
+				// doesn't, which settles to it and is never written again.
 				continue
 			}
 			base = rel.Revision
