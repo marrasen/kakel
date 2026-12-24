@@ -28,9 +28,11 @@ case does with the history, and name its test.
   shown. Copy answered after the lock copies nothing. An item removed while
   its History is open (maybe on another computer) closes it, with a notice
   that says so. An item kept on this computer only, or an SSH key joined
-  with another copy of it, isn't removed: History follows it, and says
-  nothing (`TestATabMovedAwayTakesItsHistoryWithIt`,
-  `TestHistoryFollowsKeepHere`, `TestHistoryOfAJoinedKeyFollowsTheKeyThatStays`).
+  with another copy of it, isn't removed: History follows it, into the item
+  it went into, and says nothing. Another copy of the key, which may have
+  another passphrase, is never followed (`TestATabMovedAwayTakesItsHistoryWithIt`,
+  `TestHistoryFollowsKeepHere`, `TestHistoryOfAJoinedKeyFollowsTheKeyThatStays`,
+  `TestHistoryOfARemovedCopyDoesntFollowAnotherPassphrase`).
 - **Put Back is greyed**, with the reason, on an earlier passphrase of a key
   file that became an SSH key: a passphrase alone can't go back on a key.
 - **Put Back** is a change too: what it replaces goes in the history.
@@ -149,14 +151,17 @@ them.
   stay. Row 13, an item that comes back after it: the history the computer
   that brings it back holds in its file, less what was forgotten anywhere.
 - **Row 49**, two SSH keys joined (`ssh-keys-sync.md`): the kept one has both
-  histories; the other's record ends as a version marked joined. A computer
-  that has the join from another gives the key that stays the earlier values
-  its copy has only here: the key in its vault file as the settling leaves
-  it, never another copy that goes in the same settling; else the key kept
-  on this computer only, where they stay; else, where it kept or removed the
-  key that stays here, its copy is kept here too, with them. Only where the
-  key that stays hasn't come yet is the copy left an item of its own, to be
-  joined again once it has: it can't go round, as the others hold that key.
+  histories; the other's record ends as a version marked joined, which
+  names the record it went into (`into`). A computer that has the join from
+  another follows `into`, and where that was joined again, its `into`, to
+  the record the key lives on in, and gives it the earlier values its copy
+  has only here, whatever its passphrase is by now: to that record's item in
+  its vault file; to the item it keeps here that was that record, where they
+  stay; to its Recently deleted entry, where it was removed, also here while
+  it was kept here, so Restore brings them back; nowhere, where it is gone
+  for good. Where that record isn't here yet, the copy keeps its mark and
+  waits: it is never left an item with no mark, sent again as a key of its
+  own.
 - **Row 24**, the first time: the file's history goes into new pages. Two
   that are joined have both histories.
 - **Row 27**, a backup of the vault file: its history joins the pages; what

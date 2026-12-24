@@ -132,19 +132,22 @@ more of `~/.ssh` than it does today:
   shut. kakel signs with the key once either way.
 - **The join is in the sync** (row 49 of `secrets-versions.md`). The record
   of the key that goes ends as gone, on purpose: a version marked `joined`,
-  with no item, made from the version it ends, so two computers that join at
-  once write the same one, and one that joins later or was away ends the
-  same. It is no removal: nothing goes to Recently deleted, as the user
+  with no item, that names the record it went into (`into`, always a lower
+  one, so a chain of joins ends), made from the version it ends and that
+  record, so two computers that join at once write the same one, as each
+  keeps the lowest, and one that joins later or was away ends the same. It is no removal: nothing goes to Recently deleted, as the user
   removed nothing. Its pages keep their tombstones, and its values go on
   in the kept key's. An edit made apart on the key that went wins over the join
   as it does over a removal (rows 8 and 9): the key comes back with it, and
   is joined again at the next settling, the edit kept. A computer that has
-  the join from another gives the key that stays the earlier values its copy
-  has only here, not sent yet: never to a third copy that goes in the same
-  settling; to the key kept on this computer only, where that is the one
-  that stays, and they never leave it. A copy whose key that stays is kept
-  or was removed here is kept here too. What was forgotten of either key
-  stays forgotten, also on a computer that was away for the join.
+  the join from another follows `into` to the record the key lives on in, and
+  gives it the earlier values its copy has only here, not sent yet, whatever
+  its passphrase is by now; no passphrase is compared. Kept here, they stay
+  here; removed, they go to its Recently deleted entry. Where that record
+  isn't here yet, the copy keeps its mark and waits, so a key given a new
+  passphrase, or removed, after a join never comes back from a computer
+  that was away. What was forgotten of either key stays forgotten, also on
+  a computer that was away for the join.
 - **Slow disks**: the settling reads each file only where it is a regular
   file, 2 seconds each and 5 in all, off the window's goroutine. A file that
   doesn't answer stays a passphrase for now, and the settling goes on.

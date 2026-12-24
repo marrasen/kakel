@@ -389,7 +389,7 @@ func playHistory(t *testing.T, seed int64, steps int) {
 				keep := []secrets.Export{it, same}[rnd.Intn(2)]
 				othersKeep := rnd.Intn(2) == 0
 				what = fmt.Sprintf("a copy of a key not joined yet kept here (the others keep theirs: %v)", othersKeep)
-				if _, _, err := k.m.KeepSecretHere(p.u(k.m), p.vault(k.m), keep.ID, othersKeep); err == nil {
+				if _, _, err := k.m.KeepSecretHere(p.u(k.m), p.vault(k.m), keep.ID, othersKeep); err == nil || errors.Is(err, ErrSyncAfter) {
 					base, _, _ := strings.Cut(keep.Name, " (")
 					keptNames[base] = true
 				} else {
@@ -413,7 +413,7 @@ func playHistory(t *testing.T, seed int64, steps int) {
 					keep := []secrets.Export{it, other}[rnd.Intn(2)]
 					othersKeep := rnd.Intn(2) == 0
 					what += fmt.Sprintf(", and a copy kept here (the others keep theirs: %v)", othersKeep)
-					if _, _, err := k.m.KeepSecretHere(p.u(k.m), p.vault(k.m), keep.ID, othersKeep); err == nil {
+					if _, _, err := k.m.KeepSecretHere(p.u(k.m), p.vault(k.m), keep.ID, othersKeep); err == nil || errors.Is(err, ErrSyncAfter) {
 						base, _, _ := strings.Cut(keep.Name, " (")
 						keptNames[base] = true
 					} else {
@@ -656,7 +656,7 @@ func playHistory(t *testing.T, seed int64, steps int) {
 			}) {
 				what = "a copy of a key not joined yet " + what
 			}
-			if _, _, err := k.m.KeepSecretHere(p.u(k.m), p.vault(k.m), it.ID, othersKeep); err == nil {
+			if _, _, err := k.m.KeepSecretHere(p.u(k.m), p.vault(k.m), it.ID, othersKeep); err == nil || errors.Is(err, ErrSyncAfter) {
 				base, _, _ := strings.Cut(it.Name, " (")
 				keptNames[base] = true
 			} else {

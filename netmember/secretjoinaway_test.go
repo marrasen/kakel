@@ -19,14 +19,11 @@ import (
 // at once: the copy that went is joined, and the key that stays has another
 // passphrase by now. Nothing of the copy is only on the desktop: all its
 // earlier values went out before. So the copy should go, as it did before
-// placeJoined; it is the key that stays, now with its new passphrase.
-//
-// What happens: no key with the copy's passphrase is left, so placeJoined
-// takes it for "not here yet" and keeps it as an item of its own, with no
-// mark. The next settling sends it as a new record, and every computer has
-// the key twice again: once with the new passphrase, once with the old one
-// the user replaced, which no one joins, as the passphrases differ.
-func TestAJoinedCopyComesBackWhereTheKeyThatStaysHasANewPassphrase(t *testing.T) {
+// placeJoined; it is the key that stays, now with its new passphrase. The
+// join names the record it went into, so no passphrase is compared: had it
+// been, no key with the copy's passphrase would be left, and the copy would
+// come back on every computer with the passphrase the user replaced.
+func TestAJoinedCopyStaysGoneWhereTheKeyThatStaysHasANewPassphrase(t *testing.T) {
 	p := newSecretsPlay(t)
 	p.letInAll()
 	_, stays := twiceOn(p)
@@ -59,13 +56,10 @@ func TestAJoinedCopyComesBackWhereTheKeyThatStaysHasANewPassphrase(t *testing.T)
 
 // The desktop keeps the copy that stays on this computer only, and locks it
 // there with a new passphrase. The laptop joins the two copies. The desktop's
-// copy that went is the key it keeps, by record (its Kept.Record is the
-// record that stays), but placeJoined matches by key and passphrase only, so
-// it finds the record, not the item kept here, and keeps the copy on this
-// computer only too: a second item "kept on this computer only", which the
-// user never asked to keep, the key twice on the desktop, one with the
-// passphrase the user replaced.
-func TestAJoinWhereTheKeptKeyHasANewPassphraseKeepsASecondOne(t *testing.T) {
+// copy that went is joined into the key it keeps, by record (its Kept.Record
+// is the record that stays), whatever its passphrase: one item kept on this
+// computer only, never a second the user didn't keep.
+func TestAJoinWhereTheKeptKeyHasANewPassphraseKeepsOne(t *testing.T) {
 	p := newSecretsPlay(t)
 	p.letInAll()
 	_, stays := twiceOn(p)
@@ -100,11 +94,9 @@ func TestAJoinWhereTheKeptKeyHasANewPassphraseKeepsASecondOne(t *testing.T) {
 // shows. The desktop comes back and has both at once: its copy that went is
 // joined, and the key that stays is removed. Nothing of the copy is only on
 // the desktop. The key should stay removed, in Recently deleted, on every
-// computer. What happens: placeJoined finds no key that stays, takes it for
-// "not here yet", keeps the copy as an item of its own with no mark, and the
-// next settling sends it as a new record: the key the user removed is back
-// on every computer.
-func TestAKeyRemovedAfterAJoinComesBackFromAComputerAway(t *testing.T) {
+// computer: the copy follows its join to the removed key, and goes with it,
+// never sent again as a key of its own.
+func TestAKeyRemovedAfterAJoinStaysRemovedOnAComputerAway(t *testing.T) {
 	p := newSecretsPlay(t)
 	p.letInAll()
 	_, stays := twiceOn(p)
