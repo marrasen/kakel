@@ -813,3 +813,31 @@ func TestKeepOnThisComputerOnlyKeepsAKeyOutOfTheSync(t *testing.T) {
 		return hasItem(a, "id_ecdsa") && itemOf(t, a, "id_ecdsa").Here && itemOf(t, a, "id_ecdsa").Kind == secrets.SSHKey
 	})
 }
+
+// New SSH Key with a generated passphrase saved in the secrets, while syncing
+// is on: the key goes to the other computer, as one added with Add SSH Key
+// does, and opens there with its passphrase.
+func TestANewKeyWithAGeneratedPassphraseSyncs(t *testing.T) {
+	desk, lap := syncedPair(t)
+	at := filepath.Join(filepath.Dir(desk.secretsAt), ".ssh", "id_new")
+	if err := os.MkdirAll(filepath.Dir(at), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	desk.handle(MakeKey{Path: at, Generate: true})
+	got := keyItem(t, lap, "id_new", desk)
+	raw, err := os.ReadFile(at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pass, _ := desk.secrets.PassphraseForKey(at, secrets.KeyPublicOf(at))
+	s, err := secrets.OpenKey(raw, pass)
+	if err != nil {
+		t.Fatalf("the key doesn't open with what the secrets keep: %v", err)
+	}
+	if got.Fingerprint != ssh.FingerprintSHA256(s.PublicKey()) {
+		t.Errorf("the laptop has %+v", got)
+	}
+	if mine := itemOf(t, desk, "id_new"); mine.Trouble != "" {
+		t.Errorf("the desktop says %q", mine.Trouble)
+	}
+}

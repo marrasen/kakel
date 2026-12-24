@@ -206,6 +206,9 @@ type secretsLooked struct {
 	// stays says by ID which stay passphrases, and why (adoptKeyFiles).
 	tried map[string]bool
 	stays map[string]string
+	// edits is heldKeys.edits as the look began: a change here since makes
+	// what it found of the key files old.
+	edits uint64
 	// adopted counts the passphrases that became SSH keys, and the SSH keys
 	// made one with others the same (JoinSameKeys).
 	adopted int
@@ -229,10 +232,10 @@ func (a *app) secretsLook() {
 		v = a.secrets
 	}
 	counts := a.net.counts
-	tried := maps.Clone(a.heldKeys.tried)
+	tried, edits := maps.Clone(a.heldKeys.tried), a.heldKeys.edits
 	go func() {
 		out := a.secretsLookOff(m, v, info, tried)
-		out.counts = counts
+		out.counts, out.edits = counts, edits
 		a.toLoop(func() { a.secretsLooked(m, out) })
 	}()
 }
@@ -306,7 +309,9 @@ func (a *app) secretsLooked(m *netmember.Member, out secretsLooked) {
 	if a.net.m != m {
 		return
 	}
-	if out.stays != nil {
+	// What it found of a key file changed here meanwhile, as one written
+	// after its passphrase was read, is found again by the look after.
+	if out.stays != nil && out.edits == a.heldKeys.edits {
 		h := &a.heldKeys
 		if h.tried == nil {
 			h.tried = map[string]bool{}
@@ -507,6 +512,7 @@ func (a *app) netKickAll() {
 // locked is settled.
 func (a *app) secretsOpened() {
 	a.heldKeys.tried, a.heldKeys.stays = nil, nil
+	a.heldKeys.edits++
 	a.secretsLook()
 }
 
@@ -514,6 +520,7 @@ func (a *app) secretsOpened() {
 // change goes to the others. A passphrase of a key file is tried again.
 func (a *app) secretsEdited() {
 	a.heldKeys.tried, a.heldKeys.stays = nil, nil
+	a.heldKeys.edits++
 	a.secretsLook()
 }
 
