@@ -497,6 +497,11 @@ func TestASecondRemovalAddsToTheListWithRecentlyDeletedOnIt(t *testing.T) {
 	waitAll(t, "it saved", func() bool { return hasItem(desk, "New") }, desk, lap)
 	desk.secretsCouldRead("robin-office")
 	answerAsk(t, "robin-office is removed from "+netName(desk.net.info), AskAnswered{}, desk, lap)
+	// New is on it once a settling says which record it is.
+	waitAll(t, "New on the list", func() bool {
+		desk.secretsSyncShown()
+		return slices.ContainsFunc(names(), func(n string) bool { return strings.HasPrefix(n, "New|") })
+	}, desk, lap)
 	c := desk.st.Secrets.Sync.Change
 	if c == nil || c.Device != "robin-laptop and robin-office" || c.Ticked != 1 || c.Total != 3 {
 		t.Fatalf("after the second, the list is %+v: %q", c, names())
@@ -741,7 +746,8 @@ func TestAHubTakenOverListsWhatTheOneLeftOutCouldRead(t *testing.T) {
 
 	// kakel ended as the change stood, before the list was made: the next
 	// start makes it, once.
-	lap.sync.local.Change = nil
+	waitAll(t, "the answer taken", func() bool { return len(lap.sync.reminding) == 0 }, lap)
+	lap.sync.local.List, lap.sync.local.Seen = nil, nil
 	lap.watchGone(w)
 	lap.goneAfterStart(lap.net.m)
 	answerAsk(t, name+" is removed from Home", AskAnswered{Yes: false}, lap)
@@ -759,13 +765,16 @@ func TestAHubTakenOverListsWhatTheOneLeftOutCouldRead(t *testing.T) {
 }
 
 // On a computer that recovered the network, the synced secrets come after the
-// question: the list waits for them, and is filled once a settling after a sync
-// left nothing waiting (#475).
-func TestTheListWaitsForTheSecretsAfterARecovery(t *testing.T) {
+// question: the list has what is here, and takes each item as it comes, once a
+// settling says which record it is (#475, #577).
+func TestTheListTakesTheSecretsAsTheyComeAfterARecovery(t *testing.T) {
 	desk, lap := syncedPair(t)
-	desk.secretsCouldReadAs([]string{"robin-office"}, true)
+	waitAll(t, "the records known", func() bool { desk.secretsLook(); return desk.sync.records[itemOf(t, desk, "Bank").ID] != "" }, desk, lap)
+	// As if none of them had come yet.
+	desk.sync.records = map[string]string{}
+	desk.secretsCouldRead("robin-office")
 	if c := desk.secretsChangeState(); c != nil {
-		t.Fatalf("the list is filled before the secrets came: %+v", c)
+		t.Fatalf("the list has what didn't come yet: %+v", c)
 	}
 	answerAsk(t, "robin-office is removed from "+netName(desk.net.info), AskAnswered{}, desk, lap)
 	waitAll(t, "the list", func() bool {

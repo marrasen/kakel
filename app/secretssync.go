@@ -178,6 +178,17 @@ type secretsSync struct {
 	// local is what is kept on disk (secretslocal.go).
 	local secretsLocal
 	read  bool
+	// records are the synced records of the items, by item ID, and
+	// listGone and listUnknown the records on the list gone for good and
+	// unknown here, as the last settling found them: nil before one
+	// (secretschange.go). reminding are the computers on the list asked
+	// about now.
+	records               map[string]string
+	listGone, listUnknown []string
+	reminding             map[string]bool
+	// edited are the items changed with Edit whose records the list didn't
+	// have yet, each with when (editsCame).
+	edited map[string]int64
 }
 
 // secretsLooked is what a look found, off the program's goroutine.
@@ -233,15 +244,22 @@ func (a *app) secretsLook() {
 	}
 	counts := a.net.counts
 	tried, edits := maps.Clone(a.heldKeys.tried), a.heldKeys.edits
+	// The list as this computer knows it, a copy of its own: joined with
+	// the others' as the look settles (secretschange.go).
+	a.secretsLocalRead()
+	var list network.SecretChange
+	if a.sync.local.List != nil {
+		list = network.JoinChange(network.SecretChange{}, *a.sync.local.List)
+	}
 	go func() {
-		out := a.secretsLookOff(m, v, info, tried)
+		out := a.secretsLookOff(m, v, info, tried, list)
 		out.counts, out.edits = counts, edits
 		a.toLoop(func() { a.secretsLooked(m, out) })
 	}()
 }
 
 // secretsLookOff is the part of secretsLook off the program's goroutine.
-func (a *app) secretsLookOff(m *netmember.Member, v *secrets.Vault, info netmember.Info, tried map[string]bool) secretsLooked {
+func (a *app) secretsLookOff(m *netmember.Member, v *secrets.Vault, info netmember.Info, tried map[string]bool, list network.SecretChange) secretsLooked {
 	var out secretsLooked
 	out.stand = m.SecretsNow()
 	out.tried = tried
@@ -267,7 +285,7 @@ func (a *app) secretsLookOff(m *netmember.Member, v *secrets.Vault, info netmemb
 			// with the file kakel reads to sign in with it (#516).
 			out.adopted, out.stays = a.adoptKeyFiles(v, tried)
 			// What the others brought is noted as it is written (syncFile).
-			out.rep, out.err = m.SettleSecrets(u, a.syncFile(v))
+			out.rep, out.err = m.SettleSecretsList(u, a.syncFile(v), list)
 			out.settled = out.err == nil
 			// One key file's passphrase made an SSH key on two computers
 			// at once is one SSH key, sent as such at the next look.
@@ -354,13 +372,11 @@ func (a *app) secretsLooked(m *netmember.Member, out secretsLooked) {
 	if out.rep.Sent > 0 || out.mended {
 		a.netKickAll()
 	}
-	came := false
 	switch {
 	case out.settled:
 		s.err = nil
 		if out.rep.Waiting == 0 && out.rep.WaitHere == 0 && !a.secretsUnsent() && a.secretsSetAside() == 0 {
 			s.checked = time.Now()
-			came = true
 			for _, id := range s.had {
 				if a.net.online[id] {
 					if s.same == nil {
@@ -376,10 +392,8 @@ func (a *app) secretsLooked(m *netmember.Member, out secretsLooked) {
 			// What came is in the file: the list reads it again.
 			a.showVault()
 		}
-		if came {
-			// Once what came is among the items: the list is made of those.
-			a.secretsCameHere()
-		}
+		// The list, as the others have it too.
+		a.secretsListCame(out.rep)
 	case out.err != nil && !errors.Is(out.err, netmember.ErrSecretsOff) && !errors.Is(out.err, netmember.ErrNotReader):
 		s.err = out.err
 		s.look = errors.Is(out.err, netmember.ErrSecretsNew)
@@ -1223,6 +1237,15 @@ func (a *app) handleSecretsSync(in any) bool {
 			a.sync.twice, a.sync.added, a.sync.split = nil, 0, ""
 		case NewsChange:
 			a.sync.showChange = false
+			// The list was shown: its computers aren't asked about here
+			// again.
+			if l := a.changeOpen(); l != nil {
+				var keys []string
+				for _, r := range l.Removed {
+					keys = append(keys, r.Key())
+				}
+				a.changeSeen(keys...)
+			}
 		}
 	case KeepSecretHere:
 		a.keepSecretHere(in.ID, in.OthersKeep)

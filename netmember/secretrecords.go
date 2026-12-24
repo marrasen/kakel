@@ -77,6 +77,11 @@ type SecretsReport struct {
 	// says which, by their IDs in the vault file, and why (WhyNotSynced).
 	Here int
 	Out  []SecretOut
+	// List is what it found of the list of what removed computers could
+	// read (secretchange.go), and Records the synced record of each item of
+	// the vault file, and of each kept here, by item ID.
+	List    ListReport
+	Records map[string]string
 }
 
 // SecretOut is an item of the vault file that stays on this computer though it
@@ -366,7 +371,9 @@ func (m *Member) settleSecrets(u Unlocked, f SecretsFile) (SecretsReport, error)
 	if err := st.load(); err != nil {
 		return rep, err
 	}
-	// The pages of the histories are settled apart from the items (#517).
+	// The list of what removed computers could read, and the pages of the
+	// histories, are settled apart from the items (#517, #577).
+	list := st.takeList()
 	hist, _ := st.takePages()
 	// apart are the earlier values each record keeps of what was split off
 	// it in this settling: both changes made apart are in its History.
@@ -628,6 +635,9 @@ func (m *Member) settleSecrets(u Unlocked, f SecretsFile) (SecretsReport, error)
 			return rep, err
 		}
 	}
+	if err := st.settleList(list); err != nil {
+		return rep, err
+	}
 	for id, cs := range settled {
 		if _, w := waiting[id]; w {
 			continue
@@ -737,6 +747,8 @@ func (m *Member) settleSecrets(u Unlocked, f SecretsFile) (SecretsReport, error)
 	if err := f.ApplySync(view.Saves, change); err != nil {
 		return rep, err
 	}
+	st.listItems(waiting)
+	rep.Records = recordsOf(change, view, r.Network)
 	// The file says all that was made from it now.
 	st.notes.Wrote = nil
 	if err := m.putSecretsNotes(st.notes); err != nil {

@@ -960,6 +960,9 @@ type app struct {
 	vaultRead vaultReading
 	// sync is how the synced secrets stand here (secretssync.go).
 	sync secretsSync
+	// goneWatches counts the times secrets-gone.json was kept, off the
+	// program's goroutine too (secretsgone.go).
+	goneWatches atomic.Uint64
 	// hubAsked is set once hubAlone has asked, until kakel is no longer
 	// alone with the hub.
 	hubAsked bool

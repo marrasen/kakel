@@ -310,6 +310,9 @@ type Member struct {
 	// secretsNews is what OnSecretsCame set (secretrecords.go).
 	secretsMu   sync.Mutex
 	secretsNews atomic.Pointer[func()]
+	// secretsList is the list of what removed computers could read as the
+	// app last handed it, under secretsMu (secretchange.go).
+	secretsList network.SecretChange
 	// secretsOut are the items of the vault file that can't be synced, as the
 	// last settling found, so that each is logged once.
 	secretsOut map[string]SecretOut

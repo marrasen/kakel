@@ -121,6 +121,9 @@ type SecretVersion struct {
 	Of      string          `json:"of,omitempty"`
 	N       int             `json:"page,omitzero"`
 	History []SecretEarlier `json:"history,omitempty"`
+	// Change is the list of what removed computers could read, in the record
+	// of the list alone (secretchange.go).
+	Change *SecretChange `json:"change,omitempty"`
 	// Unknown holds the fields a newer kakel wrote that this one does not know.
 	Unknown jsontext.Value `json:",embed"`
 }
@@ -153,6 +156,8 @@ func (v SecretVersion) Check() error {
 		return bad("time")
 	case len(v.From) > mostSecretFrom || !utf8.ValidString(v.From):
 		return bad("name")
+	case v.Change != nil:
+		return v.checkChange()
 	case v.Page():
 		return v.checkPage()
 	case v.N != 0 || len(v.History) > 0:

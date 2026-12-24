@@ -246,7 +246,7 @@ func TestSecretsEditGoesUp(t *testing.T) {
 	p.same([]string{"GitHub=two"}, p.all()...)
 	// Settled again, nothing changes and nothing goes up.
 	for _, m := range p.all() {
-		if rep := p.settle(m); !reflect.DeepEqual(rep, SecretsReport{}) {
+		if rep := p.settle(m); !reflect.DeepEqual(rep, SecretsReport{Records: rep.Records}) {
 			t.Errorf("%s settles again: %+v", m.Info.DeviceName, rep)
 		}
 	}

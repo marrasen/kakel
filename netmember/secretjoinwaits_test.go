@@ -31,7 +31,7 @@ func TestAJoinIntoARecordThatWaitsForAKeyWaits(t *testing.T) {
 	// The two records, as the desktop holds them now: the one that stays,
 	// and the one joined into it.
 	var stays, went string
-	for _, id := range recordsOf(t, p.desktop) {
+	for _, id := range heldRecords(t, p.desktop) {
 		c := heldOf(t, p, p.desktop, id)
 		switch {
 		case c.is != copyOpen || c.ver.Page():
@@ -94,8 +94,8 @@ func TestAJoinIntoARecordThatWaitsForAKeyWaits(t *testing.T) {
 	}
 }
 
-// recordsOf are the IDs of the synced secrets m holds.
-func recordsOf(t *testing.T, m *Member) []string {
+// heldRecords are the IDs of the synced secrets m holds.
+func heldRecords(t *testing.T, m *Member) []string {
 	t.Helper()
 	held, err := m.Store.RecordsOf(network.KindSecret)
 	if err != nil {
