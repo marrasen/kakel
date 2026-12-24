@@ -20,6 +20,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -148,6 +149,18 @@ func call(args []string) (int, error) {
 	}
 	if _, _, err := c.(*net.UnixConn).WriteMsgUnix(b, unix.UnixRights(fds...), nil); err != nil {
 		return 1, err
+	}
+	if args[0] == "run" {
+		// Ctrl+C here is a Ctrl+C to what runs there; closing this
+		// terminal is a terminal there that hangs up.
+		interrupt := make(chan os.Signal, 1)
+		signal.Notify(interrupt, os.Interrupt)
+		defer signal.Stop(interrupt)
+		go func() {
+			for range interrupt {
+				_, _ = c.Write([]byte{3})
+			}
+		}()
 	}
 	var a answer
 	if err := json.NewDecoder(bufio.NewReader(c)).Decode(&a); err != nil {

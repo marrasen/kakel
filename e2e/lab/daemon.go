@@ -650,19 +650,42 @@ func (d *daemon) run(c *net.UnixConn, m *machine, args []string, files []*os.Fil
 		go func() { _ = cmd.Wait() }()
 		return fmt.Sprintf("started on %s as process %d; what it says goes to %s", m.name, cmd.Process.Pid, log), 0
 	}
-	// The lab command's end is a Ctrl+C to what it ran.
-	gone := make(chan struct{})
+	// A Ctrl+C at the lab command comes as a byte, and is a Ctrl+C to what
+	// it ran. The lab command's end without one is a terminal that closed,
+	// as an SSH connection that ends: what it ran gets SIGHUP, as from a
+	// terminal that hangs up, and goes on if it takes that.
+	interrupts, gone := make(chan struct{}, 1), make(chan struct{})
 	go func() {
-		_, _ = bufio.NewReader(c).ReadByte()
-		close(gone)
+		r := bufio.NewReader(c)
+		for {
+			if _, err := r.ReadByte(); err != nil {
+				close(gone)
+				return
+			}
+			select {
+			case interrupts <- struct{}{}:
+			default:
+			}
+		}
 	}()
 	ended := make(chan error, 1)
 	go func() { ended <- cmd.Wait() }()
-	select {
-	case err = <-ended:
-	case <-gone:
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGINT)
-		err = <-ended
+wait:
+	for {
+		select {
+		case err = <-ended:
+			break wait
+		case <-interrupts:
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGINT)
+		case <-gone:
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGHUP)
+			select {
+			case err = <-ended:
+			case <-time.After(2 * time.Second):
+				return "", 0
+			}
+			break wait
+		}
 	}
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
