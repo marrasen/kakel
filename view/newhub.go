@@ -172,8 +172,8 @@ func (t *networkTab) newHubPage() gunim.Node {
 	if first == nil {
 		first = &app.NetNewHub{}
 	}
-	about := widget.NewLabel(first.Old + " doesn't answer. This computer takes its place, for good. " +
-		"If it is only off, turn it on again instead.")
+	about := widget.NewLabel(newHubAbout(first))
+	about.Fades = true
 	wait := newStateLine()
 	missing := widget.NewLabel("")
 	missing.Fades, missing.Color = true, widget.ToastWarningInk
@@ -205,6 +205,7 @@ func (t *networkTab) newHubPage() gunim.Node {
 	phones := widget.NewFold(faintLabel("Your phones need new codes after: the old hub's key is gone with it."), first.Phones)
 	t.sync = func(n app.NetworkState, u *gunim.UI) {
 		if h := n.NewHub; h != nil {
+			about.Text = newHubAbout(h)
 			if len(h.Heard) > 0 {
 				wait.show("Heard from: "+wordList(h.Heard)+".", widget.ToastSuccessInk, true)
 			} else {
@@ -240,6 +241,9 @@ func (t *networkTab) newHubPage() gunim.Node {
 		if next.Disabled = n.Busy != "" || sheet.Text() == ""; next.Disabled && n.Busy == "" {
 			next.Why = "Paste or type your recovery sheet first."
 		}
+		if h := n.NewHub; h != nil && h.Anyway && n.Busy == "" {
+			without.Disabled, without.Why = true, "The old hub answers still, so only your recovery sheet can take its place."
+		}
 		if u != nil {
 			u.Invalidate()
 		}
@@ -249,6 +253,14 @@ func (t *networkTab) newHubPage() gunim.Node {
 		foldsAt(wait.node, missingAt), router, foldsAt(wanAt, elsewhereAt),
 		widget.NewLabel("The recovery sheet shows your other computers that it is you. Its code is used up by this, and you get a new sheet."),
 		sheet, phones, note.fold, buttons(next, without, cancel))
+}
+
+// newHubAbout says whose place this computer takes, and why.
+func newHubAbout(h *app.NetNewHub) string {
+	if h.Anyway {
+		return h.Old + " answers, but won't give its place up. This computer takes it with your recovery sheet, for good."
+	}
+	return h.Old + " doesn't answer. This computer takes its place, for good. If it is only off, turn it on again instead."
 }
 
 // missingWords says what going on without some kakels risks.

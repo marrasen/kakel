@@ -1654,6 +1654,35 @@ asked anything. Your computers find the new hub by themselves, and your
 phones keep their codes. The old hub stops and deletes its hub folder.
 If kakel is closed halfway, the move goes on when it starts again.
 
+**The old hub answers, but won't give its place up.** A hub whose program
+was changed, as on a server somebody broke into, may say no to the move,
+or never finish it. kakel then says so, and offers **Take over anyway**.
+A hub that is only slow is not offered as refusing: kakel offers it at
+once only when the hub said no, and else after the move has failed for 2
+minutes while the hub answers. Take over anyway goes on as **Make this
+computer the hub** below, with two changes. It takes your recovery sheet:
+without it, there is no way past a hub that answers. And the list it signs
+leaves the old hub's computer unticked, so it is removed. Tick it again if
+it is yours and only broken. Somebody without your sheet can't do this,
+and the old hub can't undo it: the change is signed by your sheet.
+
+The old hub never tells your other computers. Each looks for a new hub by
+itself, soon after kakel starts and then every 10 minutes, and finds it:
+
+- at home, on the new hub's LAN;
+- away, once the hub's name leads to the new hub, or once you type the
+  new hub's address there as **The hub's new address**;
+- a server, as away, or with `kakel -serve -install -hub-at`.
+
+Until then the network may go two ways: those that haven't heard of the new
+hub keep to the old one, and don't see what the others do. If the old hub
+was healthy after all, it hears of the change from the new one, and stands
+down. Your phones need new codes, as below: their old codes lead to the
+old hub. If kakel is closed before the sheet is used, nothing changed:
+click **Move the hub here…** again. Use the sheet on one computer only: on
+two at once, each signs a change of its own, and kakel then says that your
+network went two ways.
+
 **The hub is dead, stolen or gone.** On another laptop or desktop, click
 **Make this computer the hub**.
 

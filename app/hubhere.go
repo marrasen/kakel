@@ -153,6 +153,14 @@ type hubHere struct {
 	// for a newer roster before it serves.
 	becoming          *becoming
 	handing, starting bool
+	// stuckSince is when a move of the hub here first failed while the old
+	// hub answered, zero for none, and anyway the question Take over anyway
+	// open about it, 0 for none (newhub.go).
+	// declined says its user said no to it: it isn't offered again until
+	// Move the hub here… is clicked again.
+	stuckSince time.Time
+	anyway     uint64
+	declined   bool
 	// righting says that what the network says of the hub here is being put
 	// right, and wrongSaid why it isn't yet, as last said (hubPutsRight).
 	righting  bool

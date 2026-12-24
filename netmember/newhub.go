@@ -608,7 +608,11 @@ func (m *Member) MoveHub(ctx context.Context, admin ed25519.PrivateKey, old stri
 	defer c.Close()
 	for try := 1; ; try++ {
 		if _, _, err := m.Sync(ctx, c, 0); err != nil {
-			return fmt.Errorf("couldn't sync with the hub first: %w", relayWords(err, was))
+			err = fmt.Errorf("couldn't sync with the hub first: %w", relayWords(err, was))
+			if refusedOrOld(err) {
+				return &MoveRefusedError{err}
+			}
+			return err
 		}
 		if r, err = m.Roster(); err != nil {
 			return err
@@ -658,12 +662,30 @@ func (m *Member) MoveHub(ctx context.Context, admin ed25519.PrivateKey, old stri
 			case refused && ref.Conflict() && try < removeTries:
 				continue
 			case errors.As(err, &st) && st.Status == 404:
-				return errors.New("the hub runs an older kakel or kakel-relay, which can't move its place: update it first")
+				return &MoveRefusedError{errors.New("the hub runs an older kakel or kakel-relay, which can't move its place: update it first")}
+			case refused:
+				return &MoveRefusedError{relayWords(err, was)}
 			}
 			return relayWords(err, was)
 		}
 		return fmt.Errorf("%w (%v)", ErrUnsure, relayWords(err, was))
 	}
+}
+
+// MoveRefusedError says the old hub answered, and turned the move down: it
+// said no, or that it can't move. A hub that only doesn't answer in time is
+// not this one: it may be slow.
+type MoveRefusedError struct{ Err error }
+
+func (e *MoveRefusedError) Error() string { return e.Err.Error() }
+func (e *MoveRefusedError) Unwrap() error { return e.Err }
+
+// refusedOrOld reports whether the hub answered err with a no, or as one too
+// old to know the door.
+func refusedOrOld(err error) bool {
+	var ref *relay.NetRefusedError
+	var st *relay.NetStatusError
+	return errors.As(err, &ref) && !ref.Conflict() || errors.As(err, &st) && st.Status == 404
 }
 
 // tookMove keeps the version that moves the hub here, which the old hub
