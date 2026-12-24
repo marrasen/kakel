@@ -296,7 +296,7 @@ func (h *hubMovedNote) show(n app.NetworkState, u *gunim.UI) {
 		". Turn that name on in the router here, and they all come by themselves. Or tell each where the hub is now:"
 	h.laptopSays.Text = "On " + wordList(mv.Laptops) + ": open kakel there. In Settings › Network, under Every hub, in order, type " + mv.Name +
 		" as the hub's new address, and click Connect. Or bring it here once."
-	h.serverSays.Text = "On " + wordList(mv.Servers) + ", type this over SSH. Or remove it, and join it again with a new invite."
+	h.serverSays.Text = "On " + wordList(mv.Servers) + ", type this over SSH: its service keeps its other options. Or remove it, and join it again with a new invite."
 	h.command.Text = "kakel -serve -install -hub-at " + mv.Name
 	h.laptops.SetOpen(len(mv.Laptops) > 0, u)
 	h.servers.SetOpen(len(mv.Servers) > 0, u)

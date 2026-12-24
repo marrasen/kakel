@@ -115,6 +115,10 @@ func (s *serveOptions) flags(fs *flag.FlagSet) {
 	fs.Func("offer-port", "with -serve, offer a port to the kakels of the network, as 'T3 Code=127.0.0.1:3773',"+
 		" or 'LAN=socks' for a SOCKS proxy; give it again for each port",
 		func(v string) error {
+			if v == "" {
+				// Given empty, it takes away those of an install before.
+				return nil
+			}
 			if strings.Contains(v, "\n") {
 				return errors.New("a port's name is one line")
 			}
@@ -137,6 +141,9 @@ func (s *serveOptions) flags(fs *flag.FlagSet) {
 		" give it again for each port. Given or not, it is the whole list of the ports -use-port turned on:"+
 		" one it turned on and no longer names is turned off. Ports turned on in Settings are never touched",
 		func(v string) error {
+			if v == "" {
+				return nil
+			}
 			if _, _, err := parseUse(v); err != nil {
 				return err
 			}

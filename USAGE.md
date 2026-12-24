@@ -1689,7 +1689,8 @@ the new sheet. Then do one of these:
 
       kakel -serve -install -hub-at robin-office.example.net
 
-  or remove it, and join it again with a new invite.
+  Its other options stay as they were. Or remove it, and join it again
+  with a new invite.
 
 **I don't have the sheet** goes on without it. That works only when no other
 hub of the network runs, as one of those takes a new hub only with
@@ -3585,6 +3586,16 @@ let in. Only then is the unit written, without the spent invite. Refused, or
 with the invite run out, it says so, installs nothing and leaves nothing
 behind. With `-hub`, the hub's
 line is printed there too.
+
+`-install` again, over the unit it wrote before, changes only the options
+given: the others stay as they were, and it names those it kept. So
+`kakel -serve -install -hub-at robin-office.example.net` changes where the
+hub is looked for, and the service still offers its ports and shows its
+machines. To take an option away, give it empty, as `-show=`, `-relay=` or
+`-offer-port=`, or as `-home=false` for one that is on or off. To write
+the unit anew with only the options given, delete
+`~/.config/systemd/user/kakel.service` first. A unit it can't read is left
+as it is, and the install says so.
 
 A user's services stop when the user logs out, unless logind keeps
 them. When it doesn't, `-install` prints the one line to type, with `-network-join`

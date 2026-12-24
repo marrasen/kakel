@@ -51,3 +51,20 @@ func TestUserDir(t *testing.T) {
 		t.Errorf("UserDir with a relative XDG_CONFIG_HOME: %q %v", u, err)
 	}
 }
+
+func TestWordsReadsWhatExecStartWrote(t *testing.T) {
+	for _, in := range [][]string{
+		{"/opt/kakel/kakel", "-serve"},
+		{"/opt/kakel/kakel", "-offer-port", "SSH=127.0.0.1:22", "-show", `a "b" \c`, "50%", "$HOME", ""},
+	} {
+		got, ok := Words(ExecStart(in[0], in[1:]))
+		if !ok || strings.Join(got, "\x00") != strings.Join(in, "\x00") {
+			t.Errorf("Words(ExecStart(%q)) = %q, %v", in, got, ok)
+		}
+	}
+	for _, in := range []string{"", "/usr/bin/kakel -serve", `"/a"b`, `"/a`} {
+		if got, ok := Words(in); ok {
+			t.Errorf("Words(%q) = %q, but ExecStart can't have written it", in, got)
+		}
+	}
+}

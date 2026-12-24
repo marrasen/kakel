@@ -14,6 +14,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -89,6 +90,18 @@ func installService(ctx context.Context, out io.Writer, opts Options, args []str
 	if err := os.MkdirAll(s.unitDir, 0o755); err != nil {
 		return err
 	}
+	path := filepath.Join(s.unitDir, ServiceName)
+	// A line with only some flags, as -hub-at, changes those: the others
+	// the service had stay.
+	args, kept, err := keptFlags(path, args)
+	if err != nil {
+		return err
+	}
+	if len(kept) > 0 {
+		if opts, err = ParseOptions(args); err != nil {
+			return fmt.Errorf("kakel -serve -install, with %s from the service before: %w", wordsAnd(kept), err)
+		}
+	}
 	if opts.serve.hub != 0 {
 		// First, so one that can't run leaves everything as it is. Its
 		// line is made here, and printed where the user is: the service
@@ -107,7 +120,6 @@ func installService(ctx context.Context, out io.Writer, opts Options, args []str
 			return err
 		}
 	}
-	path := filepath.Join(s.unitDir, ServiceName)
 	// Only the user may read it: -relay's URL holds the relay's secret
 	if err := os.WriteFile(path, []byte(serviceUnit(s.exe, args)), 0o600); err != nil {
 		return fmt.Errorf("write %s: %w", path, err)
@@ -116,6 +128,10 @@ func installService(ctx context.Context, out io.Writer, opts Options, args []str
 		return err
 	}
 	_, _ = fmt.Fprintf(out, "Wrote %s.\n", path)
+	if len(kept) > 0 {
+		// By name alone: -relay's URL holds a secret.
+		_, _ = fmt.Fprintf(out, "Kept from the service before: %s. To take one away, give it empty, as -show=, or =false, as -home=false.\n", strings.Join(kept, ", "))
+	}
 	name := strings.TrimSuffix(ServiceName, ".service")
 	began := time.Now()
 	for _, step := range [][]string{{"daemon-reload"}, {"enable", name}, {"restart", name}} {
@@ -362,9 +378,104 @@ func hubPortWords(kind string, port int, err error) error {
 	return fmt.Errorf("-hub: couldn't listen on %s port %d: %w", kind, port, err)
 }
 
+// serviceDescription is the Description of the unit kakel writes.
+const serviceDescription = "kakel, serving this computer's shells"
+
+// keptFlags is args with the flags the unit at path runs with and args
+// doesn't give again, and the names of those, as -show: an install with only
+// some flags changes those alone. With no unit there, or one kakel didn't
+// write, it is args. One it can't read is refused, rather than written anew
+// from args alone.
+func keptFlags(path string, args []string) (merged, kept []string, err error) {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return args, nil, nil
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("kakel -serve -install: couldn't read the service there is: %w", err)
+	}
+	unit := string(b)
+	if !strings.Contains(unit, "\nDescription="+serviceDescription+"\n") {
+		return args, nil, nil
+	}
+	refused := func(why string) ([]string, []string, error) {
+		return nil, nil, fmt.Errorf("kakel -serve -install: couldn't read the options of the service there is, in %s: %s. Give them all again after deleting it", path, why)
+	}
+	var line string
+	for l := range strings.SplitSeq(unit, "\n") {
+		if v, ok := strings.CutPrefix(l, "ExecStart="); ok {
+			line = v
+		}
+	}
+	words, ok := sysunit.Words(line)
+	if !ok {
+		return refused("its ExecStart line isn't one kakel wrote")
+	}
+	before, err := flagWords(words[1:])
+	if err != nil {
+		return refused(err.Error())
+	}
+	// Every flag given again, also one whose value starts with a dash.
+	named := map[string]bool{}
+	for _, a := range args {
+		if a == "--" {
+			break
+		}
+		if name, _, _ := strings.Cut(strings.TrimLeft(a, "-"), "="); strings.HasPrefix(a, "-") && name != "" {
+			named[name] = true
+		}
+	}
+	merged = slices.Clone(args)
+	for _, f := range before {
+		if named[f.name] {
+			continue
+		}
+		merged = append(merged, f.words...)
+		if !slices.Contains(kept, "-"+f.name) {
+			kept = append(kept, "-"+f.name)
+		}
+	}
+	return merged, kept, nil
+}
+
+// flagWord is a flag on a command line: its name, and its words, the flag
+// with its value.
+type flagWord struct {
+	name  string
+	words []string
+}
+
+// flagWords splits args into kakel's flags, and refuses anything else.
+func flagWords(args []string) ([]flagWord, error) {
+	fs := optionFlags(&Options{})
+	var out []flagWord
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		name, _, eq := strings.Cut(strings.TrimLeft(a, "-"), "=")
+		if !strings.HasPrefix(a, "-") || a == "--" || name == "" {
+			return nil, fmt.Errorf("%q is no flag", a)
+		}
+		f := fs.Lookup(name)
+		if f == nil {
+			return nil, fmt.Errorf("-%s is no flag of this kakel", name)
+		}
+		w := flagWord{name: name, words: []string{a}}
+		yesNo, _ := f.Value.(interface{ IsBoolFlag() bool })
+		if !eq && (yesNo == nil || !yesNo.IsBoolFlag()) {
+			if i+1 >= len(args) {
+				return nil, fmt.Errorf("-%s has no value", name)
+			}
+			i++
+			w.words = append(w.words, args[i])
+		}
+		out = append(out, w)
+	}
+	return out, nil
+}
+
 // serviceUnit is the unit that runs exe with args, less -install, -allow and -network-join.
 func serviceUnit(exe string, args []string) string {
-	return "[Unit]\nDescription=kakel, serving this computer's shells\n\n" +
+	return "[Unit]\nDescription=" + serviceDescription + "\n\n" +
 		"[Service]\nExecStart=" + sysunit.ExecStart(exe, unitArgs(args)) + "\nRestart=on-failure\nRestartSec=5\n" +
 		// A restart stops kakel alone: the holder and its shells go on
 		"KillMode=process\n\n" +
