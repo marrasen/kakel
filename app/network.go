@@ -339,6 +339,9 @@ type netHere struct {
 	// meanwhile may hand it over once more.
 	codeKept string
 	busy     string
+	// removedSaid says the notice that this kakel was removed shows: it goes
+	// once this kakel is in a network again (netRemovedKey).
+	removedSaid bool
 	// leaving says that what this kakel kept of a network it let go of is
 	// being removed, and whenOut is what the user asked for since (netForget).
 	leaving bool
@@ -755,6 +758,11 @@ func (a *app) netOpened(root string, m *netmember.Member) {
 // netTake takes m as this kakel's network, and starts keeping in touch:
 // waiting for approval, or holding the control socket.
 func (a *app) netTake(m *netmember.Member) {
+	if a.net.removedSaid && m.Joined() {
+		// In again: that it was removed is old news.
+		a.net.removedSaid = false
+		a.unpost(netRemovedKey)
+	}
 	a.netTakes(m)
 	// What led here was said where it was done
 	a.newsTold(a.net.roster)
@@ -931,6 +939,12 @@ func netName(i netmember.Info) string {
 // netReached tells the program whether the relay at addr is reached,
 // and who is online there when online is not nil.
 func (a *app) netReached(m *netmember.Member, addr string, reached bool, online []string) {
+	a.netReachedHow(m, addr, reached, online, false)
+}
+
+// netReachedHow is netReached. quiet says the socket is open still, and only the
+// hub didn't answer this kakel's beat: nothing is to be synced again for it.
+func (a *app) netReachedHow(m *netmember.Member, addr string, reached bool, online []string, quiet bool) {
 	a.events <- func() {
 		if a.net.m != m {
 			return
@@ -949,7 +963,7 @@ func (a *app) netReached(m *netmember.Member, addr string, reached bool, online 
 			// What waits for it waits no more for the line: look again.
 			a.secretsLook()
 		}
-		if !reached {
+		if !reached && !quiet {
 			delete(a.net.phoneList.heard, addr)
 			// Synced again once the next sync goes through.
 			rh.synced = false
@@ -2126,7 +2140,7 @@ func (a *app) showNetwork() {
 			if h := a.net.relays[rl.Address]; h != nil && n.In {
 				nr.Reached, nr.Waiting = h.reached, h.waiting
 				if rl.Hub != nil && !h.reached && h.lost != "" {
-					nr.Lost = hubLost(h.lost)
+					nr.Lost = hubLost(h.lost, rl)
 				}
 				nr.Sync, nr.SyncTone = syncWords("the hub", h.reached, h.synced, h.waiting, h.aside, h.problem, h.stale)
 			}

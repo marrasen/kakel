@@ -321,6 +321,9 @@ func (a *app) hubAt(addr, at string) {
 		a.showNetwork()
 		return
 	}
+	// Kept only once a hub of this network answered there: a typo, or a
+	// hub of another's, would be called at every connection from now on.
+	was := m.HubAt(addr)
 	m.SetHubAt(addr, []string{hostPort})
 	a.net.hubTrying = addr
 	a.showNetwork()
@@ -343,6 +346,9 @@ func (a *app) hubAt(addr, at string) {
 		a.events <- func() {
 			if a.net.hubTrying == addr {
 				a.net.hubTrying = ""
+			}
+			if err != nil || moved && foundAt != hostPort {
+				m.SetHubAt(addr, was)
 			}
 			if moved {
 				title, body := "The hub answered at "+hostPort, "Another computer is the hub now, and this one found it there."
@@ -393,10 +399,19 @@ const answerWithinApp = 15 * time.Second
 
 // hubLost says why the hub rl can't be reached, in words, from the
 // error the last try gave.
-func hubLost(err string) string {
-	if strings.Contains(err, relay.ErrHubSilent.Error()) {
+func hubLost(err string, rl network.Relay) string {
+	switch {
+	case strings.Contains(err, relay.ErrHubSilent.Error()):
 		return "No answer over UDP: the hub is off, its port is not forwarded to it, or this network blocks UDP. " +
 			"kakel can't tell which from here."
+	case strings.Contains(err, relay.ErrOtherHub.Error()):
+		name := "The hub's address"
+		if rl.Hub != nil && len(rl.Hub.Hosts) > 0 {
+			name = rl.Hub.Hosts[0]
+		}
+		return name + " leads to another hub, as to the old one, which still runs where it was. " +
+			"Have it lead to this hub, or type this hub's address below. " +
+			"If the old hub was stolen, change the password of your dynamic DNS account first: whoever has it can move the name back."
 	}
 	return err
 }

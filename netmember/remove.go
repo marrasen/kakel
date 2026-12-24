@@ -479,6 +479,7 @@ func (m *Member) signOff(next network.Roster, signer ed25519.PrivateKey, base ui
 	if err != nil {
 		return sr, none, err
 	}
+	m.keepRemovedHubs(t.before, after)
 	if t.after = after; t.agrees {
 		switch err := m.agree(after); {
 		case err == nil:

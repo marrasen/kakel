@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"log"
 	"net"
+	"net/http"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -608,7 +609,17 @@ func (m *Member) MoveHub(ctx context.Context, admin ed25519.PrivateKey, old stri
 	defer c.Close()
 	for try := 1; ; try++ {
 		if _, _, err := m.Sync(ctx, c, 0); err != nil {
-			return fmt.Errorf("couldn't sync with the hub first: %w", relayWords(err, was))
+			if hubBusy(err) && try < removeTries && waitBusy(ctx, try) {
+				continue
+			}
+			err = fmt.Errorf("couldn't sync with the hub first: %w", relayWords(err, was))
+			switch {
+			case tooOld(err):
+				return &MoveRefusedError{Err: errHubTooOld, Old: true}
+			case refusedMove(err):
+				return &MoveRefusedError{Err: err}
+			}
+			return err
 		}
 		if r, err = m.Roster(); err != nil {
 			return err
@@ -657,12 +668,83 @@ func (m *Member) MoveHub(ctx context.Context, admin ed25519.PrivateKey, old stri
 			switch {
 			case refused && ref.Conflict() && try < removeTries:
 				continue
+			case hubBusy(err) && try < removeTries && waitBusy(ctx, try):
+				continue
 			case errors.As(err, &st) && st.Status == 404:
-				return errors.New("the hub runs an older kakel or kakel-relay, which can't move its place: update it first")
+				return &MoveRefusedError{Err: errHubTooOld, Old: true}
+			case refusedMove(err):
+				return &MoveRefusedError{Err: relayWords(err, was)}
 			}
 			return relayWords(err, was)
 		}
 		return fmt.Errorf("%w (%v)", ErrUnsure, relayWords(err, was))
+	}
+}
+
+// MoveRefusedError says the old hub answered, and turned the move down: it
+// said no, or, with Old, that it is too old to move. A hub that only doesn't
+// answer in time, or says it is busy, is not this one: it may be slow.
+type MoveRefusedError struct {
+	Err error
+	Old bool
+}
+
+func (e *MoveRefusedError) Error() string { return e.Err.Error() }
+func (e *MoveRefusedError) Unwrap() error { return e.Err }
+
+// errHubTooOld is what MoveHub says of a hub too old to know the door.
+var errHubTooOld = errors.New("the hub runs an older kakel or kakel-relay, which can't move its place: update it first")
+
+// moveBusyWait is the first wait before a hub that said it is busy is asked
+// again; each try waits twice the one before. Tests shorten it.
+var moveBusyWait = time.Second
+
+// refusedMove reports whether the hub answered err with a true no: what
+// kakel's own hub answers when it turns a move down, 403, or a 4xx that no
+// kakel hub answers, as from a program that was changed. A 400 is a push out
+// of step, a 409 a conflict that is tried again, 404 a hub too old (tooOld),
+// 429 one asked too often, and a 5xx one busy or failing: none is a no.
+func refusedMove(err error) bool {
+	var ref *relay.NetRefusedError
+	if !errors.As(err, &ref) || ref.Status < 400 || ref.Status >= 500 {
+		return false
+	}
+	return ref.Status == http.StatusForbidden || !slices.Contains(kakelHubSays, ref.Status)
+}
+
+// kakelHubSays are the 4xx a kakel hub answers on any door.
+var kakelHubSays = []int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusMethodNotAllowed,
+	http.StatusNotAcceptable, http.StatusProxyAuthRequired, http.StatusConflict, http.StatusGone, http.StatusLengthRequired,
+	http.StatusRequestEntityTooLarge, http.StatusMisdirectedRequest, http.StatusUnprocessableEntity,
+	http.StatusFailedDependency, http.StatusUpgradeRequired, http.StatusTooManyRequests}
+
+// tooOld reports whether the hub answered err as one too old to know the door.
+func tooOld(err error) bool {
+	var st *relay.NetStatusError
+	return errors.As(err, &st) && st.Status == http.StatusNotFound
+}
+
+// hubBusy reports whether the hub answered err as one busy, or failing for now:
+// a 5xx, or "too often". It is asked again.
+func hubBusy(err error) bool {
+	var ref *relay.NetRefusedError
+	var st *relay.NetStatusError
+	switch {
+	case errors.As(err, &ref):
+		return ref.Status >= 500 || ref.Status == http.StatusTooManyRequests
+	case errors.As(err, &st):
+		return st.Status >= 500 || st.Status == http.StatusTooManyRequests
+	}
+	return false
+}
+
+// waitBusy waits before try+1 at a busy hub, and reports whether ctx lets it.
+func waitBusy(ctx context.Context, try int) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(moveBusyWait << (try - 1)):
+		return true
 	}
 }
 
@@ -817,15 +899,20 @@ func (m *Member) HubNames(pin []byte) (now, once bool) {
 }
 
 // oldHub is a hub the roster named once, and the last version that did.
+// One whose kakel a version the recovery code signed took out is told no
+// more than up to that version, upto: it may be a thief's.
 type oldHub struct {
 	rl   network.Relay
 	last uint64
+	upto uint64
 }
 
 // oldHubs are the hubs whose kakel is in the network still, or that have
-// none, and that the newest roster names no more, or that another kakel's
-// side of a split names (Split): each may wake up, or go on, and think it
-// is the hub, until it said it stands down.
+// none, or that a version the recovery code signed took out, and that the
+// newest roster names no more, or that another kakel's side of a split
+// names (Split): each may wake up, or go on, and think it is the hub, until
+// it said it stands down. A hub taken over anyway with the sheet may have
+// been healthy, and serves the old network until it is told.
 func (m *Member) oldHubs() ([]oldHub, *network.Roster, error) {
 	hist, err := m.Store.History()
 	if err != nil || len(hist) == 0 {
@@ -836,6 +923,7 @@ func (m *Member) oldHubs() ([]oldHub, *network.Roster, error) {
 	var out []oldHub
 	add := func(r *network.Roster, last uint64) {
 		for _, rl := range r.Relays {
+			upto := uint64(0)
 			if rl.Hub == nil || rl.Hub.Device == m.Info.Device || now.RelayByPin(rl.Pin) != nil ||
 				slices.ContainsFunc(told, func(p []byte) bool { return bytes.Equal(p, rl.Pin) }) ||
 				slices.ContainsFunc(out, func(o oldHub) bool { return bytes.Equal(o.rl.Pin, rl.Pin) }) {
@@ -843,10 +931,14 @@ func (m *Member) oldHubs() ([]oldHub, *network.Roster, error) {
 			}
 			if rl.Hub.Device != "" {
 				if _, in := now.Device(rl.Hub.Device); !in {
-					continue
+					i := slices.IndexFunc(kept.Removed, func(r removedHub) bool { return bytes.Equal(r.Pin, rl.Pin) })
+					if i < 0 || !removedNow().Before(kept.Removed[i].Until) {
+						continue
+					}
+					upto = kept.Removed[i].Upto
 				}
 			}
-			out = append(out, oldHub{rl, last})
+			out = append(out, oldHub{rl, last, upto})
 		}
 	}
 	for _, r := range slices.Backward(hist) {
@@ -862,6 +954,38 @@ func (m *Member) oldHubs() ([]oldHub, *network.Roster, error) {
 		}
 	}
 	return out, now, nil
+}
+
+// tellRemovedFor is how long a hub whose kakel this kakel took out of the
+// network is told so, at most. removedNow is the clock; tests move it.
+const tellRemovedFor = 7 * 24 * time.Hour
+
+var removedNow = time.Now
+
+// keepRemovedHubs notes the hubs of before whose kakel after, which this
+// kakel signed, takes out of the network: this kakel tells them, for a while.
+func (m *Member) keepRemovedHubs(before, after *network.Roster) {
+	var gone []removedHub
+	for _, rl := range before.Relays {
+		if rl.Hub == nil || rl.Hub.Device == "" || rl.Hub.Device == m.Info.Device {
+			continue
+		}
+		if _, in := after.Device(rl.Hub.Device); !in {
+			gone = append(gone, removedHub{Pin: slices.Clone(rl.Pin), Upto: after.Version, Until: removedNow().Add(tellRemovedFor)})
+		}
+	}
+	if len(gone) == 0 {
+		return
+	}
+	if err := m.changeHubs(func(k *hubsKept) bool {
+		for _, g := range gone {
+			k.Removed = slices.DeleteFunc(k.Removed, func(r removedHub) bool { return bytes.Equal(r.Pin, g.Pin) })
+			k.Removed = append(k.Removed, g)
+		}
+		return true
+	}); err != nil {
+		log.Printf("network: couldn't note the hub removed, to tell it: %v", err)
+	}
 }
 
 // TellOldHubs calls the hubs the roster names no more, at the addresses
@@ -882,6 +1006,17 @@ func (m *Member) TellOldHubs(ctx context.Context) (left int, err error) {
 			if !errors.Is(err, relay.ErrNoHubOnLAN) {
 				errs = append(errs, err)
 			}
+		case !stood && o.upto > 0:
+			// A hub taken out answered, and goes on: it is a thief's, or
+			// broken. It is called no more.
+			log.Printf("network: the hub at %s, taken out of the network, answers and goes on: it is told no more", o.rl.Where())
+			if err := m.changeHubs(func(k *hubsKept) bool {
+				k.Removed = slices.DeleteFunc(k.Removed, func(r removedHub) bool { return bytes.Equal(r.Pin, o.rl.Pin) })
+				k.Told = append(k.Told, slices.Clone(o.rl.Pin))
+				return true
+			}); err != nil {
+				errs = append(errs, err)
+			}
 		case !stood:
 			left++
 		default:
@@ -900,6 +1035,9 @@ func (m *Member) tellOldHub(ctx context.Context, now *network.Roster, o oldHub) 
 	rs, err := m.Store.Rosters(o.last - min(o.last, rosterOverlap))
 	if err != nil {
 		return false, err
+	}
+	if o.upto > 0 {
+		rs = slices.DeleteFunc(rs, func(sr network.SignedRoster) bool { n, err := sr.Version(); return err != nil || n > o.upto })
 	}
 	more := append(m.HubAt(o.rl.Address), m.HubLAN(o.rl.Address)...)
 	if found, err := relay.SearchHub(ctx, o.rl.Hub.Port, now.DoorKey, o.rl.Pin); err == nil {

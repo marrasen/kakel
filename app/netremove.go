@@ -87,20 +87,20 @@ var removeCarryWait = 10 * time.Second
 // role, may already have read and reached, and what removing it does.
 // carried are the keys carried into its vault.
 func removeWords(name string, role network.Role, carried []carriedRec) string {
-	reached := "open windows with Everything on your kakels, and sign in to the shared machines that know its key"
+	could := "open windows on your kakels with Everything, and sign in to the shared machines that let it in"
 	if role == network.RoleServer {
-		reached = "sign in to the shared machines its key was given, use your SSH agent while one of your kakels was connected to it with forwarding on," +
-			" sign in anywhere with a key lent to it Without asking or allowed anywhere for 10 minutes, and use the ports of your kakels it turned on"
+		could = "sign in to the shared machines it was let into, use your SSH agent while you were connected to it with forwarding on, " +
+			"sign in with a key lent to it without asking or for 10 minutes, and use the ports of your kakels it turned on"
 	}
-	s := fmt.Sprintf("Until now %s could read your network's shared settings: the machines, their addresses, users, folders and host keys. "+
-		"It could %s. It may have copied any of that, and keeps what it copied: removing it can't take that back.\n\n", name, reached)
-	s += "Once removed, the hub refuses it, your kakels hang up on it, and what changes after is sealed with a new key it never gets. " +
-		"Its key is taken off the shared machines this kakel reaches, and a forwarded SSH agent no longer answers it."
+	s := fmt.Sprintf("%s could see your shared settings: your machines, their addresses, users, folders and host keys. "+
+		"It could %s. What it copied, it keeps, removed or not.\n\n", name, could)
+	s += "Once removed, it is shut out of the network, and can't read what changes after. " +
+		"Its key is taken off the shared machines this kakel reaches, and your forwarded SSH agent stops answering it."
 	if role == network.RoleAdmin {
-		s += " Its admin key can't change who is in the network any more."
+		s += " It can't change who is in the network any more."
 	}
 	if len(carried) > 0 {
-		s += "\n\nIt holds a copy of " + carriedWords(carried) + ", carried to it. kakel asks it to take the copy out first, " +
+		s += "\n\nIt holds a copy of " + carriedWords(carried) + ". kakel asks it to delete that copy first, " +
 			"if it can be reached, and takes the key off the list. Replace the key after: " + name + " may have kept a copy."
 	}
 	return s
@@ -333,9 +333,14 @@ func (a *app) netRemoved(m *netmember.Member) {
 		if len(stays) > 0 {
 			body = "Another kakel of yours took it out of the network. To come back, join with a new invite.\n\n" + strings.Join(stays, "\n\n")
 		}
-		a.post(Notice{Title: "This kakel was removed from " + name, Body: body, Kind: NoticeFailed})
+		a.post(Notice{Title: "This kakel was removed from " + name, Body: body, Kind: NoticeFailed, Key: netRemovedKey})
+		a.net.removedSaid = true
 	})
 }
+
+// netRemovedKey keys the notice that this kakel was removed from its network:
+// it goes once this kakel is in one again (netTake).
+const netRemovedKey = "net-removed"
 
 // networkLeave asks, then removes this kakel's own copy of the network. It is
 // the way out when nobody can remove this kakel, or tell it that it was

@@ -130,6 +130,12 @@ func installService(ctx context.Context, out io.Writer, opts Options, args []str
 			return err
 		}
 	}
+	// One written by hand is kept beside it, and not written over.
+	if bak, err := keepHandWritten(path); err != nil {
+		return fmt.Errorf("couldn't keep the %s that was there, so nothing changed: %w", ServiceName, err)
+	} else if bak != "" {
+		_, _ = fmt.Fprintf(out, "The %s that was there wasn't kakel's own: kept it as %s.\n", ServiceName, bak)
+	}
 	// Only the user may read it: -relay's URL holds the relay's secret
 	if err := os.WriteFile(path, []byte(serviceUnit(s.exe, args)), 0o600); err != nil {
 		return fmt.Errorf("write %s: %w", path, err)
@@ -514,6 +520,79 @@ func flagWords(args []string) ([]flagWord, error) {
 		out = append(out, w)
 	}
 	return out, nil
+}
+
+// kakelsUnit reports whether unit is one kakel wrote, by this version or an
+// older one, and nobody changed by hand: what kakel would write, by any of
+// its templates, for the command line on the unit's own ExecStart line. Flags
+// added there by hand are kept as kakel writes it again (keptFlags); a value
+// changed by hand, or a line added, makes it one to keep.
+func kakelsUnit(unit string) bool {
+	var line string
+	for l := range strings.SplitSeq(unit, "\n") {
+		if v, ok := strings.CutPrefix(l, "ExecStart="); ok {
+			line = v
+		}
+	}
+	words, ok := sysunit.Words(line)
+	if !ok || len(words) == 0 {
+		return false
+	}
+	exec := sysunit.ExecStart(words[0], words[1:])
+	// As the line is written again, quoted as kakel quotes now.
+	unit = strings.Replace(unit, "\nExecStart="+line+"\n", "\nExecStart="+exec+"\n", 1)
+	return slices.Contains(unitTemplates(exec), unit)
+}
+
+// unitTemplates are the units kakel wrote, this version and older ones, with
+// exec as their ExecStart line.
+func unitTemplates(exec string) []string {
+	head := "[Unit]\nDescription=" + serviceDescription + "\n"
+	online := "Wants=network-online.target\nAfter=network-online.target\n"
+	service := "\n[Service]\nExecStart=" + exec + "\nRestart=on-failure\nRestartSec=5\n"
+	kill := "KillMode=process\n"
+	install := "\n[Install]\nWantedBy=default.target\n"
+	return []string{
+		head + service + kill + install,          // now
+		head + online + service + kill + install, // once the holder came
+		head + online + service + install,        // at first
+	}
+}
+
+// keepHandWritten moves the unit at path aside when kakel didn't write it, or
+// somebody changed it by hand: to path.bak, or path.bak.1, .bak.2 and on where
+// one is there already, as an older one is never written over. It returns
+// where it went, "" when nothing was moved. systemd reads no unit by those
+// names.
+func keepHandWritten(path string) (string, error) {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if kakelsUnit(string(b)) {
+		return "", nil
+	}
+	for n := 0; ; n++ {
+		bak := path + ".bak"
+		if n > 0 {
+			bak += "." + strconv.Itoa(n)
+		}
+		if _, err := os.Lstat(bak); err == nil {
+			continue
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		// A link, so a .bak that came meanwhile isn't written over either.
+		if err := os.Link(path, bak); errors.Is(err, os.ErrExist) {
+			continue
+		} else if err != nil {
+			return "", err
+		}
+		return bak, os.Remove(path)
+	}
 }
 
 // serviceUnit is the unit that runs exe with args, less -install, -allow, -network-join and -join.

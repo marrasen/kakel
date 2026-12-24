@@ -621,7 +621,7 @@ func TestAKakelWithoutTheSecretsIsSaidHowToGetThem(t *testing.T) {
 			said = k.Says
 		}
 	}
-	if said != "It doesn't have them. To give them to it, turn this on in Secrets there. If it has no such switch, update kakel there." {
+	if said != "It doesn't have them. To give them to it, turn this on there, in Settings › Network. If it has no such switch, update kakel there." {
 		t.Errorf("of the laptop it says %q", said)
 	}
 }

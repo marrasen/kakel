@@ -1174,7 +1174,8 @@ func (m *Member) PullRecords(ctx context.Context, since uint64) (uint64, error) 
 // Names are the names of the kakels in the network, by device ID, as
 // their device records in the local copy say.
 func (m *Member) Names() map[string]string {
-	out := map[string]string{m.Info.Device: m.Info.DeviceName}
+	i := m.Told()
+	out := map[string]string{i.Device: i.DeviceName}
 	for owner, b := range m.devices() {
 		if b.Name != "" {
 			out[owner] = strings.TrimSpace(b.Name)
@@ -1234,6 +1235,7 @@ func (m *Member) SetLAN(ctx context.Context, lan []string) error {
 // by device ID.
 func (m *Member) devices() map[string]DeviceBody {
 	out := map[string]DeviceBody{}
+	me := m.Told().Device
 	r, err := m.Roster()
 	if err != nil {
 		return out
@@ -1248,7 +1250,7 @@ func (m *Member) devices() map[string]DeviceBody {
 	}
 	for _, s := range recs {
 		rec, err := network.OpenRecord(r, ring, nil, s)
-		if err != nil || rec.Deleted || rec.Owner == m.Info.Device {
+		if err != nil || rec.Deleted || rec.Owner == me {
 			continue
 		}
 		var b DeviceBody

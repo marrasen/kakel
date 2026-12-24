@@ -470,7 +470,7 @@ func (a *app) carryTo(sign *remote.DeviceSignIn, through func(ctx context.Contex
 			}
 			p = firstAnswer(ans)
 		}
-		key, err = ssh.ParseRawPrivateKeyWithPassphrase(raw, []byte(p))
+		key, err = keyfile.Open(raw, []byte(p))
 	}
 	if err != nil {
 		return carriedRec{}, fmt.Errorf("read %s: %w", file, err)

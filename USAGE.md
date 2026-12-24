@@ -1566,8 +1566,10 @@ step keeps the network working.
 **When the hub's address changed.** At home kakel finds the hub again
 by itself. From outside, when the name in the roster no longer leads to
 it, the hub's row says it can't be reached and has a field: **The
-hub's new address**. Type a name or address there, with its port if it
-changed, and click **Connect**. kakel tries it, keeps it when the hub
+hub's new address**. While the hub answers, the field is behind the link
+**The hub's new address…** in its row, as after **Take over anyway**
+below. Type a name or address there, with its port if it changed, and
+click **Connect**. kakel tries it, keeps it when the hub
 answers there with its pinned key, and on an admin kakel puts it first
 in the roster. On a server, start kakel with it:
 
@@ -1654,6 +1656,51 @@ asked anything. Your computers find the new hub by themselves, and your
 phones keep their codes. The old hub stops and deletes its hub folder.
 If kakel is closed halfway, the move goes on when it starts again.
 
+**The old hub answers, but won't give its place up.** A hub whose program
+was changed, as on a server somebody broke into, may say no to the move,
+or never finish it. kakel then says so, and offers **Take over anyway**.
+A hub that is only slow is not offered as refusing: kakel offers it at
+once only when the hub said no, and else after the move has failed for 2
+minutes while the hub answers. Take over anyway goes on as **Make this
+computer the hub** below, with two changes. It takes your recovery sheet:
+without it, there is no way past a hub that answers. And the list it signs
+leaves the old hub's computer unticked, so it is removed. Tick it again if
+it is yours and only broken. Somebody without your sheet can't do this,
+and the old hub can't undo it: the change is signed by your sheet.
+
+The old hub never tells your other computers. Each looks for a new hub by
+itself, soon after kakel starts and then every 10 minutes, and finds it:
+
+- at home, on the new hub's LAN;
+- away, once the hub's name leads to the new hub, or once you type the
+  new hub's address there: in Settings › Network, under Every hub, in
+  order, click **The hub's new address…** in the old hub's row, type it,
+  and click **Connect**;
+- a server, as away, or with `kakel -serve -install -hub-at`.
+
+Until then the network may go two ways: those that haven't heard of the new
+hub keep to the old one, and don't see what the others do. Only the
+computer you used the sheet on tells the old hub, for up to a week, and
+nothing that changes after. If it was healthy after all, it stands down. One
+that answers and goes on, as a thief's, is called no more: each call would
+show it where that computer is. The computers that were with a hub that stood
+down find it gone: type the new hub's address on them, as above. Your phones
+need new codes, as below: their old codes lead to the
+old hub. If kakel is closed before the sheet is used, nothing changed:
+click **Move the hub here…** again. Closed after, this computer is the
+hub as kakel starts again.
+
+A computer that runs an older kakel doesn't look for a new hub while the
+old one answers. Update it first, or type the new hub's address on it as
+above.
+
+Use the sheet on one computer only. On two at once, each signs a change of
+its own and becomes a hub, and kakel says that your network went two ways
+once the two sides meet. Neither sheet can settle that, as both were used.
+Choose the side to keep. On each computer of the other side, its hub too,
+click **Leave…** in Settings › Network, and join again with an invite from
+the side you keep. Its phones need new codes from the side you keep.
+
 **The hub is dead, stolen or gone.** On another laptop or desktop, click
 **Make this computer the hub**.
 
@@ -1684,12 +1731,17 @@ Where the two differ, the page says so before you go on, and again beside
 the new sheet. Then do one of these:
 
 - Turn the name on in the router here (DDNS), and off in the one at home.
-  Your computers find the hub by themselves.
+  Your computers find the hub by themselves. If the hub at home was stolen,
+  you can't turn it off there, and the thief's router or computer may move
+  the name back: change the password of your dynamic DNS account, and give
+  the new one to the router here. Until then, the hub's row on your other
+  computers says that the name leads to another hub, the old one.
 - Give this place's own name: **Change router and address…** under The
   hub. Computers that meet the new hub learn it. Those away, which still
   look at home, Settings › Network lists, with what to do on each. On a
   laptop or desktop, type the new name as **The hub's new address** under
-  Every hub, in order, and click **Connect**, or bring it to the new hub's
+  Every hub, in order (behind its link while the old hub answers), and
+  click **Connect**, or bring it to the new hub's
   place once. On a server, type
 
       kakel -serve -install -hub-at robin-office.example.net
@@ -2025,9 +2077,9 @@ In Settings › Network, turn on **Keep passwords, notes and SSH keys
 the same on my laptops and desktops**. Then turn it on on each of the
 others. A computer that has them asks **Give robin-laptop your
 secrets?**: click **Allow** if it is yours. With more computers, more
-than one may ask at once. Answer one: the others' questions then go
-away. Servers carry them locked, and can't
-read them. More: [Passwords, notes and SSH keys on all your laptops and
+than one may ask at once. Answer one: the others' questions then close
+by themselves, and a line there says whether it was let in or refused, once
+that has reached them. Servers carry them locked, and can't read them. More: [Passwords, notes and SSH keys on all your laptops and
 desktops](#passwords-notes-and-ssh-keys-on-all-your-laptops-and-desktops).
 
 ### 9. See that it works
@@ -2216,13 +2268,13 @@ stands:
 - **Works at home only**: you skipped the router. Click **Set up away from
   home…** to do it now.
 - **Nobody has come in from outside yet**: kakel can't test the port forward
-  from inside your home. Turn on your phone's hotspot, connect a laptop of
+  from inside the network the hub is on. Turn on your phone's hotspot, connect a laptop of
   your network to it, and open kakel there.
 - **Reached from outside**, with who came in and when: the port forward works.
 - **Reached from outside over IPv6 only**: somebody came in, but IPv6 doesn't
   need the port forward, so kakel doesn't know yet whether the forward works.
   Until it does, computers and phones on networks without IPv6 may not reach
-  home.
+  the hub.
 - **The hub runs, but Windows keeps the others out**: the lines under it say
   why, and **Open Windows settings** opens the place to change it.
 - **The hub is off.**
@@ -2322,7 +2374,10 @@ The computer that joins shows **four words**, as *anchor lemon quiet stone*. The
 one that made the invite asks **Let robin-laptop in?**, with three sets of words.
 Click the set that the other computer shows: all four words must match. Then it
 is in, and has a card under **Your kakels** in Machines on every kakel. Its dot is
-green while it is online.
+green while it is online. It goes grey at once when kakel there quits or the
+computer shuts down, and within 25 seconds when it is cut off, asleep or
+loses power: its next beat to the hub doesn't come. The hub's own line goes
+the same way when the hub stops answering.
 **Open Window** on the card opens a window on it: no code and no fingerprint.
 
 If none of the three is right, choose **None of these**. Enter and Escape do
@@ -3642,6 +3697,13 @@ off. `-hub=0` stops the hub, with its name and its TCP port. To write the
 unit anew with only the options given, delete
 `~/.config/systemd/user/kakel.service` first. A unit it can't read is left
 as it is, and the install says so.
+
+A `kakel.service` that you wrote yourself, or changed by hand, isn't
+written over. The install moves it to `kakel.service.bak` beside it, says
+so, and goes on. An older `.bak` stays: the next one is
+`kakel.service.bak.1`, then `.bak.2`. systemd reads none of them. A unit
+that kakel wrote, this version or an older one, is written over with no
+`.bak`.
 
 A user's services stop when the user logs out, unless logind keeps
 them. When it doesn't, `-install` prints the one line to type after it

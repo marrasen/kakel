@@ -67,6 +67,19 @@ type hubsKept struct {
 	// Waits are the recoveries that wait for relays that can't be read, the
 	// oldest first, so the hour of each goes on after a restart (sync.go).
 	Waits []waitKept `json:"waits,omitempty"`
+	// Removed are the hubs whose kakel a version this kakel signed took out
+	// of the network: it alone tells them, for a while (oldHubs).
+	Removed []removedHub `json:"removed,omitempty"`
+}
+
+// removedHub is a hub whose kakel a version this kakel signed, Upto, took out
+// of the network. It is told, up to that version and no further, until Until,
+// or until it answers with anything but that it stands down: it may be a
+// thief's, and each call shows it where this kakel is.
+type removedHub struct {
+	Pin   []byte    `json:"pin"`
+	Upto  uint64    `json:"upto"`
+	Until time.Time `json:"until"`
 }
 
 // hubAsking is a version that waits for a yes, since when.

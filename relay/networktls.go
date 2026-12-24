@@ -272,7 +272,7 @@ func clientTLS(pin []byte, key ed25519.PrivateKey) (*tls.Config, error) {
 			}
 			sum := sha256.Sum256(cs.PeerCertificates[0].Raw)
 			if !bytes.Equal(sum[:], pin) {
-				return fmt.Errorf("the hub's fingerprint is %s, not the %s this network pins", Fingerprint(sum[:]), Fingerprint(pin))
+				return fmt.Errorf("%w: the hub's fingerprint is %s, not the %s this network pins", ErrOtherHub, Fingerprint(sum[:]), Fingerprint(pin))
 			}
 			return nil
 		},
@@ -280,6 +280,11 @@ func clientTLS(pin []byte, key ed25519.PrivateKey) (*tls.Config, error) {
 		NextProtos:   []string{"http/1.1"},
 	}, nil
 }
+
+// ErrOtherHub says another hub than the one the roster pins answered where
+// this one was looked for: as an old hub, still running where the hub's name
+// leads.
+var ErrOtherHub = errors.New("another hub answers there")
 
 // networkKeyPath is where a relay with directory dir keeps its key.
 func networkKeyPath(dir string) string { return filepath.Join(dir, NetworkKeyFile) }

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -145,9 +146,12 @@ type secretsSync struct {
 	words string
 	fresh bool
 	// asked are the questions to give the secrets put to the user, by
-	// SecretsAsk.ID, each with what closes it: once the computer that asked
-	// is let in, refused, or took it back, somewhere else too.
-	asked map[string]context.CancelFunc
+	// SecretsAsk.ID: each closes once the computer that asked is let in,
+	// refused, or took it back, somewhere else too.
+	asked map[string]*giveAsked
+	// deciding are the questions that closed here, as their computer
+	// doesn't ask any more, while what decided it isn't here yet.
+	deciding []*giveAsked
 	// writes are those of secrets-sync.json under way.
 	writes localWrites
 	// putting counts the saves of secrets under way, off the program's
@@ -721,7 +725,7 @@ func (a *app) secretsKakels(others []string) []SecretsKakel {
 		case d.Role != network.RoleAdmin:
 			k.Says, k.Server = "A server: it can't read them.", true
 		case !slices.Contains(others, d.ID):
-			k.Says = "It doesn't have them. To give them to it, turn this on in Secrets there. If it has no such switch, update kakel there."
+			k.Says = "It doesn't have them. To give them to it, turn this on there, in Settings › Network. If it has no such switch, update kakel there."
 		case !a.net.online[d.ID]:
 			k.Says = "Can't be reached now."
 			if at, ok := a.sync.same[d.ID]; ok {
@@ -1016,15 +1020,15 @@ func (a *app) secretsSyncOff() {
 		others := namesOf(a, readersBut(a.sync.stand.Readers, a.net.info.Device))
 		n := a.st.Secrets.Sync.Count
 		q := Ask{Title: "Turn it off on this computer?", Yes: "Turn Off", Wide: true,
-			Text: fmt.Sprintf("Your %s stay here.", words.ManyOf(n, "password, note or SSH key", "passwords, notes and SSH keys"))}
+			Text: fmt.Sprintf("Your %s stay here.", secretsCounted(n))}
 		switch len(others) {
 		case 0:
 		case 1:
 			q.Text = fmt.Sprintf("Your %s stay here, and %s keeps its copies. What you change on one no longer reaches the other.",
-				words.ManyOf(n, "password, note or SSH key", "passwords, notes and SSH keys"), others[0])
+				secretsCounted(n), others[0])
 		default:
 			q.Text = fmt.Sprintf("Your %s stay here, and %s keep their copies. What you change on one no longer reaches the others.",
-				words.ManyOf(n, "password, note or SSH key", "passwords, notes and SSH keys"), wordsAnd(others))
+				secretsCounted(n), wordsAnd(others))
 		}
 		go func() {
 			ans, err := a.ask(a.ctx, q)
@@ -1038,6 +1042,15 @@ func (a *app) secretsSyncOff() {
 		}()
 		return nil
 	})
+}
+
+// secretsCounted is n passwords, notes and SSH keys, as a sentence says them:
+// with no number where there are none yet, not "your 0 passwords".
+func secretsCounted(n int) string {
+	if n == 0 {
+		return "passwords, notes and SSH keys"
+	}
+	return words.ManyOf(n, "password, note or SSH key", "passwords, notes and SSH keys")
 }
 
 // secretsTurnOff takes this computer out of the synced secrets, and its
@@ -1067,13 +1080,26 @@ func (a *app) secretsTurnOff(m *netmember.Member, u netmember.Unlocked, v *secre
 // asked about yet: only where this computer has the secrets, and they are
 // open.
 func (a *app) secretsAskGive(m *netmember.Member) {
-	// Answered somewhere else, or taken back: the question closes.
-	for key, done := range a.sync.asked {
+	// Answered somewhere else, or taken back: the question closes, and a line
+	// says so. Two computers may ask at once, and one answer is enough.
+	for key, g := range a.sync.asked {
 		if !slices.ContainsFunc(a.sync.asks, func(ask netmember.SecretsAsk) bool { return ask.ID() == key }) {
-			done()
+			g.done()
 			delete(a.sync.asked, key)
+			if !g.here {
+				g.id, g.since = key, time.Now()
+				a.sync.deciding = append(a.sync.deciding, g)
+				time.AfterFunc(secretsDecideWait+time.Second, func() {
+					a.toLoop(func() {
+						if a.net.m == m {
+							a.secretsDecided(m)
+						}
+					})
+				})
+			}
 		}
 	}
+	a.secretsDecided(m)
 	if !a.sync.stand.Here || a.sync.stand.Unagreed || a.secrets == nil || !a.st.Secrets.Open {
 		return
 	}
@@ -1083,12 +1109,68 @@ func (a *app) secretsAskGive(m *netmember.Member) {
 			continue
 		}
 		if a.sync.asked == nil {
-			a.sync.asked = map[string]context.CancelFunc{}
+			a.sync.asked = map[string]*giveAsked{}
 		}
 		ctx, done := context.WithCancel(a.ctx)
-		a.sync.asked[key] = done
+		a.sync.asked[key] = &giveAsked{done: done, device: ask.Device, vault: ask.Vault.Key, name: a.kakelListed(ask.Device)}
 		a.secretsGiveAsk(ctx, m, ask, key)
 	}
+}
+
+// giveAsked is a question whether to give a computer the secrets, which asks
+// with the vault key vault: done closes it, and here says it was answered
+// here.
+type giveAsked struct {
+	done         context.CancelFunc
+	device, name string
+	vault        []byte
+	here         bool
+	// id is the question's (SecretsAsk.ID), and since when it was closed,
+	// once it closed as its computer doesn't ask any more.
+	id    string
+	since time.Time
+}
+
+// secretsDecideWait is how long a question closed elsewhere waits for what
+// decided it to come, before a line that is true either way says it is over.
+var secretsDecideWait = 2 * time.Minute
+
+// secretsDecided says, of each question that closed as its computer doesn't
+// ask any more, what decided it once that is here: the roster lets it in, or
+// a computer's record says it refused. The ask may go before either comes.
+// One that waited secretsDecideWait is said to be over, either way.
+func (a *app) secretsDecided(m *netmember.Member) {
+	a.sync.deciding = slices.DeleteFunc(a.sync.deciding, func(g *giveAsked) bool {
+		if _, refused := m.SecretsRefusedBy(g.id); refused {
+			a.notify(g.name+" doesn't ask any more", "Another of your computers refused it.", "")
+			return true
+		}
+		if a.secretsLetIn(g) {
+			a.secretsAnsweredElsewhere(g)
+			return true
+		}
+		if time.Since(g.since) >= secretsDecideWait {
+			a.notify(g.name+" doesn't ask here any more", "Another of your computers answered it, or it took its question back.", "")
+			return true
+		}
+		return false
+	})
+}
+
+// secretsLetIn reports whether the roster lets the computer g asked about in
+// to the secrets, with the key it asked with: one that reads them with
+// another, as before it asked again, isn't.
+func (a *app) secretsLetIn(g *giveAsked) bool {
+	r := a.net.roster
+	return r != nil && slices.ContainsFunc(r.SecretsReaders(), func(rd network.SecretsReader) bool {
+		return rd.Device == g.device && bytes.Equal(rd.Vault.Key, g.vault)
+	})
+}
+
+// secretsAnsweredElsewhere says that the question g closed, as another
+// computer let its computer in.
+func (a *app) secretsAnsweredElsewhere(g *giveAsked) {
+	a.notify("Done: "+g.name+" gets your secrets", "Another of your computers let it in, so this one doesn't ask any more.", "")
 }
 
 // secretsGiveAsk asks whether to give the computer that asks the secrets:
@@ -1096,7 +1178,7 @@ func (a *app) secretsAskGive(m *netmember.Member) {
 func (a *app) secretsGiveAsk(ctx context.Context, m *netmember.Member, ask netmember.SecretsAsk, key string) {
 	name := a.kakelListed(ask.Device)
 	n := a.st.Secrets.Sync.Count
-	gets := fmt.Sprintf("It gets your %s, and this computer gets those saved there.", words.ManyOf(n, "password, note or SSH key", "passwords, notes and SSH keys"))
+	gets := fmt.Sprintf("It gets your %s, and this computer gets those saved there.", secretsCounted(n))
 	go func() {
 		q := Ask{Title: "Give " + name + " your secrets?", Yes: "Allow", No: "Refuse", Careful: true, Wide: true}
 		var right string
@@ -1122,6 +1204,9 @@ func (a *app) secretsGiveAsk(ctx context.Context, m *netmember.Member, ask netme
 		a.toLoop(func() {
 			if a.net.m != m {
 				return
+			}
+			if g := a.sync.asked[key]; g != nil && ctx.Err() == nil && !a.gone {
+				g.here = true
 			}
 			switch {
 			case a.gone:

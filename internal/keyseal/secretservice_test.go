@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/godbus/dbus/v5"
@@ -20,11 +21,35 @@ import (
 )
 
 // fakeKeyring is a Secret Service with one collection, on a session bus of the
-// test's own. The entries are in items, by ID. Lost, it has none of them.
+// test's own. The entries are in items, by ID. Lost, it has none of them. The
+// bus calls it on goroutines of its own, beside the test's: mu guards items and
+// lost.
 type fakeKeyring struct {
 	conn  *dbus.Conn
+	mu    sync.Mutex
 	items map[string][]byte
 	lost  bool
+}
+
+// key is what the keyring holds for id, nil for nothing, and count how many
+// keys it holds.
+func (s *fakeKeyring) key(id string) []byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.items[id]
+}
+
+func (s *fakeKeyring) count() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.items)
+}
+
+// loses has the keyring lose every key.
+func (s *fakeKeyring) loses() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lost = true
 }
 
 func itemAt(id string) dbus.ObjectPath {
@@ -37,7 +62,11 @@ func (s *fakeKeyring) OpenSession(string, dbus.Variant) (dbus.Variant, dbus.Obje
 
 func (s *fakeKeyring) SearchItems(at map[string]string) ([]dbus.ObjectPath, []dbus.ObjectPath, *dbus.Error) {
 	id := at["kakel-network-key"]
-	if _, ok := s.items[id]; ok && !s.lost {
+	s.mu.Lock()
+	_, ok := s.items[id]
+	ok = ok && !s.lost
+	s.mu.Unlock()
+	if ok {
 		return []dbus.ObjectPath{itemAt(id)}, nil, nil
 	}
 	return nil, nil, nil
@@ -51,7 +80,9 @@ func (s *fakeKeyring) Unlock(x []dbus.ObjectPath) ([]dbus.ObjectPath, dbus.Objec
 
 // put has the keyring hold key for id.
 func (s *fakeKeyring) put(id string, key []byte) {
+	s.mu.Lock()
 	s.items[id] = key
+	s.mu.Unlock()
 	_ = s.conn.Export(&fakeItem{s, id}, itemAt(id), ssItem)
 }
 
@@ -69,11 +100,13 @@ type fakeItem struct {
 }
 
 func (i *fakeItem) GetSecret(sess dbus.ObjectPath) (ssSecret, *dbus.Error) {
-	return ssSecret{Session: sess, Parameters: []byte{}, Value: i.s.items[i.id]}, nil
+	return ssSecret{Session: sess, Parameters: []byte{}, Value: i.s.key(i.id)}, nil
 }
 
 func (i *fakeItem) Delete() (dbus.ObjectPath, *dbus.Error) {
+	i.s.mu.Lock()
 	delete(i.s.items, i.id)
+	i.s.mu.Unlock()
 	return "/", nil
 }
 
@@ -161,7 +194,7 @@ func TestAKeyInTheKeyringKeepsTheSecret(t *testing.T) {
 	}
 	reads(t, plain, "id-plain", "old", Plain)
 	fails(plain, "id-plain", "old", Plain)
-	if len(s.items["id-plain"]) != 0 {
+	if len(s.key("id-plain")) != 0 {
 		t.Error("a key is left in the keyring")
 	}
 	replaces(plain, "id-plain", "y")
@@ -177,7 +210,7 @@ func TestAKeyTheKeyringLostIsSaid(t *testing.T) {
 	if how, err := Write(path, "id", []byte("f")); err != nil || how != Keyring {
 		t.Fatal(how, err)
 	}
-	s.lost = true
+	s.loses()
 	_, _, err := Read(path, "id")
 	if _, ok := errors.AsType[*KeyringError](err); !ok {
 		t.Errorf("it says %v", err)
@@ -205,8 +238,8 @@ func TestASecondFileLeavesTheFirstOnesKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	reads(t, first, "id", "the first", Keyring)
-	if len(s.items) != 1 {
-		t.Errorf("the keyring has %d keys left, for one file", len(s.items))
+	if n := s.count(); n != 1 {
+		t.Errorf("the keyring has %d keys left, for one file", n)
 	}
 }
 
