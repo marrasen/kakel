@@ -1781,6 +1781,230 @@ that runs v0.12.2-beta.31 or older loses the old hub's yes. Your computers
 wait a minute for it to come another way before they ask. If one still asks
 *Did you do this?* after a move of yours, say Yes there.
 
+## Your first network
+
+This part takes you from nothing to all your computers in one network,
+step by step. You need to be able to install a program, and you need
+your router's password. You need to know nothing about networks.
+
+It follows Robin, who has:
+
+- a Windows desktop at home, which stays on,
+- a Windows laptop,
+- a Linux computer at the office,
+- a small Linux computer in a cabin, with no screen,
+- a phone.
+
+When it is done, Robin opens a terminal or the files of any of them
+from any other, wherever they are, and has the same passwords, notes
+and SSH keys on the laptop, the desktop and the office computer.
+
+This needs a kakel newer than v0.12.2-beta.32.
+
+A few words first:
+
+- **The network** is your own computers, and only those. Each of them
+  runs kakel. It costs nothing and needs no account.
+- **The hub** is the computer where the others meet. Pick one that stays
+  on: Robin's desktop.
+- **The router** is the box that brings the internet into your home. It
+  has a page of settings, behind a password, often written on its back.
+
+### 1. Install kakel
+
+**On Windows.** On the [releases
+page](https://github.com/marrasen/kakel/releases), download the zip for
+Windows, as `kakel_v0.13.0_windows_amd64.zip`. Right-click it, choose
+**Extract All…**, and open `kakel.exe` in the folder it makes.
+
+Windows doesn't know kakel's publisher, so it shows a blue window:
+**Windows protected your PC**. Click **More info**: it shows *Publisher:
+Unknown publisher*. Then click **Run anyway**.
+
+kakel's installer opens: **Install kakel**. Tick what you want. On the
+computer that is to be the hub, tick **Start kakel with the computer, in
+the tray**, so the hub runs after a restart. **Keep kakel up to date**
+installs new releases by themselves. Click **Install**, then **Open
+kakel**.
+
+kakel opens a window with a terminal. Its settings are in the ☰ menu at
+the top left, under File › Settings, or press Ctrl+,.
+
+**On Linux with a screen**, do the same with the file for Linux, as
+`kakel_v0.13.0_linux_amd64.tar.gz`: unpack it and open `kakel`. Or type
+this in a terminal, which fetches the newest kakel and installs it:
+
+    curl -fsSL https://raw.githubusercontent.com/marrasen/kakel/main/install.sh | sh
+
+**On a computer with no screen**, as the cabin's, use that same line
+over SSH, a way to type commands on another computer. Wait with the
+rest until step 6.
+
+More: [Install](README.md#install).
+
+### 2. Create the network
+
+On the desktop, open Settings › Network, and click **Create a network**.
+kakel asks one thing per page:
+
+1. **Name of the network.** Leave it as Home, and click **Next**.
+2. **Where do your computers meet?** Choose **This computer**, and
+   leave both boxes ticked: **Start kakel when I sign in** and **Keep
+   this computer awake**. Click **Next**.
+3. **The router.** Your other computers reach this one from outside
+   only if your router lets them in. You open one port, a numbered door,
+   that leads to this computer. See [step 3](#3-open-a-port-in-the-router).
+4. **Your home's name on the internet.** See [step
+   4](#4-a-name-for-your-home).
+5. **Passphrase for your secrets.** Secrets is where kakel keeps your
+   passwords, locked with this passphrase. Type it twice. Nobody can
+   reset it: write it down.
+6. **What does this computer share?** Leave **Let my other computers
+   use this one** ticked, and click **Create**.
+
+On Windows, Windows now asks whether kakel may use the network, in a
+window called **Windows Security Alert**. Leave **Private networks**
+ticked, and click **Allow access**. Without that, your other computers
+can't reach the hub.
+
+7. **Your recovery sheet.** It is your way back in if every computer is
+   lost. Print it or write it down, and keep the paper away from your
+   computers. **Copy** puts it on the clipboard, **Save as a file…**
+   writes it to a file. Tick **I have it on paper**, and click **Next**.
+
+The last page says **Home is ready**.
+
+### 3. Open a port in the router
+
+On page 3, click **Open the router's page**, and sign in with the
+router's password.
+
+1. Find the address the router shows for the internet. It may be on its
+   first page, or under Status, WAN or Internet, as `203.0.113.10`. Type
+   it into kakel. kakel says *This is a public address, so a port forward
+   can work.* If it says something else, see [What your router's address
+   means](#create-a-network).
+2. Find **port forwarding** in the router. It may be called NAT,
+   virtual server or port mapping. Add one with what kakel shows: the
+   protocol **UDP**, the port from outside, the computer it goes to (this
+   one), and the port there. Each value has a **Copy** button. Save it in
+   the router.
+3. While you are there, give this computer a fixed address, if the
+   router can: often called a DHCP reservation. Otherwise the router may
+   give it another address one day, and the forward leads nowhere.
+
+Click **Next** in kakel. **Skip** makes a network that works at home
+only: you can do this later.
+
+### 4. A name for your home
+
+Your provider may change your home's address. A name that follows it,
+as `robin-home.example.net`, lets your computers find home all the
+same. Many routers give one for free: look for DDNS or Dynamic DNS on
+the router's page. Type the name into kakel. It says whether the name
+leads to your router's address.
+
+No name? Tick **I have no name, use the address …**. It works until
+your provider changes the address. You can add a name later. More: [A
+name for your home](#a-name-for-your-home).
+
+### 5. Add the laptop
+
+At home, install kakel on the laptop, as in step 1.
+
+1. On the desktop, in Settings › Network, click **Add a computer…**.
+   Leave **Laptop or desktop** chosen, and click **Copy**. That copies an
+   invite: a line of text that lets one computer in, for 15 minutes.
+2. Get the line to the laptop: mail it to yourself, or put it in a note
+   you open on both.
+3. On the laptop, open Settings › Network, and click **Join a network**.
+   Paste the line under **Invite**. Type a passphrase for the laptop's
+   secrets twice, and click **Join**.
+4. The laptop shows **four words**. The desktop asks **Let robin-laptop
+   in?**, with three sets of words. Click the set that the laptop shows.
+   If none of them is the same, click **None of these**: somebody may be
+   in between.
+
+The laptop says **This computer is in Home**. On Windows, it then asks
+**Let your kakels at home reach this one directly?**: click
+**Continue**, and **Allow access** in the window Windows shows next.
+
+More: [Add a computer](#add-a-computer) and [The four
+words](#the-four-words).
+
+### 6. Add the office computer, and the cabin
+
+Take the laptop along: it can make invites too.
+
+**The office computer.** Install kakel there, as in step 1. On the
+laptop, click **Add a computer…**, copy the invite, and join on the
+office computer as in step 5. This also shows that the port in your
+router works: the desktop then says *Reached from outside:
+robin-office*.
+
+**The cabin.** On the laptop, click **Add a computer…**, choose
+**Server**, and copy the invite. Over SSH on the cabin's computer, after
+installing kakel as in step 1, type:
+
+    kakel -serve -install -network-join '<the line>'
+
+If it says *kakel: command not found*, type `~/.local/bin/kakel`
+instead of `kakel`, or sign in again. It prints four words: pick them
+on the laptop. Then it says *Home let this computer in*, and starts
+kakel as a service, which goes on running when you close SSH. To have
+it start again after the cabin's computer restarts, also when nobody
+signs in, type the line it shows once:
+
+    sudo loginctl enable-linger "$USER"
+
+More: [Running kakel on a server](#running-kakel-on-a-server).
+
+### 7. Add the phone
+
+The phone needs no kakel, only the WireGuard app. On the desktop,
+click **Add a phone…** in Settings › Network, and follow [Add a
+phone](#add-a-phone).
+
+### 8. The same passwords everywhere
+
+In Settings › Network, turn on **Keep passwords, notes and SSH keys
+the same on my laptops and desktops**. Then turn it on on each of the
+others. The first computer asks **Give robin-laptop your secrets?**:
+click **Allow** if it is yours. Servers carry them locked, and can't
+read them. More: [Passwords, notes and SSH keys on all your laptops and
+desktops](#passwords-notes-and-ssh-keys-on-all-your-laptops-and-desktops).
+
+### 9. See that it works
+
+- Settings › Network lists **Your kakels**, each with a dot. It is green
+  while that computer is on and reached.
+- **Open Window** on a computer's card in Machines opens a terminal on
+  it.
+- From outside: turn on the phone's hotspot, connect the laptop to it,
+  and open kakel. The desktop then says *Reached from outside:
+  robin-laptop*, with the time. Until somebody came in from outside, it
+  says *Nobody has come in from outside yet*. More: [Away from
+  home](#away-from-home).
+
+### When something goes wrong
+
+- **A computer can't join from outside.** On the desktop, open **It
+  didn't work** in Settings › Network, and check what it lists. See
+  [When a join doesn't get through](#when-a-join-doesnt-get-through).
+- **Windows keeps the others out.** Settings › Network says so, and
+  **Open Windows settings** opens the place to change it.
+- **The hub's computer dies.** On the laptop, Settings › Network says
+  *robin-desktop is the hub, and can't be reached now*. Click **Make this
+  computer the hub**, and type your recovery sheet. Move the port forward in the
+  router to the laptop. See [Another computer as the
+  hub](#another-computer-as-the-hub).
+- **A laptop is stolen.** On another computer, choose **Remove from
+  network…** in the stolen one's ⋯ menu, under Your kakels. Then change
+  the passwords it had. See [Remove, replace and
+  recover](#remove-replace-and-recover).
+- **Every computer is lost.** Your recovery sheet brings the network
+  back. See [Everything is lost](#everything-is-lost).
+
 ## Your kakel network
 
 Your kakels can form a network of their own: a laptop, a desktop and a
@@ -1968,8 +2192,9 @@ invites. Pick **Laptop or desktop** or **Server**: each pick makes a new
 invite. An invite lets one kakel in, within 15 minutes. The page shows
 it as a `kakel://network` link, with **Copy**, and as a QR code of the
 same link, for a phone camera or another screen. Inside the link, after
-`invite=`, is the invite's one line of text, starting `kakelnet1.`.
-That line alone works wherever the link works.
+`invite=`, is the invite's one line of text, starting `kakelnet2.` (or
+`kakelnet1.`, for a network that older kakels can reach too). That line
+alone works wherever the link works.
 
 Then, on the new computer:
 
@@ -1993,7 +2218,7 @@ Then, on the new computer:
 
 These open the same page with the invite filled in, for you to click **Join**:
 the invite pasted into the launcher (**Join Home**, or **Join Network** for a
-bare `kakelnet1.` line, which carries no name), `kakel -network-join '<the
+bare `kakelnet2.` line, which carries no name), `kakel -network-join '<the
 invite>'`, and the `kakel://network` link, where the system opens such links
 with kakel. A web page can hand kakel a link, so the page says that the invite
 came from outside: join only a network of your own.

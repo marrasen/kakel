@@ -83,6 +83,11 @@ as kakel starts.
 
 **Or from source.** [BUILDING.md](BUILDING.md).
 
+**Your computers in one network.** [Your first
+network](USAGE.md#your-first-network) goes from nothing to a desktop,
+a laptop, a server and a phone that reach each other from anywhere,
+one step at a time.
+
 ## Start
 
 ```
@@ -223,7 +228,7 @@ kakel is gridterm, renamed, with its window rebuilt on gunim.
 | | |
 |---|---|
 | [FEATURES.md](FEATURES.md) | everything it does, in full |
-| [USAGE.md](USAGE.md) | keys, shortcuts, layouts, sharing, agents, relays, your network and its hub |
+| [USAGE.md](USAGE.md) | keys, shortcuts, layouts, sharing, agents, relays, [your first network](USAGE.md#your-first-network), your network and its hub |
 | [BUILDING.md](BUILDING.md) | building it, and building a release |
 | [DESIGN.md](DESIGN.md) | why the code is the shape it is |
 | [GAPS.md](GAPS.md) | what is not there yet |
