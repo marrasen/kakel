@@ -28,8 +28,10 @@ type NetworkNewHubWAN struct{ WAN string }
 // NetHubMoved is the hub, taken over in another place, known by another name
 // now: the computers that haven't come to it since.
 type NetHubMoved struct {
-	// Name is the hub's name now, and Old the one they look for it at.
-	Name, Old string
+	// Name is the hub's name now, and Old the one they look for it at, an
+	// address with no name where OldIsAddress says so.
+	Name, Old    string
+	OldIsAddress bool
 	// Laptops are the laptops and desktops that haven't come, and Servers
 	// the servers.
 	Laptops, Servers []string
@@ -40,6 +42,11 @@ type NetHubMoved struct {
 func (a *app) hubLookOld(b *becoming) {
 	host := oldHubName(b.old)
 	if host == "" {
+		return
+	}
+	if at, err := netip.ParseAddr(host); err == nil {
+		// Found by an address with no name: that is where it was.
+		b.oldAt, b.oldLooked = []netip.Addr{at}, true
 		return
 	}
 	look := lookupName(a.ctx, host)
@@ -58,12 +65,23 @@ func (a *app) hubLookOld(b *becoming) {
 	}()
 }
 
-// oldHubName is the name on the internet the hub rl is found by, "" for none.
+// oldHubName is the name on the internet the hub rl is found by, or the address
+// on the internet where it has none, "" for neither.
 func oldHubName(rl network.Relay) string {
-	if rl.Hub == nil || len(rl.Hub.Hosts) == 0 || !canLookUp(rl.Hub.Hosts[0]) {
+	if rl.Hub == nil || len(rl.Hub.Hosts) == 0 {
 		return ""
 	}
-	return rl.Hub.Hosts[0]
+	host := rl.Hub.Hosts[0]
+	if at, err := netip.ParseAddr(host); err == nil && len(publicIn([]netip.Addr{at}, true)) > 0 || canLookUp(host) {
+		return host
+	}
+	return ""
+}
+
+// isAddress says that host is an address, not a name.
+func isAddress(host string) bool {
+	_, err := netip.ParseAddr(host)
+	return err == nil
 }
 
 // hubHereWAN is this place's address on the internet, as its router shows it,
@@ -93,6 +111,12 @@ func (a *app) hubElsewhere(b *becoming) string {
 // elsewhereWords say that host, the hub's name, leads to at, and not to here,
 // this place's address, and what to do.
 func elsewhereWords(host string, at []netip.Addr, here netip.Addr) string {
+	if isAddress(host) {
+		return "Your computers find the hub at " + host + ", the address of the router where it was, and the router here has " + here.String() +
+			": this computer is in another place than the old hub. " +
+			"After this, give this place's address, or a name for it: Change router and address… under The hub. " +
+			"Until computers away from here know where the hub is, they can't reach it. Settings › Network says which, and what to do on each."
+	}
 	return host + " leads to " + wordsAnd(addrWords(at)) + ", and the router here has " + here.String() +
 		": this computer is in another place than the old hub. Your computers look for the hub at " + host + ". " +
 		"Turn that name on in the router here (DDNS, on the router's page), and off in the old one. " +
@@ -146,7 +170,7 @@ func (a *app) hubMovedHere(b *becoming) {
 	if old == "" || a.hubElsewhere(b) == "" {
 		return
 	}
-	a.hubKeep(func(k *hubKept) { k.MovedFrom, k.MovedAt, k.Came = old, time.Now(), nil })
+	a.hubKeep(func(k *hubKept) { k.MovedFrom, k.MovedAt = old, time.Now() })
 }
 
 // hubMovedState is who hasn't come to the hub here, taken over in another place,
@@ -158,23 +182,16 @@ func (a *app) hubMovedState() *NetHubMoved {
 	if k.MovedFrom == "" || r == nil || name == "" || name == k.MovedFrom {
 		return nil
 	}
-	came := slices.Clone(k.Came)
-	out := &NetHubMoved{Name: homeShown(name), Old: homeShown(k.MovedFrom)}
+	// Seen since, as kept on disk: this writes nothing.
+	out := &NetHubMoved{Name: homeShown(name), Old: homeShown(k.MovedFrom), OldIsAddress: isAddress(k.MovedFrom)}
 	for _, d := range r.Devices {
 		switch {
-		case d.ID == a.net.info.Device || slices.Contains(came, d.ID):
-			continue
-		case a.net.online[d.ID] || a.net.seen[d.ID].After(k.MovedAt):
-			came = append(came, d.ID)
-			continue
+		case d.ID == a.net.info.Device || a.net.online[d.ID] || a.net.seen[d.ID].After(k.MovedAt):
 		case d.Role == network.RoleServer:
 			out.Servers = append(out.Servers, a.netKakelName(d))
 		default:
 			out.Laptops = append(out.Laptops, a.netKakelName(d))
 		}
-	}
-	if len(came) > len(k.Came) {
-		a.hubKeep(func(k *hubKept) { k.Came = came })
 	}
 	if len(out.Laptops)+len(out.Servers) == 0 {
 		return nil

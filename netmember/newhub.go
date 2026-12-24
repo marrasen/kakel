@@ -57,12 +57,19 @@ const mostLANAsked = 32
 // the network with the sheet: it is given this kakel's whole copy. It reports
 // whether a newer roster was taken.
 func (m *Member) AskNewHubs(ctx context.Context) (took bool, err error) {
+	took, _, err = m.FindNewHub(ctx)
+	return took, err
+}
+
+// FindNewHub is AskNewHubs, and says where the hub that gave the newer roster
+// answered, "" where none did, or it isn't known.
+func (m *Member) FindNewHub(ctx context.Context) (took bool, at string, err error) {
 	before, err := m.Roster()
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	if len(before.DoorKey) != network.DoorKeySize {
-		return false, nil
+		return false, "", nil
 	}
 	ats, ports := m.hubPlaces(before)
 	var errs []error
@@ -92,7 +99,7 @@ func (m *Member) AskNewHubs(ctx context.Context) (took bool, err error) {
 		}
 		now, err := m.Roster()
 		if err != nil {
-			return false, err
+			return false, "", err
 		}
 		if now.RelayByPin(h.Pin) != nil || slices.ContainsFunc(seen, func(p []byte) bool { return bytes.Equal(p, h.Pin) }) {
 			continue
@@ -107,14 +114,15 @@ func (m *Member) AskNewHubs(ctx context.Context) (took bool, err error) {
 			if rl := now.RelayByPin(h.Pin); rl != nil && atHome(h.At) && !slices.Contains(m.HubLAN(rl.Address), h.At) {
 				m.SetHubLAN(rl.Address, append([]string{h.At}, m.HubLAN(rl.Address)...))
 			}
+			at = h.At
 			break
 		}
 	}
 	now, err := m.Roster()
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
-	return !bytes.Equal(now.Hash(), before.Hash()), errors.Join(errs...)
+	return !bytes.Equal(now.Hash(), before.Hash()), at, errors.Join(errs...)
 }
 
 // hubPlaces are where a hub of r, or one that took its place, may answer:

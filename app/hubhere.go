@@ -206,12 +206,11 @@ type hubKept struct {
 	// Handing is since when the hub, which gave its place up, waits for the
 	// new one to read what it holds, so the wait goes on after a restart.
 	Handing time.Time `json:"handing,omitzero"`
-	// MovedFrom is the name the hub was found by when this computer took
-	// it over in another place, MovedAt when, and Came the computers that
-	// came to it since (hubelsewhere.go).
+	// MovedFrom is the name or address the hub was found by when this
+	// computer took it over in another place, and MovedAt when
+	// (hubelsewhere.go).
 	MovedFrom string    `json:"movedFrom,omitempty"`
 	MovedAt   time.Time `json:"movedAt,omitzero"`
-	Came      []string  `json:"came,omitempty"`
 }
 
 // hubFile and hubLockFile are the files the hub's folder holds beside

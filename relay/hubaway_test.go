@@ -319,10 +319,7 @@ func TestTheHubSaysWhoCameFromOutside(t *testing.T) {
 // visit from outside too (#475).
 func TestAConnectionThatMovesOutsideIsAVisit(t *testing.T) {
 	onLinks(t)
-	was := awayEvery
-	awayEvery = 10 * time.Millisecond
-	t.Cleanup(func() { awayEvery = was })
-	s := &NetworkServer{}
+	s := &NetworkServer{awayEvery: 10 * time.Millisecond}
 	pub, _, _ := ed25519.GenerateKey(rand.Reader)
 	var at atomic.Pointer[net.UDPAddr]
 	at.Store(&net.UDPAddr{IP: net.ParseIP("192.168.1.20"), Port: 4000})

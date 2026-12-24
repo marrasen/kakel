@@ -1,6 +1,7 @@
 package view
 
 import (
+	"net/netip"
 	"slices"
 	"strconv"
 
@@ -224,6 +225,9 @@ func (t *networkTab) newHubPage() gunim.Node {
 			}
 			if h.AskWAN {
 				wanHead.Text = "Your computers find the hub by " + h.Home + ". To see whether that leads here, look on the router's page for the address it shows for the internet, under WAN, Internet or Status."
+				if _, err := netip.ParseAddr(h.Home); err == nil {
+					wanHead.Text = "Your computers find the hub at " + h.Home + ". To see whether that is the router here, look on its page for the address it shows for the internet, under WAN, Internet or Status."
+				}
 			}
 			wanSays.show(h.WANSays, u)
 			wanAt.SetOpen(h.AskWAN, u)
@@ -294,6 +298,10 @@ func (h *hubMovedNote) show(n app.NetworkState, u *gunim.UI) {
 	}
 	h.says.Text = "Not at the hub here yet: " + wordList(append(slices.Clone(mv.Laptops), mv.Servers...)) + ". They look for it at " + mv.Old +
 		". Turn that name on in the router here, and they all come by themselves. Or tell each where the hub is now:"
+	if mv.OldIsAddress {
+		h.says.Text = "Not at the hub here yet: " + wordList(append(slices.Clone(mv.Laptops), mv.Servers...)) + ". They look for it at " + mv.Old +
+			", the router where it was. Tell each where the hub is now:"
+	}
 	h.laptopSays.Text = "On " + wordList(mv.Laptops) + ": open kakel there. In Settings › Network, under Every hub, in order, type " + mv.Name +
 		" as the hub's new address, and click Connect. Or bring it here once."
 	h.serverSays.Text = "On " + wordList(mv.Servers) + ", type this over SSH: its service keeps its other options. Or remove it, and join it again with a new invite."

@@ -19,6 +19,7 @@ import (
 	"log"
 	"os"
 	"strings"
+	"sync/atomic"
 
 	"github.com/marrasen/kakel/internal/newfile"
 	"github.com/marrasen/kakel/internal/sealbox"
@@ -164,6 +165,9 @@ func Replace(path, id string, secret []byte) (How, error) {
 // replaceFile is newfile.Replace. A test has the disk be full.
 var replaceFile = newfile.Replace
 
+// noStoreSaid says that no keyring answering was said in this run.
+var noStoreSaid atomic.Bool
+
 // sealed is secret sealed the best way the computer offers, for path.
 func sealed(path, id string, secret []byte) file {
 	f := file{Seal: Plain, Data: secret}
@@ -175,8 +179,11 @@ func sealed(path, id string, secret []byte) file {
 		case err == errNoStore: //nolint:errorlint // Bare, it means this computer has no keyring at all: nothing to say.
 		case errors.Is(err, errNoStore):
 			// No keyring answered, as on a server with no desktop: one
-			// sentence, which a person reads where -serve -install runs.
-			log.Printf("No system keyring answered, so kakel keeps its keys in a file only you can read.")
+			// sentence, which a person reads where -serve -install runs,
+			// once a run, however many keys are kept.
+			if noStoreSaid.CompareAndSwap(false, true) {
+				log.Printf("No system keyring answered, so kakel keeps its keys in a file only you can read.")
+			}
 		default:
 			// A keyring that failed: say why, as the keys go in a plain
 			// file instead. The log is the Window Log.

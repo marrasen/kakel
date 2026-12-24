@@ -221,11 +221,15 @@ func TestNoKeyringIsSaidPlainly(t *testing.T) {
 	wasOff := Off
 	Off = false
 	t.Cleanup(func() { Off = wasOff })
-	if how, err := Write(filepath.Join(t.TempDir(), "keys"), "id", []byte("f")); err != nil || how != Plain {
-		t.Fatal(how, err)
+	noStoreSaid.Store(false)
+	// Said once a run, however many keys are kept.
+	for _, name := range []string{"keys", "more"} {
+		if how, err := Write(filepath.Join(t.TempDir(), name), "id", []byte("f")); err != nil || how != Plain {
+			t.Fatal(how, err)
+		}
 	}
-	if got := said.String(); !strings.Contains(got, "No system keyring answered, so kakel keeps its keys in a file only you can read.") ||
-		strings.Contains(got, "dial") || strings.Contains(got, "no-bus") {
+	const line = "No system keyring answered, so kakel keeps its keys in a file only you can read."
+	if got := said.String(); strings.Count(got, line) != 1 || strings.Contains(got, "dial") || strings.Contains(got, "no-bus") {
 		t.Errorf("it said %q", got)
 	}
 }

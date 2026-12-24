@@ -1,7 +1,10 @@
 package app
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -693,7 +696,7 @@ func TestAHubTakenOverListsWhatTheOneLeftOutCouldRead(t *testing.T) {
 	if code == "" {
 		t.Fatal("the test has no recovery code")
 	}
-	name := lap.kakelCalled(gone)
+	name, before := lap.kakelCalled(gone), lap.net.roster
 	desk.hubClose()
 	desk.net.stop()
 	waitAll(t, "the laptop to lose the hub", func() bool { lap.showNetwork(); return !lap.st.Network.Reached }, lap)
@@ -722,6 +725,36 @@ func TestAHubTakenOverListsWhatTheOneLeftOutCouldRead(t *testing.T) {
 	}
 	if _, in := lap.net.roster.Device(gone); in {
 		t.Error("the desktop is still in the network")
+	}
+	at, err := lap.goneWatchPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitAll(t, "what was kept before the change to go", func() bool { _, err := os.Stat(at); return errors.Is(err, fs.ErrNotExist) }, lap)
+
+	// Only those it dropped: one removed before, still among the readers
+	// this computer last saw, isn't listed again.
+	w := goneWatchOf(before, lap.net.info.Device, []string{"removed-before"})
+	if got := w.goneIn(lap.net.roster); !slices.Equal(got, []string{gone}) {
+		t.Errorf("the takeover dropped %q", got)
+	}
+
+	// kakel ended as the change stood, before the list was made: the next
+	// start makes it, once.
+	lap.sync.local.Change = nil
+	lap.watchGone(w)
+	lap.goneAfterStart(lap.net.m)
+	answerAsk(t, name+" is removed from Home", AskAnswered{Yes: false}, lap)
+	if c := lap.st.Secrets.Sync.Change; c == nil || c.Device != name {
+		t.Fatalf("after a start, the list is %+v", c)
+	}
+	waitAll(t, "what was kept before the change to go", func() bool { _, err := os.Stat(at); return errors.Is(err, fs.ErrNotExist) }, lap)
+	lap.watchGone(w)
+	lap.goneAfterStart(lap.net.m)
+	for _, q := range lap.st.Asks {
+		if strings.HasSuffix(q.Title, " is removed from Home") {
+			t.Errorf("asked again: %+v", q)
+		}
 	}
 }
 

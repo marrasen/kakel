@@ -4,10 +4,13 @@ import (
 	"context"
 	"net"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/marrasen/kakel/network"
 )
@@ -92,8 +95,51 @@ func TestAHubTakenOverInAnotherPlaceSaysSo(t *testing.T) {
 	lap.showNetwork()
 	mv := lap.st.Network.Hub.Moved
 	name := lap.kakelCalled(desk.net.info.Device)
-	if mv == nil || mv.Name != "office.example.net" || mv.Old != home || !slices.Equal(mv.Laptops, []string{name}) || len(mv.Servers) > 0 {
+	if mv == nil || mv.Name != "office.example.net" || mv.Old != home || mv.OldIsAddress || !slices.Equal(mv.Laptops, []string{name}) || len(mv.Servers) > 0 {
 		t.Fatalf("who hasn't come: %+v", mv)
+	}
+	// Seen since, it came. Saying so writes nothing to disk.
+	dir, err := lap.hubDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(filepath.Join(dir, hubFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lap.net.seen[desk.net.info.Device] = time.Now()
+	lap.showNetwork()
+	if mv := lap.st.Network.Hub.Moved; mv != nil {
+		t.Errorf("the desktop came, and the page says %+v", mv)
+	}
+	if after, err := os.Stat(filepath.Join(dir, hubFile)); err != nil || !after.ModTime().Equal(before.ModTime()) || after.Size() != before.Size() {
+		t.Errorf("showing the hub wrote %s", hubFile)
+	}
+}
+
+// A home with no name, whose hub the computers find at the router's address. A
+// laptop in another place, where the router shows another address, takes the
+// hub over: the page says that this is another place than the old hub's, and
+// later who still looks for it at the old address (#475).
+func TestAnOldHubFoundByAddressAloneIsInAnotherPlaceToo(t *testing.T) {
+	a := &app{}
+	b := &becoming{old: network.Relay{Address: "hub-x.invalid:1", Hub: &network.Hub{Port: 24873, Hosts: []string{"203.0.113.10"}}}}
+	a.hubLookOld(b)
+	if !b.oldLooked || !slices.Equal(b.oldAt, []netip.Addr{netip.MustParseAddr("203.0.113.10")}) {
+		t.Fatalf("the old hub's address is %v, looked %v", b.oldAt, b.oldLooked)
+	}
+	b.wan = "203.0.113.20"
+	says := a.hubElsewhere(b)
+	if !strings.HasPrefix(says, "Your computers find the hub at 203.0.113.10, the address of the router where it was, and the router here has 203.0.113.20") {
+		t.Errorf("the page says %q", says)
+	}
+	b.wan = "203.0.113.10"
+	if says := a.hubElsewhere(b); says != "" {
+		t.Errorf("at the same router, the page says %q", says)
+	}
+	// A private address is no place on the internet.
+	if host := oldHubName(network.Relay{Hub: &network.Hub{Hosts: []string{"192.168.1.20"}}}); host != "" {
+		t.Errorf("the hub at a private address is said to be found at %q", host)
 	}
 }
 

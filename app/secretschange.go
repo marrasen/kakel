@@ -205,31 +205,12 @@ func (a *app) secretsHad() []string {
 // change that may drop computers: a removal, a hub taken over, a split settled or
 // a recovery.
 func secretsReadersOf(m *netmember.Member, me string, had []string) []string {
-	readers := slices.Clone(had)
 	r, err := m.Roster()
 	if err != nil {
 		log.Printf("network: read who could open the synced secrets before the change: %v", err)
-		return readers
+		return slices.Clone(had)
 	}
-	var now []string
-	for _, rd := range r.SecretsReaders() {
-		now = append(now, rd.Device)
-	}
-	if slices.Contains(now, me) {
-		readers = append(readers, readersBut(now, me)...)
-	}
-	return slices.Compact(slices.Sorted(slices.Values(readers)))
-}
-
-// goneFrom are those of ids that the roster of m names no more, off the
-// program's goroutine.
-func goneFrom(m *netmember.Member, ids []string) []string {
-	r, err := m.Roster()
-	if err != nil {
-		log.Printf("network: read who is in the network after the change: %v", err)
-		return nil
-	}
-	return slices.DeleteFunc(slices.Clone(ids), func(id string) bool { _, in := r.Device(id); return in })
+	return goneWatchOf(r, me, had).Readers
 }
 
 // devicesOf are the IDs of ds.

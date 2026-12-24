@@ -144,9 +144,9 @@ func (s *NetworkServer) saw(a netip.Addr, id string) *AwayIn {
 	return in
 }
 
-// awayEvery is how often the address of a kakel's connection is looked at.
-// Tests shorten it.
-var awayEvery = 5 * time.Second
+// awayEvery is how often the address of a kakel's connection is looked at,
+// where the server's own awayEvery, which tests set, is 0.
+const awayEvery = 5 * time.Second
 
 // watchMoves notes a visit each time the kakel with key comes from another
 // address on its connection, as remote gives it, until done: QUIC moves the
@@ -154,7 +154,11 @@ var awayEvery = 5 * time.Second
 // made anew, but it comes from outside all the same (#475).
 func (s *NetworkServer) watchMoves(remote func() net.Addr, key ed25519.PublicKey, done <-chan struct{}) {
 	was := addrOf(remote())
-	t := time.NewTicker(awayEvery)
+	every := s.awayEvery
+	if every <= 0 {
+		every = awayEvery
+	}
+	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
 		select {

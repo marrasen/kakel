@@ -496,7 +496,7 @@ func (a *app) newHubSheet(b *becoming, m *netmember.Member, code network.Recover
 func (a *app) newHubSign(b *becoming, look *netmember.SheetLook, keys sheetKeys, run func(step func(context.Context, *netmember.Member, ed25519.PrivateKey, *network.RecoveryCode) error, done func(error))) {
 	srv, port, me, m0 := a.hub.srv, a.hub.port, a.net.info.Device, a.net.m
 	// Who goes, of those who could open the synced secrets: the list unticked.
-	readers, gone := a.secretsHad(), []string(nil)
+	had, w, gone := a.secretsHad(), goneWatch{}, []string(nil)
 	var lost netmember.Lost
 	var problems []string
 	a.netProblem("newhub", nil)
@@ -521,13 +521,17 @@ func (a *app) newHubSign(b *becoming, look *netmember.SheetLook, keys sheetKeys,
 		if code != nil {
 			admin = keys.Admin
 		}
-		readers = secretsReadersOf(m, me, readers)
+		w = a.watchGoneOf(m, me, had)
 		if err := m.TakeOverHub(ctx, netmember.TakeOverHub{Old: b.old.Address, Hub: rl, Admin: admin, Code: code, Look: look, Lost: &lost,
 			Vault: keys.Vault, OldVaults: keys.Old, Nobody: keys.nobody, Problems: &problems}); err != nil {
 			a.hubKeepQuietly(func(k *hubKept) { k.On = false })
 			return err
 		}
-		signed, gone = true, goneFrom(m, readers)
+		signed = true
+		if now, err := m.Roster(); err == nil {
+			// Those this dropped: one removed before isn't listed again.
+			gone = w.goneIn(now)
+		}
 		if now, _ := m.Roster(); now != nil {
 			if own := now.RelayByPin(rl.Pin); own != nil {
 				a.hubOnLoopback(m, *own, port)
@@ -545,6 +549,7 @@ func (a *app) newHubSign(b *becoming, look *netmember.SheetLook, keys sheetKeys,
 			return
 		}
 		if !signed {
+			a.unwatchGone()
 			if errors.Is(err, errHubAgain) {
 				a.netKnows(r, m0.Names())
 				return
@@ -563,7 +568,7 @@ func (a *app) newHubSign(b *becoming, look *netmember.SheetLook, keys sheetKeys,
 		a.newHubIs(m0, r, b.old, b.name, elsewhere != "")
 		a.sheetSaidLost(lost)
 		a.sheetTrouble(problems)
-		a.secretsGoneCouldRead(readers, gone)
+		a.goneListed(w, gone)
 		if code, ok := m0.NewCode(); ok {
 			sheet := &newSheet{old: b.name, phones: a.phonesRescan(), elsewhere: elsewhere}
 			if d := b.old.Hub.Device; d != "" {
@@ -1019,13 +1024,14 @@ func (a *app) hubOnLoopback(m *netmember.Member, rl network.Relay, port int) {
 }
 
 // netAskNewHubs asks at the hub's addresses whether a new one took its
-// place, and takes it when it may be, or keeps it to ask about.
-func (a *app) netAskNewHubs(ctx context.Context, m *netmember.Member) {
+// place, and takes it when it may be, or keeps it to ask about. It says where
+// the one taken answered, "" for none.
+func (a *app) netAskNewHubs(ctx context.Context, m *netmember.Member) (at string) {
 	var took bool
 	var r *network.Roster
 	var names map[string]string
 	err := a.net.mu.Do(ctx, func(ctx context.Context) (err error) {
-		took, err = m.AskNewHubs(ctx)
+		took, at, err = m.FindNewHub(ctx)
 		r, _ = m.Roster()
 		names = m.Names()
 		return err
@@ -1035,7 +1041,7 @@ func (a *app) netAskNewHubs(ctx context.Context, m *netmember.Member) {
 	}
 	a.netHubStarts(ctx, m)
 	if !took || r == nil {
-		return
+		return ""
 	}
 	a.toLoop(func() {
 		if a.net.m != m {
@@ -1046,6 +1052,7 @@ func (a *app) netAskNewHubs(ctx context.Context, m *netmember.Member) {
 		netmember.HubPool().Moved()
 		a.netWake()
 	})
+	return at
 }
 
 // hubStartedWithin is how long a hub that was found starting is followed. After
@@ -1293,9 +1300,9 @@ func (a *app) networkHealAs(m *netmember.Member, code network.RecoveryCode, look
 	srv := a.hub.srv
 	var lost netmember.Lost
 	var problems []string
-	me, readers, gone := a.net.info.Device, a.secretsHad(), []string(nil)
+	me, had, w, gone := a.net.info.Device, a.secretsHad(), goneWatch{}, []string(nil)
 	a.netStep(func(ctx context.Context) error {
-		readers = secretsReadersOf(m, me, readers)
+		w = a.watchGoneOf(m, me, had)
 		out, err := m.HealSplit(ctx, code, &look, keys.Unlocked, keys.nobody)
 		if err != nil {
 			return err
@@ -1317,6 +1324,7 @@ func (a *app) networkHealAs(m *netmember.Member, code network.RecoveryCode, look
 		if err != nil {
 			a.netProblem("split", err)
 			if !ok {
+				a.unwatchGone()
 				return
 			}
 		}
@@ -1325,7 +1333,7 @@ func (a *app) networkHealAs(m *netmember.Member, code network.RecoveryCode, look
 		}
 		a.sheetSaidLost(lost)
 		a.sheetTrouble(problems)
-		a.secretsGoneCouldRead(readers, gone)
+		a.goneListed(w, gone)
 		a.net.split = nil
 		if sp, parted := m.Split(); parted {
 			a.net.split = &sp

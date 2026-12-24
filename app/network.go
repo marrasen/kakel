@@ -655,6 +655,9 @@ func (a *app) netFound(root string, m *netmember.Member) {
 		a.netTakes(m)
 		a.netInvitesAgain(m)
 		a.newsMissed()
+		// A change that dropped computers, which kakel ended in: what they
+		// could read is listed now.
+		a.goneAfterStart(m)
 	} else if !a.opts.serve.on && netmember.Rescuing(root) {
 		a.recoverGoOn(root)
 	}
