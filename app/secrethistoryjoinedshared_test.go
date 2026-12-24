@@ -18,11 +18,38 @@ import (
 // the joins made by this process, so the page closes saying "id_goes was
 // removed. Maybe on another computer": a removal the user never made.
 func TestHistoryOfAKeyJoinedByAnotherKakelOnTheFileFollowsIt(t *testing.T) {
+	a, stays, goes := historyOnAJoinedCopy(t, func(a *app) {
+		a.showVault()
+		a.historyAgain()
+	})
+	historyFollowsTheJoin(t, a, stays, goes)
+}
+
+// The vault was read again elsewhere first (by a look at its SSH keys, say)
+// and the list published, before the pane's own read came back: that read
+// finds the list as it was, and History was read again by no one. It stayed
+// on id_goes, gone from the list.
+func TestHistoryOfAKeyJoinedFollowsItWhereTheListWasPublishedFirst(t *testing.T) {
+	a, stays, goes := historyOnAJoinedCopy(t, func(a *app) {
+		if _, err := a.secrets.Items(); err != nil {
+			t.Fatal(err)
+		}
+		a.publishVault()
+		a.showVault()
+	})
+	historyFollowsTheJoin(t, a, stays, goes)
+}
+
+// historyOnAJoinedCopy opens History on id_goes, a second copy of the key
+// id_stays, has another kakel on the vault file join the two, and then runs
+// then: how this kakel comes to see it.
+func historyOnAJoinedCopy(t *testing.T, then func(a *app)) (a *app, stays string, goes secrets.Item) {
+	t.Helper()
 	a, keyFile := secretsApp(t)
 	startVault(t, a)
 	_, raw, _ := keyAt(t, "ed25519", false, "")
 	v := a.secrets
-	stays, err := v.PutSSHKey(secrets.Item{Name: "id_stays"}, raw, "")
+	kept, err := v.PutSSHKey(secrets.Item{Name: "id_stays"}, raw, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +61,6 @@ func TestHistoryOfAKeyJoinedByAnotherKakelOnTheFileFollowsIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var goes secrets.Item
 	for _, e := range all {
 		if e.Name == "id_goes" {
 			goes = e.Item
@@ -67,13 +93,19 @@ func TestHistoryOfAKeyJoinedByAnotherKakelOnTheFileFollowsIt(t *testing.T) {
 	if n, err := other.JoinSameKeys(); err != nil || n != 1 {
 		t.Fatalf("the other kakel joined %d: %v", n, err)
 	}
-	a.showVault()
-	a.historyAgain()
+	then(a)
+	return a, kept.ID, goes
+}
+
+// historyFollowsTheJoin waits for History to leave goes, and checks it went
+// to stays, saying nothing of a removal.
+func historyFollowsTheJoin(t *testing.T, a *app, stays string, goes secrets.Item) {
+	t.Helper()
 	waitFor(t, a, "History closed, or following", func() bool {
 		h := shownHistory(a)
 		return h == nil || h.ID != goes.ID
 	})
-	if h := shownHistory(a); h == nil || h.ID != stays.ID {
+	if h := shownHistory(a); h == nil || h.ID != stays {
 		t.Errorf("id_goes joined into id_stays by the other kakel, History doesn't follow it: %+v", h)
 	}
 	if n := lastSaid(a, "was removed"); n.Title != "" {
