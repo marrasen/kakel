@@ -170,7 +170,7 @@ func (a *app) overviewOpen() bool {
 func (a *app) overview() []OverWindow {
 	var out []OverWindow
 	names := a.windowNames()
-	for _, w := range a.liveWins() {
+	for _, w := range a.shownWins() {
 		ow := OverWindow{ID: w.id, Name: names[w.id], Stage: w.stage.Size(), StageAt: w.stage, Size: w.size, TabsAt: w.tabsAt}
 		ow.Tabs = OverTabs(&a.layout, w.id)
 		if len(ow.Tabs) > 0 {

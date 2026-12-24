@@ -118,24 +118,26 @@ func (a *app) toast(title, body string) {
 	a.popUp(title, body)
 }
 
-// popUp is toast without the log, for a message the log has already.
-func (a *app) popUp(title, body string) {
+// popUp is toast without the log, for a message the log has already. It reports false where it showed nothing, as
+// less than toastGap after the last.
+func (a *app) popUp(title, body string) bool {
 	now := time.Now()
 	if now.Sub(a.lastToast) < toastGap {
-		return
+		return false
 	}
 	a.lastToast = now
 	// From kakel's own icon in the tray, where it has one: a pop-up of
 	// its own adds a second icon there, with nothing behind it.
 	if a.inTray() && a.traySet.Notify != nil {
 		if err := a.traySet.Notify(title, body); err == nil {
-			return
+			return true
 		}
 	}
 	toasted.Store(true)
 	if err := toaster().Show(title, body); err != nil {
 		log.Printf("showing a pop-up: %v", err)
 	}
+	return true
 }
 
 // closeToaster takes away what the pop-ups hold, such as the icon in

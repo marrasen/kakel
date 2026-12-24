@@ -107,6 +107,10 @@ func (a *app) allPanes() []Pane {
 	out := make([]Pane, 0, len(a.st.Panes))
 	for _, p := range a.st.Panes {
 		p.Window, _ = a.paneWin(p.ID)
+		if w := a.winByID(p.Window); w != nil && w.hidden {
+			// Listed, to be found, with nothing of what is in it (#577)
+			p = hiddenPane(p, a.openerOf(p.ID))
+		}
 		out = append(out, p)
 	}
 	return out

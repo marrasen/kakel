@@ -1525,6 +1525,11 @@ func (w agentWindow) Secret(id, what string, wait time.Duration) (bool, error) {
 		if err := w.a.watchedOnly(h); err != nil {
 			return asked{}, err
 		}
+		if w.a.paneHidden(h.pane) {
+			// Nobody here sees it: the user is at the kakel that opened it, and reads what you write there
+			log.Printf("an agent's ask on a pane in a window opened from afar was refused")
+			return asked{}, errors.New("that pane is in a window " + w.a.openerOf(h.pane) + " opened, which doesn't show on this computer, so nobody here can answer. The user is at " + w.a.openerOf(h.pane) + ": ask them in your own words")
+		}
 		w.a.gave(h)
 		if t.Exited() {
 			return asked{}, errors.New("the program in that pane has finished, so nothing is waiting to be told anything")

@@ -71,8 +71,11 @@ type ownWin struct {
 	arrangedBy string
 	// hidden says it opened unseen, for what another kakel opened here while no window of kakel showed, and has
 	// not been shown since; hiddenFor names the kakels it was opened for, each said once (see farwindows.go).
+	// said are those of hiddenFor its notice has been shown for, and logged those the Window Log has it for.
 	hidden    bool
 	hiddenFor []string
+	said      []string
+	logged    map[string]bool
 }
 
 // windowIn is an intent from one of the windows, or word that it
@@ -184,7 +187,8 @@ func (a *app) ownerOf(id string) *ownWin {
 
 // front puts w in front: the program's focus becomes w's.
 func (a *app) front(w *ownWin) {
-	if w == nil || w == a.cur {
+	// A window that doesn't show here is never in front: what kakel says and asks there, nobody would see
+	if w == nil || w == a.cur || w.hidden {
 		return
 	}
 	if a.cur != nil {
@@ -447,11 +451,15 @@ func (a *app) windowLeft(w *ownWin) {
 	if a.cur != w {
 		return
 	}
+	// Only one shown here, and none where none is: a.cur stays the one gone, as when the last closes in the tray
 	for _, o := range a.wins {
-		if !o.gone {
+		if !o.gone && !o.hidden {
 			a.front(o)
 			break
 		}
+	}
+	if a.cur == w {
+		return
 	}
 	for i := range a.st.Asks {
 		if a.st.Asks[i].win == w.id {

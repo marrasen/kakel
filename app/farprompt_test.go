@@ -100,7 +100,8 @@ func TestATerminalOpenedFromAfarInTheTrayIsHidden(t *testing.T) {
 		a.settle()
 		return len(a.st.Panes) == 1 && a.ownerOf(a.st.Panes[0].ID) != nil && a.ownerOf(a.st.Panes[0].ID).hidden
 	})
-	if hidden != 1 || len(n.said) != 1 || !strings.Contains(n.said[0], "opened a window here") {
+	// Not in the network, it is called what its connection calls it
+	if hidden != 1 || len(n.said) != 1 || !strings.HasPrefix(n.said[0], "laptop opened a window here") {
 		t.Fatalf("opened hidden %d, the tray said %q", hidden, n.said)
 	}
 }

@@ -2041,15 +2041,24 @@ desktops](#passwords-notes-and-ssh-keys-on-all-your-laptops-and-desktops).
   Network. The launcher (Ctrl+Alt+K) has it too: type the computer's
   name.
 - That window is a window of the other computer's kakel. While no
-  window of kakel shows on that computer, as when kakel is only in the
-  tray there, it stays off that computer's screen. A notice there says
-  only *robin-laptop opened a window here*, and so does the Window Log.
+  window of kakel is open on that computer, as when kakel is only in the
+  tray there, it stays off that computer's screen. A window that is
+  minimised, or on another virtual desktop, counts as open; another
+  program's windows don't count. A notice there says only
+  *robin-laptop opened a window here*, and so does the Window Log.
   There, **Show Hidden window from robin-laptop** in the menu of kakel's
-  icon in the tray shows it, and so does its name in Machines. It stays
-  open when the laptop goes away, to come back to, and Quit kakel asks
-  about it as about any window. With a window of kakel open there, it
-  opens there, and whoever sits at that computer sees what you type, as
-  you type it.
+  icon in the tray shows it, and so do its rows in Machines, which say
+  only *Hidden pane*. What its programs copy stays on the laptop, and an
+  agent's question in it is sent back to the agent, as nobody there can
+  answer it. It stays open when the laptop goes away, to come back to,
+  and Quit kakel asks about it as about any window. Its terminals end
+  when kakel there ends, as all of kakel's do on a laptop or desktop;
+  kakel there starts again in the tray, after an update or with the
+  computer, so what the laptop opens again stays hidden. With no tray
+  there, or with the tray gone for more than 20 seconds, it shows. With
+  a window of kakel open there, it opens in that window, as a terminal
+  opened there would, and whoever sits at that computer sees what you
+  type, as you type it.
 - From outside: turn on the phone's hotspot, connect the laptop to it,
   and open kakel. The desktop then says *Reached from outside:
   robin-laptop*, with the time. Until somebody came in from outside, it

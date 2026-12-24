@@ -89,9 +89,11 @@ older kakel lacks the hub's door key.
 ### Changed
 
 - **A window opened on a computer from afar stays off its screen** while no
-  window of kakel shows there, as when kakel is only in the tray. A notice
+  window of kakel is open there, as when kakel is only in the tray. A notice
   there says only which computer opened it, and the tray's menu shows the
-  window. With a window of kakel open there, it opens there, as before.
+  window. What its programs copy stays off that computer. With no tray there
+  for 20 seconds it shows. With a window of kakel open there, it opens there,
+  as before.
 - **The Secrets pane fits the room it has.** As it narrows, a step at a time
   and only where the room runs out: first the buttons fold to their icons, each
   saying its name in a tooltip; then User or key and Kind fade out whole,

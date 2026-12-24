@@ -230,7 +230,7 @@ func (a *app) trayMenu(gen int) ([]gunim.TrayItem, map[int]func()) {
 	items = append(items, gunim.TrayItem{Separator: true})
 	// A window another kakel opened here, not shown: found here
 	for _, w := range a.hiddenWins() {
-		items = append(items, gunim.TrayItem{Title: "Show " + hiddenName(w), ID: act(func() { a.showHidden(w) })})
+		items = append(items, gunim.TrayItem{Title: "Show " + a.hiddenName(w), ID: act(func() { a.showHidden(w) })})
 	}
 	items = append(items,
 		gunim.TrayItem{Title: "New Window", ID: act(func() { a.newWindow(func() { a.handle(NewTerminal{}) }) })},

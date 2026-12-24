@@ -226,7 +226,7 @@ func (a *app) windowNames() map[int]WindowName {
 			continue
 		}
 		if w.hidden {
-			out[w.id] = WindowName{Name: hiddenName(w), Own: true}
+			out[w.id] = WindowName{Name: a.hiddenName(w), Own: true}
 			continue
 		}
 		if k := a.keptWaitIn(w); k != nil {

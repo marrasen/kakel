@@ -95,7 +95,10 @@ func Repaint(g *grid.Grid, m Screenful) string {
 // writeCells draws one screenful, from a clear to a reset. With r, a row
 // that runs on to the next is written so that it does on the far end too,
 // which has to be one that wraps, and the links are written.
-func writeCells(b *strings.Builder, g *grid.Grid, r *rest) {
+func writeCells(b *strings.Builder, g *grid.Grid, r *rest) { writeRows(b, g, r, false) }
+
+// writeRows is writeCells, every row written where all says, as for history, whose blank lines count.
+func writeRows(b *strings.Builder, g *grid.Grid, r *rest, all bool) {
 	cols, rows := g.Size()
 	// Home, and no scrollback of the far end's own left showing
 	// through underneath what is written over it.
@@ -113,10 +116,13 @@ func writeCells(b *strings.Builder, g *grid.Grid, r *rest) {
 	// Down to the last row that shows something, or that a row above runs on to. The rows under it are what the
 	// clear left, and a line feed for each would scroll a far end with fewer rows than this one, as one still at
 	// the size it asked for before it laid out, pushing the top of the screen out of sight (#577).
-	upto := -1
-	for y := range rows {
-		if lastShowing(g, y, cols, r != nil) >= 0 || r != nil && y > 0 && g.At(cols-1, y-1).Wrapped {
-			upto = y
+	upto := rows - 1
+	if !all {
+		upto = -1
+		for y := range rows {
+			if lastShowing(g, y, cols, r != nil) >= 0 || r != nil && y > 0 && g.At(cols-1, y-1).Wrapped {
+				upto = y
+			}
 		}
 	}
 	// ran says the row before runs on to this one.

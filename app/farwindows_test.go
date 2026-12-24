@@ -4,11 +4,14 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/marrasen/gunim"
 	"github.com/marrasen/gunim/driver"
 	"github.com/marrasen/gunim/geom"
 	"github.com/marrasen/gunim/gunimtest"
+
+	"github.com/marrasen/kakel/screen"
 )
 
 // notes records what the tray's icon says.
@@ -164,8 +167,36 @@ func TestWithNoTrayTheHiddenWindowShows(t *testing.T) {
 	w := a.hiddenWins()[0]
 	a.leaveTray()
 	a.settle()
+	// Gone for a moment, as while the panel starts again: still hidden
+	if !w.hidden {
+		t.Fatal("the tray gone a moment, the hidden window shows")
+	}
+	a.noTraySince = a.noTraySince.Add(-trayGrace)
+	a.settle()
 	if w.hidden || w.gone {
 		t.Fatalf("with no tray, hidden %v, gone %v", w.hidden, w.gone)
+	}
+}
+
+// A tray that comes back within trayGrace leaves the hidden window hidden.
+func TestATrayBackSoonLeavesTheWindowHidden(t *testing.T) {
+	a, _, _, _ := trayOnly(t)
+	openedFromAfar(a, "far")
+	waitFor(t, a, "the hidden window", func() bool { a.settle(); return len(a.hiddenWins()) == 1 })
+	w := a.hiddenWins()[0]
+	tray := a.traySet
+	a.leaveTray()
+	a.settle()
+	a.traySet = tray
+	a.showTray()
+	a.settle()
+	if !a.noTraySince.IsZero() {
+		t.Fatal("the tray back, kakel still waits to show the window")
+	}
+	a.noTraySince = time.Now().Add(-time.Hour)
+	a.settle()
+	if !w.hidden {
+		t.Fatal("the tray came back, and the hidden window shows")
 	}
 }
 
@@ -226,5 +257,120 @@ func TestTheLastShownWindowAsksBesideAHiddenOne(t *testing.T) {
 	waitFor(t, a, "the question", func() bool { return len(a.st.Asks) > 0 })
 	if q := a.st.Asks[len(a.st.Asks)-1]; q.Title != "Exit kakel?" {
 		t.Fatalf("closing the last window shown asked %q", q.Title)
+	}
+}
+
+// hideIn moves pane id into a new hidden window, as one opened from afar
+// is, opened for from.
+func hideIn(t *testing.T, a *app, id string) *ownWin {
+	t.Helper()
+	w := a.addWindowHow(gunimtest.New(t, geom.Sz(400, 300), nil).Client(), nil, true)
+	a.noteOpenedFor(id, nil)
+	a.moveToWindow(id, w)
+	w.hiddenFor = []string{""}
+	return w
+}
+
+// What the windows shown here list of a hidden window's panes names
+// nothing in them, and All Panes leaves the hidden window out.
+func TestTheWindowsShownListNothingOfAHiddenPane(t *testing.T) {
+	a, one, _ := twoWindowApp(t)
+	a.front(one)
+	a.setPane("p3", func(p *Pane) { p.Title = "vim payroll.txt"; p.Note = "50%" })
+	w := hideIn(t, a, "p3")
+	for _, p := range a.allPanes() {
+		if p.ID == "p3" && (p.Title != "Hidden pane" || p.Note != "opened from Another kakel of yours" || p.Window != w.id) {
+			t.Fatalf("the hidden pane is listed as %+v", p)
+		}
+	}
+	for _, ow := range a.overview() {
+		if ow.ID == w.id {
+			t.Fatal("All Panes shows the hidden window")
+		}
+	}
+}
+
+// An agent asking for something typed into a pane in a hidden window is
+// told at once that the user is at the kakel that opened it, rather than
+// left waiting on an ask nobody here can see.
+func TestAnAgentsAskInAHiddenWindowIsRefused(t *testing.T) {
+	a, code := agentApp(t)
+	c, sh := dial(t, a, code)
+	pane := a.st.Panes[0].ID
+	other := a.addWindow(gunimtest.New(t, geom.Sz(400, 300), nil).Client(), nil)
+	a.front(other)
+	hideIn(t, a, pane)
+	var err error
+	asAgent(t, a, func() { _, err = c.Secret(sh.Panes[0].ID, "the sudo password", 5*time.Second) })
+	if err == nil || !strings.Contains(err.Error(), "ask them in your own words") {
+		t.Fatalf("the agent was told %v", err)
+	}
+	if a.terminal(pane).AskedForASecret() {
+		t.Fatal("the pane waits on an ask nobody here sees")
+	}
+}
+
+// The hidden windows are called after the kakels they were opened for as
+// they are called now, by the name a connection gave a kakel outside the
+// network, and numbered when there are two.
+func TestHiddenWindowsAreCalledByTheirKakelsNamesNow(t *testing.T) {
+	a, one, _ := twoWindowApp(t)
+	a.front(one)
+	w1 := hideIn(t, a, "p3")
+	w1.hiddenFor = []string{"k1"}
+	a.openedNames = map[string]string{"k1": "robin-laptop"}
+	if got := a.hiddenName(w1); got != "Hidden window from robin-laptop" {
+		t.Fatalf("called %q", got)
+	}
+	a.openedNames["k1"] = "robin-laptop-2"
+	if got := a.hiddenName(w1); got != "Hidden window from robin-laptop-2" {
+		t.Fatalf("renamed, called %q", got)
+	}
+	w2 := hideIn(t, a, "p2")
+	w2.hiddenFor = []string{"k1"}
+	if a.hiddenName(w1) == a.hiddenName(w2) {
+		t.Fatalf("two hidden windows are both called %q", a.hiddenName(w1))
+	}
+}
+
+// kakel started again, as after an update (which starts it with nothing
+// to do) or as the computer starts it (-tray), starts in the tray: a
+// window a kakel opens from afar then, as one coming back to what it had
+// open, opens hidden again, not shown. Nothing of a hidden window was
+// kept to bring it back by: its shells ended with kakel, as every pane's
+// do on a desktop, and where it stood was never kept.
+func TestAKakelStartedAgainOpensWhatComesFromAfarHidden(t *testing.T) {
+	for _, args := range [][]string{nil, {"-tray"}} {
+		o, err := ReadCommandLine(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !o.StartsInTray() {
+			t.Fatalf("started with %q, kakel doesn't start in the tray", args)
+		}
+		a := newApp(gunimtest.New(t, geom.Sz(400, 300), nil).Client(), screen.NewShells())
+		a.ctx = t.Context()
+		a.opts = o
+		n := &notes{}
+		a.traySet = n.tray(&fakeTray{})
+		shown, hidden := 0, 0
+		a.openWindow = func(_ *gunim.Window, _ geom.Point, s geom.Size, _ *driver.Placement) (gunim.Client, *gunim.Window, error) {
+			shown++
+			return gunimtest.New(t, s, nil).Client(), nil, nil
+		}
+		a.openHidden = func(_ *gunim.Window, _ geom.Point, s geom.Size, _ *driver.Placement) (gunim.Client, *gunim.Window, error) {
+			hidden++
+			return gunimtest.New(t, s, nil).Client(), nil, nil
+		}
+		a.startInTray()
+		a.settle()
+		if len(a.shownWins()) != 0 {
+			t.Fatalf("started with %q, %d windows show", args, len(a.shownWins()))
+		}
+		openedFromAfar(a, "far")
+		waitFor(t, a, "a window for it", func() bool { a.settle(); w := a.ownerOf("far"); return w != nil && !w.gone })
+		if !a.ownerOf("far").hidden || shown != 0 || hidden != 1 {
+			t.Fatalf("started with %q, it opened shown %d, hidden %d", args, shown, hidden)
+		}
 	}
 }

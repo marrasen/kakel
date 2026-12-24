@@ -148,7 +148,7 @@ func (a *app) toOwnWindow(id string) {
 			return false
 		}
 		if from := a.ownerOf(id); hidden && from != nil {
-			w.hiddenFor = slices.Clone(from.hiddenFor)
+			w.hiddenFor, w.said = slices.Clone(from.hiddenFor), slices.Clone(from.said)
 		}
 		a.moveToWindow(id, w)
 		return true

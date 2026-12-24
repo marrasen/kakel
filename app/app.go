@@ -776,8 +776,11 @@ type app struct {
 	// what another kakel opens here while no window of kakel shows; nil
 	// opens it as openWindow does (see farwindows.go).
 	openHidden WindowOpener
-	// hiding says a hidden window is on its way.
-	hiding bool
+	// openedNames are what the connections of the kakels that opened panes here called them, by their keys.
+	openedNames map[string]string
+	// hiding says a hidden window is on its way, and noTraySince since when there has been no tray to find one in.
+	hiding      bool
+	noTraySince time.Time
 	// placed, when set, says where a window is on the screen, in place
 	// of asking it, for a test.
 	placed func(w *ownWin) (driver.Placement, bool)
@@ -2042,8 +2045,8 @@ func (a *app) handle(in gunim.Intent) {
 		err = a.renameServerWindow(in)
 	case ShowWindow:
 		if w := a.winByID(in.Window); w != nil && !w.gone {
-			a.front(w)
 			a.raise(w)
+			a.front(w)
 		}
 	case NextPane:
 		a.nextPane(in.Back)
@@ -2758,6 +2761,11 @@ func (a *app) hooks(id string) screen.Hooks {
 // happens when a file is sent as it is, base64 once, where the program
 // meant to copy the file's base64.
 func (a *app) programCopied(id, s string) {
+	if a.paneHidden(id) {
+		// The kakel that opened it copies it there, from what it is sent; nothing of it on this screen or clipboard
+		log.Printf("a program in a window opened from afar copied something: left to %s", a.openerOf(id))
+		return
+	}
 	if !utf8.ValidString(s) || strings.ContainsRune(s, 0) {
 		a.failed("Not copied", fmt.Sprintf("%s sent %d bytes that are not text, and the clipboard holds text. To copy a file's base64, base64 it twice: once for the text, once for OSC 52.", a.titleOf(id), len(s)))
 		return
