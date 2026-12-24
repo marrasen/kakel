@@ -522,8 +522,10 @@ func (a *app) hubMoveFailed(old network.Relay, name string, err error) bool {
 		a.hub.stuckSince = time.Time{}
 		return false
 	}
+	// One too old to move is to be updated first: Take over anyway is
+	// offered only once it hasn't been for hubStallFor, as for a slow one.
 	var no *netmember.MoveRefusedError
-	refused := errors.As(err, &no)
+	refused := errors.As(err, &no) && !no.Old
 	now := time.Now()
 	if a.hub.stuckSince.IsZero() || now.Sub(a.hub.stuckSince) > 10*hubStallFor {
 		// The first failure, or the first in a long while.
@@ -551,7 +553,7 @@ func (a *app) hubOfferAnyway(old network.Relay, name string, err error, refused 
 			"kakel also takes it off the network, unless you tick it again in the list that follows.\n\n" +
 			"If it is healthy after all, your network may go two ways for a while. Computers that haven't heard of the new hub keep to the old one. " +
 			"At home, they find the new hub within " + strconv.Itoa(int(hubAskOften/time.Minute)) + " minutes. " +
-			"Away, they find it once the hub's name leads here, or once you type this computer's address on them. " +
+			"Away, they find it once the hub's name leads here, or once you type this computer's address on them, with The hub's new address… in Settings › Network. " +
 			"Your phones need new codes."}
 	if a.hub.anyway != 0 && a.askChanges(a.hub.anyway, func(was *Ask) { was.Text = q.Text }) {
 		return
@@ -619,8 +621,12 @@ func (a *app) newHubSign(b *becoming, look *netmember.SheetLook, keys sheetKeys,
 	var lost netmember.Lost
 	var problems []string
 	a.netProblem("newhub", nil)
+	hosts := slices.Clone(b.old.Hub.Hosts)
+	if b.anyway {
+		hosts = anywayHosts(hosts, a.hubHereWAN(b))
+	}
 	rl := network.Relay{Address: network.HubAddress(), Pin: srv.Pin(),
-		Hub: &network.Hub{Device: me, Port: port, Hosts: slices.Clone(b.old.Hub.Hosts), TCP: b.old.Hub.TCP}}
+		Hub: &network.Hub{Device: me, Port: port, Hosts: hosts, TCP: b.old.Hub.TCP}}
 	if key, ok := srv.WireGuardKey(); ok {
 		rl.WireGuard = &network.RelayWG{Key: key[:], Port: port}
 	}
@@ -763,6 +769,28 @@ func (a *app) hubKeepQuietly(change func(k *hubKept)) {
 	if err != nil {
 		log.Printf("hub: keep %s: %v", hubFile, err)
 	}
+}
+
+// anywayHosts are the old hub's hosts, for a hub that takes its place
+// anyway: the old one answers still, and an address of its, as of a server
+// it is on, would lead every computer to it on and on. Names stay, as their
+// user moves them; an address goes, but for here, this place's own, which
+// takes its place when it is known.
+func anywayHosts(hosts []string, here netip.Addr) []string {
+	var out []string
+	dropped := false
+	for _, h := range hosts {
+		at, err := netip.ParseAddr(h)
+		if err == nil && (!here.IsValid() || at.Unmap() != here.Unmap()) {
+			dropped = true
+			continue
+		}
+		out = append(out, h)
+	}
+	if dropped && here.IsValid() && !slices.Contains(out, here.String()) {
+		out = append(out, here.String())
+	}
+	return out
 }
 
 // moveHub has the old hub give its place up. Tests swap it for an old hub

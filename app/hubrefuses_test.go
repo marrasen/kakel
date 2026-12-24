@@ -110,3 +110,31 @@ func TestASlowHubIsNotSaidToRefuse(t *testing.T) {
 		t.Error("asked again after a no")
 	}
 }
+
+// A hub too old to move (#577, 18) is said to be updated first, and isn't
+// offered as one that refuses: Take over anyway comes only once the move has
+// failed for hubStallFor while it answers.
+func TestAHubTooOldToMoveIsToBeUpdatedFirst(t *testing.T) {
+	_, lap, _ := hubAndLaptop(t)
+	was := moveHub
+	t.Cleanup(func() { moveHub = was })
+	moveHub = func(*netmember.Member, context.Context, ed25519.PrivateKey, string, network.Relay) error {
+		return &netmember.MoveRefusedError{Err: errors.New("the hub runs an older kakel or kakel-relay, which can't move its place: update it first"), Old: true}
+	}
+	lap.handle(NetworkMoveHub{})
+	answer(t, lap, "Move the hub here?", true)
+	waitFor(t, lap, "the move to fail", func() bool { return lap.net.busy == "" && lap.hub.stuckSince != (time.Time{}) })
+	if len(lap.st.Asks) > 0 {
+		t.Fatalf("a hub too old to move is offered as refusing: %+v", lap.st.Asks[0])
+	}
+	if n := lap.st.Notices[len(lap.st.Notices)-1]; !strings.Contains(n.Body, "update it first") {
+		t.Fatalf("said %+v", n)
+	}
+	lap.hub.stuckSince = time.Now().Add(-hubStallFor - time.Second)
+	lap.handle(NetworkMoveHub{})
+	answer(t, lap, "Move the hub here?", true)
+	waitFor(t, lap, "Take over anyway", func() bool { return len(lap.st.Asks) > 0 })
+	if q := lap.st.Asks[0]; q.Yes != "Take over anyway" || !strings.Contains(q.Text, "hasn't taken the move in 2 minutes") {
+		t.Fatalf("asked %q", q.Text)
+	}
+}
