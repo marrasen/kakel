@@ -57,7 +57,7 @@ func (a *app) sheetRows(look netmember.SheetLook, gone string, now time.Time) []
 			case netmember.SheetKakel:
 				r.Label = a.kakelCalled(w.ID)
 				if w.Fixed {
-					r.Label += " (this computer)"
+					r.Label += thisOne
 				} else if w.Device.Role != "" {
 					r.Label += ", " + roleWords(w.Device.Role)
 				}
@@ -196,29 +196,36 @@ func (a *app) sheetRows(look netmember.SheetLook, gone string, now time.Time) []
 	return rows
 }
 
+// thisOne follows this computer's label in the list.
+const thisOne = " (this computer)"
+
 // tellApart says, of rows that have the same label, which is which: those
 // before in are in the network, but for gone, which is on its way out, and the
 // others not. A computer removed isn't to be taken for the one of its name in
 // the network now, as a laptop stolen and joined again. Said first under it, as
 // the label stays on one line.
+
 func tellApart(rows []AskRow, in int, gone string) {
 	stays := func(i int) bool { return i < in && (gone == "" || rows[i].ID != gone) }
+	// This computer's row says so after its label; it is still one of the name.
+	key := func(r AskRow) string { return strings.TrimSuffix(r.Label, thisOne) }
 	count, there := map[string]int{}, map[string]int{}
 	for i, r := range rows {
-		count[r.Label]++
+		count[key(r)]++
 		if stays(i) {
-			there[r.Label]++
+			there[key(r)]++
 		}
 	}
 	for i, r := range rows {
-		name, _, _ := strings.Cut(r.Label, ",")
+		k := key(r)
+		name, _, _ := strings.Cut(k, ",")
 		say := ""
 		switch {
-		case count[r.Label] < 2 || there[r.Label] == 0:
+		case count[k] < 2 || there[k] == 0:
 			continue
 		case !stays(i):
 			say = "Not the " + name + " in the network now."
-		case there[r.Label] == 1:
+		case there[k] == 1:
 			say = "The " + name + " in the network now."
 		default:
 			say = "In the network now."

@@ -372,3 +372,16 @@ func TestANamelessKakelHasOneName(t *testing.T) {
 		t.Errorf("the question is %q", q.Title)
 	}
 }
+
+// The laptop stolen and joined again under its name is the computer the sheet
+// is used on: its row says "(this computer)", and the removed one of its name
+// is still told apart from it.
+func TestARemovedTwinOfThisComputerIsToldApart(t *testing.T) {
+	rows := []AskRow{{ID: "new", Label: "robin-laptop, laptop or desktop" + thisOne},
+		{ID: "old", Label: "robin-laptop, laptop or desktop", Detail: "Removed by robin-desktop at 05:12."}}
+	tellApart(rows, 1, "")
+	if rows[0].Detail != "The robin-laptop in the network now." ||
+		rows[1].Detail != "Not the robin-laptop in the network now. Removed by robin-desktop at 05:12." {
+		t.Errorf("the rows say %q and %q", rows[0].Detail, rows[1].Detail)
+	}
+}
