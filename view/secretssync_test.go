@@ -13,6 +13,7 @@ import (
 	"github.com/marrasen/gunim/widget"
 
 	"github.com/marrasen/kakel/app"
+	"github.com/marrasen/kakel/secrets"
 )
 
 // sentOf are the intents of type T sent since the last look.
@@ -424,5 +425,29 @@ func TestTheNetworkPageListsEachKakelUnderPasswordsAndNotes(t *testing.T) {
 	}
 	if s.sw.line.fold.Open() {
 		t.Error("the line says again what the rows say")
+	}
+}
+
+// The network's admin key says in Secrets what it is, and removing it asks
+// first, saying what that means (#475).
+func TestTheAdminKeySaysWhatItIs(t *testing.T) {
+	win, _, publish := windowStageOf(t, geom.Sz(1000, 760))
+	items := ssItems(true, nil)
+	admin := app.SecretItem{ID: "admin", Name: "Network admin key: Home", Kind: secrets.NetworkAdminKey, Here: true}
+	items = append(items, admin)
+	publish(ssSecrets(ssOn(), items)())
+	settle()
+	row := win.secrets.table.Row(secretKey(admin))
+	if len(row.Cells) < 3 || row.Cells[1] != "Adds and removes your computers" || row.Cells[2] != "admin key" {
+		t.Errorf("its row says %q", row.Cells)
+	}
+	win.confirmRemoveSecret(admin, lastUI)
+	settle()
+	if win.dialog == nil {
+		t.Fatal("removing it asks nothing")
+	}
+	body := win.dialog.Body.(*widget.Label).Text
+	if !strings.Contains(body, "this computer adds and removes your computers") || !strings.Contains(body, "the network goes on") || !win.dialog.Danger {
+		t.Errorf("it asks %q", body)
 	}
 }

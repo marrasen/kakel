@@ -130,8 +130,11 @@ func newSecretsPane(w *Window) *secretsPane {
 			return sshKeyRow(it)
 		}
 		kind := string(it.Kind)
-		if it.File != "" {
+		switch {
+		case it.File != "":
 			kind = "key passphrase"
+		case it.Kind == secrets.NetworkAdminKey:
+			kind = "admin key"
 		}
 		return widget.TableRow{Cells: []string{it.Name, secretFor(it), kind, secretWhere(it)}}
 	}
@@ -691,14 +694,15 @@ func (w *Window) secretFormOf(kind secrets.Kind, old *app.SecretItem, was, typed
 func (w *Window) confirmRemoveSecret(it app.SecretItem, u *gunim.UI) {
 	d := widget.NewDialog("Remove " + it.Name + "?")
 	d.Body = widget.NewLabel("This can't be undone.")
-	if it.Kind == secrets.NetworkAdminKey {
-		d.Body = widget.NewLabel("This kakel can no longer add kakels to your network once it is gone. This can't be undone.")
-	}
 	if it.Kind == secrets.PhoneKey {
 		d.Body = widget.NewLabel("The phone goes on working, but this kakel can no longer show its codes. This can't be undone.")
 	}
 	if said := removeWords([]app.SecretItem{it}, w.vault.Sync); said != "" {
 		d.Body = widget.NewLabel(said)
+	}
+	if it.Kind == secrets.NetworkAdminKey {
+		// It never syncs: what it is for is what matters.
+		d.Body = widget.NewLabel(adminKeyGoes)
 	}
 	if isSSHKey(it) {
 		said := "This can't be undone."
@@ -955,8 +959,19 @@ func secretFor(it app.SecretItem) string {
 	if it.File != "" {
 		return it.File
 	}
+	if it.Kind == secrets.NetworkAdminKey {
+		// What it is, as nobody typed it in (#475).
+		return adminKeyFor
+	}
 	return it.User
 }
+
+// adminKeyFor says what the network admin key is for, in the list.
+const adminKeyFor = "Adds and removes your computers"
+
+// adminKeyGoes says what removing the network admin key means.
+const adminKeyGoes = "kakel made it when this computer created or joined the network. With it, this computer adds and removes your computers. " +
+	"Once it is gone, it can't any more: your other laptops and desktops, or your recovery sheet, still can, and the network goes on. This can't be undone."
 
 // secretsTroublePad is the room round the line saying the secrets kept on
 // this computer only don't read: in from the edge as the header's words are.

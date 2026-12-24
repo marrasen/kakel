@@ -180,6 +180,11 @@ func TestASecretIsTypedIntoTheTerminalUsedLast(t *testing.T) {
 	if id, title := a.typeTarget(); id != "p1" || title != "Terminal 1" {
 		t.Fatalf("Type types into %q, called %q", id, title)
 	}
+	// On a kakel removed from the network, there is nothing to type into (#475).
+	a.removedFrom["p1"] = "robin-desktop was removed from Home."
+	if id, title := a.typeTarget(); id != "" || title != "" {
+		t.Errorf("Type types into %q, called %q, on a kakel removed", id, title)
+	}
 }
 
 // Edit sends the window that asked the secret with its value, once,

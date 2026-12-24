@@ -94,6 +94,15 @@ type NetNewHub struct {
 	Heard, Missing []string
 	Since          string
 	Phones         bool
+	// Home is the old hub's name on the internet, "" for none, and
+	// Elsewhere what to do as it leads to another place than this
+	// computer's. AskWAN says the page asks for this place's address on the
+	// internet, as its router shows it, as that isn't known: WAN is what was
+	// typed, and WANSays what it is.
+	Home, Elsewhere string
+	AskWAN          bool
+	WAN             string
+	WANSays         NetPhoneLine
 }
 
 // NetHubAsk is a hub that nobody this kakel trusts for it named.
@@ -108,6 +117,12 @@ type becoming struct {
 	// since is when the old hub was last reached, zero when unknown.
 	since time.Time
 	heard map[string]bool
+	// oldAt is where the old hub's name leads, on the internet, once
+	// oldLooked; wan is this place's address as typed on the page, and askWAN
+	// says the page asks for it. saidElsewhere is what was logged of it.
+	oldAt              []netip.Addr
+	oldLooked, askWAN  bool
+	wan, saidElsewhere string
 }
 
 // Waits of a new hub. Tests shorten them.
@@ -160,6 +175,8 @@ func (a *app) handleNewHub(in any) bool {
 		a.hubMoveHere()
 	case NetworkHubAnswer:
 		a.hubAnswer(in)
+	case NetworkNewHubWAN:
+		a.newHubWAN(in.WAN)
 	case NetworkHeal:
 		a.networkHeal(in.Sheet)
 	default:
@@ -313,6 +330,7 @@ func (a *app) newHubStart() {
 	}
 	a.netProblem("newhub", nil)
 	log.Printf("hub: starting to take the place of %s: gathering", b.name)
+	a.hubLookOld(b)
 	// Somebody else may be the hub already, or be about to.
 	m := a.net.m
 	go a.netAskNewHubs(a.net.ctx, m)
@@ -420,19 +438,7 @@ func (a *app) newHubGo(in NetworkNewHubGo) {
 				return
 			}
 			a.sheetListAsk(look, "Who stays in "+hubNetName(a.net.info.Name)+"?", "Make this computer the hub", false, func(look netmember.SheetLook) {
-				if a.hub.becoming != b || a.net.busy != "" {
-					return
-				}
-				a.sheetWithKeys("Couldn't make this computer the hub", look, func(keys sheetKeys) {
-					if a.hub.becoming != b || a.net.busy != "" {
-						return
-					}
-					a.newHubSign(b, &look, keys, func(step func(context.Context, *netmember.Member, ed25519.PrivateKey, *network.RecoveryCode) error, done func(error)) {
-						a.net.busy = newHubBusy
-						a.netStep(func(ctx context.Context) error { return step(ctx, m, nil, &code) }, done)
-					})
-				}, func() {})
-				a.showNetwork()
+				a.newHubSheet(b, m, code, look)
 			}, func() {})
 		})
 		return
@@ -466,11 +472,31 @@ func (a *app) newHubGo(in NetworkNewHubGo) {
 
 const newHubBusy = "Making this computer the hub…"
 
+// newHubSheet goes on becoming the hub with code, and look, the list the
+// recovery sheet signs, as its user ticked it.
+func (a *app) newHubSheet(b *becoming, m *netmember.Member, code network.RecoveryCode, look netmember.SheetLook) {
+	if a.hub.becoming != b || a.net.busy != "" {
+		return
+	}
+	a.sheetWithKeys("Couldn't make this computer the hub", look, func(keys sheetKeys) {
+		if a.hub.becoming != b || a.net.busy != "" {
+			return
+		}
+		a.newHubSign(b, &look, keys, func(step func(context.Context, *netmember.Member, ed25519.PrivateKey, *network.RecoveryCode) error, done func(error)) {
+			a.net.busy = newHubBusy
+			a.netStep(func(ctx context.Context) error { return step(ctx, m, nil, &code) }, done)
+		})
+	}, func() {})
+	a.showNetwork()
+}
+
 // newHubSign is newHubGo's signing, run by run, off the program's
 // goroutine. look is the list the recovery sheet signs, nil without one, and keys
 // what it lets this computer in to the synced secrets with.
 func (a *app) newHubSign(b *becoming, look *netmember.SheetLook, keys sheetKeys, run func(step func(context.Context, *netmember.Member, ed25519.PrivateKey, *network.RecoveryCode) error, done func(error))) {
 	srv, port, me, m0 := a.hub.srv, a.hub.port, a.net.info.Device, a.net.m
+	// Who goes, of those who could open the synced secrets: the list unticked.
+	readers, gone := a.secretsHad(), []string(nil)
 	var lost netmember.Lost
 	var problems []string
 	a.netProblem("newhub", nil)
@@ -495,12 +521,13 @@ func (a *app) newHubSign(b *becoming, look *netmember.SheetLook, keys sheetKeys,
 		if code != nil {
 			admin = keys.Admin
 		}
+		readers = secretsReadersOf(m, me, readers)
 		if err := m.TakeOverHub(ctx, netmember.TakeOverHub{Old: b.old.Address, Hub: rl, Admin: admin, Code: code, Look: look, Lost: &lost,
 			Vault: keys.Vault, OldVaults: keys.Old, Nobody: keys.nobody, Problems: &problems}); err != nil {
 			a.hubKeepQuietly(func(k *hubKept) { k.On = false })
 			return err
 		}
-		signed = true
+		signed, gone = true, goneFrom(m, readers)
 		if now, _ := m.Roster(); now != nil {
 			if own := now.RelayByPin(rl.Pin); own != nil {
 				a.hubOnLoopback(m, *own, port)
@@ -525,17 +552,20 @@ func (a *app) newHubSign(b *becoming, look *netmember.SheetLook, keys sheetKeys,
 			a.netProblem("newhub", err)
 			return
 		}
+		elsewhere := a.hubElsewhere(b)
+		a.hubMovedHere(b)
 		a.hub.becoming = nil
 		if err != nil {
 			log.Printf("hub: the network names this computer the hub, but it can't serve yet: %v", err)
 			a.hubClose()
 			a.failed("The hub here didn't start", "The network names this computer its hub now. Turn the hub on in Settings › Network. "+capital(err.Error()))
 		}
-		a.newHubIs(m0, r, b.old, b.name)
+		a.newHubIs(m0, r, b.old, b.name, elsewhere != "")
 		a.sheetSaidLost(lost)
 		a.sheetTrouble(problems)
+		a.secretsGoneCouldRead(readers, gone)
 		if code, ok := m0.NewCode(); ok {
-			sheet := &newSheet{old: b.name, phones: a.phonesRescan()}
+			sheet := &newSheet{old: b.name, phones: a.phonesRescan(), elsewhere: elsewhere}
 			if d := b.old.Hub.Device; d != "" {
 				if _, in := r.Device(d); in {
 					sheet.oldDevice = d
@@ -558,7 +588,8 @@ func (a *app) sheetTrouble(problems []string) {
 }
 
 // newHubIs follows the roster r that names this kakel the hub.
-func (a *app) newHubIs(m *netmember.Member, r *network.Roster, old network.Relay, oldName string) {
+// elsewhere says it is in another place than the old one.
+func (a *app) newHubIs(m *netmember.Member, r *network.Roster, old network.Relay, oldName string, elsewhere bool) {
 	log.Printf("hub: this computer is %s's hub now, in place of %s", netName(a.net.info), oldName)
 	if rl, named := a.hubNamed(r); named && a.hub.srv != nil {
 		a.hub.srv.SetHubHosts(rl.Hub.Hosts)
@@ -568,16 +599,31 @@ func (a *app) newHubIs(m *netmember.Member, r *network.Roster, old network.Relay
 	netmember.HubPool().Moved()
 	a.netWake()
 	a.hubTray()
-	a.worked("This computer is "+hubNetName(a.net.info.Name)+"'s hub now", a.hubForwardWords(old.Hub.Port), "")
+	says := a.hubForwardWords(old.Hub.Port)
+	if elsewhere {
+		says = a.hubForwardHere(old.Hub.Port)
+	}
+	a.worked("This computer is "+hubNetName(a.net.info.Name)+"'s hub now", says, "")
 }
 
 // hubForwardWords says what to do on the router.
 func (a *app) hubForwardWords(port int) string {
+	return "On your router, forward UDP port " + strconv.Itoa(port) + " to " + hubForwardTo(port) + ", and no longer to the old hub."
+}
+
+// hubForwardHere is hubForwardWords for a hub in another place than the old
+// one: the router there is another.
+func (a *app) hubForwardHere(port int) string {
+	return "On the router here, forward UDP port " + strconv.Itoa(port) + " to " + hubForwardTo(port) + "."
+}
+
+// hubForwardTo is the computer a port forward to the hub here leads to.
+func hubForwardTo(port int) string {
 	to := "this computer"
 	if at := hubAtHome(port); at != "" {
 		to += ", " + at
 	}
-	return "On your router, forward UDP port " + strconv.Itoa(port) + " to " + to + ", and no longer to the old hub."
+	return to
 }
 
 // hubKeepQuietly is hubKeep off the program's goroutine: what it can't
@@ -691,7 +737,7 @@ func (a *app) hubMoveWent(m *netmember.Member, old network.Relay, name string, e
 		a.failed(what, rerr.Error())
 		return
 	}
-	a.newHubIs(m, r, old, name)
+	a.newHubIs(m, r, old, name, false)
 	a.hubMoveEnds(m)
 }
 
@@ -1247,12 +1293,14 @@ func (a *app) networkHealAs(m *netmember.Member, code network.RecoveryCode, look
 	srv := a.hub.srv
 	var lost netmember.Lost
 	var problems []string
+	me, readers, gone := a.net.info.Device, a.secretsHad(), []string(nil)
 	a.netStep(func(ctx context.Context) error {
+		readers = secretsReadersOf(m, me, readers)
 		out, err := m.HealSplit(ctx, code, &look, keys.Unlocked, keys.nobody)
 		if err != nil {
 			return err
 		}
-		lost, problems = out.Lost, out.Problems
+		lost, problems, gone = out.Lost, out.Problems, devicesOf(out.Gone)
 		if r, err := m.Roster(); err == nil && srv != nil {
 			if _, named := a.hubNamed(r); named {
 				// The hub here takes it from its own kakel.
@@ -1277,6 +1325,7 @@ func (a *app) networkHealAs(m *netmember.Member, code network.RecoveryCode, look
 		}
 		a.sheetSaidLost(lost)
 		a.sheetTrouble(problems)
+		a.secretsGoneCouldRead(readers, gone)
 		a.net.split = nil
 		if sp, parted := m.Split(); parted {
 			a.net.split = &sp
@@ -1460,6 +1509,7 @@ func (a *app) newHubState(n *NetworkState) {
 		}
 		slices.Sort(nh.Heard)
 		slices.Sort(nh.Missing)
+		a.newHubWhere(b, nh)
 		n.NewHub = nh
 	}
 	if sp := a.net.split; sp != nil {

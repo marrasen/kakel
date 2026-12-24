@@ -349,6 +349,7 @@ func (a *app) secretsLooked(m *netmember.Member, out secretsLooked) {
 		s.err = nil
 		if out.rep.Waiting == 0 && out.rep.WaitHere == 0 && !a.secretsUnsent() && a.secretsSetAside() == 0 {
 			s.checked = time.Now()
+			a.secretsCameHere()
 			for _, id := range s.had {
 				if a.net.online[id] {
 					if s.same == nil {

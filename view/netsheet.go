@@ -110,15 +110,24 @@ func (t *networkTab) sheetPage() gunim.Node {
 		u.Invalidate()
 	})
 	parts := []gunim.Node{ntHead(title), widget.NewLabel(about), panel.node}
+	if s.Elsewhere != "" {
+		// The sheet says where the hub is found, and that is the old place.
+		elsewhere := widget.NewLabel(s.Elsewhere)
+		elsewhere.Color = widget.ToastWarningInk
+		parts = append(parts, elsewhere)
+	}
 	if s.Phones != "" {
 		parts = append(parts, widget.NewLabel("Your phones need new codes: "+s.Phones+". Choose Show the codes again… from each one's menu under Phones."))
 	}
+	// It shrinks out once the old one is removed.
+	var removeAt *widget.Fold
 	if s.OldDevice != "" {
 		remove := widget.NewButton("Remove " + s.Old + " from the network…")
 		remove.Kind, remove.Icon = widget.ButtonQuietDanger, icon.Trash2
 		remove.OnClick = func(*gunim.UI) gunim.Intent { return app.NetworkRemove{Device: s.OldDevice} }
-		parts = append(parts, faintLabel("Was "+s.Old+" stolen, or is it gone for good? Remove it, and what it knows opens nothing. Later, do it from its card."),
-			buttons(remove))
+		removeAt = widget.NewFold(ntColumn(faintLabel("Was "+s.Old+" stolen, or is it gone for good? Remove it, and what it knows opens nothing. Later, do it from its card."),
+			buttons(remove)), true)
+		parts = append(parts, removeAt)
 	}
 	// What went wrong making the network, as when this computer couldn't keep
 	// its copy: the sheet is how to get it back.
@@ -133,6 +142,9 @@ func (t *networkTab) sheetPage() gunim.Node {
 	t.sync = func(n app.NetworkState, u *gunim.UI) {
 		panel.show(n.Sheet, u)
 		note.show("create", n, u)
+		if removeAt != nil {
+			removeAt.SetOpen(n.Sheet != nil && n.Sheet.OldDevice != "", u)
+		}
 	}
 	return ntColumn(append(parts, note.fold, buttons(go1...))...)
 }

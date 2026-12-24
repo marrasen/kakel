@@ -59,6 +59,9 @@ type NetSheet struct {
 	// Old is the kakel that was the hub, with its device ID, "" for a hub
 	// that was no kakel's. Phones names the phones that need new codes.
 	Old, OldDevice, Phones string
+	// Elsewhere says what to do as the hub, taken over here, is in another
+	// place than the one its name leads to.
+	Elsewhere string
 }
 
 // NetSheetAge is how the recovery sheet on paper stands, and the backup file.
@@ -76,8 +79,8 @@ type NetSheetAge struct {
 
 // newSheet is what the page of a new recovery sheet says besides.
 type newSheet struct {
-	old, oldDevice, phones string
-	first, again           bool
+	old, oldDevice, phones, elsewhere string
+	first, again                      bool
 	// facts are what the sheet says of a network whose copy this kakel lost as
 	// it was made.
 	facts network.SheetFacts
@@ -128,6 +131,13 @@ func (a *app) sheetState() *NetSheet {
 	out := &NetSheet{Lines: s.Lines(), Text: s.Text(), Opens: s.Opens()}
 	if n := a.net.sheet; n != nil {
 		out.First, out.Again, out.Old, out.OldDevice, out.Phones = n.first, n.again, n.old, n.oldDevice, n.phones
+		out.Elsewhere = n.elsewhere
+		if r := a.net.roster; out.OldDevice != "" && r != nil {
+			if _, in := r.Device(out.OldDevice); !in {
+				// Removed already: nothing to offer.
+				out.OldDevice = ""
+			}
+		}
 	}
 	return out
 }

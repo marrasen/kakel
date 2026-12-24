@@ -690,33 +690,14 @@ func (a *app) netRemove(rm *removal, req netmember.RemoveRequest, fresh ...phone
 		}
 	}
 	takeOut := a.netCarriedOut(going)
-	// Who could read the synced secrets before: each of them that goes
-	// could read them all.
-	// The roster in the store says it as it is when the removal starts: what
-	// the last look saw, and the roster the page shows, may be from before one
-	// was given the key.
-	me := a.net.info.Device
-	var readers []string
-	if a.sync.stand.Here {
-		readers = readersBut(a.sync.stand.Readers, me)
-	}
+	me, readers := a.net.info.Device, a.secretsHad()
 	var out netmember.Removal
 	var look *netmember.SheetLook
 	var behind error
 	var fates []phoneFate
 	a.netStep(func(ctx context.Context) (err error) {
 		takeOut(ctx)
-		if r, rerr := m.Roster(); rerr == nil {
-			var now []string
-			for _, rd := range r.SecretsReaders() {
-				now = append(now, rd.Device)
-			}
-			if slices.Contains(now, me) {
-				readers = slices.Compact(slices.Sorted(slices.Values(append(readers, readersBut(now, me)...))))
-			}
-		} else {
-			log.Printf("network: read who could open the synced secrets before the removal: %v", rerr)
-		}
+		readers = secretsReadersOf(m, me, readers)
 		switch {
 		case rm.d.ID != "":
 			out, err = m.Remove(ctx, req)
@@ -772,15 +753,7 @@ func (a *app) netRemove(rm *removal, req netmember.RemoveRequest, fresh ...phone
 			a.failed("Couldn't remove "+rm.name, capital(err.Error()))
 		default:
 			a.removalDone(rm, req, out)
-			var read []string
-			for _, d := range out.Gone {
-				if slices.Contains(readers, d.ID) {
-					read = append(read, a.kakelCalled(d.ID))
-				}
-			}
-			if len(read) > 0 {
-				a.secretsCouldRead(wordsAnd(read))
-			}
+			a.secretsGoneCouldRead(readers, devicesOf(out.Gone))
 			a.secretsLook()
 		}
 	})

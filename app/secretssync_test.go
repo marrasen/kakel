@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/marrasen/kakel/netmember"
+	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/secrets"
 )
 
@@ -285,7 +286,8 @@ func TestARemovedComputerLeavesAListToChangeThatEditTicksOff(t *testing.T) {
 	q := removeClick(t, desk, lap.net.info.Device)
 	desk.handle(asIs(q, "", nil, nil))
 	told := answerAsk(t, name+" is removed from Home", AskAnswered{Yes: false}, desk, lap)
-	if !strings.Contains(told.Text, "Change the important ones") || told.Yes != "Show" {
+	if !strings.Contains(told.Text, "Change the important ones") || told.Yes != "Show" ||
+		!strings.Contains(told.Text, "If it was stolen or lost, or you don't know who has it now") || !strings.Contains(told.Text, "If it only broke") {
 		t.Errorf("the question is %+v", told)
 	}
 	c := desk.st.Secrets.Sync.Change
@@ -679,4 +681,89 @@ func TestTurningItOnFromAnOldLookSaysWhoMayOpenThemChanged(t *testing.T) {
 		office.secretsLook()
 		return asksAbout(desk, lap).ID != 0 && asksAbout(office, lap).ID != 0 && lap.st.Secrets.Sync.Words != ""
 	}, all...)
+}
+
+// The desktop, the hub, which could read the synced secrets, is stolen. The
+// laptop takes the hub over with the recovery sheet, and unticks it under Who
+// stays in Home?: it lists what the desktop could read, as Remove from network…
+// does (#475).
+func TestAHubTakenOverListsWhatTheOneLeftOutCouldRead(t *testing.T) {
+	desk, lap := syncedPair(t)
+	code, gone := desk.st.Network.Code, desk.net.info.Device
+	if code == "" {
+		t.Fatal("the test has no recovery code")
+	}
+	name := lap.kakelCalled(gone)
+	desk.hubClose()
+	desk.net.stop()
+	waitAll(t, "the laptop to lose the hub", func() bool { lap.showNetwork(); return !lap.st.Network.Reached }, lap)
+	lap.handle(NetworkNewHub{})
+	b, m := lap.hub.becoming, lap.net.m
+	sheet, err := network.ParseRecoveryCode(code)
+	if b == nil || err != nil {
+		t.Fatalf("not becoming the hub: %v", err)
+	}
+	// As the list is ticked under Who stays in Home?
+	lap.sheetLook(m, b.old.Address, func(look netmember.SheetLook, err error) {
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		look.Drop(gone)
+		lap.newHubSheet(b, m, sheet, look)
+	})
+	told := answerAsk(t, name+" is removed from Home", AskAnswered{Yes: false}, lap)
+	if !strings.Contains(told.Text, "Change the important ones") || told.Yes != "Show" {
+		t.Errorf("the question is %+v", told)
+	}
+	c := lap.st.Secrets.Sync.Change
+	if c == nil || c.Device != name || !slices.ContainsFunc(c.Items, func(it ChangeItem) bool { return it.Name == "Bank" }) {
+		t.Fatalf("the list is %+v", c)
+	}
+	if _, in := lap.net.roster.Device(gone); in {
+		t.Error("the desktop is still in the network")
+	}
+}
+
+// On a computer that recovered the network, the synced secrets come after the
+// question: the list waits for them, and is filled once a settling after a sync
+// left nothing waiting (#475).
+func TestTheListWaitsForTheSecretsAfterARecovery(t *testing.T) {
+	desk, lap := syncedPair(t)
+	desk.secretsCouldReadAs("robin-office", true)
+	answerAsk(t, "robin-office is removed from "+netName(desk.net.info), AskAnswered{}, desk, lap)
+	if c := desk.secretsChangeState(); c != nil {
+		t.Fatalf("the list is filled before the secrets came: %+v", c)
+	}
+	waitAll(t, "the list", func() bool {
+		desk.secretsLook()
+		c := desk.secretsChangeState()
+		return c != nil && slices.ContainsFunc(c.Items, func(it ChangeItem) bool { return it.Name == "Bank" })
+	}, desk, lap)
+}
+
+// A computer let in to the synced secrets isn't warned about itself: the news
+// that it may open them is for the others (#475).
+func TestAComputerIsNotWarnedAboutItself(t *testing.T) {
+	desk, lap := syncedPair(t)
+	me := lap.net.info.Device
+	waitAll(t, "the laptop told of the change", func() bool {
+		r := lap.net.roster
+		if r == nil || r.Secrets == nil {
+			return false
+		}
+		_, in := r.Secrets.Reader(me)
+		return in && slices.Equal(lap.net.told, r.Hash())
+	}, desk, lap)
+	// Both are called the same in a test: told apart by key.
+	d, _ := lap.net.roster.Device(me)
+	self := lap.kakelTold(me)
+	if !strings.Contains(self, startOfKey(d)) {
+		t.Fatalf("the laptop is called %q", self)
+	}
+	for _, n := range lap.st.Notices {
+		if strings.HasPrefix(n.Title, self+" may open your synced passwords") {
+			t.Errorf("the laptop is told %+v", n)
+		}
+	}
 }

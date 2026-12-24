@@ -328,9 +328,25 @@ func (a *app) hubAt(addr, at string) {
 		ctx, cancel := context.WithTimeout(a.ctx, answerWithinApp)
 		defer cancel()
 		err := netmember.TryHubAt(ctx, m, rl, hostPort)
+		moved := false
+		if err != nil {
+			// Another computer may have taken the hub's place there, in
+			// another place, with a certificate of its own: it hands the
+			// roster that names it over (#475).
+			a.netAskNewHubs(ctx, m)
+			if now, rerr := m.Roster(); rerr == nil && now.RelayByPin(rl.Pin) == nil {
+				moved, err = true, nil
+			}
+		}
 		a.events <- func() {
 			if a.net.hubTrying == addr {
 				a.net.hubTrying = ""
+			}
+			if moved {
+				log.Printf("network: a new hub answered at %s, in place of the one at %s", hostPort, rl.Where())
+				a.worked("The hub answered at "+hostPort, "Another computer is the hub now, and this one found it there.", "")
+				a.showNetwork()
+				return
 			}
 			if err != nil {
 				a.failed(what, err.Error())

@@ -2,10 +2,13 @@ package app
 
 import (
 	"fmt"
+	"log"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/marrasen/kakel/netmember"
+	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/secrets"
 	"github.com/marrasen/kakel/words"
 )
@@ -33,6 +36,9 @@ type changeList struct {
 	Removed int      `json:"removed,omitempty"`
 	Filled  int      `json:"filled,omitempty"`
 	Gone    []string `json:"gone,omitempty"`
+	// Wait says that the synced secrets aren't here yet, as on a computer
+	// that recovered the network: the list is filled once they came.
+	Wait bool `json:"wait,omitempty"`
 }
 
 // who are the computers removed, as said.
@@ -101,11 +107,15 @@ func (a *app) couldRead(it SecretItem) bool {
 // read, those under Recently deleted too. One removed while the list is there
 // adds to it. It is called on the program's goroutine, once the removal
 // stands.
-func (a *app) secretsCouldRead(name string) {
+func (a *app) secretsCouldRead(name string) { a.secretsCouldReadAs(name, false) }
+
+// secretsCouldReadAs is secretsCouldRead, and wait says that the synced secrets
+// come here later: the list is filled once they did (secretsCameHere).
+func (a *app) secretsCouldReadAs(name string, wait bool) {
 	a.secretsLocalRead()
 	c := a.sync.local.Change
 	if c == nil {
-		c = &changeList{At: time.Now()}
+		c = &changeList{At: time.Now(), Wait: wait}
 		a.sync.local.Change = c
 	} else {
 		c.Last = time.Now()
@@ -118,6 +128,7 @@ func (a *app) secretsCouldRead(name string) {
 			}
 		}
 	}
+	c.Wait = c.Wait || wait
 	c.Removed = c.removals() + 1
 	if !slices.Contains(c.Devices, name) {
 		c.Devices = append(c.Devices, name)
@@ -146,8 +157,12 @@ func (a *app) secretsCouldRead(name string) {
 	if keys > 0 {
 		change = "Replace the SSH keys first: make new ones, and take the old ones off your servers. Then change the important passwords."
 	}
+	// Only where somebody else may have it: one that only broke reads nothing
+	// any more (#475).
 	q := Ask{Title: name + " is removed from " + netName(a.net.info), Yes: "Show", No: "Close", Wide: true,
-		Text: "It could read " + what + ". " + change + "\n\nSecrets keeps the list until you are done."}
+		Text: "It could read " + what + ". If it was stolen or lost, or you don't know who has it now, somebody else may read them too. " + change +
+			"\n\nIf it only broke, and nobody else can have it, there is nothing to change: tick All of them are changed in the list." +
+			"\n\nSecrets keeps the list until you are done."}
 	go func() {
 		ans, err := a.ask(a.ctx, q)
 		if err != nil || !ans.Yes {
@@ -155,6 +170,99 @@ func (a *app) secretsCouldRead(name string) {
 		}
 		a.toLoop(a.showSecretsChange)
 	}()
+}
+
+// secretsHad are the other computers that may open the synced secrets, as the
+// program's goroutine knows it, when this one may too: for secretsReadersOf.
+func (a *app) secretsHad() []string {
+	if !a.sync.stand.Here {
+		return nil
+	}
+	return readersBut(a.sync.stand.Readers, a.net.info.Device)
+}
+
+// secretsReadersOf are had and the other computers that m's roster lets open the
+// synced secrets now, when it lets this one, me, too: each of them that goes
+// could read them all. The roster in the store says it as it is when the change
+// starts: what the last look saw, and the roster the page shows, may be from
+// before one was given the key. It runs off the program's goroutine, before a
+// change that may drop computers: a removal, a hub taken over, a split settled or
+// a recovery.
+func secretsReadersOf(m *netmember.Member, me string, had []string) []string {
+	readers := slices.Clone(had)
+	r, err := m.Roster()
+	if err != nil {
+		log.Printf("network: read who could open the synced secrets before the change: %v", err)
+		return readers
+	}
+	var now []string
+	for _, rd := range r.SecretsReaders() {
+		now = append(now, rd.Device)
+	}
+	if slices.Contains(now, me) {
+		readers = append(readers, readersBut(now, me)...)
+	}
+	return slices.Compact(slices.Sorted(slices.Values(readers)))
+}
+
+// goneFrom are those of ids that the roster of m names no more, off the
+// program's goroutine.
+func goneFrom(m *netmember.Member, ids []string) []string {
+	r, err := m.Roster()
+	if err != nil {
+		log.Printf("network: read who is in the network after the change: %v", err)
+		return nil
+	}
+	return slices.DeleteFunc(slices.Clone(ids), func(id string) bool { _, in := r.Device(id); return in })
+}
+
+// devicesOf are the IDs of ds.
+func devicesOf(ds []network.Device) []string {
+	var out []string
+	for _, d := range ds {
+		out = append(out, d.ID)
+	}
+	return out
+}
+
+// secretsGoneCouldRead starts the list of what those of gone, the computers that
+// went out of the network, could read, for each that was among readers: the same
+// list and question, however it went.
+func (a *app) secretsGoneCouldRead(readers, gone []string) {
+	a.secretsGoneCouldReadAs(readers, gone, false)
+}
+
+// secretsGoneCouldReadWait is secretsGoneCouldRead on a computer that the synced
+// secrets come to after it, as one that recovered the network.
+func (a *app) secretsGoneCouldReadWait(readers, gone []string) {
+	a.secretsGoneCouldReadAs(readers, gone, true)
+}
+
+func (a *app) secretsGoneCouldReadAs(readers, gone []string, wait bool) {
+	var read []string
+	for _, id := range gone {
+		if slices.Contains(readers, id) {
+			read = append(read, a.kakelCalled(id))
+		}
+	}
+	if len(read) > 0 {
+		log.Printf("network: %s could open the synced passwords, notes and SSH keys before it went: Secrets lists them to change", wordsAnd(read))
+		a.secretsCouldReadAs(wordsAnd(read), wait)
+	}
+}
+
+// secretsCameHere fills the list that waited for the synced secrets, once a
+// settling after a sync with a hub left nothing waiting.
+func (a *app) secretsCameHere() {
+	a.secretsLocalRead()
+	c := a.sync.local.Change
+	if c == nil || !c.Wait || !a.netSynced1() {
+		return
+	}
+	c.Wait = false
+	a.secretsChangeFill()
+	a.secretsLocalSave()
+	a.secretsSyncShown()
 }
 
 // showSecretsChange opens Secrets on the list.
@@ -173,7 +281,7 @@ func (a *app) showSecretsChange() {
 // as they are.
 func (a *app) secretsChangeFill() {
 	c := a.sync.local.Change
-	if c == nil || !a.st.Secrets.Open {
+	if c == nil || !a.st.Secrets.Open || c.Wait {
 		return
 	}
 	on := map[string]bool{}
@@ -216,7 +324,7 @@ func (a *app) secretsChangeFill() {
 func (a *app) secretsChangeState() *SecretsChange {
 	a.secretsLocalRead()
 	c := a.sync.local.Change
-	if c == nil || !a.st.Secrets.Open {
+	if c == nil || !a.st.Secrets.Open || c.Wait {
 		return nil
 	}
 	a.secretsChangeFill()

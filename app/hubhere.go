@@ -98,6 +98,9 @@ type NetHubHere struct {
 	// Starting says it asks whether another computer took its place,
 	// before it runs.
 	Starting bool
+	// Moved is who hasn't come to it, taken over in another place, since
+	// it is known by another name: nil for nobody.
+	Moved *NetHubMoved
 }
 
 // NetHubPlan is what making a network with the hub here would take, for
@@ -203,6 +206,12 @@ type hubKept struct {
 	// Handing is since when the hub, which gave its place up, waits for the
 	// new one to read what it holds, so the wait goes on after a restart.
 	Handing time.Time `json:"handing,omitzero"`
+	// MovedFrom is the name the hub was found by when this computer took
+	// it over in another place, MovedAt when, and Came the computers that
+	// came to it since (hubelsewhere.go).
+	MovedFrom string    `json:"movedFrom,omitempty"`
+	MovedAt   time.Time `json:"movedAt,omitzero"`
+	Came      []string  `json:"came,omitempty"`
 }
 
 // hubFile and hubLockFile are the files the hub's folder holds beside
@@ -1371,6 +1380,7 @@ func (a *app) hubState() *NetHubHere {
 		h.Port = rl.Hub.Port
 	}
 	h.At = hubAtHome(h.Port)
+	h.Moved = a.hubMovedState()
 	if a.hub.hold != nil {
 		var err error
 		h.Held, h.Battery, err = a.hub.hold.State()

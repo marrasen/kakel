@@ -144,6 +144,36 @@ func (s *NetworkServer) saw(a netip.Addr, id string) *AwayIn {
 	return in
 }
 
+// awayEvery is how often the address of a kakel's connection is looked at.
+// Tests shorten it.
+var awayEvery = 5 * time.Second
+
+// watchMoves notes a visit each time the kakel with key comes from another
+// address on its connection, as remote gives it, until done: QUIC moves the
+// connection with a laptop that goes from home to a phone's hotspot, and it isn't
+// made anew, but it comes from outside all the same (#475).
+func (s *NetworkServer) watchMoves(remote func() net.Addr, key ed25519.PublicKey, done <-chan struct{}) {
+	was := addrOf(remote())
+	t := time.NewTicker(awayEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-t.C:
+		}
+		a := remote()
+		if now := addrOf(a); now == was || !now.IsValid() {
+			continue
+		} else {
+			was = now
+		}
+		if in := s.sawFrom(a, key); in != nil {
+			s.logf("hub: a kakel's connection moved to an address out on the internet")
+		}
+	}
+}
+
 // The hub sees where a kakel comes from, and not which of home's addresses it
 // called: the router writes the hub's own in its place. So the kakel says it, on a
 // QUIC stream of one way, as it has connected. An older hub takes no such stream,

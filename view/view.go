@@ -2912,6 +2912,13 @@ func titleIn(list []machines.Info, p app.Pane) string {
 		return p.Title + " on " + p.From
 	case p.Machine == "":
 		return p.Title
+	case p.Gone != "" && !slices.ContainsFunc(list, func(m machines.Info) bool { return m.ID == p.Machine }):
+		// Its kakel was removed from the network, and from the list: the
+		// tab still says where it ran.
+		if strings.Contains(p.Title, p.Gone) {
+			return p.Title
+		}
+		return p.Title + " on " + p.Gone
 	case p.Kind == app.KindFileManager:
 		return captionIn(list, p) + ": " + p.Title
 	case p.Kind != app.KindTerminal || !slices.ContainsFunc(list, func(m machines.Info) bool { return m.ID == p.Machine && m.Window }):
