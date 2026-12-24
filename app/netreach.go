@@ -511,7 +511,10 @@ func (a *app) netStay(ctx context.Context, m *netmember.Member, st *netStayHere)
 		Down: func() { open.Store(false); a.netReached(m, addr, false, nil) },
 		Lost: func(err error) {
 			open.Store(false)
-			if err != nil {
+			if lost, ok := errors.AsType[*relay.HubLostError](err); ok {
+				// The words shown name no cause: the log keeps it.
+				log.Printf("network: the hub at %s: %v (%v)", st.rl.Where(), err, lost.Err)
+			} else if err != nil {
 				log.Printf("network: the hub at %s: %v", st.rl.Where(), err)
 			}
 			a.events <- func() {
