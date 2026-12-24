@@ -1,6 +1,7 @@
 package view
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -8,10 +9,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/marrasen/gunim"
 	"github.com/marrasen/gunim/access"
 	"github.com/marrasen/gunim/geom"
 	"github.com/marrasen/gunim/gunimtest"
 	"github.com/marrasen/gunim/icon"
+	"github.com/marrasen/gunim/widget"
 
 	"github.com/marrasen/kakel/app"
 	"github.com/marrasen/kakel/machines"
@@ -476,5 +479,113 @@ func TestTheCardsSayThatTheHubCantBeReached(t *testing.T) {
 	settle()
 	if got := desk.info.sub; got != "laptop or desktop · online" {
 		t.Errorf("the hub back, the card says %q", got)
+	}
+}
+
+// The palette lists the kakels of the network that no machine line has,
+// each opening a window on it, from its line and from its chip, as the
+// card's Open Window does. This kakel has none.
+func TestThePaletteOpensWindowsOnTheKakels(t *testing.T) {
+	win, _, publish := windowStageOf(t, geom.Sz(1100, 700))
+	publish(kakelsState(time.Now()))
+	settle()
+	at := func(title string) int {
+		return slices.IndexFunc(win.palette.Items, func(it widget.PaletteItem) bool { return it.Title == title })
+	}
+	if at("laptop") >= 0 {
+		t.Fatal("the palette lists this kakel")
+	}
+	desk, nas := at("desktop-win"), at("nas")
+	if desk < 0 || nas < 0 {
+		t.Fatal("the palette lists no line for each kakel")
+	}
+	if it := win.palette.Items[desk]; !slices.Equal(it.Chips, []string{"Open Window"}) || it.Detail != "your kakel, in your network" {
+		t.Fatalf("the desktop's line is %+v", it)
+	}
+	if it := win.palette.Items[nas]; it.Detail != "your server, in your network" || !slices.Contains(it.Also, "open window") {
+		t.Fatalf("the server's line is %+v", it)
+	}
+	drain()
+	win.palette.OnPick(desk, lastUI)
+	frames(1)
+	if in := nextIntentOr(); in != (app.OpenKakel{Device: "d2"}) {
+		t.Fatalf("its line sent %#v", in)
+	}
+	drain()
+	win.palette.OnChip(nas, 0, lastUI)
+	frames(1)
+	if in := nextIntentOr(); in != (app.OpenKakel{Device: "d3"}) {
+		t.Fatalf("its chip sent %#v", in)
+	}
+	// A kakel added later has its line once it is there.
+	st := kakelsState(time.Now())
+	st.Network.Devices = append(st.Network.Devices, app.NetDevice{ID: "d4", Name: "office", Role: "admin", Machine: machines.NetID("d4")})
+	publish(st)
+	settle()
+	if at("office") < 0 {
+		t.Fatal("a kakel let in later has no line")
+	}
+}
+
+// Each row under Your kakels in Settings › Network has the menu of the
+// kakel's card in Machines: Open Window, Forward agent and Remove from
+// network…. This kakel's row has none.
+func TestTheKakelRowsInSettingsHaveTheCardsMenu(t *testing.T) {
+	win, _, publish := windowStageOf(t, geom.Sz(1100, 800))
+	st := kakelsState(time.Now())
+	st.Panes = append(st.Panes, app.Pane{ID: "p1", Kind: app.KindSettings, Title: "Settings"})
+	st.Layout, st.Focus, st.SettingsTab, st.SettingsAsked = boxLayout(&app.Box{Pane: "p1"}), "p1", app.SettingsTabNetwork, 1
+	st.Network.Admin = true
+	st.Network.Devices[1].ForwardAgent = true
+	publish(st)
+	settle()
+	rows := map[string]*kakelRow{}
+	walkNodes(win.settings.network.node, func(n gunim.Node) {
+		if r, ok := n.(*kakelRow); ok {
+			rows[r.name.Text] = r
+		}
+	})
+	me, desk, nas := rows["laptop · this kakel"], rows["desktop-win"], rows["nas"]
+	if me == nil || desk == nil || nas == nil {
+		t.Fatalf("the rows are %v", slices.Collect(maps.Keys(rows)))
+	}
+	if !me.more.Disabled {
+		t.Fatal("this kakel's row has a menu")
+	}
+	var labels []string
+	for _, it := range desk.more.Items() {
+		labels = append(labels, it.Label)
+	}
+	if !slices.Equal(labels, []string{"Open Window", "Forward agent", "Remove from network…"}) || desk.more.Disabled {
+		t.Fatalf("the desktop's menu is %q", labels)
+	}
+	if !desk.more.Items()[1].Checked || nas.more.Items()[1].Checked {
+		t.Fatal("Forward agent is not ticked where it is on")
+	}
+	if desk.more.Tooltip != "More for desktop-win" {
+		t.Fatalf("the menu is called %q", desk.more.Tooltip)
+	}
+	for i, want := range []gunim.Intent{app.OpenKakel{Device: "d3"}, app.NetworkForwardAgent{Device: "d3", On: true}, app.NetworkRemove{Device: "d3"}} {
+		if got := nas.more.OnPick(i, lastUI); got != want {
+			t.Errorf("item %d sent %#v", i, got)
+		}
+	}
+	// While the network is busy, nothing is removed.
+	st.Network.Busy = "Adding a hub…"
+	publish(st)
+	settle()
+	if !nas.more.Items()[2].Disabled {
+		t.Fatal("Remove from network… is there while the network is busy")
+	}
+}
+
+// Sharing says of a server that it can't open windows here, not that it
+// wasn't let in: it is in the network all the same.
+func TestSharingSaysWhatAServerMayDo(t *testing.T) {
+	if got := kakelMay(app.NetDevice{Role: "server"}); got != "a server: it can't open windows here" {
+		t.Errorf("a server: %q", got)
+	}
+	if got := kakelMay(app.NetDevice{Role: "admin", LetIn: true}); !strings.HasSuffix(got, ", by your network") {
+		t.Errorf("a laptop: %q", got)
 	}
 }

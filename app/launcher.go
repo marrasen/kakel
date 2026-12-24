@@ -11,6 +11,7 @@ import (
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/relay"
+	"github.com/marrasen/kakel/remote"
 	"github.com/marrasen/kakel/settings"
 	"github.com/marrasen/kakel/tunnel"
 	"github.com/marrasen/kakel/winkeys"
@@ -343,8 +344,27 @@ func (a *app) launchMachines() []LaunchMachine {
 		}
 		rest = append(rest, withDefault(lm))
 	}
+	// The kakels of the network, each with Open Window, as on its card.
+	for _, d := range a.st.Network.Devices {
+		if d.This || d.Machine == "" || slices.ContainsFunc(a.st.Saved, func(h remote.Host) bool { return machines.ID(h.ID) == d.Machine }) {
+			continue
+		}
+		lm := LaunchMachine{ID: d.Machine, Name: d.Name, Window: true, Note: "your kakel, in your network",
+			Actions: []LaunchAction{{ID: launchKakel, Title: "Open Window"}}}
+		if d.Role == "server" {
+			lm.Note = "your server, in your network"
+		}
+		if d.Online {
+			lm.Note += " · online"
+		}
+		rest = append(rest, lm)
+	}
 	return append(out, rest...)
 }
+
+// launchKakel is the launcher's action that opens a window on a kakel of
+// the network.
+const launchKakel = "kakel"
 
 // launchThings are what the launcher finds besides the machines: each
 // shell here, files and a terminal on each machine, the files of each
@@ -501,6 +521,12 @@ func (a *app) handleLaunch(in gunim.Intent) {
 		if name, ok := strings.CutPrefix(in.Action, "kept:"); ok {
 			// A window of its own, as it is on its kakel.
 			a.handle(OpenKeptWindow{Machine: in.Machine, Name: name})
+			return
+		}
+		if in.Action == launchKakel {
+			if device, ok := in.Machine.NetDevice(); ok {
+				a.handle(OpenKakel{Device: device})
+			}
 			return
 		}
 		if in.Action == "app:window" {
