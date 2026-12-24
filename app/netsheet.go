@@ -307,8 +307,9 @@ func fileName(name string) string {
 
 // saveWhere asks where to save a file called name, for a window of its own
 // goroutine, and gives the path to then on the program's. Where the system has
-// no dialog it is the user's home folder, under a name that nothing has.
-func (a *app) saveWhere(window int, title, what, name string, kinds driver.FileFilter, then func(path string)) {
+// no dialog it is the user's home folder, under a name that nothing has, and
+// home says so.
+func (a *app) saveWhere(window int, title, what, name string, kinds driver.FileFilter, then func(path string, home bool)) {
 	w := a.winByID(window)
 	if w == nil || w.gone {
 		a.failed(what, "The window is closed.")
@@ -317,7 +318,8 @@ func (a *app) saveWhere(window int, title, what, name string, kinds driver.FileF
 	c := w.c
 	go func() {
 		path, err := c.SaveFile(a.ctx, driver.SaveOptions{Title: title, Name: name, Filters: []driver.FileFilter{kinds}})
-		if noDialog(err) {
+		home := noDialog(err)
+		if home {
 			log.Printf("network: no dialog to save a file in, so it goes in the home folder: %v", err)
 			path, err = freeInHome(name)
 		}
@@ -326,11 +328,31 @@ func (a *app) saveWhere(window int, title, what, name string, kinds driver.FileF
 			case err != nil && !errors.Is(err, context.Canceled):
 				a.failed(what, reason(err))
 			case err == nil && path != "":
-				then(path)
+				then(path, home)
 			}
 			a.showNetwork()
 		})
 	}()
+}
+
+// savedWhere says where a sheet or backup was saved, at path. Saved in the
+// home folder, as with no dialog to ask, it says to move it: this computer
+// is the one it is to save the network from.
+func savedWhere(path string, home bool) string {
+	if home {
+		return "No dialog could open to ask where, so it is in your home folder: " + path +
+			". Move it to a USB stick or another computer now: it is there for when this one is lost."
+	}
+	return "It is in " + path + "."
+}
+
+// keepAway is what a backup's notice says after where it is, unless that
+// said it already.
+func keepAway(home bool) string {
+	if home {
+		return ""
+	}
+	return " Keep it away from this computer."
 }
 
 // noDialog reports whether err says that the system showed no file dialog:
@@ -377,7 +399,7 @@ func (a *app) sheetSave(in NetworkSheetSave) {
 	if !ok {
 		return
 	}
-	save := func(path string) {
+	save := func(path string, home bool) {
 		// Off the program's goroutine: a slow USB stick takes its time.
 		go func() {
 			err := saveWhole(path, []byte(s.Text()))
@@ -385,14 +407,14 @@ func (a *app) sheetSave(in NetworkSheetSave) {
 				if err != nil {
 					a.failed(what, reason(err))
 				} else {
-					a.worked("Recovery sheet saved", "It is in "+path+". Print it, and delete the file: whoever has it can take over your network.", "")
+					a.worked("Recovery sheet saved", savedWhere(path, home)+" Print it, and delete the file: whoever has it can take over your network.", "")
 				}
 				a.showNetwork()
 			})
 		}()
 	}
 	if in.Path != "" {
-		save(in.Path)
+		save(in.Path, false)
 		return
 	}
 	a.saveWhere(in.Window, "Save the recovery sheet", what, fileName("kakel recovery sheet "+hubNetName(s.Name))+".txt", sheetKind, save)
@@ -405,7 +427,7 @@ func (a *app) backupSave(in NetworkBackup) {
 	if m == nil || !m.Joined() || a.net.busy != "" {
 		return
 	}
-	save := func(path string) {
+	save := func(path string, home bool) {
 		if a.net.m != m {
 			return
 		}
@@ -423,14 +445,14 @@ func (a *app) backupSave(in NetworkBackup) {
 				a.failed(what, reason(err))
 				return
 			}
-			a.worked("Backup saved", "It is in "+path+". Keep it away from this computer. Only your recovery sheet opens it.", "")
+			a.worked("Backup saved", savedWhere(path, home)+keepAway(home)+" Only your recovery sheet opens it.", "")
 			if a.net.m == m {
 				a.sheetLooked(m)
 			}
 		})
 	}
 	if in.Path != "" {
-		save(in.Path)
+		save(in.Path, false)
 		return
 	}
 	a.saveWhere(in.Window, "Save a backup", what,

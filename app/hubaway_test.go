@@ -199,7 +199,7 @@ func TestWhatIsDoubtedOfTheName(t *testing.T) {
 		{"elsewhere, reached before", ips("8.8.8.8"), nil, hubKept{WAN: "8.8.4.4", Away: true}, "but your router showed 8.8.4.4"},
 		{"where they came in", ips("8.8.8.8"), nil, hubKept{WAN: "8.8.4.4", Away: true, Proven: "8.8.8.8"}, ""},
 		{"gone, reached before", nil, gone, hubKept{WAN: "8.8.4.4", Away: true, Proven: "8.8.4.4"}, "has no address"},
-		{"no internet", nil, errors.New("timeout"), hubKept{WAN: "8.8.4.4"}, "couldn't look up"},
+		{"no internet", nil, errors.New("timeout"), hubKept{WAN: "8.8.4.4"}, "isn't found"},
 		{"no internet, reached before", nil, errors.New("timeout"), hubKept{WAN: "8.8.4.4", Away: true}, ""},
 		{"at home", ips("192.168.1.20"), nil, hubKept{Away: true, Proven: "8.8.4.4"}, "Nobody outside"},
 		{"behind another router, reached", ips("8.8.4.4"), nil, hubKept{WAN: "10.20.0.7", Away: true, Proven: "8.8.4.4"}, ""},

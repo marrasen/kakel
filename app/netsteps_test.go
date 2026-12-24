@@ -147,6 +147,13 @@ func TestTheStepsMakeANetwork(t *testing.T) {
 	if len(a.st.Asks) != 0 {
 		t.Errorf("it asks %+v", a.st.Asks[0])
 	}
+	// The key made to lock the secrets is nothing to do: the Window Log
+	// has it, and no notice shows its path.
+	for _, title := range []string{"SSH key created for your secrets", "Secrets created"} {
+		if _, ok := lastNotice(a, title); ok {
+			t.Errorf("Create shows the notice %q", title)
+		}
+	}
 	// There is no way back from here.
 	a.handle(NetworkStepsGo{Draft: NetDraft{Name: "Other"}, Back: true})
 	a.handle(NetworkStepsClose{})
