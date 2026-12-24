@@ -70,3 +70,19 @@ func (m *Member) SecretsRefused() (device string, ok bool) {
 	}
 	return "", false
 }
+
+// SecretsRefusedBy says which computer that reads the secrets refused the
+// question named id (SecretsAsk.ID), by its device ID: ok is false while none
+// did, as far as the records held say.
+func (m *Member) SecretsRefusedBy(id string) (device string, ok bool) {
+	r, err := m.Roster()
+	if err != nil || id == "" {
+		return "", false
+	}
+	for d, b := range m.devices() {
+		if _, reads := r.Secrets.Reader(d); reads && slices.Contains(b.SecretsNo, id) {
+			return d, true
+		}
+	}
+	return "", false
+}

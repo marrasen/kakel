@@ -149,6 +149,9 @@ type secretsSync struct {
 	// SecretsAsk.ID: each closes once the computer that asked is let in,
 	// refused, or took it back, somewhere else too.
 	asked map[string]*giveAsked
+	// deciding are the questions that closed here, as their computer
+	// doesn't ask any more, while what decided it isn't here yet.
+	deciding []*giveAsked
 	// writes are those of secrets-sync.json under way.
 	writes localWrites
 	// putting counts the saves of secrets under way, off the program's
@@ -1055,10 +1058,19 @@ func (a *app) secretsAskGive(m *netmember.Member) {
 			g.done()
 			delete(a.sync.asked, key)
 			if !g.here {
-				a.secretsAnsweredElsewhere(g)
+				g.id, g.since = key, time.Now()
+				a.sync.deciding = append(a.sync.deciding, g)
+				time.AfterFunc(secretsDecideWait+time.Second, func() {
+					a.toLoop(func() {
+						if a.net.m == m {
+							a.secretsDecided(m)
+						}
+					})
+				})
 			}
 		}
 	}
+	a.secretsDecided(m)
 	if !a.sync.stand.Here || a.sync.stand.Unagreed || a.secrets == nil || !a.st.Secrets.Open {
 		return
 	}
@@ -1084,20 +1096,52 @@ type giveAsked struct {
 	device, name string
 	vault        []byte
 	here         bool
+	// id is the question's (SecretsAsk.ID), and since when it was closed,
+	// once it closed as its computer doesn't ask any more.
+	id    string
+	since time.Time
+}
+
+// secretsDecideWait is how long a question closed elsewhere waits for what
+// decided it to come, before a line that is true either way says it is over.
+var secretsDecideWait = 2 * time.Minute
+
+// secretsDecided says, of each question that closed as its computer doesn't
+// ask any more, what decided it once that is here: the roster lets it in, or
+// a computer's record says it refused. The ask may go before either comes.
+// One that waited secretsDecideWait is said to be over, either way.
+func (a *app) secretsDecided(m *netmember.Member) {
+	a.sync.deciding = slices.DeleteFunc(a.sync.deciding, func(g *giveAsked) bool {
+		if _, refused := m.SecretsRefusedBy(g.id); refused {
+			a.notify(g.name+" doesn't ask any more", "Another of your computers refused it.", "")
+			return true
+		}
+		if a.secretsLetIn(g) {
+			a.secretsAnsweredElsewhere(g)
+			return true
+		}
+		if time.Since(g.since) >= secretsDecideWait {
+			a.notify(g.name+" doesn't ask here any more", "Another of your computers answered it, or it took its question back.", "")
+			return true
+		}
+		return false
+	})
+}
+
+// secretsLetIn reports whether the roster lets the computer g asked about in
+// to the secrets, with the key it asked with: one that reads them with
+// another, as before it asked again, isn't.
+func (a *app) secretsLetIn(g *giveAsked) bool {
+	r := a.net.roster
+	return r != nil && slices.ContainsFunc(r.SecretsReaders(), func(rd network.SecretsReader) bool {
+		return rd.Device == g.device && bytes.Equal(rd.Vault.Key, g.vault)
+	})
 }
 
 // secretsAnsweredElsewhere says that the question g closed, as another
-// computer answered it, or the one that asked took it back.
+// computer let its computer in.
 func (a *app) secretsAnsweredElsewhere(g *giveAsked) {
-	// Let in with the key it asked with: one that reads them with another,
-	// as before it asked again, isn't.
-	if r := a.net.roster; r != nil && slices.ContainsFunc(r.SecretsReaders(), func(rd network.SecretsReader) bool {
-		return rd.Device == g.device && bytes.Equal(rd.Vault.Key, g.vault)
-	}) {
-		a.notify("Done: "+g.name+" gets your secrets", "Another of your computers let it in, so this one doesn't ask any more.", "")
-		return
-	}
-	a.notify(g.name+" doesn't ask any more", "Another of your computers refused it, or it took its question back.", "")
+	a.notify("Done: "+g.name+" gets your secrets", "Another of your computers let it in, so this one doesn't ask any more.", "")
 }
 
 // secretsGiveAsk asks whether to give the computer that asks the secrets:

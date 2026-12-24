@@ -2074,8 +2074,8 @@ the same on my laptops and desktops**. Then turn it on on each of the
 others. A computer that has them asks **Give robin-laptop your
 secrets?**: click **Allow** if it is yours. With more computers, more
 than one may ask at once. Answer one: the others' questions then close
-by themselves, and a line there says it is done. Servers carry them locked, and can't
-read them. More: [Passwords, notes and SSH keys on all your laptops and
+by themselves, and a line there says whether it was let in or refused, once
+that has reached them. Servers carry them locked, and can't read them. More: [Passwords, notes and SSH keys on all your laptops and
 desktops](#passwords-notes-and-ssh-keys-on-all-your-laptops-and-desktops).
 
 ### 9. See that it works
