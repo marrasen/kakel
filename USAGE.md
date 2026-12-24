@@ -1998,10 +1998,12 @@ installing kakel as in step 1, type:
 If it says *kakel: command not found*, type `~/.local/bin/kakel`
 instead of `kakel`, or sign in again. It prints four words: pick them
 on the laptop. Then it says *Home let this computer in*, and starts
-kakel as a service, which goes on running when you close SSH. If it
-says *Started it. It stops when you log out.*, type the line it shows
-once, to keep it running and have it start again after the cabin's
-computer restarts, also when nobody signs in:
+kakel as a service, which goes on running when you close SSH. If the
+service would stop when you log out, it says so before the four words,
+as something to do once the cabin is in, and again after *Started it*:
+type the line it shows once, then or in another terminal, to keep it
+running and have it start again after the cabin's computer restarts,
+also when nobody signs in:
 
     sudo loginctl enable-linger "$USER"
 
@@ -3607,8 +3609,9 @@ the unit anew with only the options given, delete
 as it is, and the install says so.
 
 A user's services stop when the user logs out, unless logind keeps
-them. When it doesn't, `-install` prints the one line to type, with `-network-join`
-before it waits to be let in:
+them. When it doesn't, `-install` prints the one line to type after it
+started the service. With `-network-join` it prints it before the wait too,
+as something to do once the computer is in, since SSH may be closed by then:
 
     sudo loginctl enable-linger "$USER"
 

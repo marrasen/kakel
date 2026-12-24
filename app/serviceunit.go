@@ -115,6 +115,11 @@ func installService(ctx context.Context, out io.Writer, opts Options, args []str
 	}
 	linger := func() { sayLinger(out, s) }
 	if opts.networkJoin != "" {
+		// Said before the wait too: who reads it after may no longer have
+		// this SSH session, as the join goes on without it.
+		if on, err := s.lingers(); err != nil || !on {
+			_, _ = fmt.Fprintf(out, "When this computer is in the network: its service stops when you log out. To keep it running, type this once, then or now in another terminal:\n\n  %s\n\n", sysunit.Linger)
+		}
 		// It waits until somebody lets this computer in.
 		if err := joinAtInstall(ctx, out, s.root, opts.networkJoin); err != nil {
 			return err
@@ -157,7 +162,7 @@ func installService(ctx context.Context, out io.Writer, opts Options, args []str
 		if err != nil {
 			log.Printf("kakel -serve -install: couldn't tell whether the service keeps running after you log out: %v", err)
 		}
-		_, _ = fmt.Fprintf(out, "Started it. It stops when you log out. To keep it running, and have it start with the computer, type this once:\n\n  %s\n\n", sysunit.Linger)
+		_, _ = fmt.Fprintf(out, "Started it. It stops when you log out. To keep it running, type this once:\n\n  %s\n\n", sysunit.Linger)
 	}
 	if opts.serve.hub != 0 {
 		for _, say := range firewallCheck(ctx, opts.serve.hub, opts.serve.hubTCP) {
