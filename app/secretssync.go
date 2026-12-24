@@ -145,9 +145,9 @@ type secretsSync struct {
 	words string
 	fresh bool
 	// asked are the questions to give the secrets put to the user, by
-	// SecretsAsk.ID, each with what closes it: once the computer that asked
-	// is let in, refused, or took it back, somewhere else too.
-	asked map[string]context.CancelFunc
+	// SecretsAsk.ID: each closes once the computer that asked is let in,
+	// refused, or took it back, somewhere else too.
+	asked map[string]*giveAsked
 	// writes are those of secrets-sync.json under way.
 	writes localWrites
 	// putting counts the saves of secrets under way, off the program's
@@ -1038,11 +1038,15 @@ func (a *app) secretsTurnOff(m *netmember.Member, u netmember.Unlocked, v *secre
 // asked about yet: only where this computer has the secrets, and they are
 // open.
 func (a *app) secretsAskGive(m *netmember.Member) {
-	// Answered somewhere else, or taken back: the question closes.
-	for key, done := range a.sync.asked {
+	// Answered somewhere else, or taken back: the question closes, and a line
+	// says so. Two computers may ask at once, and one answer is enough.
+	for key, g := range a.sync.asked {
 		if !slices.ContainsFunc(a.sync.asks, func(ask netmember.SecretsAsk) bool { return ask.ID() == key }) {
-			done()
+			g.done()
 			delete(a.sync.asked, key)
+			if !g.here {
+				a.secretsAnsweredElsewhere(g)
+			}
 		}
 	}
 	if !a.sync.stand.Here || a.sync.stand.Unagreed || a.secrets == nil || !a.st.Secrets.Open {
@@ -1054,12 +1058,30 @@ func (a *app) secretsAskGive(m *netmember.Member) {
 			continue
 		}
 		if a.sync.asked == nil {
-			a.sync.asked = map[string]context.CancelFunc{}
+			a.sync.asked = map[string]*giveAsked{}
 		}
 		ctx, done := context.WithCancel(a.ctx)
-		a.sync.asked[key] = done
+		a.sync.asked[key] = &giveAsked{done: done, device: ask.Device, name: a.kakelListed(ask.Device)}
 		a.secretsGiveAsk(ctx, m, ask, key)
 	}
+}
+
+// giveAsked is a question whether to give a computer the secrets: done closes
+// it, and here says it was answered here.
+type giveAsked struct {
+	done         context.CancelFunc
+	device, name string
+	here         bool
+}
+
+// secretsAnsweredElsewhere says that the question g closed, as another
+// computer answered it, or the one that asked took it back.
+func (a *app) secretsAnsweredElsewhere(g *giveAsked) {
+	if r := a.net.roster; r != nil && slices.ContainsFunc(r.SecretsReaders(), func(rd network.SecretsReader) bool { return rd.Device == g.device }) {
+		a.notify("Done: "+g.name+" gets your secrets", "Another of your computers let it in, so this one doesn't ask any more.", "")
+		return
+	}
+	a.notify(g.name+" doesn't ask any more", "Another of your computers refused it, or it took its question back.", "")
 }
 
 // secretsGiveAsk asks whether to give the computer that asks the secrets:
@@ -1093,6 +1115,9 @@ func (a *app) secretsGiveAsk(ctx context.Context, m *netmember.Member, ask netme
 		a.toLoop(func() {
 			if a.net.m != m {
 				return
+			}
+			if g := a.sync.asked[key]; g != nil && ctx.Err() == nil && !a.gone {
+				g.here = true
 			}
 			switch {
 			case a.gone:
