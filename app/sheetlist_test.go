@@ -374,14 +374,41 @@ func TestANamelessKakelHasOneName(t *testing.T) {
 }
 
 // The laptop stolen and joined again under its name is the computer the sheet
-// is used on: its row says "(this computer)", and the removed one of its name
-// is still told apart from it.
+// is used on (#577, 16). As sheetRows labels them, its row is its name and
+// "(this computer)", with no role, and the removed one's its name and role:
+// they are still told apart.
 func TestARemovedTwinOfThisComputerIsToldApart(t *testing.T) {
-	rows := []AskRow{{ID: "new", Label: "robin-laptop, laptop or desktop" + thisOne},
-		{ID: "old", Label: "robin-laptop, laptop or desktop", Detail: "Removed by robin-desktop at 05:12."}}
+	rows := []AskRow{{ID: "new", Label: "robin-laptop" + thisOne},
+		{ID: "old", Label: "robin-laptop, " + roleWords(network.RoleAdmin), Detail: "Removed by robin-desktop at 05:12."},
+		{ID: "cabin", Label: "robin-cabin, " + roleWords(network.RoleServer)}}
 	tellApart(rows, 1, "")
 	if rows[0].Detail != "The robin-laptop in the network now." ||
-		rows[1].Detail != "Not the robin-laptop in the network now. Removed by robin-desktop at 05:12." {
-		t.Errorf("the rows say %q and %q", rows[0].Detail, rows[1].Detail)
+		rows[1].Detail != "Not the robin-laptop in the network now. Removed by robin-desktop at 05:12." || rows[2].Detail != "" {
+		t.Errorf("the rows say %q, %q and %q", rows[0].Detail, rows[1].Detail, rows[2].Detail)
+	}
+}
+
+// The same, through sheetRows: this computer, and a removed computer of its
+// name, each say which it is.
+func TestARemovedTwinOfThisComputerIsToldApartInTheList(t *testing.T) {
+	a := netApp(t)
+	me := a.net.info.Device
+	name := a.kakelCalled(me)
+	a.net.gone = map[string]string{"old": name}
+	look := netmember.SheetLook{Top: &network.Roster{}, Rows: []netmember.SheetRow{
+		{ID: me, Kind: netmember.SheetKakel, In: true, Keep: true, Fixed: true, Device: network.Device{ID: me, Role: network.RoleAdmin}},
+		{ID: "old", Kind: netmember.SheetKakel, Device: network.Device{ID: "old", Role: network.RoleAdmin}}}}
+	rows := a.sheetRows(look, "", time.Now())
+	var this, old AskRow
+	for _, r := range rows {
+		switch r.ID {
+		case me:
+			this = r
+		case "old":
+			old = r
+		}
+	}
+	if !strings.HasPrefix(this.Detail, "The "+name+" in the network now.") || !strings.HasPrefix(old.Detail, "Not the "+name+" in the network now.") {
+		t.Errorf("this computer, %q, says %q; the removed one, %q, says %q", this.Label, this.Detail, old.Label, old.Detail)
 	}
 }

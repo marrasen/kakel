@@ -207,8 +207,15 @@ const thisOne = " (this computer)"
 
 func tellApart(rows []AskRow, in int, gone string) {
 	stays := func(i int) bool { return i < in && (gone == "" || rows[i].ID != gone) }
-	// This computer's row says so after its label; it is still one of the name.
-	key := func(r AskRow) string { return strings.TrimSuffix(r.Label, thisOne) }
+	// A kakel's row is its name, then "(this computer)" or its role, as
+	// sheetRows labels it: the name alone tells twins apart.
+	key := func(r AskRow) string {
+		l := strings.TrimSuffix(r.Label, thisOne)
+		for _, role := range []network.Role{network.RoleAdmin, network.RoleServer} {
+			l = strings.TrimSuffix(l, ", "+roleWords(role))
+		}
+		return l
+	}
 	count, there := map[string]int{}, map[string]int{}
 	for i, r := range rows {
 		count[key(r)]++
@@ -218,7 +225,7 @@ func tellApart(rows []AskRow, in int, gone string) {
 	}
 	for i, r := range rows {
 		k := key(r)
-		name, _, _ := strings.Cut(k, ",")
+		name := k
 		say := ""
 		switch {
 		case count[k] < 2 || there[k] == 0:
