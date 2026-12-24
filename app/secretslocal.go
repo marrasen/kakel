@@ -39,20 +39,26 @@ type secretsLocal struct {
 	// before (secretsfirst.go).
 	Places    map[string][]string `json:"places,omitempty"`
 	PlaceFrom map[string]string   `json:"placeFrom,omitempty"`
-	// List is the list of what removed computers could read, as this
-	// computer knows it, with the ticks made here that the others may not
-	// have yet: the same on every computer that syncs the secrets, and
-	// this computer's alone where syncing is off (secretschange.go). Seen
+	// Lists are the lists of what removed computers could read, by network
+	// ID, as this computer knows each, with the ticks made here that the
+	// others may not have yet: the same on every computer of the network
+	// that syncs the secrets, and this computer's alone where syncing is
+	// off (secretschange.go). The file goes by the vault, which may go from
+	// one network to another: no network's list goes to another. Seen
 	// are the computers on it whose question the user saw here
 	// (network.ChangeRemoved.Key). Change is the list as a kakel kept it
 	// before lists were synced, to carry over.
 	// Settled are the computers on it that a settling put together with
 	// the others' copies: before, this computer may lack what the others
 	// know of it, and doesn't call it done.
-	List    *network.SecretChange `json:"changes,omitempty"`
-	Seen    []string              `json:"seen,omitempty"`
-	Settled []string              `json:"settled,omitempty"`
-	Change  *changeList           `json:"change,omitempty"`
+	Lists   map[string]network.SecretChange `json:"lists,omitempty"`
+	Seen    []string                        `json:"seen,omitempty"`
+	Settled []string                        `json:"settled,omitempty"`
+	Change  *changeList                     `json:"change,omitempty"`
+	// Edited are the items changed with Edit whose records the list didn't
+	// have yet, by item ID, each with when, in Unix seconds: the next
+	// settling that says the record ticks it off (editsCame).
+	Edited map[string]int64 `json:"edited,omitempty"`
 	// Refused is the kakel that refused this one's question to be let in,
 	// by device ID, until the switch is turned on again or it is let in.
 	Refused string `json:"refused,omitempty"`
@@ -158,15 +164,14 @@ func joinedLocal(path string, b []byte) []byte {
 		return b
 	}
 	var was, now secretsLocal
-	if json.Unmarshal(disk, &was) != nil || json.Unmarshal(b, &now) != nil || was.List == nil && len(was.Seen) == 0 && len(was.Settled) == 0 {
+	if json.Unmarshal(disk, &was) != nil || json.Unmarshal(b, &now) != nil || len(was.Lists) == 0 && len(was.Seen) == 0 && len(was.Settled) == 0 {
 		return b
 	}
-	if was.List != nil {
-		c := *was.List
-		if now.List != nil {
-			c = network.JoinChange(c, *now.List)
+	for net, c := range was.Lists {
+		if now.Lists == nil {
+			now.Lists = map[string]network.SecretChange{}
 		}
-		now.List = &c
+		now.Lists[net] = network.JoinChange(c, now.Lists[net])
 	}
 	for _, k := range was.Seen {
 		if !slices.Contains(now.Seen, k) {

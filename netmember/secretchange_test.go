@@ -1,6 +1,7 @@
 package netmember
 
 import (
+	"math"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -163,20 +164,17 @@ func TestTheRemovedComputerCantOpenTheList(t *testing.T) {
 }
 
 // A stolen third, still in, writes the list's record: its own removal on it,
-// every item ticked off for it, and closed. Then it is removed: none of it
-// counts, and the list says what it could read.
+// and every item ticked off for it. Then it is removed: none of it counts, and
+// the list says what it could read.
 func TestWhatAStolenComputerWroteBeforeItsRemovalDoesntCount(t *testing.T) {
 	p := newSecretsPlay(t)
 	p.letInAll()
 	p.put(p.laptop, "GitHub", "one")
 	p.round()
 	gh := p.recordOf(p.third, "GitHub")
-	ring, err := p.third.SecretsKeys(p.u(p.third))
-	p.must(err)
 	forged := network.SecretChange{Removed: []network.ChangeRemoved{{Device: p.third.Info.Device, Name: "robin-third", Epoch: 1, At: 1}},
 		Items: []network.ChangeItem{{ID: gh, Epoch: 1}}}.Tidy()
 	forged.SetTick(gh, true, false, 1, []string{p.third.Info.Device})
-	forged.Close(p.third.Info.Device, ring[0].Epoch)
 	p.listOf(p.third, forged)
 	p.round()
 	p.listOf(p.laptop, p.removeThird())
@@ -189,42 +187,144 @@ func TestWhatAStolenComputerWroteBeforeItsRemovalDoesntCount(t *testing.T) {
 	}
 }
 
-// Done, a removal is closed after 30 days counted on this computer, and the
-// items drop off the record. A clock set a year ahead counts a week of it,
-// as any step does.
-func TestARemovalDoneIsClosedAfterThirtyDays(t *testing.T) {
+// The third, stolen and still in, writes the list's record with a computer
+// that was never in the network on it, that held the highest key there can
+// be, and an item no computer has. No computer takes the one never in, as
+// none of their roster versions names it, nor holds the list open for the
+// item nobody has: once the third is removed and the user ticks off all they
+// can, the list is done.
+func TestAStolenComputerCantPutAComputerNeverInOnTheList(t *testing.T) {
 	p := newSecretsPlay(t)
 	p.letInAll()
 	p.put(p.laptop, "GitHub", "one")
 	p.round()
 	gh := p.recordOf(p.laptop, "GitHub")
-	c := p.listOf(p.laptop, p.removeThird()).List
-	c.SetTick(gh, true, false, 1, []string{p.third.Info.Device})
-	p.listOf(p.laptop, *c)
+	ghost := "0123456789abcdef0123456789abcdef"
+	fake := "fedcba9876543210fedcba9876543210"
+	forged := network.SecretChange{
+		Removed: []network.ChangeRemoved{{Device: ghost, Name: "robin-desktop", Epoch: math.MaxUint64, At: 1}},
+		Items:   []network.ChangeItem{{ID: gh, Epoch: 1}, {ID: fake, Epoch: 1}},
+	}.Tidy()
+	p.listOf(p.third, forged)
+	p.round()
+	p.listOf(p.laptop, p.removeThird())
+	p.round(p.laptop, p.desktop)
+	got := p.listOf(p.desktop, network.SecretChange{})
+	if got.List == nil {
+		t.Fatal("no list")
+	}
+	if _, ok := got.List.Removal(ghost); ok {
+		t.Errorf("a computer that was never in the network is on the desktop's list: %+v", got.List.Removed)
+	}
+	// The user ticks off all they can, on the desktop.
+	c := *got.List
+	var keys []string
+	for _, r := range c.Open() {
+		keys = append(keys, r.Key())
+	}
+	c.SetTick(gh, true, false, 1, keys)
+	p.listOf(p.desktop, c)
+	p.round(p.laptop, p.desktop)
 	var now atomic.Int64
 	now.Store(time.Now().UnixMilli())
 	undo := SetNow(func() time.Time { return time.UnixMilli(now.Load()) })
 	defer undo()
-	step := func(d time.Duration) ListReport {
-		now.Add(d.Milliseconds())
-		return p.listOf(p.laptop, network.SecretChange{})
+	for range 10 {
+		now.Add((7 * 24 * time.Hour).Milliseconds())
+		got = p.listOf(p.desktop, network.SecretChange{})
 	}
-	step(0)
-	if got := step(365 * 24 * time.Hour); got.List == nil || len(got.List.Items) != 1 {
-		t.Fatalf("a year ahead at once, the list is closed: %+v", got.List)
+	// As the app counts it: an item that the report says holds nothing
+	// open, as no computer has its record, doesn't.
+	gone := func(id string) bool { return slices.Contains(got.Gone, id) }
+	if _, on := got.List.Item(fake); on && !gone(fake) {
+		t.Errorf("the item nobody has holds the list open: gone are %q", got.Gone)
 	}
-	for range 2 {
-		step(7 * 24 * time.Hour)
+	if u := got.List.Undone(gone); len(u) != 0 {
+		t.Errorf("all the user can tick ticked, ten weeks on the desktop still lists %+v; unknown here: %q", u, got.Unknown)
 	}
-	if got := step(7 * 24 * time.Hour); got.List == nil || len(got.List.Open()) != 1 {
-		t.Fatalf("done for 28 days, a year ahead counted as a week, it is closed: %+v", got.List)
+}
+
+// An untick made on the desktop while it is away (a value put back from
+// History, which the removed third may have read) stands when it comes back
+// sixty days on: nothing closed the list meanwhile on the laptop, where it
+// was done.
+func TestAnUntickMadeAwayStandsWhenItComesBackLate(t *testing.T) {
+	p := newSecretsPlay(t)
+	p.letInAll()
+	p.put(p.laptop, "GitHub", "one")
+	p.round()
+	gh := p.recordOf(p.laptop, "GitHub")
+	removal := p.removeThird()
+	c := p.listOf(p.laptop, removal).List
+	key := p.third.Info.Device
+	c.SetTick(gh, true, false, 1, []string{key})
+	p.listOf(p.laptop, *c)
+	p.round(p.laptop, p.desktop)
+	// The desktop goes away, and puts the value back: unticked there.
+	d := *p.listOf(p.desktop, network.SecretChange{}).List
+	d.SetTick(gh, false, false, 0, nil)
+	if got := p.listOf(p.desktop, d); len(got.List.Undone(noneGone)) != 1 {
+		t.Fatalf("unticked, the desktop has it done: %+v", got.List)
 	}
-	got := step(3 * 24 * time.Hour)
-	if got.List == nil || len(got.List.Items) != 0 || len(got.List.Open()) != 0 {
-		t.Errorf("done for 31 days, the list is %+v", got.List)
+	var now atomic.Int64
+	now.Store(time.Now().UnixMilli())
+	undo := SetNow(func() time.Time { return time.UnixMilli(now.Load()) })
+	defer undo()
+	for range 9 {
+		now.Add((7 * 24 * time.Hour).Milliseconds())
+		p.listOf(p.laptop, network.SecretChange{})
+		p.syncPaced(p.laptop)
 	}
-	// An old copy, handed in again, doesn't open it.
-	if got := p.listOf(p.laptop, *c); got.List == nil || len(got.List.Open()) != 0 {
-		t.Errorf("an old copy opened it: %+v", got.List)
+	// Sixty days on, the desktop comes back.
+	p.round(p.laptop, p.desktop)
+	for _, m := range []*Member{p.desktop, p.laptop} {
+		got := p.listOf(m, network.SecretChange{})
+		if got.List == nil || len(got.List.Undone(noneGone)) != 1 {
+			t.Errorf("the untick made on the desktop while away is lost on %s: %+v", m.Info.DeviceName, got.List)
+		}
+	}
+}
+
+// The laptop leaves Home with the list of what Home's third could read not
+// done, and joins Office, and its list comes with it, as a changed app could
+// hand it in: Office's computers don't take Home's third, which none of their
+// roster versions names, nor items that none of them has.
+func TestAListOfAnotherNetworkDoesntComeToThisOne(t *testing.T) {
+	home := newSecretsPlay(t)
+	home.letInAll()
+	home.put(home.laptop, "GitHub", "one")
+	home.round()
+	old := *home.listOf(home.laptop, home.removeThird()).List
+	office := newSecretsPlay(t)
+	office.letInAll()
+	office.put(office.laptop, "Mail", "two")
+	office.round()
+	// The laptop, now in Office, with the list its vault file kept.
+	office.listOf(office.laptop, old)
+	office.round(office.laptop, office.desktop)
+	got := office.listOf(office.desktop, network.SecretChange{})
+	if got.List != nil && len(got.List.Undone(noneGone)) > 0 {
+		t.Errorf("Office's desktop lists %+v, of Home; unknown there: %q", got.List.Undone(noneGone), got.Unknown)
+	}
+}
+
+// An item of its own, made here of what a removed computer wrote (row 28),
+// is split from that one's record: it holds what that one held, so its key is
+// that one's, not the newest one it is written with. Else the removed
+// computer could read it and it wouldn't be on the list.
+func TestAnItemSplitFromAnotherHasThatOnesKey(t *testing.T) {
+	origin, own, fresh := network.NewSecretID(), network.NewSecretID(), network.NewSecretID()
+	st := &settling{
+		newest: network.NumberedKey{Epoch: 3},
+		notes:  secretsNotes{},
+		recs:   map[string]*secretRec{origin: {came: []*secretCopy{{is: copyLeft, epoch: 1}}}},
+		final:  map[string]network.SecretVersion{own: {}, fresh: {}},
+	}
+	st.noteEpochs(nil, map[string]string{own: origin})
+	if got := st.notes.Epoch[own]; got != 1 {
+		t.Errorf("the item of its own has the key %d, not its record's 1", got)
+	}
+	if got := st.notes.Epoch[fresh]; got != 3 {
+		t.Errorf("an item made here has the key %d, not the newest 3", got)
 	}
 }

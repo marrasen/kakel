@@ -2,10 +2,12 @@ package network
 
 import (
 	"fmt"
+	"math"
 	"math/rand/v2"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func ids(n int) []string {
@@ -165,7 +167,9 @@ func TestAListSealsAndChecks(t *testing.T) {
 	if err != nil || !got.IsChange() || !SameChange(got, v) || got.V != v.V || epoch != 4 {
 		t.Fatalf("opened %+v: %v", got, err)
 	}
-	if !covered(*got.Change, it[1], it[0]) || len(got.Change.Items) != 3 {
+	// What names a computer by name alone stays on the computer that kept
+	// it: written, the list has neither it nor the item it alone had.
+	if !covered(*got.Change, it[1], it[0]) || len(got.Change.Items) != 2 || len(got.Change.Removed) != 1 {
 		t.Errorf("opened, the list is %+v", got.Change)
 	}
 	// An empty one, all its removals taken away, is still a list.
@@ -195,8 +199,8 @@ func TestAListSealsAndChecks(t *testing.T) {
 }
 
 // A computer stolen is in until it is removed, and holds the secrets key: it
-// writes, while still in, that its own removal is done, closed, and every item
-// ticked for it. None of it counts: it can't write with a key made after its
+// writes, while still in, that its own removal is done, every item ticked for
+// it. None of it counts: it can't write with a key made after its
 // removal.
 func TestAStolenComputerCantSayItsRemovalIsDone(t *testing.T) {
 	it := ids(4)
@@ -205,7 +209,6 @@ func TestAStolenComputerCantSayItsRemovalIsDone(t *testing.T) {
 	forged := changeOf(stolen, 3, it[1], it[2])
 	forged.SetTick(it[1], true, false, 1, []string{stolen})
 	forged.SetTick(it[2], true, false, 1, []string{stolen})
-	forged.Close(stolen, 3)
 	forged = forged.Stamped(3)
 	// It can't stamp a later key either: a copy sealed with 3 says 9.
 	later := changeOf(stolen, 1, it[1])
@@ -276,21 +279,23 @@ func TestALateItemOrASecondRemovalIsNotDone(t *testing.T) {
 	}
 }
 
-// A removal closed drops the items that no open one could read, and an old
-// copy joined and kept doesn't bring them back.
-func TestAClosedRemovalDropsItsItems(t *testing.T) {
-	it := ids(4)
+// Nothing ends a removal: done, it shows again for an untick, as a value put
+// back, and for an item that comes late.
+func TestADoneListShowsAgainForAnUntickOrALateItem(t *testing.T) {
+	it := ids(5)
 	c := changeOf(it[0], 2, it[1], it[2])
-	old := c
-	c.Close(it[0], 3)
-	if len(c.Items) != 0 || len(c.Removed) != 1 {
-		t.Errorf("closed: %+v", c)
+	c.SetTicks([]string{it[1], it[2]}, true, false, 1, []string{it[0]})
+	if len(c.Undone(none)) != 0 {
+		t.Fatalf("all ticked, not done: %+v", c)
 	}
-	if j := JoinChange(old, c); len(j.Undone(none)) != 0 {
-		t.Errorf("an old copy opened it again: %+v", j)
+	unticked := c
+	unticked.SetTick(it[1], false, false, 0, nil)
+	if u := JoinChange(c.Stamped(3), unticked.Stamped(4)); len(u.Undone(none)) != 1 {
+		t.Errorf("unticked later, it is done: %+v", u)
 	}
-	if j := JoinChange(old, c).Tidy(); len(j.Items) != 0 || len(j.Undone(none)) != 0 {
-		t.Errorf("an old copy brought it back: %+v", j)
+	late := JoinChange(c, SecretChange{Removed: c.Removed, Items: []ChangeItem{{ID: it[3], Epoch: 1}}})
+	if len(late.Undone(none)) != 1 {
+		t.Errorf("an item that came late doesn't show it again: %+v", late)
 	}
 }
 
@@ -349,9 +354,12 @@ type simPC struct {
 	away  bool
 }
 
+// tickMade is a tick or an untick made by hand, on the computer pc, as the
+// seq-th thing done.
 type tickMade struct {
 	item, removal string
-	n             uint64
+	pc            *simPC
+	seq           int
 }
 
 func mergeOnce(seed uint64) (what, how string) {
@@ -368,9 +376,14 @@ func mergeOnce(seed uint64) (what, how string) {
 	for range 4 {
 		pcs = append(pcs, &simPC{knows: map[string]uint64{}, heard: map[string]bool{}})
 	}
+	// The first computer to be removed runs a changed program: until it is
+	// removed it writes anything it likes, as far as a copy sealed with the
+	// key it holds can say it.
+	bad := devs[0]
+	ghosts, fakes := idsOf("eee", 2), idsOf("fff", 2)
 	var hub SecretChange
-	var ticks []tickMade
-	untickedAfter := map[string]uint64{}
+	var ticks, unticks []tickMade
+	seq := 0
 	var removed []string
 	made := 0
 	fill := func(p *simPC) {
@@ -405,26 +418,58 @@ func mergeOnce(seed uint64) (what, how string) {
 		}
 		p.local.SetTick(id, on, edit, int64(r.IntN(1<<30)), cov)
 		now, _ := p.local.Item(id)
+		seq++
 		for _, m := range now.Marks {
 			switch {
 			case on && slices.Contains(cov, m.Removal):
-				ticks = append(ticks, tickMade{id, m.Removal, m.N})
+				ticks = append(ticks, tickMade{id, m.Removal, p, seq})
 			case !on:
-				k := id + m.Removal
-				untickedAfter[k] = max(untickedAfter[k], m.N)
+				unticks = append(unticks, tickMade{id, m.Removal, p, seq})
 			}
 		}
+	}
+	// take is what a computer takes of the hub's copy: a removal only of a
+	// computer its own roster versions say was in and is out, with the key
+	// they say it held (netmember's listTaken).
+	take := func(c SecretChange) SecretChange {
+		c.Removed = slices.DeleteFunc(slices.Clone(c.Removed), func(rm ChangeRemoved) bool { return !slices.Contains(removed, rm.Device) })
+		for i := range c.Removed {
+			c.Removed[i].Epoch = held[c.Removed[i].Device]
+		}
+		return c.Tidy()
+	}
+	forge := func() {
+		var g SecretChange
+		for _, d := range slices.Concat(ghosts, devs) {
+			if r.IntN(2) == 0 {
+				g.Removed = append(g.Removed, ChangeRemoved{Device: d, Name: "robin-" + d[29:], Epoch: []uint64{1, epoch, math.MaxUint64}[r.IntN(3)], At: int64(r.IntN(1 << 40))})
+			}
+		}
+		for _, id := range slices.Concat(items, fakes) {
+			if r.IntN(2) == 0 {
+				continue
+			}
+			it := ChangeItem{ID: id, Epoch: uint64(1 + r.IntN(4)), At: int64(r.IntN(1 << 30))}
+			for _, rm := range g.Removed {
+				it.Marks = append(it.Marks, ChangeMark{Removal: rm.Key(), N: []uint64{1, MostMarkN, MostMarkN + 1, math.MaxUint64}[r.IntN(4)],
+					Ticked: r.IntN(2) == 0, Edit: r.IntN(2) == 0, K: uint64(1 + r.IntN(int(epoch)+1))})
+			}
+			g.Items = append(g.Items, it)
+		}
+		hub = JoinChange(hub, g.Taken(epoch))
 	}
 	settle := func(p *simPC) {
 		if p.away {
 			return
 		}
 		fill(p)
-		p.handed = JoinChange(p.handed, p.local)
+		// As netmember takes the app's copy, and the app what comes back.
+		handed := p.local
+		p.handed = JoinChange(p.handed, handed)
 		mine := p.handed.Stamped(epoch)
 		hub = JoinChange(hub, mine.Taken(epoch))
-		p.handed = JoinChange(p.handed, hub)
-		p.local = JoinChange(p.local, hub)
+		p.handed = JoinChange(mine, take(hub))
+		p.local = JoinChange(p.local.Sent(handed, p.handed), p.handed)
 	}
 	for range 80 {
 		p := pcs[r.IntN(len(pcs))]
@@ -466,6 +511,8 @@ func mergeOnce(seed uint64) (what, how string) {
 			}
 		case k == 8:
 			p.away = !p.away
+		case k == 9 && !slices.Contains(removed, bad):
+			forge()
 		default:
 			settle(p)
 		}
@@ -494,6 +541,11 @@ func mergeOnce(seed uint64) (what, how string) {
 	fin := pcs[0].local
 	for i, p := range pcs[1:] {
 		if !p.local.Same(fin) {
+			for _, it := range p.local.Items {
+				if o, _ := fin.Item(it.ID); fmt.Sprint(o) != fmt.Sprint(it) {
+					return "not alike", fmt.Sprintf("computer %d has %+v, the first %+v", i+1, it, o)
+				}
+			}
 			return "not alike", fmt.Sprintf("computer %d has %+v, the first %+v", i+1, p.local, fin)
 		}
 	}
@@ -511,12 +563,17 @@ func mergeOnce(seed uint64) (what, how string) {
 		}
 	}
 	for _, tk := range ticks {
-		if untickedAfter[tk.item+tk.removal] >= tk.n {
+		// An untick made after it, or on another computer, which this
+		// one may not have seen, may stand over it; one made here
+		// before it, it answers.
+		if slices.ContainsFunc(unticks, func(u tickMade) bool {
+			return u.item == tk.item && u.removal == tk.removal && (u.pc != tk.pc || u.seq > tk.seq)
+		}) {
 			continue
 		}
 		rm, _ := fin.Removal(tk.removal)
 		if it, ok := fin.Item(tk.item); ok && !it.Covered(rm) {
-			return "tick lost", fmt.Sprintf("%s ticked for %s at %d, not in %+v", tk.item, tk.removal, tk.n, it)
+			return "tick lost", fmt.Sprintf("%s ticked for %s (the %d-th thing done), not in %+v", tk.item, tk.removal, tk.seq, it)
 		}
 	}
 	for _, it := range fin.Items {
@@ -526,5 +583,124 @@ func mergeOnce(seed uint64) (what, how string) {
 			}
 		}
 	}
+	// Nothing the changed program wrote adds a removal, nor says what one
+	// held.
+	for _, rm := range fin.Removed {
+		if !slices.Contains(removed, rm.Device) || rm.Epoch != held[rm.Device] {
+			return "removal forged", fmt.Sprintf("%+v is on %+v", rm, fin)
+		}
+	}
+	// The user ticks off all they have, on every computer: then every one
+	// is done, whatever the changed program wrote. An item no computer has
+	// holds nothing open, as netmember reports it gone.
+	gone := func(id string) bool { _, ok := madeAt[id]; return !ok }
+	for _, p := range pcs {
+		for id := range p.knows {
+			tick(p, id, true, false)
+		}
+	}
+	for range 3 {
+		for _, p := range pcs {
+			settle(p)
+		}
+	}
+	for i, p := range pcs {
+		if u := p.local.Undone(gone); len(u) > 0 {
+			return "not done", fmt.Sprintf("computer %d, all ticked, has %+v not done: %+v", i, u, p.local)
+		}
+	}
 	return "", ""
+}
+
+// Computers removed at once, as by a recovery, are named in the order of
+// their names, whatever their device IDs: the question and the list say
+// "robin-desktop and robin-laptop".
+func TestRemovedAtOnceAreInTheOrderOfTheirNames(t *testing.T) {
+	rs := []ChangeRemoved{{Device: idsOf("aaa", 1)[0], Name: "robin-laptop", At: 5}, {Device: idsOf("fff", 1)[0], Name: "robin-desktop", At: 5}, {Device: idsOf("000", 1)[0], Name: "robin-old", At: 1}}
+	var names []string
+	for _, r := range ByWhen(rs) {
+		names = append(names, r.Name)
+	}
+	if want := []string{"robin-old", "robin-desktop", "robin-laptop"}; !slices.Equal(names, want) {
+		t.Errorf("in the order %q", names)
+	}
+}
+
+// A computer in the network while an earlier removal is open writes, for an
+// item on it, an untick changed more times than there can be. Its copy is
+// sealed with a key after that removal, but a count past MostMarkN isn't
+// taken: the user then ticks the item off, and their tick stands.
+func TestATickCountAtTheTopCantKeepAnItemOnTheList(t *testing.T) {
+	it := ids(4)
+	removed := it[0]
+	base := changeOf(removed, 2, it[1])
+	// A computer in the network with key 3 writes the untick.
+	forged := base
+	forged.Items = []ChangeItem{{ID: it[1], Epoch: 1, Marks: []ChangeMark{{Removal: removed, N: math.MaxUint64, K: 3}}}}
+	took := JoinChange(base, forged.Taken(3))
+	// The user ticks it off, written with key 3.
+	mine := took
+	mine.SetTick(it[1], true, false, 10, []string{removed})
+	j := JoinChange(took, mine.Stamped(3).Taken(3))
+	if !covered(j, it[1], removed) {
+		m, _ := j.Items[0].Mark(removed)
+		t.Errorf("ticked by the user, the item isn't ticked off: its mark is %+v", m)
+	}
+}
+
+// A computer in the network fills the list's record with ticks unlike each
+// other, one for each item: the most items a network holds, each with its own
+// count. The others must still be able to write the list, or a tick made on
+// one stays there ("too long to sync").
+func TestTheMostItemsFitWithCountsUnlikeEachOther(t *testing.T) {
+	devs := idsOf("ddd", 3)
+	c := SecretChange{}
+	for i, d := range devs {
+		c.Removed = append(c.Removed, ChangeRemoved{Device: d, Name: strings.Repeat("x", mostSecretFrom), Epoch: uint64(3 + i), At: 1798120481566})
+	}
+	for i, id := range idsOf("aaa", MostChangeItems) {
+		var ms []ChangeMark
+		for j, d := range devs {
+			ms = append(ms, ChangeMark{Removal: d, N: uint64(1 + i*3 + j), Ticked: true, K: 1 << 20})
+		}
+		c.Items = append(c.Items, ChangeItem{ID: id, Epoch: 1, At: 1798120481 + int64(i), Marks: ms})
+	}
+	c = c.Tidy()
+	v := NewChangeVersion(c, devs[0], strings.Repeat("x", mostSecretFrom), 1798120481566)
+	if err := v.Fits(); err != nil {
+		b, _ := c.MarshalJSON()
+		t.Errorf("%d items with counts unlike each other don't fit (%d bytes): %v", len(c.Items), len(b), err)
+	}
+}
+
+// What the list costs with the most items: joined, kept, written, and every
+// item ticked off at once, as All of them are changed does.
+func TestWhatTheListCostsWithTheMostItems(t *testing.T) {
+	devs := idsOf("ddd", 2)
+	c := SecretChange{}
+	for i, d := range devs {
+		c.Removed = append(c.Removed, ChangeRemoved{Device: d, Name: "robin", Epoch: uint64(3 + i), At: 1})
+	}
+	for _, id := range idsOf("aaa", MostChangeItems) {
+		c.Items = append(c.Items, ChangeItem{ID: id, Epoch: 1})
+	}
+	c = c.Tidy()
+	start := time.Now()
+	for _, id := range idsOf("aaa", MostChangeItems) {
+		c.SetTick(id, true, false, 1, devs)
+	}
+	all := time.Since(start)
+	start = time.Now()
+	for range 10 {
+		c = JoinChange(c, c.Stamped(9)).Tidy()
+		if _, err := c.MarshalJSON(); err != nil {
+			t.Fatal(err)
+		}
+		_ = c.Undone(func(string) bool { return false })
+	}
+	each := time.Since(start) / 10
+	t.Logf("all %d ticked: %v; joined, kept and written: %v each", MostChangeItems, all, each)
+	if all > 2*time.Second {
+		t.Errorf("ticking all %d off takes %v", MostChangeItems, all)
+	}
 }

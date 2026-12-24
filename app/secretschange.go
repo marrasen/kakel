@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -91,8 +92,9 @@ type (
 		ID string
 		On bool
 	}
-	// TickAllSecretChanges ticks off every item this computer shows.
-	TickAllSecretChanges struct{}
+	// TickAllSecretChanges ticks off every item this computer shows, or,
+	// Off, ticks on again those of them ticked by hand.
+	TickAllSecretChanges struct{ Off bool }
 	// ShowSecretsChange opens Secrets on the list.
 	ShowSecretsChange struct{}
 )
@@ -109,23 +111,27 @@ func (k removedKakel) changeKey() string {
 	return network.ChangeRemoved{Device: k.ID, Name: k.Name}.Key()
 }
 
-// changeSet is the list as this computer knows it.
+// changeSet is the list as this computer knows it, of the network it is in:
+// each network has a list of its own, as the file goes by the vault, and the
+// vault may go from one network to another.
 func (a *app) changeSet() network.SecretChange {
 	a.secretsLocalRead()
-	if c := a.sync.local.List; c != nil {
-		return *c
-	}
-	return network.SecretChange{}
+	return a.sync.local.Lists[a.net.info.Network]
 }
 
-// setChange keeps c as the list this computer knows: not saved yet.
+// setChange keeps c as the list this computer knows, of the network it is in:
+// not saved yet.
 func (a *app) setChange(c network.SecretChange) {
 	c = c.Tidy()
+	net := a.net.info.Network
 	if c.Empty() {
-		a.sync.local.List = nil
+		delete(a.sync.local.Lists, net)
 		return
 	}
-	a.sync.local.List = &c
+	if a.sync.local.Lists == nil {
+		a.sync.local.Lists = map[string]network.SecretChange{}
+	}
+	a.sync.local.Lists[net] = c
 }
 
 // changeGone reports whether the record id is gone for good, as the last
@@ -423,7 +429,7 @@ func (a *app) secretsListCame(rep netmember.SecretsReport) {
 	was := a.changeSet()
 	c := was
 	if rep.List.List != nil {
-		c = network.JoinChange(c, *rep.List.List)
+		c = network.JoinChange(c.Sent(s.handed, *rep.List.List), *rep.List.List)
 	}
 	a.setChange(c)
 	a.rekeyChange()
@@ -687,8 +693,13 @@ func (a *app) coversOf(id string) []string {
 	if !ok {
 		return nil
 	}
+	return coversIn(a.changeOpen(), it)
+}
+
+// coversIn are those of open that could read it.
+func coversIn(open []network.ChangeRemoved, it network.ChangeItem) []string {
 	var out []string
-	for _, r := range a.changeOpen() {
+	for _, r := range open {
 		if r.In(it) {
 			out = append(out, r.Key())
 		}
@@ -714,10 +725,12 @@ func (a *app) secretsChanged(id string) {
 		a.secretsChangeTick(key, true, true)
 		return
 	}
-	if a.sync.edited == nil {
-		a.sync.edited = map[string]int64{}
+	// Kept on the disk: kakel may end before the settling.
+	if a.sync.local.Edited == nil {
+		a.sync.local.Edited = map[string]int64{}
 	}
-	a.sync.edited[id] = time.Now().Unix()
+	a.sync.local.Edited[id] = time.Now().Unix()
+	a.secretsLocalSave()
 }
 
 // secretsPutBackOnList takes the tick of the item id back, as an earlier
@@ -737,11 +750,11 @@ func (a *app) secretsPutBackOnList(id string) bool {
 // editsCame ticks off the items changed with Edit before a settling said their
 // records, now that one did.
 func (a *app) editsCame() {
-	for id, at := range a.sync.edited {
+	for id, at := range a.sync.local.Edited {
 		if a.sync.records[id] == "" {
 			continue
 		}
-		delete(a.sync.edited, id)
+		delete(a.sync.local.Edited, id)
 		key := a.changeKeyOf(id)
 		if key == "" {
 			continue
@@ -770,24 +783,41 @@ func (a *app) secretsChangeTick(key string, on, edit bool) {
 	a.secretsLook()
 }
 
-// tickAllSecretChanges ticks off each item this computer shows: those it
-// hasn't got are ticked off on the computers that have them.
-func (a *app) tickAllSecretChanges() {
+// tickAllSecretChanges ticks off each item this computer shows, in one pass
+// over the list: those it hasn't got are ticked off on the computers that have
+// them. Off, it ticks on again those it shows that were ticked by hand, not
+// by Edit, which changed them.
+func (a *app) tickAllSecretChanges(off bool) {
 	st := a.secretsChangeState()
 	if st == nil {
 		return
 	}
 	who := a.changeWho()
+	open := a.changeOpen()
 	c := a.changeSet()
 	now := time.Now().Unix()
+	// Each item for the removals that could read it: those alike in one go.
+	byCovers := map[string][]string{}
+	covers := map[string][]string{}
 	for _, row := range st.Items {
-		if key := a.changeKeyOf(row.ID); key != "" && !row.Ticked {
-			c.SetTick(key, true, false, now, a.coversOf(key))
+		key := a.changeKeyOf(row.ID)
+		it, ok := c.Item(key)
+		if key == "" || !ok || row.Ticked == !off || off && it.ByEdit(open) {
+			continue
 		}
+		cov := coversIn(open, it)
+		k := strings.Join(cov, ",")
+		byCovers[k], covers[k] = append(byCovers[k], key), cov
+	}
+	for _, k := range slices.Sorted(maps.Keys(byCovers)) {
+		c.SetTicks(byCovers[k], !off, false, now, covers[k])
 	}
 	a.setChange(c)
 	a.secretsLocalSave()
 	a.secretsLook()
+	if off {
+		return
+	}
 	if !a.changeDone(true, who) {
 		left := a.secretsChangeElsewhere()
 		a.worked("Every one here is ticked off",

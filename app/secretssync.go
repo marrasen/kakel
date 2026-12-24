@@ -179,6 +179,9 @@ type secretsSync struct {
 	local secretsLocal
 	read  bool
 	// records are the synced records of the items, by item ID, and
+	// handed is the list as the last look handed it in: what comes back
+	// stamps the ticks made here that it held (SecretChange.Sent).
+	handed network.SecretChange
 	// listGone and listUnknown the records on the list gone for good and
 	// unknown here, as the last settling found them: nil before one
 	// (secretschange.go). reminding are the computers on the list asked
@@ -189,9 +192,6 @@ type secretsSync struct {
 	// toldTooLarge says the user was told that the list is too long to
 	// sync.
 	toldTooLarge bool
-	// edited are the items changed with Edit whose records the list didn't
-	// have yet, each with when (editsCame).
-	edited map[string]int64
 }
 
 // secretsLooked is what a look found, off the program's goroutine.
@@ -250,10 +250,8 @@ func (a *app) secretsLook() {
 	// The list as this computer knows it, a copy of its own: joined with
 	// the others' as the look settles (secretschange.go).
 	a.secretsLocalRead()
-	var list network.SecretChange
-	if a.sync.local.List != nil {
-		list = network.JoinChange(network.SecretChange{}, *a.sync.local.List)
-	}
+	list := a.changeSet().Tidy()
+	a.sync.handed = list
 	go func() {
 		out := a.secretsLookOff(m, v, info, tried, list)
 		out.counts, out.edits = counts, edits
@@ -414,6 +412,11 @@ func (a *app) secretsLooked(m *netmember.Member, out secretsLooked) {
 	}
 	if s.refused != "" && m.Told().SecretsAsk != nil && !out.stand.Here {
 		a.secretsRefused(m)
+	}
+	if !out.stand.Here {
+		// Syncing is off here: no settling comes to ask about the list,
+		// so a question open as kakel ended is asked again now.
+		a.remindChange()
 	}
 	for id := range s.refusedHere {
 		// Refused here, and let in on another computer at the same time:
@@ -993,7 +996,15 @@ func (a *app) secretsSyncOff() {
 		return
 	}
 	if !a.sync.stand.Here {
-		a.secretsSyncShown()
+		// No question, as after a refusal: the yes that came with the
+		// last one goes all the same, so no later let-in syncs without
+		// asking.
+		a.netStep(func(ctx context.Context) error { return m.StopAsking(ctx) }, func(err error) {
+			if err != nil {
+				a.failed("Couldn't turn it off", secretsWhy(err))
+			}
+			a.secretsSyncShown()
+		})
 		return
 	}
 	a.withSecrets("Couldn't turn it off", func(v *secrets.Vault) error {
@@ -1259,7 +1270,7 @@ func (a *app) handleSecretsSync(in any) bool {
 	case TickSecretChange:
 		a.tickSecretChange(in.ID, in.On)
 	case TickAllSecretChanges:
-		a.tickAllSecretChanges()
+		a.tickAllSecretChanges(in.Off)
 	default:
 		return false
 	}

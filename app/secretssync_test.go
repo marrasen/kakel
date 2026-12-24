@@ -748,7 +748,7 @@ func TestAHubTakenOverListsWhatTheOneLeftOutCouldRead(t *testing.T) {
 	// kakel ended as the change stood, before the list was made: the next
 	// start makes it, once.
 	waitAll(t, "the answer taken", func() bool { return len(lap.sync.reminding) == 0 }, lap)
-	lap.sync.local.List, lap.sync.local.Seen = nil, nil
+	lap.sync.local.Lists, lap.sync.local.Seen = nil, nil
 	lap.watchGone(w)
 	lap.goneAfterStart(lap.net.m)
 	answerAsk(t, name+" is removed from Home", AskAnswered{Yes: false}, lap)

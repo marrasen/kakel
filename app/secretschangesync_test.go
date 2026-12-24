@@ -227,7 +227,7 @@ func TestAComputerThatLacksAnItemDoesntCallTheListDone(t *testing.T) {
 	if c == nil || c.Total != 1 || c.Elsewhere != 1 {
 		t.Fatalf("lacking Mail, the laptop's list is %+v", c)
 	}
-	lap.tickAllSecretChanges()
+	lap.tickAllSecretChanges(false)
 	if len(lap.changeOpen()) == 0 {
 		t.Error("the laptop, which lacks Mail, calls the list done")
 	}
@@ -241,7 +241,7 @@ func TestAComputerThatLacksAnItemDoesntCallTheListDone(t *testing.T) {
 
 // A list kept the way a kakel kept it before lists were synced, on the
 // computer that removed alone, is carried over: what was ticked stays
-// ticked, its computer isn't asked about again, and the laptop gets it too.
+// ticked, and its computer isn't asked about again.
 func TestAListKeptBeforeIsCarriedOver(t *testing.T) {
 	desk, lap := syncedPair(t)
 	putNow(t, desk, PutSecret{Name: "Mail", Kind: "password", Value: "m"})
@@ -249,18 +249,27 @@ func TestAListKeptBeforeIsCarriedOver(t *testing.T) {
 	bank, mail := itemOf(t, desk, "Bank").ID, itemOf(t, desk, "Mail").ID
 	desk.sync.local.Change = &changeList{Devices: []string{"robin-old"}, At: time.Now(), Removed: 1, Filled: 1,
 		Items: []changeItem{{ID: bank, Ticked: true, By: "you", At: time.Now()}, {ID: mail}}}
-	desk.sync.local.List = nil
+	desk.sync.local.Lists = nil
 	desk.secretsLocalSave()
 	waitAll(t, "the list carried over", func() bool {
 		c := changeOn(desk)
 		row, ok := rowOf(c, "Bank")
 		return desk.sync.local.Change == nil && ok && row.Ticked && c.Total == 2
 	}, desk, lap)
-	waitAll(t, "the list on the laptop", func() bool {
+	// It names its computer by name alone, which no roster can vouch for:
+	// it stays on the computer that kept it, and goes to no other.
+	for range 3 {
 		desk.secretsLook()
-		row, ok := rowOf(changeOn(lap), "Bank")
-		return ok && row.Ticked
-	}, desk, lap)
+		lap.secretsLook()
+		pump(desk, lap)
+		time.Sleep(50 * time.Millisecond)
+	}
+	if c := changeOn(lap); c != nil {
+		t.Errorf("the laptop has the list kept on the desktop by name: %+v", c)
+	}
+	if row, ok := rowOf(changeOn(desk), "Bank"); !ok || !row.Ticked {
+		t.Errorf("the desktop lost it after the settlings")
+	}
 	if n := askedAbout(desk, "robin-old is removed"); n != 0 {
 		t.Errorf("the desktop asks about it again")
 	}
@@ -283,7 +292,7 @@ func TestAListKeptBeforeIsShownWithSyncingOff(t *testing.T) {
 	}
 	desk.secretsSyncShown()
 	if c := desk.st.Secrets.Sync.Change; c == nil || c.Total != 2 || c.Ticked != 1 {
-		t.Fatalf("the half-done list kept before isn't shown: %+v (kept %+v)", c, desk.sync.local.List)
+		t.Fatalf("the half-done list kept before isn't shown: %+v (kept %+v)", c, desk.sync.local.Lists)
 	}
 	// Mail ticked off: done, and said.
 	row, _ := rowOf(desk.st.Secrets.Sync.Change, "Mail")
@@ -304,7 +313,7 @@ func TestTwoKakelsOnOneFileKeepBothTicks(t *testing.T) {
 	write := func(tick string, seen string) {
 		c := base
 		c.SetTick(tick, true, false, 5, []string{it[2]})
-		b, err := json.Marshal(secretsLocal{List: &c, Seen: []string{seen}, Settled: []string{seen}})
+		b, err := json.Marshal(secretsLocal{Lists: map[string]network.SecretChange{"home": c}, Seen: []string{seen}, Settled: []string{seen}})
 		must(t, err)
 		must(t, os.WriteFile(path, joinedLocal(path, b), 0o600))
 	}
@@ -314,8 +323,8 @@ func TestTwoKakelsOnOneFileKeepBothTicks(t *testing.T) {
 	must(t, err)
 	var got secretsLocal
 	must(t, json.Unmarshal(b, &got))
-	if got.List == nil || len(got.List.Undone(func(string) bool { return false })) != 0 {
-		t.Errorf("the file has %+v", got.List)
+	if c, ok := got.Lists["home"]; !ok || len(c.Undone(func(string) bool { return false })) != 0 {
+		t.Errorf("the file has %+v", got.Lists)
 	}
 	if !slices.Contains(got.Seen, "one") || !slices.Contains(got.Seen, "two") || len(got.Settled) != 2 {
 		t.Errorf("the file has seen %q, settled %q", got.Seen, got.Settled)
@@ -351,4 +360,88 @@ func TestALaterComputerOfTheSameNameIsNotTakenForOneOnTheList(t *testing.T) {
 	if c := a.changeSet(); len(c.Removed) != 1 || len(c.Items) != 1 {
 		t.Errorf("carried over: %+v", c)
 	}
+}
+
+// The computer leaves Home with a list of what Home's removed computer could
+// read not done, and makes Office: Office shows no list, and hands none to
+// its settlings, as secrets-sync.json goes by the vault file, not by the
+// network. Home's list stays in the file, under Home.
+func TestAListStaysWithItsNetworkAsTheComputerGoesToAnother(t *testing.T) {
+	withFakeAwake(t)
+	a, _ := hubApp(t)
+	a.showVault()
+	waitFor(t, a, "the secrets open", func() bool { return a.st.Secrets.Open })
+	home := a.net.info.Network
+	gone, rec := network.NewSecretID(), network.NewSecretID()
+	a.setChange(network.SecretChange{Removed: []network.ChangeRemoved{{Device: gone, Name: "robin-old", Epoch: 2, At: 1}},
+		Items: []network.ChangeItem{{ID: rec, Epoch: 1}}})
+	a.secretsLocalSave()
+	if c := a.changeSet(); len(c.Undone(a.changeGone)) != 1 {
+		t.Fatalf("Home's list is %+v", c)
+	}
+	a.netRemoved(a.net.m)
+	a.handle(NetworkCreate{Name: "Office", Here: true, Awake: true})
+	waitFor(t, a, "Office made", func() bool { return a.st.Network.In || a.st.Network.Problem != "" })
+	if p := a.st.Network.Problem; p != "" || a.net.info.Network == home {
+		t.Fatalf("making Office: %q", p)
+	}
+	if c := a.changeSet(); !c.Empty() {
+		t.Errorf("Office has Home's list: %+v", c)
+	}
+	a.secretsSyncShown()
+	if c := a.st.Secrets.Sync.Change; c != nil {
+		t.Errorf("Office shows a list: %+v", c)
+	}
+	a.sync.writes.wg.Wait()
+	a.sync.local, a.sync.read = secretsLocal{}, false
+	a.secretsLocalRead()
+	if c, ok := a.sync.local.Lists[home]; !ok || len(c.Removed) != 1 {
+		t.Errorf("Home's list isn't kept under Home: %+v", a.sync.local.Lists)
+	}
+}
+
+// An item changed with Edit before the first settling after a start, whose
+// record the list doesn't know yet, is ticked off once one says it: also
+// where kakel ends before that settling.
+func TestAnEditBeforeTheFirstSettlingOutlivesAStop(t *testing.T) {
+	withFakeAwake(t)
+	a, _ := hubApp(t)
+	a.showVault()
+	waitFor(t, a, "the secrets open", func() bool { return a.st.Secrets.Open })
+	gone, rec := network.NewSecretID(), network.NewSecretID()
+	a.setChange(network.SecretChange{Removed: []network.ChangeRemoved{{Device: gone, Name: "robin-old", Epoch: 2, At: 1}},
+		Items: []network.ChangeItem{{ID: rec, Epoch: 1}}})
+	a.secretsLocalSave()
+	a.secretsChanged("bank-item")
+	// kakel ends, and starts again.
+	a.sync.writes.wg.Wait()
+	a.sync.local, a.sync.read = secretsLocal{}, false
+	a.secretsLocalRead()
+	// The settling says the record.
+	a.sync.records = map[string]string{"bank-item": rec}
+	a.editsCame()
+	it, _ := a.changeSet().Item(rec)
+	r, _ := a.changeSet().Removal(gone)
+	if !it.Covered(r) || !it.ByEdit([]network.ChangeRemoved{r}) {
+		t.Errorf("the edit made before the stop isn't ticked off: %+v", it)
+	}
+}
+
+// With syncing off, the question about the list, open as kakel ended, is
+// asked again at the next start: no settling comes to ask it.
+func TestWithSyncingOffAQuestionOpenAtTheEndIsAskedAgain(t *testing.T) {
+	withFakeAwake(t)
+	a, _ := hubApp(t)
+	a.showVault()
+	waitFor(t, a, "the secrets open", func() bool { return a.st.Secrets.Open })
+	gone := network.NewSecretID()
+	a.setChange(network.SecretChange{Removed: []network.ChangeRemoved{{Device: gone, Name: "robin-old", Epoch: 2, At: 1}},
+		Items: []network.ChangeItem{{ID: "0123456789abcdef", Epoch: 1}}})
+	a.secretsLocalSave()
+	// kakel ends with the question open, and starts again.
+	a.sync.writes.wg.Wait()
+	a.sync.local, a.sync.read, a.sync.reminding = secretsLocal{}, false, nil
+	a.st.Asks = nil
+	a.secretsLook()
+	waitFor(t, a, "the question", func() bool { return askedAbout(a, "robin-old is removed") > 0 })
 }

@@ -1,10 +1,10 @@
 package netmember
 
 import (
+	"errors"
 	"log"
 	"maps"
 	"slices"
-	"time"
 
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/secrets"
@@ -13,16 +13,12 @@ import (
 // The list of what removed computers could read, synced (#577,
 // network/secretchange.go). The app hands its own copy of the list in
 // (SettleSecretsList). Each settling puts it together with every copy held and
-// come, as far as each counts (SecretChange.Taken), with the newest key each
-// removed computer held, as the roster versions say, and with every item whose
-// record this computer saw sealed with a key one of them held (secretsNotes.
-// Epoch). It writes that where it differs from the copy held, sealed with the
-// newest secrets key, and says it in the report.
-
-// listClosedAfter is how long a removal is done before it is closed, and the
-// items that matter to no other are dropped: one that comes later than that
-// is not listed again.
-const listClosedAfter = 30 * 24 * time.Hour
+// come, as far as each counts (SecretChange.Taken, settling.listTaken), with
+// the newest key each removed computer held, as this computer's own signed
+// roster versions say, and with every item whose record this computer saw
+// sealed with a key one of them held (secretsNotes.Epoch). It writes that where
+// it differs from the copy held, sealed with the newest secrets key, and says
+// it in the report.
 
 // SettleSecretsList is SettleSecrets, with mine, the list as this computer
 // knows it, put together with what it handed before.
@@ -43,9 +39,10 @@ type ListReport struct {
 	// TooLarge says that it doesn't fit one record, and what changed here
 	// stays here.
 	TooLarge bool
-	// Gone are the items on it whose records are gone for good: removed
-	// over 30 days ago, or joined into another. Unknown are those this
-	// computer holds no record of yet, or one that waits for a key.
+	// Gone are the items on it that hold no removal open: their records
+	// are gone for good, removed over 30 days ago or joined into another,
+	// or this computer holds no record of them, so they aren't among the
+	// synced records. Unknown are those whose record waits for a key here.
 	Gone, Unknown []string
 }
 
@@ -60,8 +57,10 @@ func (st *settling) takeList() *secretRec {
 
 // noteEpochs notes, for each record of an item, the oldest secrets key a copy
 // of it was seen sealed with: one made in this settling is sealed with the
-// newest. Notes of records no longer held go, but not of those that wait.
-func (st *settling) noteEpochs(waiting map[string]bool) {
+// newest, but one split from another, as an item of its own made of what a
+// removed computer wrote, holds what that one held, and has its key. Notes
+// of records no longer held go, but not of those that wait.
+func (st *settling) noteEpochs(waiting map[string]bool, splitFrom map[string]string) {
 	notes := map[string]uint64{}
 	note := func(id string, e uint64) {
 		if e == 0 {
@@ -85,6 +84,11 @@ func (st *settling) noteEpochs(waiting map[string]bool) {
 		if e, ok := st.notes.Epoch[id]; ok {
 			note(id, e)
 		}
+		if from, ok := splitFrom[id]; ok {
+			if e, ok := notes[from]; ok {
+				note(id, e)
+			}
+		}
 		if _, ok := notes[id]; !ok {
 			note(id, st.newest.Epoch)
 		}
@@ -97,58 +101,106 @@ func (st *settling) noteEpochs(waiting map[string]bool) {
 	st.notes.Epoch = notes
 }
 
-// heldEpochs are, for each device of rs, the newest secrets key a roster
-// version held let it open: what it could read.
-func (st *settling) heldEpochs(rs []network.ChangeRemoved) map[string]uint64 {
-	out := map[string]uint64{}
-	var want []string
-	for _, r := range rs {
-		if r.Device != "" {
-			want = append(want, r.Device)
-		}
+// removedHere is what this computer's own signed roster versions say of the
+// computers removed: each that a version named and the roster doesn't now,
+// with the newest secrets key a version let it open, 0 for none. top is the
+// newest key any version has.
+func (st *settling) removedHere() (gone map[string]uint64, top uint64) {
+	if st.gone != nil {
+		return st.gone, st.top
 	}
-	if len(want) == 0 {
-		return out
-	}
+	st.gone = map[string]uint64{}
 	hist, err := st.m.Store.History()
 	if err != nil {
 		log.Printf("network: read the roster versions, for what a removed computer could read: %v", err)
-		return out
+		return st.gone, 0
 	}
-	var top uint64
+	in := map[string]bool{}
+	for _, d := range st.r.Devices {
+		in[d.ID] = true
+	}
 	for _, v := range append(hist, st.r) {
-		if v.Secrets == nil || v.Network != st.r.Network {
+		if v.Network != st.r.Network {
 			continue
 		}
-		top = max(top, v.Secrets.Epoch)
+		for _, d := range v.Devices {
+			if !in[d.ID] {
+				st.gone[d.ID] = max(st.gone[d.ID], 0)
+			}
+		}
+		if v.Secrets == nil {
+			continue
+		}
+		st.top = max(st.top, v.Secrets.Epoch)
 		for _, rd := range v.Secrets.Readers {
-			if slices.Contains(want, rd.Device) {
-				out[rd.Device] = max(out[rd.Device], v.Secrets.Epoch)
+			if !in[rd.Device] {
+				st.gone[rd.Device] = max(st.gone[rd.Device], v.Secrets.Epoch)
 			}
 		}
 	}
-	// One that no version held here names, as after a recovery from the
-	// sheet: it held a key before the newest, and it may have been any of
-	// them. So the list may hold more than it could read, never less.
-	for _, d := range want {
-		if _, ok := out[d]; !ok && top > 0 {
-			out[d] = max(top-1, 1)
+	return st.gone, st.top
+}
+
+// heldEpochs are, for each removal of rs not known to hold a key yet, the
+// newest secrets key it held: as this computer's roster versions say, or,
+// for one that no version here names, as after a recovery from the sheet, a
+// key before the newest, as it may have held any of them. So the list may
+// hold more than it could read, never less. It is said once: what it held
+// doesn't grow with keys made after.
+func (st *settling) heldEpochs(rs []network.ChangeRemoved) map[string]uint64 {
+	out := map[string]uint64{}
+	gone, top := st.removedHere()
+	for _, r := range rs {
+		if r.Device == "" || r.Epoch > 0 {
+			continue
+		}
+		if e, ok := gone[r.Device]; ok {
+			out[r.Device] = e
+		} else if top > 0 {
+			out[r.Device] = max(top-1, 1)
 		}
 	}
 	return out
 }
 
-// listTaken is what counts of a copy of the list sealed with the key seal: a
-// removal of a computer that the roster still lets in isn't one, as a stolen
-// computer may have written it.
+// listTaken is what counts of a copy of the list sealed with the key seal. A
+// removal counts only where this computer's own roster versions name the
+// computer as once in and out now, and what it held is what they say, not
+// the copy: so a computer still in, as one stolen, can't put on the list one
+// that was never in, nor say what it held. One that the versions here don't
+// name yet waits: the copy is read again at each settling.
 func (st *settling) listTaken(c network.SecretChange, seal uint64) network.SecretChange {
 	c = c.Taken(seal)
-	in := map[string]bool{}
-	for _, d := range st.r.Devices {
-		in[d.ID] = true
+	gone, _ := st.removedHere()
+	names := st.m.Names()
+	rs := c.Removed[:0:0]
+	for _, r := range c.Removed {
+		e, ok := gone[r.Device]
+		if !ok {
+			continue
+		}
+		r.Epoch = e
+		if n := names[r.Device]; n != "" {
+			r.Name = n
+		}
+		rs = append(rs, r)
 	}
-	c.Removed = slices.DeleteFunc(slices.Clone(c.Removed), func(r network.ChangeRemoved) bool { return r.Device != "" && in[r.Device] })
+	c.Removed = rs
 	return c.Tidy()
+}
+
+// listGone reports whether the item id doesn't hold a removal open here: its
+// record is gone for good, or this computer holds no record of it, nor one
+// that waits for a key, so it isn't among the synced records.
+func (st *settling) listGone(id string) bool {
+	if !network.ValidID(id) {
+		return false
+	}
+	end, ok := st.final[id]
+	if _, waits := st.waiting[id]; waits {
+		return false
+	}
+	return !ok || end.Gone && end.Item == nil
 }
 
 // settleList puts the copies of sr, the record of the list, together with the
@@ -180,25 +232,20 @@ func (st *settling) settleList(sr *secretRec) error {
 	}
 	// The newest key each removed computer held, and every item one of them
 	// could read, as this computer knows.
-	var held []network.ChangeRemoved
-	for dev, e := range st.heldEpochs(joined.Removed) {
-		held = append(held, network.ChangeRemoved{Device: dev, Epoch: e})
-	}
 	add := network.SecretChange{Removed: joined.Removed}
-	for _, r := range held {
-		if _, ok := joined.Removal(r.Key()); ok {
-			add.Removed = append(add.Removed, r)
-		}
+	for dev, e := range st.heldEpochs(joined.Removed) {
+		add.Removed = append(add.Removed, network.ChangeRemoved{Device: dev, Epoch: e})
 	}
 	for _, rec := range slices.Sorted(maps.Keys(st.notes.Epoch)) {
 		add.Items = append(add.Items, network.ChangeItem{ID: rec, Epoch: st.notes.Epoch[rec]})
 	}
-	// Kept, the list holds only items an open removal could read: the
-	// epochs above are of every record.
+	// Kept, the list holds only items a removal could read, the epochs
+	// above being of every record, and none whose record is gone for good.
 	joined = network.JoinChange(joined, add).Tidy()
-	if !waits {
-		joined = st.closeDone(joined)
-	}
+	joined.Items = slices.DeleteFunc(joined.Items, func(it network.ChangeItem) bool {
+		end, ok := st.final[it.ID]
+		return ok && end.Gone && end.Item == nil
+	})
 	if waits || joined.Empty() && sr.held == nil {
 		// Row 14: nothing is written until the key comes.
 		st.m.secretsList = joined
@@ -210,8 +257,8 @@ func (st *settling) settleList(sr *secretRec) error {
 	joined = joined.Stamped(st.newest.Epoch)
 	st.m.secretsList = joined
 	st.reportList(joined, false)
-	end := network.NewChangeVersion(joined.Synced(), st.m.Info.Device, st.m.Info.DeviceName, st.now)
-	if err := end.Fits(); err != nil {
+	end, err := st.listFits(joined.Synced())
+	if err != nil {
 		st.rep.List.TooLarge = true
 		log.Printf("network: the list of what removed computers could read is too large to sync, and what changed on this computer stays here: %v", err)
 		return nil
@@ -233,36 +280,29 @@ func (st *settling) reportList(c network.SecretChange, waits bool) {
 	}
 }
 
-// closeDone closes each removal of c that has been done for listClosedAfter,
-// as counted here: a clock set wrong counts at most mostJump at a time, as
-// for an item removed (settling.age). What it counts as gone is only what
-// this computer holds no item of; one it lacks holds it open.
-func (st *settling) closeDone(c network.SecretChange) network.SecretChange {
-	gone := func(id string) bool {
-		end, ok := st.final[id]
-		return ok && end.Gone && end.Item == nil
-	}
-	undone := map[string]bool{}
-	for _, r := range c.Undone(gone) {
-		undone[r.Key()] = true
-	}
-	doneFor := map[string]int64{}
-	for _, r := range c.Open() {
-		if undone[r.Key()] || !r.Closable() {
-			continue
+// listFits is the version of c to write: where it doesn't fit one record, the
+// removals that are done are dropped, the oldest first, with the items that
+// matter to no other, until it fits. A removal that isn't done is never
+// dropped: then it doesn't fit, and says so.
+func (st *settling) listFits(c network.SecretChange) (network.SecretVersion, error) {
+	for {
+		end := network.NewChangeVersion(c, st.m.Info.Device, st.m.Info.DeviceName, st.now)
+		err := end.Fits()
+		if err == nil || !errors.Is(err, network.ErrSecretTooLarge) {
+			return end, err
 		}
-		age, seen := st.notes.DoneFor[r.Key()]
-		if seen {
-			age += st.dt
+		undone := c.Undone(st.listGone)
+		i := slices.IndexFunc(network.ByWhen(c.Removed), func(r network.ChangeRemoved) bool {
+			return !slices.ContainsFunc(undone, func(u network.ChangeRemoved) bool { return u.Key() == r.Key() })
+		})
+		if i < 0 {
+			return end, err
 		}
-		if age >= listClosedAfter.Milliseconds() {
-			c.Close(r.Key(), st.newest.Epoch)
-			continue
-		}
-		doneFor[r.Key()] = age
+		drop := network.ByWhen(c.Removed)[i].Key()
+		log.Printf("network: the list of what removed computers could read is near its limit: a removal done long ago is dropped from it")
+		c.Removed = slices.DeleteFunc(slices.Clone(c.Removed), func(r network.ChangeRemoved) bool { return r.Key() == drop })
+		c = c.Tidy()
 	}
-	st.notes.DoneFor = doneFor
-	return c
 }
 
 // listItems says in the report what each item on the list is here, once the
@@ -273,13 +313,11 @@ func (st *settling) listItems(waiting map[string]bool) {
 		return
 	}
 	for _, it := range c.Items {
-		end, ok := st.final[it.ID]
 		_, waits := waiting[it.ID]
 		switch {
-		case !network.ValidID(it.ID):
-		case !ok || waits:
+		case waits:
 			st.rep.List.Unknown = append(st.rep.List.Unknown, it.ID)
-		case end.Gone && end.Item == nil:
+		case st.listGone(it.ID):
 			st.rep.List.Gone = append(st.rep.List.Gone, it.ID)
 		}
 	}

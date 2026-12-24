@@ -38,6 +38,10 @@ const (
 	// fields a newer kakel adds, as a history (#517), it may be larger than one
 	// value.
 	mostSecretPlain = 192 << 10
+	// mostChangePlain is the same of the list of what removed computers
+	// could read (secretchange.go): the most items, each with its ticks,
+	// sealed, still fit a record (maxSigned).
+	mostChangePlain = 512 << 10
 	// MostSecrets is how many synced secrets a network has, deleted ones
 	// counted. A new one past it stays on its computer.
 	MostSecrets = 5000
@@ -220,7 +224,7 @@ func (v SecretVersion) Fits() error {
 	}
 	n := len(raw)
 	clear(raw)
-	if secretPad(n) > mostSecretPlain {
+	if secretPad(n) > v.most() {
 		return ErrSecretTooLarge
 	}
 	return nil
@@ -333,7 +337,7 @@ func SealSecret(network, id string, v SecretVersion, key NumberedKey) (json.RawM
 		return nil, fmt.Errorf("network: encode the secret: %w", err)
 	}
 	size := secretPad(len(raw))
-	if size > mostSecretPlain {
+	if size > v.most() {
 		return nil, fmt.Errorf("%w: the secret is too large to sync", ErrMalformed)
 	}
 	plain := make([]byte, size)
@@ -389,7 +393,7 @@ func OpenSecret(network, id string, body json.RawMessage, ring SecretsRing) (Sec
 
 // readSecret reads a version, padded.
 func readSecret(plain []byte) (SecretVersion, error) {
-	if len(plain) < 4 || len(plain) > mostSecretPlain {
+	if len(plain) < 4 || len(plain) > mostChangePlain {
 		return SecretVersion{}, ErrSecretJunk
 	}
 	n := binary.BigEndian.Uint32(plain)
@@ -400,8 +404,16 @@ func readSecret(plain []byte) (SecretVersion, error) {
 	if err := decodeStrict(plain[4:4+n], &v); err != nil {
 		return SecretVersion{}, ErrSecretJunk
 	}
-	if err := v.Check(); err != nil {
+	if err := v.Check(); err != nil || len(plain) > v.most() {
 		return SecretVersion{}, ErrSecretJunk
 	}
 	return v, nil
+}
+
+// most is the largest v may be, padded.
+func (v SecretVersion) most() int {
+	if v.Change != nil {
+		return mostChangePlain
+	}
+	return mostSecretPlain
 }

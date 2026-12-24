@@ -2743,11 +2743,15 @@ does; the Window Log says why.
   A tick on one shows on the others. **All of them are changed** ticks off
   what that computer shows: if another computer has items this one hasn't
   got yet, the line says *2 more are on your other computers*, and the list
-  stays until those are ticked off too. So the list stays if the computer
-  that removed is lost too. An earlier value put back from History is no
-  longer ticked off, as the removed computer may have read it. The list holds
-  no name and no password: only which items are on it, sealed like them, so a
-  computer removed can't read it, nor say that you are done. With syncing
+  stays until those are ticked off too. Taking the tick off **All of them are
+  changed** unticks what you ticked by hand, not what **Edit** ticked. So the
+  list stays if the computer that removed is lost too. Once all is ticked off,
+  the list goes, and comes back if a tick is taken off on another computer,
+  or an item it could read comes in late. An earlier value put back from
+  History is no longer ticked off, as the removed computer may have read it.
+  The list holds no name and no password: only which items are on it, sealed
+  like them, so a computer removed can't read it, nor say that you are done,
+  nor put a computer on it. Each network has a list of its own. With syncing
   off, the list is kept on that computer alone.
 - **Turning it off** on a computer leaves its passwords, notes and SSH keys there, and
   the others keep their copies. What you change on one no longer reaches the

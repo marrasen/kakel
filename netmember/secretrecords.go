@@ -273,6 +273,11 @@ type settling struct {
 	// dt is how much of the time since the last settling counts, as age
 	// counts it.
 	dt int64
+	// waiting are the records that wait for a key, and gone and top what
+	// the roster versions here say of the computers removed (removedHere).
+	waiting map[string]bool
+	gone    map[string]uint64
+	top     uint64
 }
 
 // secretsNotes is what this kakel notes of the synced secrets for itself, in
@@ -290,9 +295,6 @@ type secretsNotes struct {
 	// sealed with here: a computer removed that held that key could read it
 	// (secretchange.go).
 	Epoch map[string]uint64 `json:"epoch,omitempty"`
-	// DoneFor is, by removal on the list, how long it has been done, as
-	// counted here (settling.closeDone).
-	DoneFor map[string]int64 `json:"doneFor,omitempty"`
 }
 
 // wroteNote is a version made here from the vault file, as the store got it
@@ -335,7 +337,7 @@ func (m *Member) secretsNotes() (secretsNotes, error) {
 		log.Printf("network: the notes of the synced passwords, notes and SSH keys don't read, and are started anew")
 		return n, nil
 	}
-	for part, into := range map[string]any{"tick": &n.Tick, "gone": &n.Gone, "wrote": &n.Wrote, "epoch": &n.Epoch, "doneFor": &n.DoneFor} {
+	for part, into := range map[string]any{"tick": &n.Tick, "gone": &n.Gone, "wrote": &n.Wrote, "epoch": &n.Epoch} {
 		if v, ok := parts[part]; ok && json.Unmarshal(v, into) != nil {
 			log.Printf("network: the notes of the synced passwords, notes and SSH keys don't read (%s): what does is kept", part)
 		}
@@ -645,7 +647,8 @@ func (m *Member) settleSecrets(u Unlocked, f SecretsFile) (SecretsReport, error)
 			return rep, err
 		}
 	}
-	st.noteEpochs(waiting)
+	st.waiting = waiting
+	st.noteEpochs(waiting, splitFrom)
 	if err := st.settleList(list); err != nil {
 		return rep, err
 	}

@@ -93,3 +93,59 @@ func TestARecoveryListsWhatTheLostDesktopCouldRead(t *testing.T) {
 		t.Errorf("asked again: %d more", asked)
 	}
 }
+
+// As the end-to-end test does it: the new computer recovers the network with
+// the sheet, with Settings open and Secrets not, and Show on the question
+// opens the list, which has the password the lost desktop wrote (#577).
+func TestShowAfterARecoveryOpensTheList(t *testing.T) {
+	w := loseAll(t)
+	w.desk.showVault()
+	waitAll(t, "the desktop's secrets open", func() bool { return w.desk.st.Secrets.Open }, w.desk, w.box)
+	putNow(t, w.desk, PutSecret{Name: "Bank", User: "robin", Kind: secrets.Password, Value: "correct horse"})
+	turnOn(t, w.desk, w.box)
+	waitAll(t, "the password synced to the hub", func() bool {
+		if !w.desk.sync.looking {
+			w.desk.secretsLook()
+		}
+		return w.desk.net.waiting == 0 && w.desk.sync.stand.Here && w.desk.st.Secrets.Sync.Count == 1
+	}, w.desk, w.box)
+	waitAll(t, "the server to hold a copy", func() bool {
+		w.box.net.mu.Lock()
+		defer w.box.net.mu.Unlock()
+		held, _ := w.box.net.m.Store.RecordsOf(network.KindSecret)
+		beside, _ := w.box.net.m.Store.Beside()
+		return len(held)+len(beside) > 0
+	}, w.desk, w.box)
+	// A list from before, written by the desktop, as after an earlier
+	// removal: on the new computer it is a copy written by one removed since.
+	fakeRemoval(w.desk, "robin-office")
+	listID := network.SecretChangeID(w.desk.net.info.Network)
+	waitAll(t, "the list written", func() bool {
+		if !w.desk.sync.looking {
+			w.desk.secretsLook()
+		}
+		_, ok, _ := w.desk.net.m.Store.Record(listID)
+		return ok && w.desk.net.waiting == 0
+	}, w.desk, w.box)
+	w.die(t)
+	a := w.fresh(t)
+	a.handle(NetworkRecover{Passphrase: recoverPass, Code: w.sheet})
+	waitAll(t, "the copy", func() bool { r := a.st.Network.Recover; return r.Ready || r.On && len(r.From) > 0 && r.From[0].Done }, a, w.box)
+	w.signs(t, a, w.box)
+	w.isBack(t, a)
+	var q Ask
+	waitAll(t, "the question about the desktop", func() bool {
+		for _, x := range a.st.Asks {
+			if strings.HasSuffix(x.Title, " is removed from Home") {
+				q = x
+				return true
+			}
+		}
+		return false
+	}, a, w.box)
+	a.handle(AskAnswered{ID: q.ID, Yes: true})
+	waitAll(t, "the list with Bank shown", func() bool {
+		c := a.st.Secrets.Sync.Change
+		return a.st.Secrets.Sync.ShowChange && c != nil && slices.ContainsFunc(c.Items, func(it ChangeItem) bool { return it.Name == "Bank" })
+	}, a, w.box)
+}

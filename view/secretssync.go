@@ -401,10 +401,7 @@ func newChangePage(p *secretsPane) *changePage {
 	// isn't one of kakel's.
 	all := widget.NewCheckbox("All of them are changed")
 	all.OnChange = func(on bool, _ *gunim.UI) gunim.Intent {
-		if on {
-			return app.TickAllSecretChanges{}
-		}
-		return nil
+		return app.TickAllSecretChanges{Off: !on}
 	}
 	c.all = all
 	count := widget.Row(c.count, all).Grow(c.count, 1)
@@ -434,9 +431,12 @@ func (c *changePage) show(ch *app.SecretsChange, u *gunim.UI) {
 		// Those this computer hasn't got: ticked off where they are.
 		c.count.Text += ". " + words.ManyOf(ch.Elsewhere, "more is", "more are") + " on your other computers"
 	}
-	c.all.SetChecked(ch.Total > 0 && ch.Ticked == ch.Total, u)
+	// Ticked only where all are: not while some on other computers wait.
+	c.all.SetChecked(ch.Total > 0 && ch.Ticked == ch.Total && ch.Elsewhere == 0, u)
 	if ch.Total > 0 {
-		c.bar.SetValue(float32(ch.Ticked)/float32(ch.Total), u)
+		// Those on other computers count too: the bar isn't full while they
+		// wait.
+		c.bar.SetValue(float32(ch.Ticked)/float32(ch.Total+ch.Elsewhere), u)
 	}
 	var keys, servers, others []app.ChangeItem
 	for _, it := range ch.Items {
