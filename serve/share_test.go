@@ -540,6 +540,28 @@ func TestPeopleAndTheCodeAreAskedAbout(t *testing.T) {
 	}
 }
 
+// A caller that came by the code is remembered by the key it signed in with,
+// also where the key it comes back to its seat with is here before the user
+// is asked: that one is gone once its kakel closes.
+func TestTheKeyToRememberIsTheOneSignedInWith(t *testing.T) {
+	r := serveShares(t, []Share{{ID: "s1", Code: true, Ask: true}}, Config{})
+	own, _ := aKey(t, "own")
+	w, err := r.dial(t, r.code, "", nil, own)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tab, _ := aKey(t, "tab")
+	if err := w.Keep(tab); err != nil {
+		t.Fatalf("keep a key: %v", err)
+	}
+	a := r.question(t)
+	if k := a.c.KeyToRemember(); k == nil || string(k.Marshal()) != string(own.PublicKey().Marshal()) {
+		t.Error("the key to remember is not the one it signed in with")
+	}
+	a.answer <- true
+	reaches(t, w, "p1")
+}
+
 // A caller that hands over a key comes back with it, to the same scope
 // and not asked again.
 func TestComingBackWithAKeptKey(t *testing.T) {

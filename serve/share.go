@@ -1451,3 +1451,18 @@ func (c *Client) Key() ssh.PublicKey {
 	}
 	return key
 }
+
+// KeyToRemember is the key to make c one of a share's people by: the one it
+// signed in with, whatever it hands over with Keep meanwhile, as that brings
+// it back to this seat alone. One that came by a link, or came back, has only
+// Key.
+func (c *Client) KeyToRemember() ssh.PublicKey {
+	if c == nil || c.back || c.seat == nil || c.seat.via == ViaLink {
+		return c.Key()
+	}
+	key, err := ssh.ParsePublicKey([]byte(c.key))
+	if err != nil {
+		return nil
+	}
+	return key
+}

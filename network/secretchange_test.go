@@ -688,9 +688,7 @@ func TestWhatTheListCostsWithTheMostItems(t *testing.T) {
 	}
 	c = c.Tidy()
 	start := time.Now()
-	for _, id := range idsOf("aaa", MostChangeItems) {
-		c.SetTick(id, true, false, 1, devs)
-	}
+	c.SetTicks(idsOf("aaa", MostChangeItems), true, false, 1, devs)
 	all := time.Since(start)
 	start = time.Now()
 	for range 10 {

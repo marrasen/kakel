@@ -1080,7 +1080,7 @@ func (a *app) shareName(id string) string {
 // the server's. Remember, ticked with Allow, makes them one of the
 // share's people, never one with remote access.
 func (a *app) askAboutGuest(ctx context.Context, c *serve.Client) bool {
-	key := c.Key()
+	key := c.KeyToRemember()
 	with := ""
 	if _, about := c.Guest(); strings.TrimSpace(about) != "" {
 		with = ", with " + oneLine(about)
