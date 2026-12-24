@@ -106,7 +106,7 @@ func openRaw(raw []byte, pass string) (any, error) {
 		if pass == "" {
 			return nil, ErrKeyPassphrase
 		}
-		priv, err = ssh.ParseRawPrivateKeyWithPassphrase(raw, []byte(pass))
+		priv, err = keyfile.Open(raw, []byte(pass))
 		if errors.Is(err, x509.IncorrectPasswordError) {
 			return nil, ErrKeyPassphrase
 		}

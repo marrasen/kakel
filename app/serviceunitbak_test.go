@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -133,6 +134,9 @@ func TestInstallKeepsALinkedUnitAndStopsInAFolderItCantWrite(t *testing.T) {
 		t.Fatalf("the .bak: %q %v", to, err)
 	}
 
+	if runtime.GOOS == "windows" {
+		return // There, a folder's mode doesn't stop a write, nor is there systemd.
+	}
 	if err := os.WriteFile(path, []byte(hand), 0o600); err != nil {
 		t.Fatal(err)
 	}

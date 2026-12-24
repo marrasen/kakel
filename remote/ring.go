@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+
+	"github.com/marrasen/kakel/internal/keyfile"
 )
 
 // Ring holds private keys that have been unlocked.
@@ -185,7 +187,7 @@ func askUntilItOpens(ctx context.Context, path string, b []byte, ask Ask) (ssh.S
 			// Neither is a reason to ask again.
 			return nil, err
 		}
-		signer, err := ssh.ParsePrivateKeyWithPassphrase(b, []byte(pass))
+		signer, err := keyfile.OpenSigner(b, []byte(pass))
 		if err == nil {
 			return signer, nil
 		}
