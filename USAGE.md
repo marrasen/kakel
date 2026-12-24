@@ -1566,8 +1566,10 @@ step keeps the network working.
 **When the hub's address changed.** At home kakel finds the hub again
 by itself. From outside, when the name in the roster no longer leads to
 it, the hub's row says it can't be reached and has a field: **The
-hub's new address**. Type a name or address there, with its port if it
-changed, and click **Connect**. kakel tries it, keeps it when the hub
+hub's new address**. While the hub answers, the field is behind the link
+**The hub's new address…** in its row, as after **Take over anyway**
+below. Type a name or address there, with its port if it changed, and
+click **Connect**. kakel tries it, keeps it when the hub
 answers there with its pinned key, and on an admin kakel puts it first
 in the roster. On a server, start kakel with it:
 
@@ -1671,7 +1673,9 @@ itself, soon after kakel starts and then every 10 minutes, and finds it:
 
 - at home, on the new hub's LAN;
 - away, once the hub's name leads to the new hub, or once you type the
-  new hub's address there as **The hub's new address**;
+  new hub's address there: in Settings › Network, under Every hub, in
+  order, click **The hub's new address…** in the old hub's row, type it,
+  and click **Connect**;
 - a server, as away, or with `kakel -serve -install -hub-at`.
 
 Until then the network may go two ways: those that haven't heard of the new
@@ -1679,9 +1683,19 @@ hub keep to the old one, and don't see what the others do. If the old hub
 was healthy after all, it hears of the change from the new one, and stands
 down. Your phones need new codes, as below: their old codes lead to the
 old hub. If kakel is closed before the sheet is used, nothing changed:
-click **Move the hub here…** again. Use the sheet on one computer only: on
-two at once, each signs a change of its own, and kakel then says that your
-network went two ways.
+click **Move the hub here…** again. Closed after, this computer is the
+hub as kakel starts again.
+
+A computer that runs an older kakel doesn't look for a new hub while the
+old one answers. Update it first, or type the new hub's address on it as
+above.
+
+Use the sheet on one computer only. On two at once, each signs a change of
+its own and becomes a hub, and kakel says that your network went two ways
+once the two sides meet. Neither sheet can settle that, as both were used.
+Choose the side to keep. On each computer of the other side, its hub too,
+click **Leave…** in Settings › Network, and join again with an invite from
+the side you keep. Its phones need new codes from the side you keep.
 
 **The hub is dead, stolen or gone.** On another laptop or desktop, click
 **Make this computer the hub**.
@@ -1718,7 +1732,8 @@ the new sheet. Then do one of these:
   hub. Computers that meet the new hub learn it. Those away, which still
   look at home, Settings › Network lists, with what to do on each. On a
   laptop or desktop, type the new name as **The hub's new address** under
-  Every hub, in order, and click **Connect**, or bring it to the new hub's
+  Every hub, in order (behind its link while the old hub answers), and
+  click **Connect**, or bring it to the new hub's
   place once. On a server, type
 
       kakel -serve -install -hub-at robin-office.example.net

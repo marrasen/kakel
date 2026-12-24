@@ -697,12 +697,18 @@ type relayRow struct {
 	hub, hubJoin, hubTCP, hubTCPOn *widget.Fold
 	hubSays                        *widget.Label
 	letIn, tcpOff, tcpOn           *widget.Button
-	// lost folds in why the hub can't be reached, with a field for its new
-	// address.
-	lost     *widget.Fold
-	lostSays *widget.Label
-	at       *widget.TextField
-	try      *widget.Button
+	// lost folds in, for a hub in the network, the field for its new
+	// address: open, and why, while the hub can't be reached; while it
+	// answers, behind a quiet link, as for a hub taken over anyway whose
+	// old one still answers here. typing says the link was followed.
+	lost             *widget.Fold
+	lostWhy, atAsk   *widget.Fold
+	atOpen           *widget.Fold
+	lostSays         *widget.Label
+	atLink           *widget.Link
+	at               *widget.TextField
+	try              *widget.Button
+	typing, lostSeen bool
 }
 
 // relayCan is what the relay rows' buttons may do now: busy, when not
@@ -750,7 +756,17 @@ func newRelayRow() *relayRow {
 	r.lostSays.Fades, r.lostSays.Size, r.lostSays.Color = true, widget.CaptionSize, widget.ToastWarningInk
 	r.at = ntField("The hub's new address, as 203.0.113.7 or home.example.net")
 	r.try = widget.NewButton("Connect")
-	r.lost = widget.NewFold(under(ntColumn(r.lostSays, r.at, buttons(r.try)), linkUnder), false)
+	r.lostWhy = widget.NewFold(under(r.lostSays, lostUnder), false)
+	r.atLink = widget.NewLink("The hub's new address…")
+	r.atLink.OnClick = func(u *gunim.UI) gunim.Intent {
+		r.typing = true
+		r.showAt(u)
+		u.Focus(r.at)
+		return nil
+	}
+	r.atAsk = widget.NewFold(r.atLink, false)
+	r.atOpen = widget.NewFold(ntColumn(r.at, buttons(r.try)), false)
+	r.lost = widget.NewFold(under(folded(r.lostWhy, r.atAsk, r.atOpen), linkUnder), false)
 	r.cert.Icon = icon.RefreshCw
 	r.remove.Kind, r.remove.Icon = widget.ButtonQuietDanger, icon.Trash2
 	// The head is a kakel row's: an icon, the address over the
@@ -775,6 +791,10 @@ func newRelayRow() *relayRow {
 // relayIndent puts what is under a hub row's head in line with its words,
 // past the icon and the gap after it.
 var relayIndent = theme.Insets("kakel.network.relay.indent", geom.Insets{Left: 24})
+
+// lostUnder is the room under why the hub can't be reached, above the
+// field for its new address.
+var lostUnder = theme.Insets("kakel.network.lost.under", geom.Insets{Bottom: 16})
 
 // relaySays is the room above a line of what a hub row says, under the
 // head, another line or a button.
@@ -876,13 +896,25 @@ func (r *relayRow) showHub(rl app.NetRelay, can relayCan, u *gunim.UI) {
 	r.hubTCPOn.SetOpen(hasTCP && !rl.HubTCP && can.cert, u)
 	r.tcpOff.OnClick = func(u *gunim.UI) gunim.Intent { return app.NetworkRelayHubTCP{Relay: addr, On: false} }
 	r.tcpOn.OnClick = func(u *gunim.UI) gunim.Intent { return app.NetworkRelayHubTCP{Relay: addr, On: true} }
-	r.lostSays.Text = rl.Lost
-	r.lost.SetOpen(rl.Hub == app.NetHubIn && rl.Lost != "", u)
+	if rl.Lost != "" {
+		r.lostSays.Text = rl.Lost
+	}
+	r.lostSeen = rl.Lost != ""
+	r.lost.SetOpen(rl.Hub == app.NetHubIn, u)
+	r.showAt(u)
 	r.try.Disabled = rl.Trying
 	r.try.Why = "Trying it…"
 	try := func(u *gunim.UI) gunim.Intent { return app.NetworkHubAt{Relay: addr, At: r.at.Text()} }
 	r.try.OnClick = try
 	r.at.Keys = enterKeys(func(u *gunim.UI) { u.Send(r.try, try(u)) })
+}
+
+// showAt opens the field for the hub's new address while the hub can't be
+// reached, with why, or once its link was followed; and the link otherwise.
+func (r *relayRow) showAt(u *gunim.UI) {
+	r.lostWhy.SetOpen(r.lostSeen, u)
+	r.atOpen.SetOpen(r.lostSeen || r.typing, u)
+	r.atAsk.SetOpen(!r.lostSeen && !r.typing, u)
 }
 
 // forkNote is the notice of a recovery that has waited an hour on
