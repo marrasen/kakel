@@ -1185,6 +1185,9 @@ func (s *syncer) pushEdits(ctx context.Context) error {
 		for _, id := range order {
 			p := pend[id]
 			rel, known := s.relayHas[id]
+			// onTop says that the edit goes on the relay's copy as it is,
+			// made on it here.
+			onTop := false
 			if known {
 				if s.isOf(rel, p.edits) {
 					// It took this edit already; its answer was lost.
@@ -1210,8 +1213,11 @@ func (s *syncer) pushEdits(ctx context.Context) error {
 					case ok && heldSl.Sealer == s.m.Info.Device && heldSl.Revision > rel.Revision && s.m.Store.BesideSettled(rel):
 						// The relay's copy was settled here, and the copy held is
 						// what came of it, which a stop kept out of the outbox:
-						// it goes in this edit's place.
-						p.top = heldSl
+						// it goes in this edit's place, on top of the relay's.
+						// Not decided by the clock: it holds the relay's copy
+						// already, which an older edit waiting here doesn't
+						// (#575).
+						p.top, onTop = heldSl, true
 					default:
 						// Another kakel's copy, past the one this edit was made
 						// on: it waits beside, and the edit with it, until the
@@ -1222,7 +1228,7 @@ func (s *syncer) pushEdits(ctx context.Context) error {
 						continue
 					}
 				}
-				if rel.Revision > p.base && !s.stale[id] {
+				if rel.Revision > p.base && !s.stale[id] && !onTop {
 					if !settled[id] {
 						settled[id] = true
 						s.settle(p.top, rel)
