@@ -904,11 +904,10 @@ type oldHub struct {
 // it said it stands down. A hub taken over anyway with the sheet may have
 // been healthy, and serves the old network until it is told.
 func (m *Member) oldHubs() ([]oldHub, *network.Roster, error) {
-	held, hist, err := m.Store.Chain()
+	hist, err := m.Store.History()
 	if err != nil || len(hist) == 0 {
 		return nil, nil, err
 	}
-	bySheet := sheetRemoved(held, hist)
 	kept := m.readHubs()
 	now, told := hist[len(hist)-1], kept.Told
 	var out []oldHub
@@ -922,10 +921,11 @@ func (m *Member) oldHubs() ([]oldHub, *network.Roster, error) {
 			}
 			if rl.Hub.Device != "" {
 				if _, in := now.Device(rl.Hub.Device); !in {
-					if bySheet[rl.Hub.Device] == 0 {
+					i := slices.IndexFunc(kept.Removed, func(r removedHub) bool { return bytes.Equal(r.Pin, rl.Pin) })
+					if i < 0 || !removedNow().Before(kept.Removed[i].Until) {
 						continue
 					}
-					upto = bySheet[rl.Hub.Device]
+					upto = kept.Removed[i].Upto
 				}
 			}
 			out = append(out, oldHub{rl, last, upto})
@@ -946,22 +946,36 @@ func (m *Member) oldHubs() ([]oldHub, *network.Roster, error) {
 	return out, now, nil
 }
 
-// sheetRemoved are the kakels that a version the recovery code signed took
-// out of the network, of the chain held, whose versions opened are rs, each
-// with that version.
-func sheetRemoved(held []network.SignedRoster, rs []*network.Roster) map[string]uint64 {
-	out := map[string]uint64{}
-	for i := 1; i < len(rs) && i < len(held); i++ {
-		if !rs[i-1].IsRecoveryKey(held[i].Signer) {
+// tellRemovedFor is how long a hub whose kakel this kakel took out of the
+// network is told so, at most. removedNow is the clock; tests move it.
+const tellRemovedFor = 7 * 24 * time.Hour
+
+var removedNow = time.Now
+
+// keepRemovedHubs notes the hubs of before whose kakel after, which this
+// kakel signed, takes out of the network: this kakel tells them, for a while.
+func (m *Member) keepRemovedHubs(before, after *network.Roster) {
+	var gone []removedHub
+	for _, rl := range before.Relays {
+		if rl.Hub == nil || rl.Hub.Device == "" || rl.Hub.Device == m.Info.Device {
 			continue
 		}
-		for _, d := range rs[i-1].Devices {
-			if _, in := rs[i].Device(d.ID); !in {
-				out[d.ID] = rs[i].Version
-			}
+		if _, in := after.Device(rl.Hub.Device); !in {
+			gone = append(gone, removedHub{Pin: slices.Clone(rl.Pin), Upto: after.Version, Until: removedNow().Add(tellRemovedFor)})
 		}
 	}
-	return out
+	if len(gone) == 0 {
+		return
+	}
+	if err := m.changeHubs(func(k *hubsKept) bool {
+		for _, g := range gone {
+			k.Removed = slices.DeleteFunc(k.Removed, func(r removedHub) bool { return bytes.Equal(r.Pin, g.Pin) })
+			k.Removed = append(k.Removed, g)
+		}
+		return true
+	}); err != nil {
+		log.Printf("network: couldn't note the hub removed, to tell it: %v", err)
+	}
 }
 
 // TellOldHubs calls the hubs the roster names no more, at the addresses
@@ -980,6 +994,17 @@ func (m *Member) TellOldHubs(ctx context.Context) (left int, err error) {
 		case err != nil:
 			left++
 			if !errors.Is(err, relay.ErrNoHubOnLAN) {
+				errs = append(errs, err)
+			}
+		case !stood && o.upto > 0:
+			// A hub taken out answered, and goes on: it is a thief's, or
+			// broken. It is called no more.
+			log.Printf("network: the hub at %s, taken out of the network, answers and goes on: it is told no more", o.rl.Where())
+			if err := m.changeHubs(func(k *hubsKept) bool {
+				k.Removed = slices.DeleteFunc(k.Removed, func(r removedHub) bool { return bytes.Equal(r.Pin, o.rl.Pin) })
+				k.Told = append(k.Told, slices.Clone(o.rl.Pin))
+				return true
+			}); err != nil {
 				errs = append(errs, err)
 			}
 		case !stood:

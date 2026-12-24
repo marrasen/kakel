@@ -253,3 +253,72 @@ func TestABusyHubIsNotSaidToTurnTheMoveDown(t *testing.T) {
 		})
 	}
 }
+
+// A hub taken over anyway that is a thief's (#577, 18): only the computer that
+// used the sheet tells it, and only until it answers with anything but that it
+// stands down. Then it is called no more, also after a restart: each call
+// shows the thief where that computer is. The desktop, which only took the
+// new version, never calls it. Nor does the laptop once its while is up.
+func TestOnlyTheSheetsComputerTellsAHubTakenOutAndStopsAtANo(t *testing.T) {
+	h := newHubHome(t)
+	refuseMove(t)
+	tells := 0
+	h.old.srv.SetHubHooks(relay.HubHooks{Told: func(context.Context, []network.SignedRoster) bool { tells++; return false }})
+	oldAt := h.oldAddr()
+	o := hubOf(t, h.laptop)
+	port := freeUDP(t)
+	at, err := h.takeOverAnyway(h.laptop, o, port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.found(at)
+	// The desktop takes the new version where the old hub's name leads.
+	h.desktop.SetHubAt(oldAt, append([]string{at}, h.old.at...))
+	if !asksNew(t, h.desktop) {
+		t.Fatal("the desktop didn't take the new hub")
+	}
+	if olds, _, err := h.desktop.oldHubs(); err != nil || len(olds) != 0 {
+		t.Fatalf("the desktop, which didn't sign it, has old hubs to tell: %+v, %v", olds, err)
+	}
+	if left, err := h.desktop.TellOldHubs(ctxOf(t)); left != 0 || err != nil || tells != 0 {
+		t.Fatalf("the desktop told the old hub: %d left, %v, told %d times", left, err, tells)
+	}
+	// The laptop tells it once: it answers, and goes on.
+	if left, err := h.laptop.TellOldHubs(ctxOf(t)); left != 0 || err != nil || tells != 1 {
+		t.Fatalf("the laptop: %d left, %v, told %d times", left, err, tells)
+	}
+	if left, _ := h.laptop.TellOldHubs(ctxOf(t)); left != 0 || tells != 1 {
+		t.Fatalf("after its answer the thief is called again: told %d times", tells)
+	}
+	// Kept over a restart: the laptop's folder says so.
+	again, err := Open(h.laptop.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if olds, _, _ := again.oldHubs(); len(olds) != 0 {
+		t.Fatalf("started again, the laptop has old hubs to tell: %+v", olds)
+	}
+}
+
+// A hub taken out that doesn't answer is told for tellRemovedFor, and then no
+// more.
+func TestAHubTakenOutIsToldForAWhile(t *testing.T) {
+	h := newHubHome(t)
+	refuseMove(t)
+	o := hubOf(t, h.laptop)
+	port := freeUDP(t)
+	at, err := h.takeOverAnyway(h.laptop, o, port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.found(at)
+	if olds, _, _ := h.laptop.oldHubs(); len(olds) != 1 {
+		t.Fatalf("old hubs to tell: %+v", olds)
+	}
+	was := removedNow
+	t.Cleanup(func() { removedNow = was })
+	removedNow = func() time.Time { return time.Now().Add(tellRemovedFor + time.Minute) }
+	if olds, _, _ := h.laptop.oldHubs(); len(olds) != 0 {
+		t.Fatalf("after %v the old hub is still to be told: %+v", tellRemovedFor, olds)
+	}
+}

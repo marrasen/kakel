@@ -1679,9 +1679,13 @@ itself, soon after kakel starts and then every 10 minutes, and finds it:
 - a server, as away, or with `kakel -serve -install -hub-at`.
 
 Until then the network may go two ways: those that haven't heard of the new
-hub keep to the old one, and don't see what the others do. If the old hub
-was healthy after all, it hears of the change from the new one, and stands
-down. Your phones need new codes, as below: their old codes lead to the
+hub keep to the old one, and don't see what the others do. Only the
+computer you used the sheet on tells the old hub, for up to a week, and
+nothing that changes after. If it was healthy after all, it stands down. One
+that answers and goes on, as a thief's, is called no more: each call would
+show it where that computer is. The computers that were with a hub that stood
+down find it gone: type the new hub's address on them, as above. Your phones
+need new codes, as below: their old codes lead to the
 old hub. If kakel is closed before the sheet is used, nothing changed:
 click **Move the hub here…** again. Closed after, this computer is the
 hub as kakel starts again.
