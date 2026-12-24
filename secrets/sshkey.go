@@ -1078,15 +1078,27 @@ func joinsInto(synced []SyncState, other, keep string) bool {
 	return true
 }
 
-// joinsKept is how long the file notes a join (contents.Joined).
-const joinsKept = 30 * 24 * time.Hour
+// joinsKept is how long the file notes a join (contents.Joined): 30 days by
+// the clock of the kakel that saves it, and joinsKeptSaves saves of the file
+// since. A clock set a year ahead drops none at once.
+const (
+	joinsKept      = 30 * 24 * time.Hour
+	joinsKeptSaves = 100
+)
 
 // joinNote is a join noted in the file: the item From went into the item To,
-// at At, in Unix milliseconds.
+// at At, in Unix milliseconds, as the file's count of saves was Saves.
 type joinNote struct {
-	From string `json:"from"`
-	To   string `json:"to"`
-	At   int64  `json:"at"`
+	From  string `json:"from"`
+	To    string `json:"to"`
+	At    int64  `json:"at"`
+	Saves uint64 `json:"saves,omitempty"`
+}
+
+// joinOld reports whether the note j may go from the file, saved for the
+// count saves at now.
+func joinOld(j joinNote, saves uint64, now time.Time) bool {
+	return now.Sub(time.UnixMilli(j.At)) > joinsKept && saves >= j.Saves+joinsKeptSaves
 }
 
 // noteJoined notes that the item from went as it was joined into the item to,
@@ -1098,7 +1110,7 @@ func (v *Vault) noteJoined(from, to string) {
 	}
 	v.joined[from] = to
 	v.joins = append(slices.DeleteFunc(slices.Clone(v.joins), func(j joinNote) bool { return j.From == from }),
-		joinNote{From: from, To: to, At: time.Now().UnixMilli()})
+		joinNote{From: from, To: to, At: time.Now().UnixMilli(), Saves: v.saves})
 }
 
 // takeJoins takes the joins the file notes, as it is read: those another kakel

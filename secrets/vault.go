@@ -1412,7 +1412,8 @@ func (v *Vault) save() error {
 			items[i].Kind = PhoneKey // isVaultKey
 		}
 	}
-	v.joins = slices.DeleteFunc(slices.Clone(v.joins), func(j joinNote) bool { return time.Since(time.UnixMilli(j.At)) > joinsKept })
+	now := time.Now()
+	v.joins = slices.DeleteFunc(slices.Clone(v.joins), func(j joinNote) bool { return joinOld(j, v.saves, now) })
 	raw, err := json.Marshal(contents{Saves: v.saves, LockAfter: int64(v.lockAfter / time.Second), Entries: items, Synced: v.synced, Here: notes, Joined: v.joins})
 	if err != nil {
 		v.saves = was
