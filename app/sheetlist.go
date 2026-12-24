@@ -144,7 +144,8 @@ func (a *app) sheetRows(look netmember.SheetLook, gone string, now time.Time) []
 					r.Fixed = true
 					say = append(say, "It needs a new invite to come back.")
 				case w.Kind == netmember.SheetKakel && !w.Aside:
-					say = append(say, "Tick to put it back. If it stays away then, it needs a new invite.")
+					// A thief may have it: what is said first is not to tick it (#475).
+					say = append(say, "Leave it unticked if it was lost or stolen. Tick it only to put it back: if it stays away then, it needs a new invite.")
 				}
 			case w.Doubt != "" && w.Doubt != w.ID:
 				marked = true
@@ -190,7 +191,28 @@ func (a *app) sheetRows(look netmember.SheetLook, gone string, now time.Time) []
 		head(rest, "Also in the network")
 	}
 	head(off, "Not in the network now")
-	return slices.Concat(first, rest, off)
+	rows := slices.Concat(first, rest, off)
+	tellApart(rows, len(first)+len(rest))
+	return rows
+}
+
+// tellApart names the rows that have the same label: those before in are in
+// the network, the others not, so that a computer removed isn't taken for the
+// one of its name in the network now, as a laptop stolen and joined again.
+func tellApart(rows []AskRow, in int) {
+	count := map[string]int{}
+	for _, r := range rows {
+		count[r.Label]++
+	}
+	for i, r := range rows {
+		switch {
+		case count[r.Label] < 2:
+		case i < in:
+			rows[i].Label += " (in the network now)"
+		default:
+			rows[i].Label += " (the one removed)"
+		}
+	}
 }
 
 // secretsNote says what the sheet makes of the synced secrets on this computer, whose

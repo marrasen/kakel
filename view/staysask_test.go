@@ -48,7 +48,7 @@ func staysSheet(q app.Ask, n int) app.Ask {
 	rows = append(rows, app.AskRow{ID: "hub", Label: "The hub on robin-nas", Ticked: true, With: "nas"},
 		app.AskRow{ID: "phone", Label: "Robin's phone, a phone", Ticked: true},
 		app.AskRow{ID: "cabin", Label: "robin-cabin, server", Head: "Not in the network now",
-			Detail: "Removed by robin-laptop at 18:45. Tick to put it back. If it stays away then, it needs a new invite."})
+			Detail: "Removed by robin-laptop at 18:45. Leave it unticked if it was lost or stolen. Tick it only to put it back: if it stays away then, it needs a new invite."})
 	q.Problem = "The hub at home.example.net, UDP port 24873 was given other changes of the network before this one, so an admin key doesn't remove the computer now. The recovery sheet does."
 	q.List.Open = false
 	q.Later = app.AskPart{Open: true, Prompt: "Recovery sheet", Rows: rows,

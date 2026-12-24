@@ -1661,7 +1661,12 @@ If kakel is closed halfway, the move goes on when it starts again.
    *not heard from*. If one of these removed a computer lately, that
    computer could get back in. Wait for them, or go on.
 2. Paste or type your recovery sheet, or only its code, and click
-   **Next**. That shows your other computers that it is you.
+   **Next**. That shows your other computers that it is you. If something
+   in the network looks odd, as a computer removed lately, kakel asks
+   **Who stays in Home?** first. Your computers are ticked; one that was
+   removed is not. Leave it unticked if it was lost or stolen. Where two
+   rows have one name, as a laptop stolen and joined again, each says
+   whether it is the one in the network now or the one removed.
 3. The code is used up, and you get a **new recovery sheet**. Put it on
    paper, and destroy the old one. Somebody with an old sheet could fool
    a computer that has been away since before you replaced it.
@@ -2058,7 +2063,11 @@ desktops](#passwords-notes-and-ssh-keys-on-all-your-laptops-and-desktops).
 - **A laptop is stolen.** On another computer, choose **Remove from
   network…** in the stolen one's ⋯ menu, under Your kakels. Then change
   the passwords it had: kakel lists those it could read. If the stolen
-  laptop was the hub, first click **Make this computer the hub** on another
+  laptop was the hub and is still on, The hub offers **Move the hub
+  here…** instead, and so does Remove from network…: move it, then remove
+  the stolen one. That needs no sheet. If it goes off halfway, kakel goes on
+  trying, and **Make this computer the hub** comes once it doesn't answer.
+  If the stolen hub is off, click **Make this computer the hub** on another
   laptop or desktop, as when the hub dies, and then **Remove robin-laptop
   from the network…** beside the new recovery sheet. If that computer is in
   another place, as the office, see [Another computer as the

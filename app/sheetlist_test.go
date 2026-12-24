@@ -281,7 +281,8 @@ func TestWhomAThiefRemovedCanBePutBack(t *testing.T) {
 	desk.removalAsk(rm)
 	desk.removalSheet(rm, "Why.")
 	q := sheetListed(t, desk, lap)
-	if r := q.row(server); r.Ticked || r.Fixed || r.Head == "" || !strings.Contains(r.Detail, "Removed by "+desk.netKakelName(d)) {
+	if r := q.row(server); r.Ticked || r.Fixed || r.Head == "" || !strings.Contains(r.Detail, "Removed by "+desk.netKakelName(d)) ||
+		!strings.Contains(r.Detail, "Leave it unticked if it was lost or stolen.") {
 		t.Fatalf("its row is %+v", r)
 	}
 	desk.handle(asIs(q, desk.st.Network.Code, nil, []string{server}))
@@ -291,6 +292,21 @@ func TestWhomAThiefRemovedCanBePutBack(t *testing.T) {
 	}
 	if n := saidAs(desk, "Removed "); !strings.Contains(n.Body, "Put back: ") {
 		t.Errorf("the notice says %+v", n)
+	}
+}
+
+// A laptop stolen, removed and joined again under its name has two rows: the
+// one in the network now, and the one removed, and each says which it is.
+func TestRowsOfTheSameNameAreToldApart(t *testing.T) {
+	rows := []AskRow{{ID: "d2", Label: "robin-laptop, laptop or desktop"}, {ID: "d3", Label: "robin-desktop, laptop or desktop"},
+		{ID: "d1", Label: "robin-laptop, laptop or desktop"}, {ID: "d4", Label: "robin-cabin, server"}}
+	tellApart(rows, 2)
+	want := []string{"robin-laptop, laptop or desktop (in the network now)", "robin-desktop, laptop or desktop",
+		"robin-laptop, laptop or desktop (the one removed)", "robin-cabin, server"}
+	for i, r := range rows {
+		if r.Label != want[i] {
+			t.Errorf("row %d is %q, want %q", i, r.Label, want[i])
+		}
 	}
 }
 
