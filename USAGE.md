@@ -1830,6 +1830,18 @@ kakel**.
 kakel opens a window with a terminal. Its settings are in the ☰ menu at
 the top left, under File › Settings, or press Ctrl+,.
 
+Where the rest of this guide sends you:
+
+- **Settings › Network**: ☰ › File › Settings, then the tab Network, the
+  last one. In a small window, the tabs scroll: drag them sideways, or
+  make the window wider.
+- **Machines**: ☰ › View › Machines, or Ctrl+Shift+B. It has a card for
+  each of your computers, under Your kakels.
+- **Secrets**: ☰ › Secrets › Show Secrets.
+- **The launcher**: Ctrl+Alt+K, from any program. Type a computer's
+  name, and press Enter to open a window on it. **All Commands…**
+  (Ctrl+Shift+K, or ☰ › Help) finds them the same way.
+
 **On Linux with a screen**, do the same with the file for Linux, as
 `kakel_v0.13.0_linux_amd64.tar.gz`: unpack it and open `kakel`. Or type
 this in a terminal, which fetches the newest kakel and installs it:
@@ -1858,7 +1870,8 @@ kakel asks one thing per page:
    4](#4-a-name-for-your-home).
 5. **Passphrase for your secrets.** Secrets is where kakel keeps your
    passwords, locked with this passphrase. Type it twice. Nobody can
-   reset it: write it down.
+   reset it: write it down. Each computer asks for one of its own when
+   it joins: it may be the same as this one, or another.
 6. **What does this computer share?** Leave **Let my other computers
    use this one** ticked, and click **Create**.
 
@@ -1870,7 +1883,9 @@ reach the hub.
 7. **Your recovery sheet.** It is your way back in if your laptops and
    desktops are all lost. Print it or write it down, and keep the paper away from your
    computers. **Copy** puts it on the clipboard, **Save as a file…**
-   writes it to a file. Tick **I have it on paper**, and click **Next**.
+   writes it to a file. If no window opens to ask where, kakel puts the
+   file in your home folder and says so: move it to a USB stick or
+   another computer. Tick **I have it on paper**, and click **Next**.
 
 The last page says **Home is ready**.
 
@@ -1894,7 +1909,10 @@ router's password.
    give it another address one day, and the forward leads nowhere.
 
 Click **Next** in kakel. **Skip** makes a network that works at home
-only: you can do this later.
+only: you can do this later, with **Change router and address…** in
+Settings › Network. The recovery sheet holds the hub's address, so make
+a new one after that: **Make a new sheet…** under Recovery sheet, and
+destroy the old.
 
 ### 4. A name for your home
 
@@ -1952,11 +1970,16 @@ installing kakel as in step 1, type:
 If it says *kakel: command not found*, type `~/.local/bin/kakel`
 instead of `kakel`, or sign in again. It prints four words: pick them
 on the laptop. Then it says *Home let this computer in*, and starts
-kakel as a service, which goes on running when you close SSH. To have
-it start again after the cabin's computer restarts, also when nobody
-signs in, type the line it shows once:
+kakel as a service, which goes on running when you close SSH. If it
+says *Started it. It stops when you log out.*, type the line it shows
+once, to keep it running and have it start again after the cabin's
+computer restarts, also when nobody signs in:
 
     sudo loginctl enable-linger "$USER"
+
+If SSH closes while it waits for the words, the join goes on: pick the
+words on the laptop all the same. Ctrl+C cancels the join, and the
+invite with it: make a new one on the laptop for the next try.
 
 More: [Running kakel on a server](#running-kakel-on-a-server).
 
@@ -1970,17 +1993,27 @@ phone](#add-a-phone).
 
 In Settings › Network, turn on **Keep passwords, notes and SSH keys
 the same on my laptops and desktops**. Then turn it on on each of the
-others. The first computer asks **Give robin-laptop your secrets?**:
-click **Allow** if it is yours. Servers carry them locked, and can't
+others. A computer that has them asks **Give robin-laptop your
+secrets?**: click **Allow** if it is yours. With more computers, more
+than one may ask at once. Answer one: the others' questions then go
+away. Servers carry them locked, and can't
 read them. More: [Passwords, notes and SSH keys on all your laptops and
 desktops](#passwords-notes-and-ssh-keys-on-all-your-laptops-and-desktops).
 
 ### 9. See that it works
 
 - Settings › Network lists **Your kakels**, each with a dot. It is green
-  while that computer is on and reached.
-- **Open Window** on a computer's card in Machines opens a terminal on
-  it.
+  while that computer is on and reached. A computer switched off may
+  still show green for up to half a minute.
+- **Open Window** opens a window on another of your computers, with
+  its terminal. It is the first button on the computer's card in
+  Machines, under Your kakels, and in the ⋯ menu beside it in Settings ›
+  Network. The launcher (Ctrl+Alt+K) has it too: type the computer's
+  name.
+- That window is a window of the other computer's kakel. It may be one
+  already on that computer's screen, or come up there later, as when
+  the computer restarts. Then whoever sits at it sees what you type, as
+  you type it.
 - From outside: turn on the phone's hotspot, connect the laptop to it,
   and open kakel. The desktop then says *Reached from outside:
   robin-laptop*, with the time. Until somebody came in from outside, it

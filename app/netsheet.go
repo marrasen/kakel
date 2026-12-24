@@ -340,8 +340,8 @@ func (a *app) saveWhere(window int, title, what, name string, kinds driver.FileF
 // is the one it is to save the network from.
 func savedWhere(path string, home bool) string {
 	if home {
-		return "No dialog could open to ask where, so it is in your home folder: " + path +
-			". Move it to a USB stick or another computer now: it is there for when this one is lost."
+		return "Move it to a USB stick or another computer now: it is there for when this one is lost. " +
+			"No dialog could open to ask where, so it is in your home folder: " + path + "."
 	}
 	return "It is in " + path + "."
 }

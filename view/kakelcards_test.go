@@ -525,6 +525,27 @@ func TestThePaletteOpensWindowsOnTheKakels(t *testing.T) {
 	if at("office") < 0 {
 		t.Fatal("a kakel let in later has no line")
 	}
+	// Connected, a kakel has one line, a machine's, and its first chip
+	// still opens a window on it.
+	st.Connected = []machines.ID{machines.NetID("d2")}
+	publish(st)
+	settle()
+	lines := 0
+	for _, id := range win.paletteIDs {
+		if id == kakelOpenPrefix+"d2" || id == "machine:"+string(machines.NetID("d2")) {
+			lines++
+		}
+	}
+	desk = slices.Index(win.paletteIDs, "machine:"+string(machines.NetID("d2")))
+	if lines != 1 || desk < 0 || len(win.palette.Items[desk].Chips) < 2 || win.palette.Items[desk].Chips[0] != "Open Window" {
+		t.Fatalf("connected, the desktop has %d lines, its own %+v", lines, win.palette.Items[max(desk, 0)])
+	}
+	drain()
+	win.palette.OnChip(desk, 0, lastUI)
+	frames(1)
+	if in := nextIntentOr(); in != (app.OpenKakel{Device: "d2"}) {
+		t.Fatalf("its Open Window chip, connected, sent %#v", in)
+	}
 }
 
 // Each row under Your kakels in Settings › Network has the menu of the

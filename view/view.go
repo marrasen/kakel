@@ -1605,6 +1605,15 @@ func (w *Window) servers(saved []remote.Host) {
 		cmd := w.cmdName(m)
 		var titles, ids []string
 		chip := func(title, id string) { titles, ids = append(titles, title), append(ids, id) }
+		// A kakel of the network opens a window on it first, as its card
+		// does, connected or not.
+		if i := slices.IndexFunc(w.kakels, func(d app.NetDevice) bool { return !d.This && d.Machine == m }); i >= 0 && m != "" {
+			device, _ := m.NetDevice()
+			id := kakelOpenPrefix + device
+			chip("Open Window", id)
+			w.palettePicks[id] = app.OpenKakel{Device: device}
+			also = append(also, "open window", "window", "kakel", "network", "computer")
+		}
 		if m == "" && len(w.shellChoices) > 0 {
 			// The shells, in the order the user put them in.
 			shellIDs := w.shellIDs()
@@ -1661,9 +1670,11 @@ func (w *Window) servers(saved []remote.Host) {
 		w.paletteIDs = append(w.paletteIDs, "machine:"+string(m))
 		w.paletteChips = append(w.paletteChips, ids)
 	}
+	lined := map[machines.ID]bool{}
 	for _, m := range w.paletteMachines() {
 		if !w.offersNothing(m) {
 			machineLine(m)
+			lined[m] = true
 		}
 	}
 	// The layouts, each to open: a window is opened as one is a
@@ -1674,10 +1685,10 @@ func (w *Window) servers(saved []remote.Host) {
 		w.paletteIDs = append(w.paletteIDs, ids[i])
 		w.paletteChips = append(w.paletteChips, nil)
 	}
-	// The kakels of the network that no line above has, as none is
-	// connected: each opens a window on it, as its card's Open Window does.
+	// The kakels of the network that no line above has: each opens a
+	// window on it, as its card's Open Window does.
 	for _, d := range w.kakels {
-		if d.This || d.Machine == "" || slices.Contains(w.paletteMachines(), d.Machine) {
+		if d.This || d.Machine == "" || lined[d.Machine] {
 			continue
 		}
 		device, _ := d.Machine.NetDevice()
