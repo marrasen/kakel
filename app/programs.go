@@ -56,7 +56,8 @@ func (a *app) notePanes() {
 		text, num := t.Notice()
 		if num != 0 && a.noticed[p.ID] != num {
 			a.noticed[p.ID] = num
-			if text != "" {
+			// What a program in a window not shown here says isn't put on this screen
+			if w := a.ownerOf(p.ID); text != "" && (w == nil || !w.hidden) {
 				from := "This computer"
 				switch {
 				case p.On != "":

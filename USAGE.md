@@ -2040,9 +2040,15 @@ desktops](#passwords-notes-and-ssh-keys-on-all-your-laptops-and-desktops).
   Machines, under Your kakels, and in the ⋯ menu beside it in Settings ›
   Network. The launcher (Ctrl+Alt+K) has it too: type the computer's
   name.
-- That window is a window of the other computer's kakel. It may be one
-  already on that computer's screen, or come up there later, as when
-  the computer restarts. Then whoever sits at it sees what you type, as
+- That window is a window of the other computer's kakel. While no
+  window of kakel shows on that computer, as when kakel is only in the
+  tray there, it stays off that computer's screen. A notice there says
+  only *robin-laptop opened a window here*, and so does the Window Log.
+  There, **Show Hidden window from robin-laptop** in the menu of kakel's
+  icon in the tray shows it, and so does its name in Machines. It stays
+  open when the laptop goes away, to come back to, and Quit kakel asks
+  about it as about any window. With a window of kakel open there, it
+  opens there, and whoever sits at that computer sees what you type, as
   you type it.
 - From outside: turn on the phone's hotspot, connect the laptop to it,
   and open kakel. The desktop then says *Reached from outside:

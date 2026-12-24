@@ -138,12 +138,17 @@ func (a *app) toOwnWindow(id string) {
 		a.serving.leaving = map[string]bool{}
 	}
 	a.serving.leaving[id] = true
-	a.openWindowOr(nil, geom.Pt(40, 40), a.opts.WindowSize(), nil, func(w *ownWin) bool {
+	// Out of a window that doesn't show here, into another that doesn't
+	hidden := a.ownerOf(id) != nil && a.ownerOf(id).hidden
+	a.openWindowHow(nil, geom.Pt(40, 40), a.opts.WindowSize(), nil, hidden, func(w *ownWin) bool {
 		// Named in a window since, it stays there
 		still := a.serving.leaving[id] && a.has(id)
 		delete(a.serving.leaving, id)
 		if !still {
 			return false
+		}
+		if from := a.ownerOf(id); hidden && from != nil {
+			w.hiddenFor = slices.Clone(from.hiddenFor)
 		}
 		a.moveToWindow(id, w)
 		return true

@@ -96,8 +96,8 @@ func (a *app) showServers() {
 // focusRaised gives pane id the keyboard, and brings its window to the
 // front on the screen when that is not the window asking.
 func (a *app) focusRaised(id string) {
-	if w := a.ownerOf(id); w != nil && w != a.cur && !w.gone {
-		w.c.ToFront()
+	if w := a.ownerOf(id); w != nil && (w != a.cur || w.hidden) && !w.gone {
+		a.raise(w)
 	}
 	a.focus(id)
 }

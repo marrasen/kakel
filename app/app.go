@@ -772,6 +772,12 @@ type app struct {
 	fills      int
 	intents    chan windowIn
 	openWindow WindowOpener
+	// openHidden opens a window that does not show on this screen, for
+	// what another kakel opens here while no window of kakel shows; nil
+	// opens it as openWindow does (see farwindows.go).
+	openHidden WindowOpener
+	// hiding says a hidden window is on its way.
+	hiding bool
 	// placed, when set, says where a window is on the screen, in place
 	// of asking it, for a test.
 	placed func(w *ownWin) (driver.Placement, bool)
@@ -1478,6 +1484,7 @@ func (a *app) run(ctx context.Context) error {
 // kakel is done.
 func (a *app) settle() bool {
 	a.rehome()
+	a.hiddenAlone()
 	a.leaveIfEmpty()
 	a.leaveEmpty()
 	a.showPrompt()
@@ -2036,7 +2043,7 @@ func (a *app) handle(in gunim.Intent) {
 	case ShowWindow:
 		if w := a.winByID(in.Window); w != nil && !w.gone {
 			a.front(w)
-			w.c.ToFront()
+			a.raise(w)
 		}
 	case NextPane:
 		a.nextPane(in.Back)
@@ -3416,15 +3423,18 @@ func (a *app) previewTheme(name string) {
 // gone, the command line, and the themes on offer, with what went wrong
 // reading them.
 type Config struct {
-	Client         gunim.Client
-	Window         *gunim.Window
-	Shells         *screen.Shells
-	OpenWindow     WindowOpener
-	WindowClosed   func(*gunim.Window)
-	Options        Options
-	Themes         []look.Themed
-	ThemeTrouble   error
-	RegisterThemes func([]look.Themed)
+	Client     gunim.Client
+	Window     *gunim.Window
+	Shells     *screen.Shells
+	OpenWindow WindowOpener
+	// OpenHiddenWindow opens a window as OpenWindow does, without
+	// showing it; unset, OpenWindow opens it.
+	OpenHiddenWindow WindowOpener
+	WindowClosed     func(*gunim.Window)
+	Options          Options
+	Themes           []look.Themed
+	ThemeTrouble     error
+	RegisterThemes   func([]look.Themed)
 	// Tray shows kakel in the system tray, and Handovers are the command
 	// lines kakels started later hand this one; either may be unset.
 	Tray      Tray
@@ -3459,6 +3469,7 @@ func Start(ctx context.Context, cfg Config) error {
 	a := newApp(cfg.Client, cfg.Shells)
 	a.wins[0].gw = cfg.Window
 	a.openWindow = cfg.OpenWindow
+	a.openHidden = cfg.OpenHiddenWindow
 	a.closedWindow = cfg.WindowClosed
 	a.opts = cfg.Options
 	a.themes = cfg.Themes

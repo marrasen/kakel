@@ -460,7 +460,7 @@ func (a *app) overviewGone() {
 		raise = a.cur
 	}
 	if raise != nil && !raise.gone && !a.gone {
-		raise.c.ToFront()
+		a.raise(raise)
 	}
 }
 

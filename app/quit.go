@@ -253,7 +253,8 @@ func (a *app) keepPlaces() {
 // keepPlaceOf keeps where w is: for the next file manager window when
 // w is one, and else for the next window opened with none open.
 func (a *app) keepPlaceOf(w *ownWin) {
-	if a.settings == nil || w == nil {
+	if a.settings == nil || w == nil || w.hidden {
+		// Never shown, it is nowhere the user put it
 		return
 	}
 	place, ok := a.placeOf(w)

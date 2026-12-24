@@ -225,6 +225,10 @@ func (a *app) windowNames() map[int]WindowName {
 			out[w.id] = WindowName{Name: name, Own: true, Mirror: true, Machine: w.mirror.machine, Window: window}
 			continue
 		}
+		if w.hidden {
+			out[w.id] = WindowName{Name: hiddenName(w), Own: true}
+			continue
+		}
 		if k := a.keptWaitIn(w); k != nil {
 			out[w.id] = WindowName{Name: a.machines.Name(k.machine) + ": " + k.name, Own: true}
 			continue
