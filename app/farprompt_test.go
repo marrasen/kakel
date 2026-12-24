@@ -36,6 +36,10 @@ func TestATerminalOpenedFromAfarShowsItsPromptOnce(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, ".bashrc"), []byte("PS1='robin@desk:\\w\\$ '\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// Ubuntu's own bash.bashrc prints a hint about sudo before the first prompt, where this file isn't
+	if err := os.WriteFile(filepath.Join(home, ".hushlogin"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	a.nextShell = []string{bash, "-i"}
 	var far *screen.Shell
 	asAgent(t, a, func() {

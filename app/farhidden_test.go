@@ -104,8 +104,12 @@ func TestAWindowOpenedFromAfarByOpenOnOrOpenInStaysHidden(t *testing.T) {
 				return win.OpenIn("", "", "", 80, 24, func(serve.Attached) {})
 			})
 			settleFor(t, a, "the terminal in a window", func() bool {
+				// The far kakel's call may be back before the terminal is placed here.
+				if len(a.st.Panes) != 1 || a.opening != 0 {
+					return false
+				}
 				w := a.ownerOf(a.st.Panes[0].ID)
-				return len(a.st.Panes) == 1 && w != nil && !w.gone && a.opening == 0
+				return w != nil && !w.gone
 			})
 			if w := a.ownerOf(a.st.Panes[0].ID); w.hidden == false || *shown != 0 {
 				t.Fatalf("opened from afar in the tray, %d windows opened shown and %d hidden; its window %d hidden %v; shown windows %d", *shown, *hidden, w.id, w.hidden, len(a.shownWins()))
