@@ -321,7 +321,7 @@ func TestTheRowOfTheOneBeingRemovedIsNotTheOneInTheNetwork(t *testing.T) {
 	}
 	two := []AskRow{{ID: "a", Label: "robin-laptop, laptop or desktop"}, {ID: "b", Label: "robin-laptop, laptop or desktop"}}
 	tellApart(two, 2, "")
-	if two[0].Detail != "In the network now." || two[1].Detail != "In the network now." {
+	if two[0].Detail != "" || two[1].Detail != "" {
 		t.Errorf("two in the network say %q and %q", two[0].Detail, two[1].Detail)
 	}
 }

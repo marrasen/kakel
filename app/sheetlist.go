@@ -203,8 +203,8 @@ const thisOne = " (this computer)"
 // before in are in the network, but for gone, which is on its way out, and the
 // others not. A computer removed isn't to be taken for the one of its name in
 // the network now, as a laptop stolen and joined again. Said first under it, as
-// the label stays on one line.
-
+// the label stays on one line. Where all of a name are in the network, nothing
+// is said: it would be true of each.
 func tellApart(rows []AskRow, in int, gone string) {
 	stays := func(i int) bool { return i < in && (gone == "" || rows[i].ID != gone) }
 	// A kakel's row is its name, then "(this computer)" or its role, as
@@ -228,7 +228,7 @@ func tellApart(rows []AskRow, in int, gone string) {
 		name := k
 		say := ""
 		switch {
-		case count[k] < 2 || there[k] == 0:
+		case there[k] == 0 || there[k] == count[k]:
 			continue
 		case !stays(i):
 			say = "Not the " + name + " in the network now."
