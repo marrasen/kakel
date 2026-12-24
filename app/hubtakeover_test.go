@@ -451,3 +451,23 @@ func TestAWrongNewAddressMovesNothingAndIsForgotten(t *testing.T) {
 		t.Errorf("an address where the hub didn't answer is kept, and called on from now on: %v", kept)
 	}
 }
+
+// Where the hub's name leads to another hub, as to a stolen old one whose
+// router still moves the name there, the hub's row says so in plain words,
+// and to change the dynamic DNS account's password (#577, 18).
+func TestAHubsNameThatLeadsToTheOldHubIsSaid(t *testing.T) {
+	rl := network.Relay{Hub: &network.Hub{Hosts: []string{"robin-home.example.net"}}}
+	err := "hub robin-home.example.net:24873, UDP: " + relay.ErrOtherHub.Error() + ": the hub's fingerprint is SHA256:a, not the SHA256:b this network pins"
+	got := hubLost(err, rl)
+	for _, want := range []string{"robin-home.example.net leads to another hub", "the old one", "password of your dynamic DNS account"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("it says %q, not %q", got, want)
+		}
+	}
+	if strings.Contains(got, "fingerprint") {
+		t.Errorf("it says %q", got)
+	}
+	if w := elsewhereWords("robin-home.example.net", []netip.Addr{netip.MustParseAddr("203.0.113.10")}, netip.MustParseAddr("198.51.100.20")); !strings.Contains(w, "password of your dynamic DNS account") {
+		t.Errorf("the new hub's page says %q", w)
+	}
+}

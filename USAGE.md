@@ -1731,7 +1731,11 @@ Where the two differ, the page says so before you go on, and again beside
 the new sheet. Then do one of these:
 
 - Turn the name on in the router here (DDNS), and off in the one at home.
-  Your computers find the hub by themselves.
+  Your computers find the hub by themselves. If the hub at home was stolen,
+  you can't turn it off there, and the thief's router or computer may move
+  the name back: change the password of your dynamic DNS account, and give
+  the new one to the router here. Until then, the hub's row on your other
+  computers says that the name leads to another hub, the old one.
 - Give this place's own name: **Change router and address…** under The
   hub. Computers that meet the new hub learn it. Those away, which still
   look at home, Settings › Network lists, with what to do on each. On a

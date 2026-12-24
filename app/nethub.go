@@ -399,10 +399,19 @@ const answerWithinApp = 15 * time.Second
 
 // hubLost says why the hub rl can't be reached, in words, from the
 // error the last try gave.
-func hubLost(err string) string {
-	if strings.Contains(err, relay.ErrHubSilent.Error()) {
+func hubLost(err string, rl network.Relay) string {
+	switch {
+	case strings.Contains(err, relay.ErrHubSilent.Error()):
 		return "No answer over UDP: the hub is off, its port is not forwarded to it, or this network blocks UDP. " +
 			"kakel can't tell which from here."
+	case strings.Contains(err, relay.ErrOtherHub.Error()):
+		name := "The hub's address"
+		if rl.Hub != nil && len(rl.Hub.Hosts) > 0 {
+			name = rl.Hub.Hosts[0]
+		}
+		return name + " leads to another hub, as to the old one, which still runs where it was. " +
+			"Have it lead to this hub, or type this hub's address below. " +
+			"If the old hub was stolen, change the password of your dynamic DNS account first: whoever has it can move the name back."
 	}
 	return err
 }

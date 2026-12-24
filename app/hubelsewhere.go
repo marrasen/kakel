@@ -120,6 +120,7 @@ func elsewhereWords(host string, at []netip.Addr, here netip.Addr) string {
 	return host + " leads to " + wordsAnd(addrWords(at)) + ", and the router here has " + here.String() +
 		": this computer is in another place than the old hub. Your computers look for the hub at " + host + ". " +
 		"Turn that name on in the router here (DDNS, on the router's page), and off in the old one. " +
+		"If the old hub was stolen, you can't turn it off there: change the password of your dynamic DNS account, and give the new one to the router here. " +
 		"Or, after this, give this place's own name: Change router and address… under The hub. " +
 		"Until computers away from here know where the hub is, they can't reach it. Settings › Network says which, and what to do on each."
 }

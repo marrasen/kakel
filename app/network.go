@@ -2140,7 +2140,7 @@ func (a *app) showNetwork() {
 			if h := a.net.relays[rl.Address]; h != nil && n.In {
 				nr.Reached, nr.Waiting = h.reached, h.waiting
 				if rl.Hub != nil && !h.reached && h.lost != "" {
-					nr.Lost = hubLost(h.lost)
+					nr.Lost = hubLost(h.lost, rl)
 				}
 				nr.Sync, nr.SyncTone = syncWords("the hub", h.reached, h.synced, h.waiting, h.aside, h.problem, h.stale)
 			}
