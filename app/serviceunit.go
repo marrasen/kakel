@@ -130,6 +130,12 @@ func installService(ctx context.Context, out io.Writer, opts Options, args []str
 			return err
 		}
 	}
+	// One written by hand is kept beside it, and not written over.
+	if bak, err := keepHandWritten(path); err != nil {
+		return fmt.Errorf("couldn't keep the %s that was there, so nothing changed: %w", ServiceName, err)
+	} else if bak != "" {
+		_, _ = fmt.Fprintf(out, "The %s that was there wasn't kakel's own: kept it as %s.\n", ServiceName, bak)
+	}
 	// Only the user may read it: -relay's URL holds the relay's secret
 	if err := os.WriteFile(path, []byte(serviceUnit(s.exe, args)), 0o600); err != nil {
 		return fmt.Errorf("write %s: %w", path, err)
@@ -514,6 +520,66 @@ func flagWords(args []string) ([]flagWord, error) {
 		out = append(out, w)
 	}
 	return out, nil
+}
+
+// unitKeys are the keys of every line a kakel.service that kakel wrote has
+// had, this kakel's or an older one's.
+var unitKeys = []string{"Description", "Wants", "After", "ExecStart", "Restart", "RestartSec", "KillMode", "WantedBy"}
+
+// kakelsUnit reports whether unit is one kakel wrote, by this version or an
+// older one, and nobody changed by hand: its description, and no line kakel
+// never writes.
+func kakelsUnit(unit string) bool {
+	if !strings.Contains(unit, "\nDescription="+serviceDescription+"\n") {
+		return false
+	}
+	for l := range strings.SplitSeq(unit, "\n") {
+		l = strings.TrimSpace(l)
+		if l == "" || l == "[Unit]" || l == "[Service]" || l == "[Install]" {
+			continue
+		}
+		key, _, ok := strings.Cut(l, "=")
+		if !ok || !slices.Contains(unitKeys, key) {
+			return false
+		}
+	}
+	return true
+}
+
+// keepHandWritten moves the unit at path aside when kakel didn't write it, or
+// somebody changed it by hand: to path.bak, or path.bak.1, .bak.2 and on where
+// one is there already, as an older one is never written over. It returns
+// where it went, "" when nothing was moved. systemd reads no unit by those
+// names.
+func keepHandWritten(path string) (string, error) {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if kakelsUnit(string(b)) {
+		return "", nil
+	}
+	for n := 0; ; n++ {
+		bak := path + ".bak"
+		if n > 0 {
+			bak += "." + strconv.Itoa(n)
+		}
+		if _, err := os.Lstat(bak); err == nil {
+			continue
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		// A link, so a .bak that came meanwhile isn't written over either.
+		if err := os.Link(path, bak); errors.Is(err, os.ErrExist) {
+			continue
+		} else if err != nil {
+			return "", err
+		}
+		return bak, os.Remove(path)
+	}
 }
 
 // serviceUnit is the unit that runs exe with args, less -install, -allow, -network-join and -join.

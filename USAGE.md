@@ -3643,6 +3643,13 @@ unit anew with only the options given, delete
 `~/.config/systemd/user/kakel.service` first. A unit it can't read is left
 as it is, and the install says so.
 
+A `kakel.service` that you wrote yourself, or changed by hand, isn't
+written over. The install moves it to `kakel.service.bak` beside it, says
+so, and goes on. An older `.bak` stays: the next one is
+`kakel.service.bak.1`, then `.bak.2`. systemd reads none of them. A unit
+that kakel wrote, this version or an older one, is written over with no
+`.bak`.
+
 A user's services stop when the user logs out, unless logind keeps
 them. When it doesn't, `-install` prints the one line to type after it
 started the service. With `-network-join` it prints it before the wait too,
