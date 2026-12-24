@@ -360,9 +360,9 @@ func (a *app) done()    { a.pingsIn(a.cur).Dones++ }
 
 // pingsIn is what window w sends echoes out for: a pane's from the
 // window it is in, which is where the user looks for it. A window gone
-// counts nothing that is shown.
+// counts nothing that is shown, nor does a hidden one: nothing of a window opened from afar rings or flashes here.
 func (a *app) pingsIn(w *ownWin) *Pings {
-	if w == nil {
+	if w == nil || w.hidden {
 		return &Pings{}
 	}
 	return &w.pings
@@ -2592,7 +2592,7 @@ func (a *app) postIn(win int, n Notice) {
 	// A window shows only the notices meant for it. One that asks, with
 	// no window open, waits for the next: see addWindow.
 	n.ID, n.win = a.notices, win
-	if len(n.Buttons) > 0 && len(a.liveWins()) == 0 {
+	if len(n.Buttons) > 0 && len(a.shownWins()) == 0 {
 		n.win = 0
 	}
 	a.st.Notices = append(a.st.Notices, n)
@@ -2619,6 +2619,10 @@ func (a *app) trimNotices() {
 // its command line, which may hold a password, so a command is only
 // called one, and what may be one a terminal.
 func (a *app) paneForLog(p Pane) string {
+	if a.paneHidden(p.ID) {
+		// Nothing of what is in a window opened from afar, whose title its program sets from what it does there
+		return "a hidden pane opened from " + oneLine(a.openerOf(p.ID))
+	}
 	s := fmt.Sprintf("%q", oneLine(p.Title))
 	switch {
 	case p.Command:
@@ -2635,8 +2639,11 @@ func (a *app) paneForLog(p Pane) string {
 	return s
 }
 
-// titleOf returns a pane's title, or empty.
+// titleOf returns a pane's title, or empty; "Hidden pane" for one in a window opened from afar, as All Panes says.
 func (a *app) titleOf(id string) string {
+	if a.paneHidden(id) {
+		return "Hidden pane"
+	}
 	for _, p := range a.st.Panes {
 		if p.ID == id {
 			return p.Title
@@ -2733,7 +2740,7 @@ func (a *app) hooks(id string) screen.Hooks {
 					// A pane waiting for a window: the one in front.
 					w = a.cur
 				}
-				if w != nil {
+				if w != nil && !w.hidden {
 					w.bells++
 				}
 				if w == nil || a.focusIn(w) != id {

@@ -178,6 +178,27 @@ func TestWithNoTrayTheHiddenWindowShows(t *testing.T) {
 	}
 }
 
+// With no tray, the notice says the window shows by itself in a moment,
+// not that kakel's icon in the tray shows it.
+func TestWithNoTrayTheNoticeNamesNoIcon(t *testing.T) {
+	said := logged(t)
+	a, _, _, _ := trayOnly(t)
+	openedFromAfar(a, "far")
+	waitFor(t, a, "the hidden window", func() bool { a.settle(); return len(a.hiddenWins()) == 1 })
+	// The tray gone, as the panel starts again, another kakel opens a pane in it
+	a.leaveTray()
+	a.settle()
+	was := len(said.String())
+	a.lastToast = time.Time{}
+	a.sayHidden(a.hiddenWins()[0], "another")
+	switch log := said.String()[was:]; {
+	case !strings.Contains(log, "opened a window here"):
+		t.Fatalf("nothing said; the Window Log says:\n%s", log)
+	case strings.Contains(log, "icon in the tray shows it"):
+		t.Fatalf("with no tray, the notice names its icon:\n%s", log)
+	}
+}
+
 // A tray that comes back within trayGrace leaves the hidden window hidden.
 func TestATrayBackSoonLeavesTheWindowHidden(t *testing.T) {
 	a, _, _, _ := trayOnly(t)
@@ -290,10 +311,11 @@ func TestTheWindowsShownListNothingOfAHiddenPane(t *testing.T) {
 	}
 }
 
-// An agent asking for something typed into a pane in a hidden window is
-// told at once that the user is at the kakel that opened it, rather than
-// left waiting on an ask nobody here can see.
-func TestAnAgentsAskInAHiddenWindowIsRefused(t *testing.T) {
+// An agent asking for something typed into a pane in a hidden window
+// waits for the user at the kakel that opened it, as before (see
+// TestTheFarUserAnswersAnAgentsAskInAHiddenPane), and nothing rings or
+// flashes for it on this computer: nor does a bell in that pane.
+func TestAnAsksAndABellInAHiddenWindowRingNothingHere(t *testing.T) {
 	a, code := agentApp(t)
 	c, sh := dial(t, a, code)
 	pane := a.st.Panes[0].ID
@@ -302,11 +324,22 @@ func TestAnAgentsAskInAHiddenWindowIsRefused(t *testing.T) {
 	hideIn(t, a, pane)
 	var err error
 	asAgent(t, a, func() { _, err = c.Secret(sh.Panes[0].ID, "the sudo password", 5*time.Second) })
-	if err == nil || !strings.Contains(err.Error(), "ask them in your own words") {
+	if err != nil {
 		t.Fatalf("the agent was told %v", err)
 	}
-	if a.terminal(pane).AskedForASecret() {
-		t.Fatal("the pane waits on an ask nobody here sees")
+	rung := false
+	go func() {
+		a.hooks(pane).Bell()
+		a.events <- func() { rung = true }
+	}()
+	waitFor(t, a, "the bell", func() bool { return rung })
+	for _, w := range a.liveWins() {
+		if w.pings != (Pings{}) || w.bells != 0 {
+			t.Errorf("window %d (hidden %v) rang: %+v, bells %d", w.id, w.hidden, w.pings, w.bells)
+		}
+	}
+	if len(a.askRings) != 0 {
+		t.Errorf("the ask rings again here: %v", a.askRings)
 	}
 }
 

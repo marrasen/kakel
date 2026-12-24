@@ -947,7 +947,8 @@ func cannotTick(kind string, watchOnly bool) string {
 // order of the windows, for the agent's page.
 func (a *app) agentOffer() []AgentWindow {
 	var out []AgentWindow
-	for _, w := range a.liveWins() {
+	// Not a window opened from afar: nobody here sees it, nor hands what is in it to an agent
+	for _, w := range a.shownWins() {
 		aw := AgentWindow{N: w.id, Title: "Window " + strconv.Itoa(w.id)}
 		if f := a.focusIn(w); f != "" {
 			if t := a.titleOf(f); t != "" {
@@ -1525,11 +1526,6 @@ func (w agentWindow) Secret(id, what string, wait time.Duration) (bool, error) {
 		if err := w.a.watchedOnly(h); err != nil {
 			return asked{}, err
 		}
-		if w.a.paneHidden(h.pane) {
-			// Nobody here sees it: the user is at the kakel that opened it, and reads what you write there
-			log.Printf("an agent's ask on a pane in a window opened from afar was refused")
-			return asked{}, errors.New("that pane is in a window " + w.a.openerOf(h.pane) + " opened, which doesn't show on this computer, so nobody here can answer. The user is at " + w.a.openerOf(h.pane) + ": ask them in your own words")
-		}
 		w.a.gave(h)
 		if t.Exited() {
 			return asked{}, errors.New("the program in that pane has finished, so nothing is waiting to be told anything")
@@ -1540,7 +1536,8 @@ func (w agentWindow) Secret(id, what string, wait time.Duration) (bool, error) {
 		if h.ask != ask || h.askFrom != "" {
 			h.ask, h.askFrom = ask, w.from
 		}
-		if !w.a.asksWatched[ask] && !askEnded(ask) {
+		// In a window opened from afar, the user there answers it, as they type into the pane: nothing rings here
+		if !w.a.asksWatched[ask] && !askEnded(ask) && !w.a.paneHidden(h.pane) {
 			w.a.askRang(h.pane, ask)
 		}
 		w.a.untilAskEnds(ask)

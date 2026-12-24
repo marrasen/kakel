@@ -53,7 +53,7 @@ func Repaint(g *grid.Grid, m Screenful) string {
 		b.WriteString(clean)
 	}
 	if m.Under != nil {
-		writeCells(&b, m.Under, m.rest)
+		writeCells(&b, m.Under, m.rest, m.savedRow(0))
 		if m.rest != nil {
 			// Where the ordinary screen's saved cursor is, which the far
 			// end saves as it goes to the alternate one.
@@ -68,7 +68,13 @@ func Repaint(g *grid.Grid, m Screenful) string {
 			b.WriteString(clean)
 		}
 	}
-	writeCells(&b, g, m.rest)
+	at := g.Cursor().Y
+	if m.Alt {
+		at = max(at, m.savedRow(1))
+	} else {
+		at = max(at, m.savedRow(0))
+	}
+	writeCells(&b, g, m.rest, at)
 
 	// The images after the text, because the text is what they sit
 	// over. They are placed by row rather than at the cursor, so it
@@ -95,10 +101,20 @@ func Repaint(g *grid.Grid, m Screenful) string {
 // writeCells draws one screenful, from a clear to a reset. With r, a row
 // that runs on to the next is written so that it does on the far end too,
 // which has to be one that wraps, and the links are written.
-func writeCells(b *strings.Builder, g *grid.Grid, r *rest) { writeRows(b, g, r, false) }
+// Down to row at at least, the cursor's, so a far end with fewer rows scrolls as far as this one did and the cursor
+// comes back under the last line, not on it.
+func writeCells(b *strings.Builder, g *grid.Grid, r *rest, at int) { writeRows(b, g, r, false, at) }
+
+// savedRow is the row of the cursor saved for the ordinary screen, 0, or the alternate one, 1; -1 with none known.
+func (m Screenful) savedRow(i int) int {
+	if m.rest == nil {
+		return -1
+	}
+	return m.rest.saved[i].Y
+}
 
 // writeRows is writeCells, every row written where all says, as for history, whose blank lines count.
-func writeRows(b *strings.Builder, g *grid.Grid, r *rest, all bool) {
+func writeRows(b *strings.Builder, g *grid.Grid, r *rest, all bool, at int) {
 	cols, rows := g.Size()
 	// Home, and no scrollback of the far end's own left showing
 	// through underneath what is written over it.
@@ -118,10 +134,10 @@ func writeRows(b *strings.Builder, g *grid.Grid, r *rest, all bool) {
 	// the size it asked for before it laid out, pushing the top of the screen out of sight (#577).
 	upto := rows - 1
 	if !all {
-		upto = -1
+		upto = min(at, rows-1)
 		for y := range rows {
 			if lastShowing(g, y, cols, r != nil) >= 0 || r != nil && y > 0 && g.At(cols-1, y-1).Wrapped {
-				upto = y
+				upto = max(upto, y)
 			}
 		}
 	}

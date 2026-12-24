@@ -142,6 +142,10 @@ func (a *app) sayHidden(w *ownWin, key string) {
 		return
 	}
 	title, body := a.openerName(key)+" opened a window here", "It doesn't show on this screen. kakel's icon in the tray shows it."
+	if !a.inTray() {
+		// No icon to show it by: it shows by itself, once the tray has had its time to come back (hiddenAlone)
+		body = "It shows on this screen in a moment, as kakel has no icon in the tray here."
+	}
 	if !w.logged[key] {
 		if w.logged == nil {
 			w.logged = map[string]bool{}

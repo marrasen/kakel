@@ -131,7 +131,7 @@ func (a *app) showTray() {
 			// The icon was the way back to kakel: with no window
 			// shown, one opens rather than kakel ending, or going on
 			// with nothing to reach it by.
-			if len(a.liveWins()) == 0 {
+			if len(a.shownWins()) == 0 {
 				a.newWindow(a.showServers)
 			}
 			a.traySet.StayOpen(false)

@@ -1778,7 +1778,8 @@ func (a *app) showSharing() {
 		s.Here = a.localKeys(remote.Plus(only))
 	}
 	a.showShareNames(&s)
-	for _, w := range a.liveWins() {
+	// Not a window opened from afar: what is in it is not this computer's to share
+	for _, w := range a.shownWins() {
 		sw := PickWindow{N: w.id}
 		for _, p := range a.panesIn(w) {
 			if servedKind(p.Kind) == "" {

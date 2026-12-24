@@ -316,7 +316,7 @@ func (a *app) toggleOverview() {
 			a.publishOverview()
 			c.ToFront()
 			// The windows step aside as their cards come out of them.
-			a.over.faded = a.liveWins()
+			a.over.faded = a.shownWins()
 			for _, w := range a.over.faded {
 				w.c.Fade(true)
 			}

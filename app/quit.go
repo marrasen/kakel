@@ -241,7 +241,7 @@ func listOf(what []string) string {
 // it was before.
 func (a *app) keepPlaces() {
 	kept := map[bool]bool{}
-	for _, w := range append([]*ownWin{a.cur}, a.liveWins()...) {
+	for _, w := range append([]*ownWin{a.cur}, a.shownWins()...) {
 		if w == nil || w.gone || kept[a.filesWin(w)] {
 			continue
 		}
@@ -331,7 +331,7 @@ func (a *app) filesPlace() *driver.Placement {
 	}
 	for moved := true; moved; {
 		moved = false
-		for _, w := range a.liveWins() {
+		for _, w := range a.shownWins() {
 			o, ok := a.placement(w)
 			if d := o.Bounds.Min.Sub(p.Bounds.Min); ok && !o.Maximized && abs32(d.X) < cascade/2 && abs32(d.Y) < cascade/2 {
 				p.Bounds = p.Bounds.Add(geom.Pt(cascade, cascade))

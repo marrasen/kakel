@@ -435,7 +435,7 @@ func (a *app) letWindowGo(w *ownWin) {
 	if w.gone {
 		return
 	}
-	if live := a.liveWins(); len(live) == 1 && live[0] == w || a.filesWin(w) {
+	if live := a.shownWins(); len(live) == 1 && live[0] == w || a.filesWin(w) {
 		// The last one, going into the tray, or a file manager's: where
 		// it was is kept.
 		a.keepPlaceOf(w)
@@ -488,7 +488,12 @@ func (a *app) windowClosed(w *ownWin) {
 // stays open.
 func (a *app) leaveEmpty() {
 	for _, w := range a.liveWins() {
-		if len(a.liveWins()) > 1 && len(a.panesIn(w)) == 0 && !(w == a.cur && (len(a.machines.Dialing()) > 0 || a.opening > 0 || a.starting > 0)) {
+		// A window shown stays for another shown, not for a hidden one: nothing would be left on the screen
+		others := a.liveWins()
+		if !w.hidden {
+			others = a.shownWins()
+		}
+		if len(others) > 1 && len(a.panesIn(w)) == 0 && !(w == a.cur && (len(a.machines.Dialing()) > 0 || a.opening > 0 || a.starting > 0)) {
 			a.letWindowGo(w)
 		}
 	}

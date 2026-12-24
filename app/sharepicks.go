@@ -576,7 +576,7 @@ func (a *app) pickNotes(sh settings.Share) PickNotes {
 		}
 	}
 	out.Empty = !gives && len(out.Gone) > 0
-	for _, w := range a.liveWins() {
+	for _, w := range a.shownWins() {
 		if unkept[w.id] {
 			out.Unkept = append(out.Unkept, PickWindow{N: w.id, Title: a.pickWindowTitle(w)})
 		}

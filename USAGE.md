@@ -2052,10 +2052,12 @@ desktops](#passwords-notes-and-ssh-keys-on-all-your-laptops-and-desktops).
   agent's question in it is sent back to the agent, as nobody there can
   answer it. It stays open when the laptop goes away, to come back to,
   and Quit kakel asks about it as about any window. Its terminals end
-  when kakel there ends, as all of kakel's do on a laptop or desktop;
+  when kakel there ends, as all of kakel's do on a laptop or desktop.
   kakel there starts again in the tray, after an update or with the
-  computer, so what the laptop opens again stays hidden. With no tray
-  there, or with the tray gone for more than 20 seconds, it shows. With
+  computer, so what the laptop opens again stays hidden, unless a
+  layout set to open at start opens a window there: then it opens in
+  that window. With no tray there, or with the tray gone for more than
+  20 seconds, it shows. With
   a window of kakel open there, it opens in that window, as a terminal
   opened there would, and whoever sits at that computer sees what you
   type, as you type it.

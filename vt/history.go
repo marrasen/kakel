@@ -23,7 +23,7 @@ func (t *Terminal) ReplayAll() (seq string, whole bool) {
 		}
 	}
 	var b strings.Builder
-	writeRows(&b, g, &rest{url: t.LinkURL}, true)
+	writeRows(&b, g, &rest{url: t.LinkURL}, true, 0)
 	// The rows still showing go up into the scrollback as well
 	fmt.Fprintf(&b, "\x1b[%d;1H%s", s.rows, strings.Repeat("\n", min(len(lines), s.rows)))
 	return b.String() + seq, whole
