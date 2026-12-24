@@ -428,8 +428,18 @@ func (h *hub) accept() {
 // serve hands out the streams of hc until it ends.
 func (h *hub) serve(hc *hubConn) {
 	c, key := hc.c, hc.key
-	defer h.drop(hc)
-	if h.s.hubConnIn(hc) {
+	in := h.s.hubConnIn(hc)
+	defer func() {
+		h.drop(hc)
+		if in {
+			// The quiet one gone, those left may be heard.
+			h.quietChanged(key, network.DeviceID(key))
+		}
+	}()
+	if in {
+		// Heard over a new connection, as on another network, it is online
+		// again at once, while an old one goes quiet until hubIdle.
+		h.quietChanged(key, network.DeviceID(key))
 		go h.watchQuiet(hc)
 		go h.s.hearCalled(c, h.s.sawFrom(c.RemoteAddr(), key))
 		go h.s.watchMoves(c.RemoteAddr, key, c.Context().Done())

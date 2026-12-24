@@ -155,3 +155,43 @@ func TestAKakelThatQuitsIsOfflineAtOnce(t *testing.T) {
 		t.Error("the other kakel's connection went too")
 	}
 }
+
+// A laptop changes networks, as from Wi-Fi to a cable (#577, 2): its old
+// connection to the hub goes quiet, and the hub tells the others it is offline.
+// Then it comes in again over a new connection, before the old one has been
+// silent for hubIdle. It must be online for the others at once: quietChanged
+// was called only when a connection's own quiet changed, and the new one starts
+// heard, so the hub went on telling the laptop offline until the old connection
+// ends, up to hubIdle after it went silent. A connection that comes in has
+// it online again at once.
+func TestAKakelBackOverANewConnectionIsOnlineAtOnce(t *testing.T) {
+	quickBeats(t)
+	n := newHubNet(t)
+	way := newUDPWay(t, n.bound)
+	old, err := n.over(way.name, n.laptop.key, &HubPool{}).Control(ctx(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = old.Close() }()
+	desk, err := n.quic(n.desktop.key).Control(ctx(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = desk.Close() }()
+	has := func(on []string) bool { return slices.Contains(on, n.laptop.dev.ID) }
+	presence(t, desk, has)
+	way.quiet(true)
+	presence(t, desk, func(on []string) bool { return !has(on) })
+
+	start := time.Now()
+	back, err := n.over(n.bound.String(), n.laptop.key, &HubPool{}).Control(ctx(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = back.Close() }()
+	took := presence(t, desk, has).Sub(start)
+	t.Logf("online again after %v", took.Round(10*time.Millisecond))
+	if took > 3*time.Second {
+		t.Fatalf("back over a new connection, the laptop was told as offline for %v more: until the old connection ended", took.Round(time.Second))
+	}
+}
