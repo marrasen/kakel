@@ -175,7 +175,7 @@ func ssShots() []ssShot {
 	away := on
 	away.Line, away.Tone = "Can't reach robin-laptop now. It had the same ones yesterday at 18:40. Changes made here go there once it is back.", ""
 	away.Kakels = []app.SecretsKakel{{Name: ssLaptop, Says: "Can't be reached now. It had the same ones yesterday at 18:40."},
-		{Name: "robin-office", Says: "It doesn't have them. To give them to it, turn this on in Secrets there. If it has no such switch, update kakel there.", Tone: "unsure"},
+		{Name: "robin-office", Says: "It doesn't have them. To give them to it, turn this on there, in Settings › Network. If it has no such switch, update kakel there.", Tone: "unsure"},
 		{Name: "cabin", Says: ssServer, Server: true}}
 	plain := ssItems(false, nil)
 	return []ssShot{
