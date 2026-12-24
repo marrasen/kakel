@@ -128,6 +128,65 @@ type hubConn struct {
 	// asks says the key was let in no more already when it came. The hub's
 	// mu guards it.
 	asks bool
+	// quiet says the kakel's beat is overdue, and it didn't answer the hub
+	// asking either (watchQuiet).
+	quiet atomic.Bool
+}
+
+// A kakel's connection that the hub has heard nothing on for hubAskAfter, as
+// its beat (hubBeat) is overdue, is asked whether it is there, each
+// hubBeatAgain. One that answers none of hubAsks is quiet: the others are told
+// that it is offline, as by now it is switched off, asleep or cut off. It stays
+// until hubIdle, as before, and is online again once it is heard.
+// Tests shorten hubAskAfter.
+var hubAskAfter = hubBeat + 3*hubBeatAgain
+
+const hubAsks = 3
+
+// watchQuiet looks whether hc goes quiet, or is heard again, until it ends.
+func (h *hub) watchQuiet(hc *hubConn) {
+	id := network.DeviceID(hc.key)
+	heard, at := hc.c.ConnectionStats().PacketsReceived, time.Now()
+	t := time.NewTicker(hubBeatAgain)
+	defer t.Stop()
+	defer h.quietChanged(hc.key, id)
+	for {
+		select {
+		case <-hc.c.Context().Done():
+			return
+		case <-t.C:
+		}
+		now := time.Now()
+		if n := hc.c.ConnectionStats().PacketsReceived; n != heard {
+			heard, at = n, now
+			if hc.quiet.Swap(false) {
+				h.quietChanged(hc.key, id)
+			}
+			continue
+		}
+		switch silent := now.Sub(at); {
+		case silent >= hubAskAfter+hubAsks*hubBeatAgain:
+			if !hc.quiet.Swap(true) {
+				h.quietChanged(hc.key, id)
+			}
+		case silent >= hubAskAfter:
+			// Its answer is heard as above.
+			_ = hc.c.SendDatagram(make([]byte, 32))
+		}
+	}
+}
+
+// quietChanged has the others told who is online, once each connection of the
+// kakel with key, whose ID is id, is quiet, or one is heard again.
+func (h *hub) quietChanged(key ed25519.PublicKey, id string) {
+	h.mu.Lock()
+	cs := h.conns[string(key)]
+	quiet := len(cs) > 0
+	for _, c := range cs {
+		quiet = quiet && c.quiet.Load()
+	}
+	h.mu.Unlock()
+	h.s.setQuiet(id, quiet)
 }
 
 // StartHub runs WireGuard for phones on listen, as StartWireGuard does,
@@ -371,6 +430,7 @@ func (h *hub) serve(hc *hubConn) {
 	c, key := hc.c, hc.key
 	defer h.drop(hc)
 	if h.s.hubConnIn(hc) {
+		go h.watchQuiet(hc)
 		go h.s.hearCalled(c, h.s.sawFrom(c.RemoteAddr(), key))
 		go h.s.watchMoves(c.RemoteAddr, key, c.Context().Done())
 	} else {

@@ -2334,7 +2334,10 @@ The computer that joins shows **four words**, as *anchor lemon quiet stone*. The
 one that made the invite asks **Let robin-laptop in?**, with three sets of words.
 Click the set that the other computer shows: all four words must match. Then it
 is in, and has a card under **Your kakels** in Machines on every kakel. Its dot is
-green while it is online.
+green while it is online. It goes grey at once when kakel there quits or the
+computer shuts down, and within 25 seconds when it is cut off, asleep or
+loses power: its next beat to the hub doesn't come. The hub's own line goes
+the same way when the hub stops answering.
 **Open Window** on the card opens a window on it: no code and no fingerprint.
 
 If none of the three is right, choose **None of these**. Enter and Escape do

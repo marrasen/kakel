@@ -9,6 +9,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"net"
 	"net/http/httptrace"
@@ -126,6 +127,52 @@ const (
 type HubPool struct {
 	mu    sync.Mutex
 	links map[hubKey]*hubLink
+	// quiet are told of connections for control that go quiet, or are heard
+	// again (WatchQuiet), by number.
+	quiet     map[int]func(HubQuiet)
+	quietNext int
+}
+
+// HubQuiet is a kakel's connection for control to the hub with the
+// certificate Pin, as the kakel with the device key Key: its beat went
+// unanswered (Quiet), or the hub was heard again.
+type HubQuiet struct {
+	Pin   []byte
+	Key   ed25519.PublicKey
+	Quiet bool
+}
+
+// WatchQuiet has f told, on a goroutine of its own, each time a connection for
+// control goes quiet, or is heard again, until stop. A quiet one isn't closed:
+// it may come back, and it ends as before once the hub was silent for hubIdle.
+func (p *HubPool) WatchQuiet(f func(HubQuiet)) (stop func()) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.quiet == nil {
+		p.quiet = map[int]func(HubQuiet){}
+	}
+	n := p.quietNext
+	p.quietNext++
+	p.quiet[n] = f
+	return func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		delete(p.quiet, n)
+	}
+}
+
+// saidQuiet tells the watchers that the connection k went quiet, or was heard.
+func (p *HubPool) saidQuiet(k hubKey, quiet bool) {
+	if k.lane != laneTyping {
+		return
+	}
+	p.mu.Lock()
+	fs := slices.Collect(maps.Values(p.quiet))
+	p.mu.Unlock()
+	q := HubQuiet{Pin: []byte(k.pin), Key: ed25519.PublicKey(k.key), Quiet: quiet}
+	for _, f := range fs {
+		f(q)
+	}
 }
 
 // hubKey is which connection it is.
@@ -239,6 +286,18 @@ func (p *HubPool) Close() {
 	for _, l := range p.all() {
 		p.forget(l)
 		l.close()
+	}
+}
+
+// CloseKey ends the connections of the kakel with the device key pub, and the
+// streams on them, saying goodbye: the hub tells the others at once that it
+// is offline, not once it has been silent for hubIdle.
+func (p *HubPool) CloseKey(pub ed25519.PublicKey) {
+	for _, l := range p.all() {
+		if l.k.key == string(pub) {
+			p.forget(l)
+			l.close()
+		}
 	}
 }
 
@@ -394,10 +453,13 @@ func (l *hubLink) make(ctx context.Context, addrs []string, doorKey, pin []byte,
 	}
 	close(l.ready)
 	sayCalled(l.c, l.sock.to)
-	go hubBeats(l.c, hubBeat)
+	go hubBeats(l.c, beatEvery, func(quiet bool) { l.pool.saidQuiet(l.k, quiet) })
 	<-l.c.Context().Done()
 	l.pool.forget(l)
 }
+
+// beatEvery is hubBeat. Tests shorten it.
+var beatEvery = hubBeat
 
 // dialHub makes a QUIC connection to the hub at addrs: each is looked up,
 // and they are tried at once, each of its addresses one hubNext after the

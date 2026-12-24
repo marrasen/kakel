@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -432,9 +433,33 @@ func (a *app) netStay(ctx context.Context, m *netmember.Member, st *netStayHere)
 		return c
 	}
 	var open atomic.Bool
+	// online is who the hub said was online last, and quiet that it didn't
+	// answer this kakel's beat since: it is shown as not reached until it is
+	// heard again, at once, not once it has been silent for 30 seconds.
+	var online atomic.Pointer[[]string]
+	var quiet atomic.Bool
+	pub := m.KeysNow().Device.Public().(ed25519.PublicKey)
+	stopQuiet := netmember.HubPool().WatchQuiet(func(q relay.HubQuiet) {
+		if !bytes.Equal(q.Pin, st.rl.Pin) || !bytes.Equal(q.Key, pub) || !open.Load() || quiet.Swap(q.Quiet) == q.Quiet {
+			return
+		}
+		if q.Quiet {
+			log.Printf("network: the hub at %s didn't answer this kakel's beat: shown as not reached until it does", st.rl.Where())
+			a.netReachedHow(m, addr, false, nil, true)
+			return
+		}
+		log.Printf("network: the hub at %s answers again", st.rl.Where())
+		var was []string
+		if p := online.Load(); p != nil {
+			was = *p
+		}
+		a.netReachedHow(m, addr, true, was, true)
+	})
+	context.AfterFunc(ctx, stopQuiet)
 	st.stay = &relay.NetStay{
 		Client: func() (*relay.NetworkClient, error) { return client(), nil },
 		Opened: func(c *relay.NetworkClient) {
+			quiet.Store(false)
 			open.Store(true)
 			a.events <- func() {
 				if h := a.net.relays[addr]; h != nil {
@@ -449,6 +474,9 @@ func (a *app) netStay(ctx context.Context, m *netmember.Member, st *netStayHere)
 		Event: func(e relay.NetEvent) {
 			switch e.Event {
 			case relay.EventPresence:
+				// Heard: whatever the beat said.
+				online.Store(&e.Online)
+				quiet.Store(false)
 				a.netReached(m, addr, true, e.Online)
 			case relay.EventRoster, relay.EventRecords:
 				c := client()
@@ -480,7 +508,7 @@ func (a *app) netStay(ctx context.Context, m *netmember.Member, st *netStayHere)
 		Asked: func(c *relay.NetworkClient, ticket, phone string, addrs []string, behind <-chan struct{}) {
 			a.phoneAsked(ctx, m, c, ticket, phone, addrs, behind)
 		},
-		Down: func() { a.netReached(m, addr, false, nil) },
+		Down: func() { open.Store(false); a.netReached(m, addr, false, nil) },
 		Lost: func(err error) {
 			open.Store(false)
 			if err != nil {

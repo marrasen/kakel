@@ -94,7 +94,7 @@ func TestHubBeatIsSaidAgain(t *testing.T) {
 		way.fromHub = func([]byte) bool { lost++; return lost > 1 }
 	})
 	start := time.Now()
-	go hubBeats(l.c, 5*time.Second)
+	go hubBeats(l.c, 5*time.Second, nil)
 	select {
 	case <-l.c.Context().Done():
 	case <-time.After(9 * time.Second):

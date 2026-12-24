@@ -362,6 +362,9 @@ type NetworkServer struct {
 	// lastSeen is when each kakel's control socket last left, by device
 	// ID, for the phones' offline page (wgpage.go).
 	lastSeen map[string]time.Time
+	// quiet are the kakels whose connections are all quiet, by device ID: they
+	// are told as offline (hubserve.go).
+	quiet map[string]bool
 	// fromAway4 and fromAway6 are the last kakel or phone that came in from an
 	// address out on the internet over UDP, over IPv4 and IPv6, nil for none
 	// (hubaway.go).
@@ -1111,11 +1114,36 @@ func (s *NetworkServer) broadcastLocked(e NetEvent) {
 	}
 }
 
+// setQuiet notes whether the kakel id is quiet, and tells every control socket
+// who is online when that changed.
+func (s *NetworkServer) setQuiet(id string, quiet bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.quiet[id] == quiet {
+		return
+	}
+	if quiet {
+		if s.quiet == nil {
+			s.quiet = map[string]bool{}
+		}
+		s.quiet[id] = true
+		s.logf("hub: %s didn't answer its beat: it is told as offline until it is heard", id)
+	} else {
+		delete(s.quiet, id)
+		s.logf("hub: %s is heard again", id)
+	}
+	if s.controls[id] != nil {
+		s.presenceLocked()
+	}
+}
+
 // presenceLocked tells every control socket who is online.
 func (s *NetworkServer) presenceLocked() {
 	online := make([]string, 0, len(s.controls))
 	for id := range s.controls {
-		online = append(online, id)
+		if !s.quiet[id] {
+			online = append(online, id)
+		}
 	}
 	slices.Sort(online)
 	s.broadcastLocked(NetEvent{Event: EventPresence, Online: online})

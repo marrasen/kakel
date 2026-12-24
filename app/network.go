@@ -931,6 +931,12 @@ func netName(i netmember.Info) string {
 // netReached tells the program whether the relay at addr is reached,
 // and who is online there when online is not nil.
 func (a *app) netReached(m *netmember.Member, addr string, reached bool, online []string) {
+	a.netReachedHow(m, addr, reached, online, false)
+}
+
+// netReachedHow is netReached. quiet says the socket is open still, and only the
+// hub didn't answer this kakel's beat: nothing is to be synced again for it.
+func (a *app) netReachedHow(m *netmember.Member, addr string, reached bool, online []string, quiet bool) {
 	a.events <- func() {
 		if a.net.m != m {
 			return
@@ -949,7 +955,7 @@ func (a *app) netReached(m *netmember.Member, addr string, reached bool, online 
 			// What waits for it waits no more for the line: look again.
 			a.secretsLook()
 		}
-		if !reached {
+		if !reached && !quiet {
 			delete(a.net.phoneList.heard, addr)
 			// Synced again once the next sync goes through.
 			rh.synced = false
