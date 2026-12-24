@@ -522,28 +522,41 @@ func flagWords(args []string) ([]flagWord, error) {
 	return out, nil
 }
 
-// unitKeys are the keys of every line a kakel.service that kakel wrote has
-// had, this kakel's or an older one's.
-var unitKeys = []string{"Description", "Wants", "After", "ExecStart", "Restart", "RestartSec", "KillMode", "WantedBy"}
-
 // kakelsUnit reports whether unit is one kakel wrote, by this version or an
-// older one, and nobody changed by hand: its description, and no line kakel
-// never writes.
+// older one, and nobody changed by hand: what kakel would write, by any of
+// its templates, for the command line on the unit's own ExecStart line. Flags
+// added there by hand are kept as kakel writes it again (keptFlags); a value
+// changed by hand, or a line added, makes it one to keep.
 func kakelsUnit(unit string) bool {
-	if !strings.Contains(unit, "\nDescription="+serviceDescription+"\n") {
+	var line string
+	for l := range strings.SplitSeq(unit, "\n") {
+		if v, ok := strings.CutPrefix(l, "ExecStart="); ok {
+			line = v
+		}
+	}
+	words, ok := sysunit.Words(line)
+	if !ok || len(words) == 0 {
 		return false
 	}
-	for l := range strings.SplitSeq(unit, "\n") {
-		l = strings.TrimSpace(l)
-		if l == "" || l == "[Unit]" || l == "[Service]" || l == "[Install]" {
-			continue
-		}
-		key, _, ok := strings.Cut(l, "=")
-		if !ok || !slices.Contains(unitKeys, key) {
-			return false
-		}
+	exec := sysunit.ExecStart(words[0], words[1:])
+	// As the line is written again, quoted as kakel quotes now.
+	unit = strings.Replace(unit, "\nExecStart="+line+"\n", "\nExecStart="+exec+"\n", 1)
+	return slices.Contains(unitTemplates(exec), unit)
+}
+
+// unitTemplates are the units kakel wrote, this version and older ones, with
+// exec as their ExecStart line.
+func unitTemplates(exec string) []string {
+	head := "[Unit]\nDescription=" + serviceDescription + "\n"
+	online := "Wants=network-online.target\nAfter=network-online.target\n"
+	service := "\n[Service]\nExecStart=" + exec + "\nRestart=on-failure\nRestartSec=5\n"
+	kill := "KillMode=process\n"
+	install := "\n[Install]\nWantedBy=default.target\n"
+	return []string{
+		head + service + kill + install,          // now
+		head + online + service + kill + install, // once the holder came
+		head + online + service + install,        // at first
 	}
-	return true
 }
 
 // keepHandWritten moves the unit at path aside when kakel didn't write it, or
