@@ -1,0 +1,48 @@
+#!/bin/sh
+# The lab: fresh machines for Robin's kakel network. See README.md here.
+#
+#   e2e/lab/lab start     build kakel from this checkout and start the lab
+#   e2e/lab/lab help      what else it does
+#   e2e/lab/lab stop      stop all of it, and remove its folder
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+src=$(cd "$here/../.." && pwd)
+dir=${KAKEL_LAB_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/kakel-lab}
+
+# What builds and runs here is kept in bounds, and away from the
+# desktop's own session bus.
+limit() {
+	if command -v systemd-run >/dev/null 2>&1; then
+		systemd-run --user --scope -q -p MemoryMax=6G -p MemorySwapMax=0 \
+			env DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/bus GOWORK=off "$@"
+	else
+		env DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/bus GOWORK=off "$@"
+	fi
+}
+
+if [ -x "$dir/lab" ] && [ "${1:-}" != start ]; then
+	exec "$dir/lab" "$@"
+fi
+case ${1:-} in
+start)
+	shift
+	tmp=$(mktemp -d)
+	trap 'rm -rf "$tmp"' EXIT
+	(cd "$src" && limit go build -o "$tmp/lab" ./e2e/lab)
+	limit "$tmp/lab" start --src "$src" "$@"
+	;;
+stop)
+	echo "No lab runs."
+	;;
+*)
+	if [ -z "${1:-}" ] || [ "$1" = help ]; then
+		tmp=$(mktemp -d)
+		trap 'rm -rf "$tmp"' EXIT
+		(cd "$src" && limit go build -o "$tmp/lab" ./e2e/lab)
+		"$tmp/lab" help
+	else
+		echo "The lab isn't running: $0 start" >&2
+		exit 1
+	fi
+	;;
+esac
