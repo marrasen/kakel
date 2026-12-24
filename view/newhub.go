@@ -19,14 +19,14 @@ import (
 // comes and goes folds in and out. The sheet itself is in netsheet.go.
 
 // hubElseSection is the Hub section while another computer is the hub:
-// how it stands, and Move the hub here… while it answers, or Make this
-// computer the hub while it doesn't. The one folds out as the other folds
-// in.
+// how it stands, and Move the hub here… while it answers. Make this computer
+// the hub, while it doesn't, is at the top of the page (top), right under the
+// line that says so. The one folds out as the other folds in.
 type hubElseSection struct {
 	fold             *widget.Fold
 	state            *stateLine
 	move, take       *widget.Button
-	moveAt, takeAt   *widget.Fold
+	moveAt, top      *widget.Fold
 	moveSays, isGone *widget.Label
 }
 
@@ -42,9 +42,9 @@ func newHubElseSection() *hubElseSection {
 	h.isGone = faintLabel("")
 	h.isGone.Fades = true
 	h.moveAt = widget.NewFold(ntColumn(h.moveSays, buttons(h.move)), false)
-	h.takeAt = widget.NewFold(ntColumn(h.isGone, buttons(h.take)), false)
+	h.top = widget.NewFold(under(ntColumn(h.isGone, buttons(h.take)), stepOver), false)
 	h.fold = widget.NewFold(section("The hub", "Where your computers and phones meet. Another of your computers runs it.",
-		folded(h.state.node, h.moveAt, h.takeAt)), false)
+		folded(h.state.node, h.moveAt)), false)
 	return h
 }
 
@@ -52,6 +52,7 @@ func (h *hubElseSection) show(n app.NetworkState, u *gunim.UI) {
 	hub := n.HubElse
 	h.fold.SetOpen(hub != nil, u)
 	if hub == nil {
+		h.top.SetOpen(false, u)
 		return
 	}
 	if hub.Reached {
@@ -62,7 +63,7 @@ func (h *hubElseSection) show(n app.NetworkState, u *gunim.UI) {
 	}
 	// A server's kakel can't become the hub from here: it has neither.
 	h.moveAt.SetOpen(hub.Reached && n.Admin, u)
-	h.takeAt.SetOpen(!hub.Reached && n.Admin, u)
+	h.top.SetOpen(!hub.Reached && n.Admin, u)
 	for _, b := range []*widget.Button{h.move, h.take} {
 		b.Disabled, b.Why = n.Busy != "", n.Busy
 	}
