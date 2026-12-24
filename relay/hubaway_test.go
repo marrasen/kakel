@@ -10,6 +10,7 @@ import (
 	"math/big"
 	"net"
 	"net/netip"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -311,4 +312,35 @@ func TestTheHubSaysWhoCameFromOutside(t *testing.T) {
 	if got := said(control(n.laptop)); got != (HubAway{By: phone.ID, At: first.At + 180}) {
 		t.Errorf("a laptop is told %+v of a phone", got)
 	}
+}
+
+// A kakel's connection that moves from home to an address outside, as a laptop
+// that goes from home to a phone's hotspot does without a new connection, is a
+// visit from outside too (#475).
+func TestAConnectionThatMovesOutsideIsAVisit(t *testing.T) {
+	onLinks(t)
+	was := awayEvery
+	awayEvery = 10 * time.Millisecond
+	t.Cleanup(func() { awayEvery = was })
+	s := &NetworkServer{}
+	pub, _, _ := ed25519.GenerateKey(rand.Reader)
+	var at atomic.Pointer[net.UDPAddr]
+	at.Store(&net.UDPAddr{IP: net.ParseIP("192.168.1.20"), Port: 4000})
+	done := make(chan struct{})
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		s.watchMoves(func() net.Addr { return at.Load() }, pub, done)
+	}()
+	time.Sleep(50 * time.Millisecond)
+	if s.ReachedFromAway() {
+		t.Fatal("a connection from home is a visit from outside")
+	}
+	at.Store(&net.UDPAddr{IP: net.ParseIP("203.0.113.7"), Port: 5000})
+	awaitHub(t, 5*time.Second, "the move noted", s.ReachedFromAway)
+	if in, _ := s.LastFromAway(); in.ID != network.DeviceID(pub) || in.From != netip.MustParseAddr("203.0.113.7") {
+		t.Errorf("the hub says %+v", in)
+	}
+	close(done)
+	<-ended
 }

@@ -372,6 +372,7 @@ func (h *hub) serve(hc *hubConn) {
 	defer h.drop(hc)
 	if h.s.hubConnIn(hc) {
 		go h.s.hearCalled(c, h.s.sawFrom(c.RemoteAddr(), key))
+		go h.s.watchMoves(c.RemoteAddr, key, c.Context().Done())
 	} else {
 		// One removed may knock to ask why. It didn't come in.
 		defer h.asking(hc).Stop()
