@@ -2087,7 +2087,7 @@ func joinedInto(id string, end network.SecretVersion, final map[string]network.S
 //
 //   - to that record's item in the vault file as this settling leaves it;
 //   - to the item kept on this computer only that was that record, where they
-//     stay, never sent;
+//     stay, never sent, also where the others' copy was removed;
 //   - to its Recently deleted entry, where it was removed, also here while it
 //     was kept here (SyncState.Removed), so Restore brings them back;
 //   - nowhere, where it is gone for good: the copy goes with it.
@@ -2145,7 +2145,9 @@ func placeJoined(change *secrets.SyncChange, rep *SecretsReport, in joinedFrom) 
 				carry[byRecord[to]] = append(carry[byRecord[to]], it)
 			}
 			goes(it, byRecord[to])
-		case where == joinedLive && here[to] != "":
+		case where != joinedWaits && here[to] != "":
+			// Kept here, it lives on here also where the others' copy of it
+			// was removed since.
 			if carries {
 				change.JoinHere = append(change.JoinHere, secrets.JoinHere{Into: here[to], History: unforgotten(it.History), Forgot: slices.Clone(it.Forgot)})
 			}
