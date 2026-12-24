@@ -13,6 +13,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -1040,12 +1041,13 @@ func (v *Vault) JoinSameKeys() (int, error) {
 		v.synced[s] = st
 	}
 	v.items = items
-	if err := v.save(); err != nil {
-		v.items, v.synced = was, wasSynced
-		return 0, err
-	}
+	wasJoins, wasJoined := slices.Clone(v.joins), maps.Clone(v.joined)
 	for from, to := range into {
 		v.noteJoined(from, to)
+	}
+	if err := v.save(); err != nil {
+		v.items, v.synced, v.joins, v.joined = was, wasSynced, wasJoins, wasJoined
+		return 0, err
 	}
 	return len(gone), nil
 }
@@ -1076,19 +1078,45 @@ func joinsInto(synced []SyncState, other, keep string) bool {
 	return true
 }
 
+// joinsKept is how long the file notes a join (contents.Joined).
+const joinsKept = 30 * 24 * time.Hour
+
+// joinNote is a join noted in the file: the item From went into the item To,
+// at At, in Unix milliseconds.
+type joinNote struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+	At   int64  `json:"at"`
+}
+
 // noteJoined notes that the item from went as it was joined into the item to,
-// for JoinedInto. The caller holds the lock.
+// for JoinedInto, here and in the file at its next save. The caller holds the
+// lock.
 func (v *Vault) noteJoined(from, to string) {
 	if v.joined == nil {
 		v.joined = map[string]string{}
 	}
 	v.joined[from] = to
+	v.joins = append(slices.DeleteFunc(slices.Clone(v.joins), func(j joinNote) bool { return j.From == from }),
+		joinNote{From: from, To: to, At: time.Now().UnixMilli()})
+}
+
+// takeJoins takes the joins the file notes, as it is read: those another kakel
+// on the file made too. The caller holds the lock.
+func (v *Vault) takeJoins(js []joinNote) {
+	v.joins = slices.Clone(js)
+	for _, j := range js {
+		if v.joined == nil {
+			v.joined = map[string]string{}
+		}
+		v.joined[j.From] = j.To
+	}
 }
 
 // JoinedInto is the item that the item id went into as it was joined with
 // another copy of its SSH key, here or by a sync: the end of a chain of
-// joins, "" where it wasn't joined while this vault was open. A page open on
-// it follows it there.
+// joins, "" where it wasn't joined while this vault was open, nor by another
+// kakel on the file in the last 30 days. A page open on it follows it there.
 func (v *Vault) JoinedInto(id string) string {
 	v.mu.Lock()
 	defer v.mu.Unlock()

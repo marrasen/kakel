@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -350,8 +351,13 @@ func (v *Vault) ApplySync(saves uint64, c SyncChange) error {
 	} else {
 		v.synced[at] = state
 	}
+	wasJoins, wasJoined := slices.Clone(v.joins), maps.Clone(v.joined)
+	for from, to := range c.Joined {
+		v.noteJoined(from, to)
+	}
 	if err := v.save(); err != nil {
 		undo()
+		v.joins, v.joined = wasJoins, wasJoined
 		if moves {
 			// Put back as it was. Where that fails too, the next read
 			// settles it by what the vault file says.
@@ -360,9 +366,6 @@ func (v *Vault) ApplySync(saves uint64, c SyncChange) error {
 			}
 		}
 		return err
-	}
-	for from, to := range c.Joined {
-		v.noteJoined(from, to)
 	}
 	if !here {
 		return nil
