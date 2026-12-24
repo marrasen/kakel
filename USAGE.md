@@ -2721,7 +2721,9 @@ does; the Window Log says why.
   could read them is removed before you are done, the list takes in what it
   could read too, and what was deleted since the first: what you changed with
   **Edit** is ticked off again, as that one could read the new password; what
-  you ticked yourself stays ticked.
+  you ticked yourself stays ticked. The list is kept only on the computer
+  that removed it, and is lost with that computer: if that one is lost too
+  before you are done, change the rest from memory.
 - **Turning it off** on a computer leaves its passwords, notes and SSH keys there, and
   the others keep their copies. What you change on one no longer reaches the
   other.
