@@ -430,6 +430,10 @@ func (c *changePage) show(ch *app.SecretsChange, u *gunim.UI) {
 	}
 	c.title.Text = ch.Device + " could read these"
 	c.count.Text = fmt.Sprintf("%d of %d ticked off", ch.Ticked, ch.Total)
+	if ch.Elsewhere > 0 {
+		// Those this computer hasn't got: ticked off where they are.
+		c.count.Text += ". " + words.ManyOf(ch.Elsewhere, "more is", "more are") + " on your other computers"
+	}
 	c.all.SetChecked(ch.Total > 0 && ch.Ticked == ch.Total, u)
 	if ch.Total > 0 {
 		c.bar.SetValue(float32(ch.Ticked)/float32(ch.Total), u)
@@ -465,6 +469,7 @@ type changeRow struct {
 
 func newChangeRow(id string) *changeRow {
 	r := &changeRow{Checkbox: widget.NewCheckbox("")}
+	r.DetailFades = true
 	b := widget.NewButton("Edit…")
 	b.Small, b.Icon = true, icon.Pencil
 	b.OnClick = widget.Sends(app.EditSecret{ID: id})
