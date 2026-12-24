@@ -168,4 +168,13 @@ func TestShotsNewHub(t *testing.T) {
 		Text: "Your kakels reach each other through the other hubs then. It doesn't answer, so it can't say yes to this itself. " +
 			"Only the code on your recovery sheet takes it off then, so that nobody does it with a computer of yours they took. Nobody is asked anything, and you get a new sheet.",
 		Stays: true, Later: app.AskPart{Open: true, Text: "A new sheet replaces it, shown once.", Prompt: "Recovery sheet"}})
+	// The old hub answers, and turns the move down (#577, 18).
+	ask("anyway-ask", app.Ask{Title: "Take over from robin-desktop anyway?", Yes: "Take over anyway", Careful: true,
+		Text: "robin-desktop answers, but turned the move down: the hub at home said no.\n\n" +
+			"If it was stolen or broken into, your recovery sheet can take its place all the same. " +
+			"kakel also takes it off the network, unless you tick it again in the list that follows.\n\n" +
+			"If it is healthy after all, your network may go two ways for a while. Computers that haven't heard of the new hub keep to the old one. " +
+			"At home, they find the new hub within 10 minutes. " +
+			"Away, they find it once the hub's name leads here, or once you type this computer's address on them, with The hub's new address… in Settings › Network. " +
+			"Your phones need new codes."})
 }
