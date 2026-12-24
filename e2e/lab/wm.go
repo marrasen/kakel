@@ -22,8 +22,14 @@ type wm struct {
 	// saved are the places of maximized windows, to go back to.
 	saved map[uint32][4]int
 	// moving is the window being moved or resized, with how.
-	moving       uint32
-	dir          int
+	moving uint32
+	dir    int
+	// guard is a window of the WM's own, above every window it manages.
+	// It raises a window to just under the guard, as openbox does, never
+	// to the top: a popup window, which the WM leaves alone, may be made
+	// before the window it opens from is raised, and shown again later
+	// without a raise of its own, and so stays above all of them.
+	guard        uint32
 	from         [4]int
 	fromX, fromY int
 }
@@ -60,6 +66,7 @@ func runWM(n int) error {
 	_, _ = x.send(xreq(61, 0, clear)) // ClearArea, all of it
 	check := x.newID()
 	_, _ = x.send(x11wire.CreateWindow(check, x.root))
+	w.guard = check
 	for _, win := range []uint32{x.root, check} {
 		_, _ = x.send(x11wire.ChangeProperty(win, w.atoms["_NET_SUPPORTING_WM_CHECK"], w.atoms["WINDOW"], 32, x11wire.AtomList(check)))
 	}
@@ -174,9 +181,10 @@ func (w *wm) configure(win uint32, mask uint16, vals []byte) {
 	_, _ = w.x.send(xreq(12, 0, append(body, vals...)))
 }
 
-// raise puts win on top and gives it the keyboard.
+// raise puts win over the other managed windows, under the guard, and
+// gives it the keyboard.
 func (w *wm) raise(win uint32) {
-	w.configure(win, 0x40, le.AppendUint32(nil, 0)) // stack mode Above
+	w.configure(win, 0x20|0x40, le.AppendUint32(le.AppendUint32(nil, w.guard), 1)) // sibling the guard, stack mode Below
 	focus := le.AppendUint32(nil, win)
 	focus = le.AppendUint32(focus, 0)
 	_, _ = w.x.send(xreq(42, 1, focus)) // SetInputFocus, back to PointerRoot

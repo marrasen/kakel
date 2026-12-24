@@ -73,6 +73,11 @@ To carry text from one computer to another, as Robin would by mail or
 chat, read it with `lab clip` on one and put it on the other with
 `lab clip --set`.
 
+A menu shows in a dark box as large as its window: with no compositor,
+the part of a menu's window that is meant to be clear is dark. The menu
+in it works as on a desktop. `lab windows <m>` lists the screen's
+windows, bottom first, if something seems hidden.
+
 A link kakel opens in the browser is not opened; it is written to
 `~/.lab/opened` on that machine.
 

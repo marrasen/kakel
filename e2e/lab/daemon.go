@@ -690,6 +690,12 @@ func (d *daemon) screen(m *machine, op string, args []string, files []*os.File) 
 			return fail("%v", err)
 		}
 		return "", 0
+	case "windows":
+		text, err := x.windows()
+		if err != nil {
+			return fail("%v", err)
+		}
+		return text, 0
 	case "clip":
 		if len(args) > 0 {
 			if args[0] != "--set" || len(args) != 2 {

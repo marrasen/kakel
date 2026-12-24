@@ -51,6 +51,8 @@ On a machine (desktop, laptop, office, cabin):
   lab scroll <m> <x> <y> up|down|left|right [notches]
   lab type <m> '<text>'          type it, key by key
   lab key <m> <chord>...         as ctrl+v, Return, shift+Tab, alt+F4
+  lab windows <m>                the screen's windows, bottom first, to see
+                                 what covers what
   lab clip <m>                   print the clipboard
   lab clip <m> --set '<text>'    put text on the clipboard
   lab power <m> off|on           turn it off (everything on it ends) or on

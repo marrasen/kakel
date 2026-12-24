@@ -624,3 +624,50 @@ func own(n int, text string) (*clipOwner, error) {
 	}()
 	return o, nil
 }
+
+// windows lists the top windows on the screen, bottom first: each one's
+// id, whether it shows, whether it is override-redirect (a popup the
+// window manager leaves alone), where it is, and its name.
+func (x *xconn) windows() (string, error) {
+	r, err := x.reply(xreq(15, 0, le.AppendUint32(nil, x.root))) // QueryTree
+	if err != nil {
+		return "", err
+	}
+	n := int(le.Uint16(r[16:]))
+	name, _ := x.atom("_NET_WM_NAME")
+	utf8, _ := x.atom("UTF8_STRING")
+	var b strings.Builder
+	b.WriteString("WINDOW      SHOWS  POPUP  X     Y     W     H     NAME\n")
+	for i := range n {
+		win := le.Uint32(r[32+4*i:])
+		a, err := x.reply(xreq(3, 0, le.AppendUint32(nil, win))) // GetWindowAttributes
+		if err != nil {
+			continue
+		}
+		g, err := x.reply(xreq(14, 0, le.AppendUint32(nil, win))) // GetGeometry
+		if err != nil {
+			continue
+		}
+		body := le.AppendUint32(nil, win)
+		body = le.AppendUint32(body, name)
+		body = le.AppendUint32(body, utf8)
+		body = le.AppendUint32(body, 0)
+		body = le.AppendUint32(body, 64)
+		var title string
+		if p, err := x.reply(xreq(20, 0, body)); err == nil { // GetProperty
+			l := int(le.Uint32(p[16:]))
+			if 32+l <= len(p) {
+				title = string(p[32 : 32+l])
+			}
+		}
+		yes := func(v bool) string {
+			if v {
+				return "yes"
+			}
+			return "no"
+		}
+		fmt.Fprintf(&b, "0x%08x  %-5s  %-5s  %-5d %-5d %-5d %-5d %s\n", win, yes(a[26] == 2), yes(a[27] != 0),
+			int16(le.Uint16(g[12:])), int16(le.Uint16(g[14:])), le.Uint16(g[16:]), le.Uint16(g[18:]), title)
+	}
+	return b.String(), nil
+}
