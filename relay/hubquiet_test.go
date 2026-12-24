@@ -19,9 +19,10 @@ func quickBeats(t *testing.T) {
 		// To measure: as kakel runs.
 		return
 	}
-	b, a := beatEvery, hubAskAfter
-	beatEvery, hubAskAfter = 200*time.Millisecond, 500*time.Millisecond
-	t.Cleanup(func() { beatEvery, hubAskAfter = b, a })
+	b, a := beatEvery.get(), hubAskAfter.get()
+	beatEvery.set(200 * time.Millisecond)
+	hubAskAfter.set(500 * time.Millisecond)
+	t.Cleanup(func() { beatEvery.set(b); hubAskAfter.set(a) })
 }
 
 // presence waits for who the hub says is online to be as want says, and
@@ -65,7 +66,7 @@ func TestAKakelThatGoesQuietIsOfflineSoon(t *testing.T) {
 	way.quiet(true)
 	took := presence(t, desk, func(on []string) bool { return !has(on) }).Sub(start)
 	t.Logf("offline after %v", took.Round(10*time.Millisecond))
-	if most := hubAskAfter + (hubAsks+2)*hubBeatAgain; took > most {
+	if most := hubAskAfter.get() + (hubAsks+2)*hubBeatAgain; took > most {
 		t.Errorf("the others saw it offline after %v, not within %v", took, most)
 	}
 	way.quiet(false)
@@ -107,7 +108,7 @@ func TestTheHubThatGoesQuietIsSaidSoon(t *testing.T) {
 	}
 	took := time.Since(start)
 	t.Logf("quiet after %v", took.Round(10*time.Millisecond))
-	if !q.Quiet || !q.Key.Equal(n.laptop.key.Public()) || took > beatEvery+hubBeatQuiet+time.Second {
+	if !q.Quiet || !q.Key.Equal(n.laptop.key.Public()) || took > beatEvery.get()+hubBeatQuiet+time.Second {
 		t.Fatalf("after %v, said %+v", took, q)
 	}
 	if l := link(t, pool, laneTyping); l.c.Context().Err() != nil {

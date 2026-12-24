@@ -139,7 +139,7 @@ type hubConn struct {
 // that it is offline, as by now it is switched off, asleep or cut off. It stays
 // until hubIdle, as before, and is online again once it is heard.
 // Tests shorten hubAskAfter.
-var hubAskAfter = hubBeat + 3*hubBeatAgain
+var hubAskAfter = waitOf(hubBeat + 3*hubBeatAgain)
 
 const hubAsks = 3
 
@@ -165,11 +165,11 @@ func (h *hub) watchQuiet(hc *hubConn) {
 			continue
 		}
 		switch silent := now.Sub(at); {
-		case silent >= hubAskAfter+hubAsks*hubBeatAgain:
+		case silent >= hubAskAfter.get()+hubAsks*hubBeatAgain:
 			if !hc.quiet.Swap(true) {
 				h.quietChanged(hc.key, id)
 			}
-		case silent >= hubAskAfter:
+		case silent >= hubAskAfter.get():
 			// Its answer is heard as above.
 			_ = hc.c.SendDatagram(make([]byte, 32))
 		}

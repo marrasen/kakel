@@ -453,13 +453,26 @@ func (l *hubLink) make(ctx context.Context, addrs []string, doorKey, pin []byte,
 	}
 	close(l.ready)
 	sayCalled(l.c, l.sock.to)
-	go hubBeats(l.c, beatEvery, func(quiet bool) { l.pool.saidQuiet(l.k, quiet) })
+	go hubBeats(l.c, beatEvery.get(), func(quiet bool) { l.pool.saidQuiet(l.k, quiet) })
 	<-l.c.Context().Done()
 	l.pool.forget(l)
 }
 
-// beatEvery is hubBeat. Tests shorten it.
-var beatEvery = hubBeat
+// beatEvery is hubBeat. Tests shorten it, while connections of a test
+// before may still read it.
+var beatEvery = waitOf(hubBeat)
+
+// wait is a wait that tests change while connections read it.
+type wait struct{ d atomic.Int64 }
+
+func waitOf(d time.Duration) *wait {
+	w := &wait{}
+	w.set(d)
+	return w
+}
+
+func (w *wait) get() time.Duration  { return time.Duration(w.d.Load()) }
+func (w *wait) set(d time.Duration) { w.d.Store(int64(d)) }
 
 // dialHub makes a QUIC connection to the hub at addrs: each is looked up,
 // and they are tried at once, each of its addresses one hubNext after the
