@@ -211,6 +211,9 @@ type Vault struct {
 	// holding counts the holds on key files a settling may not adopt yet
 	// (HoldAdoption).
 	holding map[string]int
+	// joined are the items that went as they were joined into another, by
+	// the ID of that one (JoinedInto): only while it is open.
+	joined map[string]string
 	// unread says the last look at the files didn't read them, as another
 	// process held them: what was read before stands (Unread).
 	unread bool

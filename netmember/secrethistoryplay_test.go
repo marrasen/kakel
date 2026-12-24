@@ -184,6 +184,73 @@ func playHistory(t *testing.T, seed int64, steps int) {
 			}
 		}
 	}
+	// sameKeys are the public keys of SSH keys made the same on several
+	// computers, each copy with one passphrase, which are joined as one.
+	// replaced are, of each, the passphrases a new one replaced and those it
+	// had as it was removed: none may come back as it was, from a copy
+	// joined while its computer was away. touched are those an action other
+	// than a new passphrase or a removal changed, which may bring one back
+	// for good reason (Put Back, or two made the same).
+	sameKeys, touched := map[string]bool{}, map[string]bool{}
+	replaced := map[string]map[string]bool{}
+	// settledOne reports whether the key it, on k, is settled as one: every
+	// computer's copies are synced records k holds, and all but it are
+	// joined. Only then is one key changed or removed: a copy not joined
+	// yet, or never synced, is a key of its own, and rightly stays.
+	settledOne := func(k *histKakel, it secrets.Export) bool {
+		mine := ""
+		marks := func(o *histKakel) map[string]string {
+			view, err := p.vault(o.m).SyncedView(roster(t, o.m).Network, o.m.Info.Device)
+			p.must(err)
+			out := map[string]string{}
+			for _, mk := range view.State.Marks {
+				if !mk.Gone() {
+					out[mk.Item] = mk.Record
+				}
+			}
+			return out
+		}
+		if mine = marks(k)[it.ID]; mine == "" {
+			return false
+		}
+		for _, o := range ks {
+			if o.locked {
+				return false
+			}
+			all, err := p.vault(o.m).Everything()
+			p.must(err)
+			om := marks(o)
+			for _, e := range all {
+				if e.Kind != secrets.SSHKey || e.Public != it.Public || o == k && e.ID == it.ID {
+					continue
+				}
+				rec := om[e.ID]
+				if rec == "" || e.Here {
+					return false
+				}
+				if rec == mine {
+					continue
+				}
+				sl, held, err := k.m.Store.Record(rec)
+				if err != nil || !held {
+					return false
+				}
+				if c := heldOf(t, p, k.m, sl.ID); !c.ver.Joined {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	gave := func(pub, value string) {
+		if !sameKeys[pub] {
+			return
+		}
+		if replaced[pub] == nil {
+			replaced[pub] = map[string]bool{}
+		}
+		replaced[pub][value] = true
+	}
 	// ahead is how far the clock has gone on, as weeks pass.
 	var ahead time.Duration
 	t.Cleanup(SetNow(func() time.Time { return time.Now().Add(ahead) }))
@@ -333,6 +400,7 @@ func playHistory(t *testing.T, seed int64, steps int) {
 			})
 			if ok && twice {
 				what = "an SSH key made twice"
+				touched[it.Public] = true
 				if _, err := p.vault(k.m).PutSSHKey(other.Item, relocked(t, other.Key, other.Value, it.Value), it.Value); err != nil {
 					t.Fatalf("seed %d, step %d: %v", seed, step, err)
 				}
@@ -373,6 +441,7 @@ func playHistory(t *testing.T, seed int64, steps int) {
 				what += ", each with its own passphrase"
 			}
 			pass, name := fresh("pass"), fresh("key")
+			what += ": " + name
 			file := keyFile(t, pass)
 			for _, on := range on {
 				put, with := file, pass
@@ -380,17 +449,78 @@ func playHistory(t *testing.T, seed int64, steps int) {
 					with = fresh("pass")
 					put = relocked(t, file, pass, with)
 				}
-				if _, err := p.vault(on.m).PutSSHKey(secrets.Item{Name: name}, put, with); err == nil {
+				if made, err := p.vault(on.m).PutSSHKey(secrets.Item{Name: name}, put, with); err == nil {
 					typed[with] = true
+					if !own {
+						sameKeys[made.Public] = true
+					}
 				}
 			}
 			names = append(names, name)
+			if own || len(on) < 3 || rnd.Intn(2) == 0 {
+				break
+			}
+			// Each its own record, on every computer, not joined yet; then
+			// one goes away, another joins them, and gives the key a new
+			// passphrase or removes it. Back, the one away has its copies
+			// joined into a key that is no longer as they are: neither may
+			// come back as it was.
+			for _, o := range on {
+				_, _ = o.m.SettleSecrets(p.u(o.m), p.vault(o.m))
+			}
+			for range 2 {
+				for _, o := range on {
+					sync(o)
+					_, _ = o.m.SettleSecrets(p.u(o.m), p.vault(o.m))
+				}
+			}
+			gone := on[1+rnd.Intn(len(on)-1)]
+			gone.away = 3 + rnd.Intn(6)
+			if n, err := p.vault(k.m).JoinSameKeys(); err != nil || n == 0 {
+				what += ", not joined"
+				break
+			}
+			_, _ = k.m.SettleSecrets(p.u(k.m), p.vault(k.m))
+			sync(k)
+			all, err := p.vault(k.m).Everything()
+			p.must(err)
+			var one secrets.Export
+			left := 0
+			for _, e := range all {
+				if e.Kind == secrets.SSHKey && e.Name == name || strings.HasPrefix(e.Name, name+" (") {
+					one, left = e, left+1
+				}
+			}
+			if left != 1 {
+				what += fmt.Sprintf(", joined, %d left", left)
+				break
+			}
+			if settledOne(k, one) {
+				gave(one.Public, one.Value)
+			}
+			if rnd.Intn(2) == 0 {
+				next := fresh("pass")
+				what += fmt.Sprintf(", joined while %s was away, then a new passphrase", gone.m.Info.DeviceName)
+				if _, err := p.vault(k.m).PutSSHKey(one.Item, relocked(t, one.Key, one.Value, next), next); err == nil {
+					typed[next] = true
+				}
+			} else {
+				what += fmt.Sprintf(", joined while %s was away, then removed", gone.m.Info.DeviceName)
+				_, _ = k.m.RemoveSecret(p.u(k.m), p.vault(k.m), one.ID)
+				delete(typed, one.Value)
+				for _, h := range one.History {
+					delete(typed, h.Value)
+				}
+			}
 		case r >= 28 && r < 29 && !k.locked:
 			it, ok := pick(func(e secrets.Export) bool { return e.Kind == secrets.SSHKey })
 			if !ok {
 				break
 			}
-			what = "a new passphrase"
+			what = "a new passphrase on " + it.Name
+			if settledOne(k, it) {
+				gave(it.Public, it.Value)
+			}
 			pass := fresh("pass")
 			if _, err := p.vault(k.m).PutSSHKey(it.Item, relocked(t, it.Key, it.Value, pass), pass); err == nil {
 				typed[pass] = true
@@ -437,6 +567,7 @@ func playHistory(t *testing.T, seed int64, steps int) {
 				break
 			}
 			what = "put back"
+			touched[it.Public] = true
 			h := it.History[rnd.Intn(len(it.History))]
 			_, _ = p.vault(k.m).PutBack(it.ID, h.ID)
 		case r < 12 && !k.locked:
@@ -471,10 +602,18 @@ func playHistory(t *testing.T, seed int64, steps int) {
 			}
 		case r < 13 && !k.locked:
 			it, ok := pick(nil)
+			if key, isKey := pick(func(e secrets.Export) bool { return sameKeys[e.Public] && !e.Here }); isKey && rnd.Intn(2) == 0 {
+				// A key made the same on several computers first, at
+				// times: joined while one was away, it stays removed.
+				it, ok = key, true
+			}
 			if !ok {
 				break
 			}
-			what = "a removal"
+			what = "a removal of " + it.Name
+			if it.Kind == secrets.SSHKey && settledOne(k, it) {
+				gave(it.Public, it.Value)
+			}
 			if _, err := k.m.RemoveSecret(p.u(k.m), p.vault(k.m), it.ID); errors.Is(err, errNotSynced) {
 				_ = p.vault(k.m).Remove(it.ID)
 			}
@@ -693,6 +832,18 @@ func playHistory(t *testing.T, seed int64, steps int) {
 					}
 				}
 			}
+		}
+	}
+	// No key given a new passphrase, or removed, comes back as it was.
+	for _, k := range ks {
+		all, err := p.vault(k.m).Everything()
+		p.must(err)
+		for _, e := range all {
+			base, _, _ := strings.Cut(e.Name, " (")
+			if e.Here || keptNames[base] || touched[e.Public] || !replaced[e.Public][e.Value] {
+				continue
+			}
+			t.Errorf("seed %d: %s has %s with %q, a passphrase it no longer had, or it was removed with", seed, k.m.Info.DeviceName, e.Name, e.Value)
 		}
 	}
 	// All end the same, items and earlier values, but for those kept on one

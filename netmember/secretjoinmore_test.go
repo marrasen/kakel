@@ -469,10 +469,12 @@ func TestAJoinWhereTheKeyThatStaysIsKeptHereSettles(t *testing.T) {
 // Row 49 against rows 42 and 43: the desktop keeps the copy that stays on
 // this computer only and then removes it there; the others keep theirs. The
 // desktop gave its copy of the other a passphrase and put the first back, not
-// sent yet, and the laptop joins the two. The desktop has no key to give that
-// copy's earlier values to, as it removed the one that stays: the copy is
-// kept on this computer only, with them, so none is lost, none leaves, and
-// it doesn't go round as a record made again and joined again.
+// sent yet, and the laptop joins the two. The copy goes with the key the user
+// removed here, and its earlier values go where that key's do: in the record
+// the others keep, so none is lost, and Restore on the desktop brings the key
+// back with them. Nothing goes round as a record made again and joined again,
+// and the desktop keeps nothing on this computer only that the user didn't
+// keep.
 func TestAJoinWhereTheKeyThatStaysWasRemovedHereSettles(t *testing.T) {
 	for try := range 4 {
 		t.Run(fmt.Sprint("try ", try), func(t *testing.T) {
@@ -523,24 +525,33 @@ func TestAJoinWhereTheKeyThatStaysWasRemovedHereSettles(t *testing.T) {
 					t.Errorf("settled, %s writes %d more", m.Info.DeviceName, rep.Sent)
 				}
 			}
+			own := func(e secrets.Export) bool {
+				return slices.ContainsFunc(e.History, func(h secrets.Earlier) bool { return h.Value == "the desktop's own" })
+			}
 			for _, m := range []*Member{p.laptop, p.third} {
-				if got := p.inFile(m); len(got) != 1 {
+				got := p.inFile(m)
+				if len(got) != 1 {
 					t.Errorf("%s has the key %d times", m.Info.DeviceName, len(got))
-				}
-				es, err := p.vault(m).Everything()
-				p.must(err)
-				for _, e := range es {
-					if slices.ContainsFunc(e.History, func(h secrets.Earlier) bool { return h.Value == "the desktop's own" }) {
-						t.Errorf("what the desktop keeps only here is on %s", m.Info.DeviceName)
-					}
+				} else if !own(got[0]) {
+					t.Errorf("the passphrase the desktop gave its copy isn't in the History of the key %s keeps", m.Info.DeviceName)
 				}
 			}
 			es, err = p.vault(p.desktop).Everything()
 			p.must(err)
-			if !slices.ContainsFunc(es, func(e secrets.Export) bool {
-				return e.Here && slices.ContainsFunc(e.History, func(h secrets.Earlier) bool { return h.Value == "the desktop's own" })
-			}) {
-				t.Errorf("the desktop lost the passphrase it gave its copy: %d items", len(es))
+			if len(es) != 0 {
+				t.Errorf("the desktop removed the key here, and has %d items", len(es))
+			}
+			gone, err := p.desktop.RecentlyDeleted(p.u(p.desktop), p.vault(p.desktop))
+			p.must(err)
+			if len(gone) != 1 {
+				t.Fatalf("the desktop has %d in Recently deleted", len(gone))
+			}
+			if _, err := p.desktop.RestoreSecret(p.u(p.desktop), p.vault(p.desktop), gone[0].Record); err != nil {
+				t.Fatal(err)
+			}
+			p.lookRound()
+			if got := p.inFile(p.desktop); len(got) != 1 || !own(got[0]) {
+				t.Errorf("restored, the desktop has %d keys, without the passphrase it gave its copy", len(got))
 			}
 		})
 	}

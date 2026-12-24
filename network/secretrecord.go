@@ -109,8 +109,10 @@ type SecretVersion struct {
 	GoneAt int64 `json:"goneAt,omitzero"`
 	// Joined says that the item isn't removed but joined with another the
 	// same, two copies of one SSH key made one (SecretJoined): it is gone, and
-	// lives on in the other's record. It isn't in Recently deleted.
-	Joined bool `json:"joined,omitzero"`
+	// lives on in the other's record, Into, whose ID is lower than its own,
+	// so that a chain of joins always ends. It isn't in Recently deleted.
+	Joined bool   `json:"joined,omitzero"`
+	Into   string `json:"into,omitempty"`
 	// Item is the item, also a removed one, for 30 days. A marker, which
 	// stays for good, has none.
 	Item *SecretItem `json:"item,omitempty"`
@@ -159,7 +161,7 @@ func (v SecretVersion) Check() error {
 		return bad("no item")
 	case !v.Gone && v.GoneAt != 0:
 		return bad("removed time")
-	case v.Joined && (!v.Gone || v.Item != nil):
+	case v.Joined && (!v.Gone || v.Item != nil || !ValidID(v.Into)), !v.Joined && v.Into != "":
 		return bad("joined")
 	}
 	for _, id := range v.Line {

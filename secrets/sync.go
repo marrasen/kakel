@@ -35,8 +35,9 @@ type SyncMark struct {
 	Removed int64 `json:"removed,omitempty"`
 	// Joined says that the item is gone from the vault, joined with another
 	// the same (JoinSameKeys), and that the join is to be sent: the record
-	// ends as joined, not removed.
-	Joined bool `json:"joined,omitempty"`
+	// ends as joined, not removed, into the record Into.
+	Joined bool   `json:"joined,omitempty"`
+	Into   string `json:"into,omitempty"`
 }
 
 // Gone reports whether the item is gone from the vault on purpose, removed or
@@ -128,7 +129,6 @@ func (v *Vault) SyncedView(network, device string) (SyncView, error) {
 	for _, e := range v.here {
 		k := e.Was
 		k.Item, k.From, k.Forgot = e.ID, slices.Clone(k.From), slices.Clone(e.Forgot)
-		k.Key = SameKey(Export(e.entry))
 		out.Kept = append(out.Kept, k)
 	}
 	out.Gone = slices.Clone(v.hereGone)
@@ -173,6 +173,9 @@ type SyncChange struct {
 	// in that item's History, and never leave this computer. Written before
 	// the vault file, like a move: a stop between loses none.
 	JoinHere []JoinHere
+	// Joined are the items among Remove that go as they were joined into
+	// another, by the ID of that one (JoinedInto).
+	Joined map[string]string
 }
 
 // JoinHere is what an item kept here, by its ID Into, takes of a copy joined
@@ -357,6 +360,9 @@ func (v *Vault) ApplySync(saves uint64, c SyncChange) error {
 			}
 		}
 		return err
+	}
+	for from, to := range c.Joined {
+		v.noteJoined(from, to)
 	}
 	if !here {
 		return nil

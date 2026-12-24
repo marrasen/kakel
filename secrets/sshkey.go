@@ -958,6 +958,8 @@ func (v *Vault) JoinSameKeys() (int, error) {
 	}
 	was, wasSynced := slices.Clone(v.items), slices.Clone(v.synced)
 	gone := map[int]bool{}
+	// into is the item each that goes was joined into.
+	into := map[string]string{}
 	for _, at := range groups {
 		if len(at) < 2 {
 			continue
@@ -981,6 +983,10 @@ func (v *Vault) JoinSameKeys() (int, error) {
 		keep := &v.items[at[0]]
 		for _, i := range at[1:] {
 			other := v.items[i]
+			if !joinsInto(v.synced, other.ID, keep.ID) {
+				continue
+			}
+			into[other.ID] = keep.ID
 			for _, l := range other.Logins {
 				if !slices.Contains(keep.Logins, l) {
 					keep.Logins = append(keep.Logins, l)
@@ -1028,7 +1034,7 @@ func (v *Vault) JoinSameKeys() (int, error) {
 		st := v.synced[s].clone()
 		for m, mk := range st.Marks {
 			if goneIDs[mk.Item] {
-				st.Marks[m].Joined = true
+				st.Marks[m].Joined, st.Marks[m].Into = true, markedAs(st, into[mk.Item])
 			}
 		}
 		v.synced[s] = st
@@ -1038,30 +1044,61 @@ func (v *Vault) JoinSameKeys() (int, error) {
 		v.items, v.synced = was, wasSynced
 		return 0, err
 	}
+	for from, to := range into {
+		v.noteJoined(from, to)
+	}
 	return len(gone), nil
 }
 
-// SameKey tells one SSH key with one passphrase from every other: two copies of
-// a key with the same passphrase have the same, whatever their names or the
-// bytes their key files are locked in. It is "" for an item that isn't an SSH
-// key, or whose key doesn't read.
-func SameKey(e Export) string {
-	if e.Kind != SSHKey {
-		return ""
-	}
-	var pk ssh.PublicKey
-	if e.Public != "" {
-		pk, _, _, _, _ = ssh.ParseAuthorizedKey([]byte(e.Public))
-	}
-	if pk == nil {
-		var err error
-		if pk, err = KeyPublic(e.Key, e.Value); err != nil {
-			return ""
+// markedAs is the record the item id is marked as in st, not gone, "" for
+// none.
+func markedAs(st SyncState, id string) string {
+	for _, mk := range st.Marks {
+		if mk.Item == id && !mk.Gone() {
+			return mk.Record
 		}
 	}
-	h := sha256.New()
-	_, _ = h.Write(pk.Marshal())
-	_, _ = h.Write([]byte{0})
-	_, _ = h.Write([]byte(e.Value))
-	return hex.EncodeToString(h.Sum(nil))
+	return ""
+}
+
+// joinsInto reports whether the item other may be joined into keep: in each
+// network where other is a synced record, keep is one too, of a lower ID. The
+// join then names the record it went into, and a chain of joins always ends,
+// as each goes lower.
+func joinsInto(synced []SyncState, other, keep string) bool {
+	for _, st := range synced {
+		if o := markedAs(st, other); o != "" {
+			if k := markedAs(st, keep); k == "" || k >= o {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// noteJoined notes that the item from went as it was joined into the item to,
+// for JoinedInto. The caller holds the lock.
+func (v *Vault) noteJoined(from, to string) {
+	if v.joined == nil {
+		v.joined = map[string]string{}
+	}
+	v.joined[from] = to
+}
+
+// JoinedInto is the item that the item id went into as it was joined with
+// another copy of its SSH key, here or by a sync: the end of a chain of
+// joins, "" where it wasn't joined while this vault was open. A page open on
+// it follows it there.
+func (v *Vault) JoinedInto(id string) string {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	to := ""
+	for range len(v.joined) + 1 {
+		next, ok := v.joined[id]
+		if !ok {
+			break
+		}
+		to, id = next, next
+	}
+	return to
 }

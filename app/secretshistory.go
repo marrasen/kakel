@@ -90,10 +90,7 @@ type (
 // secretHistory is a window's History page: the item it shows, the earlier
 // values shown, and the read of them that runs.
 type secretHistory struct {
-	id, name string
-	// fingerprint is its SSH key's, "" for another kind: a key that goes
-	// as it is joined with another the same goes on in that one.
-	fingerprint    string
+	id, name       string
 	shown          map[string]bool
 	reading, again bool
 	read           bool
@@ -174,11 +171,6 @@ func (a *app) showSecretHistory(win int, id string) {
 			a.history = map[int]*secretHistory{}
 		}
 		a.history[win] = &secretHistory{id: id, name: a.secretName(id), shown: map[string]bool{}}
-		for _, it := range a.st.Secrets.Items {
-			if it.ID == id {
-				a.history[win].fingerprint = it.Fingerprint
-			}
-		}
 		a.publishHistory()
 		a.readHistory(v, win)
 		return nil
@@ -197,19 +189,15 @@ func (a *app) readHistory(v *secrets.Vault, win int) {
 		return
 	}
 	h.reading = true
-	id, fingerprint := h.id, h.fingerprint
+	id := h.id
 	go func() {
 		got, err := v.History(id)
 		joined := ""
-		if errors.Is(err, secrets.ErrNoSuchItem) && fingerprint != "" {
-			// Joined with another copy of its key (JoinSameKeys): the
-			// one that stays has its earlier values.
-			items, _ := v.ItemsRead()
-			for _, it := range items {
-				if it.ID != id && secretItem(it).Fingerprint == fingerprint && (joined == "" || it.ID < joined) {
-					joined = it.ID
-				}
-			}
+		if errors.Is(err, secrets.ErrNoSuchItem) {
+			// Joined with another copy of its key, here or by the sync:
+			// the one it went into has its earlier values. Only that one:
+			// another copy of the key may have another passphrase.
+			joined = v.JoinedInto(id)
 		}
 		a.toLoop(func() {
 			h.reading = false

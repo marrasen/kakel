@@ -338,15 +338,16 @@ func SecretOn(v SecretVersion, by, from string, at int64) SecretVersion {
 }
 
 // SecretJoined is the version on v that says its item was joined with another
-// the same: two copies of one SSH key with one passphrase, made one
-// (secrets.Vault.JoinSameKeys). It is gone with nothing of the item, as a
-// marker, and isn't in Recently deleted: what it held lives on in the other.
-// Its ID is made from v's, so two kakels that join on the same version make
-// one, and a change made apart from it is kept, as from a removal (rows 8, 9).
-func SecretJoined(v SecretVersion, by, from string, at int64) SecretVersion {
+// the same, of the record into: two copies of one SSH key with one
+// passphrase, made one (secrets.Vault.JoinSameKeys). It is gone with nothing
+// of the item, as a marker, and isn't in Recently deleted: what it held lives
+// on in into. Its ID is made from v's and into, so two kakels that join on the
+// same version make one, as each keeps the lowest record, and a change made
+// apart from it is kept, as from a removal (rows 8, 9).
+func SecretJoined(v SecretVersion, into, by, from string, at int64) SecretVersion {
 	j := SecretOn(v, by, from, at)
-	j.V = madeID("joined", v.V)
-	j.Gone, j.GoneAt, j.Joined, j.Item = true, 0, true, nil
+	j.V = madeID("joined", v.V, into)
+	j.Gone, j.GoneAt, j.Joined, j.Into, j.Item = true, 0, true, into, nil
 	return j
 }
 
