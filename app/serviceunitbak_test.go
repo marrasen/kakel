@@ -72,6 +72,7 @@ func TestInstallKeepsAUnitWrittenByHand(t *testing.T) {
 		}
 	}
 }
+
 // A kakel.service that kakel wrote, and its user changed after by hand, as
 // with systemctl --user edit --full kakel (#577, 17): a changed Restart,
 // RestartSec, KillMode or WantedBy makes it one to keep as kakel.service.bak.
