@@ -111,6 +111,8 @@ type SecretItem struct {
 	Fingerprint, KeyType, Sum, Trouble string
 	// Earlier is how many earlier values it has, under History (#517).
 	Earlier int
+	// Made is when it was made, on whichever computer.
+	Made time.Time
 }
 
 // SecretKey is something that opens the vault: a key, or the vault's
@@ -391,7 +393,7 @@ func (a *app) vaultOnANewKey(then func()) {
 	key, signer, err := a.vaultKey(at, pass)
 	a.events <- func() {
 		if err == nil {
-			err = a.vaultKeyed(key, signer)
+			err = a.vaultKeyed(key, signer, false)
 		}
 		if err != nil {
 			a.failed("Couldn't create the secrets", err.Error())
@@ -453,21 +455,30 @@ func vaultKeyHad(dir, pass string) (remote.NewKey, bool) {
 }
 
 // vaultKeyed starts the secrets on the key made for them, on the program's
-// goroutine.
-func (a *app) vaultKeyed(key madeKey, signer ssh.Signer) error {
+// goroutine. quiet says so in the Window Log alone, as when a network is
+// created or joined: there is nothing to do about the key then, and its
+// path is no news to somebody who never asked for one.
+func (a *app) vaultKeyed(key madeKey, signer ssh.Signer, quiet bool) error {
 	if a.settings != nil {
 		if err := a.settings.KeepKey(key.Path, mostKeptKeys); err != nil {
 			a.failed("Key created, but not added to the list", err.Error())
 		}
 		a.st.KeyFiles = a.settings.Keys()
 	}
-	if key.had {
+	switch {
+	case key.had:
 		log.Printf("secrets: the key made for them before is used, %s", key.Path)
-	} else {
+	case quiet:
+		log.Printf("secrets: created the SSH key that locks them, %s, with its public half %s", key.Path, key.Pub)
+	default:
 		a.worked("SSH key created for your secrets", "Private key: "+key.Path+"\nPublic key: "+key.Pub, "")
 	}
 	if err := a.makeVault(signer, key.Path); err != nil {
 		return err
+	}
+	if quiet {
+		log.Printf("secrets: created, and %s unlocks them", key.Path)
+		return nil
 	}
 	a.worked("Secrets created", key.Path+" unlocks them.", "")
 	return nil
@@ -518,7 +529,7 @@ func (a *app) createSecrets(of secretsFor, pass string, failed func(error), then
 		}
 		a.toLoop(func() {
 			if err == nil {
-				err = a.vaultKeyed(key, signer)
+				err = a.vaultKeyed(key, signer, true)
 			}
 			if err != nil {
 				failed(fmt.Errorf("couldn't create your secrets: %w", err))
@@ -840,7 +851,7 @@ func (a *app) readVault(v *secrets.Vault) {
 // secretItem is an item as the window is sent it, without its value.
 func secretItem(it secrets.Item) SecretItem {
 	out := SecretItem{ID: it.ID, Name: it.Name, User: it.User, File: it.File, Kind: it.Kind, Logins: it.Logins, Here: it.Here,
-		Earlier: it.Earlier}
+		Earlier: it.Earlier, Made: it.Made}
 	if it.Kind == secrets.SSHKey {
 		if pk, _, _, _, err := ssh.ParseAuthorizedKey([]byte(it.Public)); err == nil {
 			out.Fingerprint, out.KeyType = ssh.FingerprintSHA256(pk), keyTypeName(pk.Type())
@@ -1281,6 +1292,10 @@ func (a *app) secretEditShown(seq uint64) {
 // with the machine it is on when that is not this computer.
 func (a *app) typeTarget() (id, title string) {
 	if a.shells.Get(a.lastTerminal) == nil || a.kindOfPane(a.lastTerminal) != KindTerminal {
+		return "", ""
+	}
+	if _, gone := a.removedFrom[a.lastTerminal]; gone {
+		// On a kakel removed from the network: nothing gets there (#475).
 		return "", ""
 	}
 	for _, p := range a.st.Panes {

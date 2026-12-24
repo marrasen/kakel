@@ -2,6 +2,7 @@ package view
 
 import (
 	"log"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -479,6 +480,7 @@ func (t *networkTab) memberPage() gunim.Node {
 	lend := newNetLend()
 	hub := newHubHereSection(t)
 	hubElse := newHubElseSection()
+	moved := newHubMovedNote()
 	asks := newHubAskNote()
 	split := newSplitNote()
 	paper := newSheetSection(t.w)
@@ -489,6 +491,7 @@ func (t *networkTab) memberPage() gunim.Node {
 		secretsSync.show(n.Secrets, u)
 		hub.show(n, u)
 		hubElse.show(n, u)
+		moved.show(n, u)
 		asks.show(n, u)
 		split.show(n, u)
 		paper.show(n, u)
@@ -519,8 +522,8 @@ func (t *networkTab) memberPage() gunim.Node {
 		}
 		note.show("", app.NetworkState{Busy: busyElsewhere(n)}, u)
 		widget.Sync(list, u, n.Devices, func(d app.NetDevice) widget.Key { return widget.Key(d.ID) },
-			func(d app.NetDevice) *kakelRow { r := newKakelRow(); r.show(d, nil); return r },
-			func(r *kakelRow, d app.NetDevice, u *gunim.UI) { r.show(d, u) })
+			func(d app.NetDevice) *kakelRow { r := newKakelRow(); r.show(d, n, nil); return r },
+			func(r *kakelRow, d app.NetDevice, u *gunim.UI) { r.show(d, n, u) })
 		if u != nil {
 			u.Invalidate()
 		}
@@ -528,7 +531,7 @@ func (t *networkTab) memberPage() gunim.Node {
 	// What is used most comes first: Add a computer… at the head of the kakels, then
 	// the ports, used each day, and the switch for home. What is set up
 	// once follows: keys, lending, the relays, and this kakel's keys.
-	parts := []gunim.Node{pageHead(title, nil), folded(state.node, standing.node), foldsAt(fork.fold, split.fold), asks.node,
+	parts := []gunim.Node{pageHead(title, nil), folded(state.node, hubElse.top, standing.node), foldsAt(fork.fold, split.fold, moved.fold), asks.node,
 		section("Your kakels", "Each kakel in the network, by the name it gave.", buttons(add), note.fold, list),
 		secretsSync.fold, phones.node, foldsAt(hub.node, hubElse.fold, paper.fold)}
 	parts = append(parts, ports.sections()...)
@@ -935,13 +938,17 @@ func roleTitle(role string) string {
 }
 
 // kakelRow is one kakel in the network: its icon, name, role and
-// fingerprint, and a dot that lights while it is online.
+// fingerprint, a dot that lights while it is online, and its menu, as
+// its card in Machines has it.
 type kakelRow struct {
 	held
 	ic    *widget.Icon
 	name  *widget.Label
 	about *widget.Label
 	dot   *widget.StatusDot
+	more  *widget.MenuButton
+	// does are the intents of the menu's items, in their order.
+	does []gunim.Intent
 }
 
 func newKakelRow() *kakelRow {
@@ -949,15 +956,23 @@ func newKakelRow() *kakelRow {
 		dot: widget.NewStatusDot(look.Faint)}
 	r.name.Fades, r.about.Fades = true, true
 	r.about.Size = widget.CaptionSize
+	r.more = widget.NewMenuButton("", nil)
+	r.more.Chevron, r.more.Small, r.more.Icon = false, true, icon.Ellipsis
+	r.more.OnPick = func(i int, _ *gunim.UI) gunim.Intent {
+		if i < 0 || i >= len(r.does) {
+			return nil
+		}
+		return r.does[i]
+	}
 	text := widget.Column(r.name, r.about)
 	text.Cross = widget.CrossStretch
-	row := widget.Row(r.ic, text, r.dot).Grow(text, 1)
+	row := widget.Row(r.ic, text, r.dot, r.more).Grow(text, 1)
 	row.Cross, row.Gap = widget.CrossCenter, settingsButtons
 	r.node = row
 	return r
 }
 
-func (r *kakelRow) show(d app.NetDevice, u *gunim.UI) {
+func (r *kakelRow) show(d app.NetDevice, n app.NetworkState, u *gunim.UI) {
 	r.ic.Icon = icon.Laptop
 	if d.Role == "server" {
 		r.ic.Icon = icon.Server
@@ -972,8 +987,39 @@ func (r *kakelRow) show(d app.NetDevice, u *gunim.UI) {
 		r.dot.Ink, r.dot.Halo = widget.ToastSuccessInk, true
 	}
 	r.ic.Name = roleTitle(d.Role)
+	items, does := kakelMenu(d, n)
+	r.does = does
+	r.more.Tooltip = "More for " + d.Name
+	r.more.Disabled, r.more.Why = len(items) == 0, "This kakel: Leave… is under This kakel."
+	if !slices.EqualFunc(items, r.more.Items(), func(x, y widget.MenuItem) bool {
+		return x.Label == y.Label && x.Disabled == y.Disabled && x.Break == y.Break && x.Checked == y.Checked
+	}) {
+		r.more.SetItems(items)
+	}
 	if u != nil {
 		u.Invalidate()
+	}
+}
+
+// kakelMenu is the menu of a kakel of the network on its row, as on its
+// card in Machines: Open Window, Forward agent, ticked while a window on
+// it carries this kakel's SSH agent there, and Remove from network…,
+// which asks first, for the recovery code too where this kakel holds no
+// admin key. This kakel has none.
+func kakelMenu(d app.NetDevice, n app.NetworkState) ([]widget.MenuItem, []gunim.Intent) {
+	if d.This {
+		return nil, nil
+	}
+	remove := widget.MenuItem{Label: "Remove from network…", Icon: icon.UserMinus, Danger: true, Break: true,
+		Disabled: n.Busy != ""}
+	return []widget.MenuItem{
+		{Label: "Open Window", Icon: openWindowIcon},
+		{Label: forwardAgentItem, Icon: icon.KeyRound, Checked: d.ForwardAgent},
+		remove,
+	}, []gunim.Intent{
+		app.OpenKakel{Device: d.ID},
+		app.NetworkForwardAgent{Device: d.ID, On: !d.ForwardAgent},
+		app.NetworkRemove{Device: d.ID},
 	}
 }
 

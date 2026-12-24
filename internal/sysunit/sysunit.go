@@ -34,6 +34,37 @@ func ExecStart(exe string, args []string) string {
 	return strings.Join(words, " ")
 }
 
+// Words reads an ExecStart value that ExecStart wrote back into its words,
+// the program first. ok is false for one it can't have written.
+func Words(line string) (words []string, ok bool) {
+	for line = strings.TrimSpace(line); line != ""; line = strings.TrimLeft(line, " ") {
+		if line[0] != '"' {
+			return nil, false
+		}
+		var w strings.Builder
+		i, closed := 1, false
+		for ; i < len(line) && !closed; i++ {
+			switch c := line[i]; {
+			case c == '"':
+				closed = true
+			case c == '\\' && i+1 < len(line):
+				i++
+				w.WriteByte(line[i])
+			case (c == '%' || c == '$') && i+1 < len(line) && line[i+1] == c:
+				i++
+				w.WriteByte(c)
+			default:
+				w.WriteByte(c)
+			}
+		}
+		if !closed || i < len(line) && line[i] != ' ' {
+			return nil, false
+		}
+		words, line = append(words, w.String()), line[i:]
+	}
+	return words, len(words) > 0
+}
+
 // Strip is args less the flags named in drop, which take no value, and
 // in valued, which take one, as -name x or -name=x, with one dash or
 // two. A flag of drop given as =false stays: it says not to. All after

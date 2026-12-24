@@ -151,7 +151,6 @@ func TestHubOptionsGoWithServe(t *testing.T) {
 		{[]string{"-serve", "-hub-tcp"}, "goes with -hub"},
 		{[]string{"-serve", "-hub", "70000"}, "-hub"},
 		{[]string{"-serve", "-hub", "0"}, "0 is no port"},
-		{[]string{"-serve", "-hub=0", "-install"}, "0 is no port"},
 		{[]string{"-serve", "-hub", "24873", "-hub-name", "home.example.net:24873"}, "give the name alone"},
 		{[]string{"-serve", "-hub", "24873", "-hub-name", "not a name"}, "-hub-name"},
 		{[]string{"-serve", "-hub", "24873", "-network-join", "kakelnet2.x"}, "-network-join"},

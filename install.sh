@@ -61,3 +61,8 @@ tar xzf "$tmp/$name" -C "$tmp" kakel
 	[ "$status" != 127 ] || echo "This system can't run kakel: it needs the GNU C library (glibc), which Alpine Linux does not have." >&2
 	exit "$status"
 }
+# A first ~/.local/bin is put on PATH at the next login, not in this shell,
+# and an older kakel elsewhere on PATH would start in its place.
+if [ -x "$HOME/.local/bin/kakel" ] && [ "$(command -v kakel || :)" != "$HOME/.local/bin/kakel" ]; then
+	echo "This shell doesn't find kakel yet: type ~/.local/bin/kakel for now. After you log in again, kakel alone works."
+fi

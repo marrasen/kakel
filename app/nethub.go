@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"errors"
@@ -328,9 +329,33 @@ func (a *app) hubAt(addr, at string) {
 		ctx, cancel := context.WithTimeout(a.ctx, answerWithinApp)
 		defer cancel()
 		err := netmember.TryHubAt(ctx, m, rl, hostPort)
+		moved, foundAt := false, ""
+		if err != nil {
+			// Another computer may have taken the hub's place there, in
+			// another place, with a certificate of its own: it hands the
+			// roster that names it over (#475). It may answer elsewhere
+			// than there, as at home.
+			foundAt = a.netAskNewHubs(ctx, m)
+			if now, rerr := m.Roster(); rerr == nil && now.RelayByPin(rl.Pin) == nil {
+				moved, err = true, nil
+			}
+		}
 		a.events <- func() {
 			if a.net.hubTrying == addr {
 				a.net.hubTrying = ""
+			}
+			if moved {
+				title, body := "The hub answered at "+hostPort, "Another computer is the hub now, and this one found it there."
+				switch {
+				case foundAt == "":
+					title, body = "Found the new hub", "Another computer is the hub now, and this one found it."
+				case foundAt != hostPort:
+					title, body = "Found the new hub at "+foundAt, "Another computer is the hub now. This one found it at "+foundAt+", not at "+hostPort+"."
+				}
+				log.Printf("network: a new hub answered at %s, in place of the one at %s", cmp.Or(foundAt, "an address of the network's"), rl.Where())
+				a.worked(title, body, "")
+				a.showNetwork()
+				return
 			}
 			if err != nil {
 				a.failed(what, err.Error())

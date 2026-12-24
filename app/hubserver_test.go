@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/marrasen/kakel/internal/keyseal"
+	"github.com/marrasen/kakel/internal/sysunit"
 	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/relay"
@@ -424,6 +425,131 @@ func TestInstallAgainOverItsOwnService(t *testing.T) {
 	if k := loadHubKept(dir); !slices.Equal(k.Hosts, []string{"home.example.net"}) {
 		t.Errorf("kept %+v", k)
 	}
+}
+
+// -hub=0 at an install has the service run no hub any more: the hub's other
+// options go too, and the rest stays.
+func TestAnInstallTakesTheHubAway(t *testing.T) {
+	before := []string{"-serve", "-hub-name", "home.example.net", "-hub", "24873", "-hub-tcp=false", "-show", "nas"}
+	path := filepath.Join(t.TempDir(), ServiceName)
+	if err := os.WriteFile(path, []byte(serviceUnit("/opt/kakel/kakel", before)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, off := range [][]string{{"-hub=0"}, {"--hub", "0"}} {
+		again := append([]string{"-serve", "-install"}, off...)
+		if _, err := ParseOptions(again); err != nil {
+			t.Fatalf("%q alone: %v", off, err)
+		}
+		args, kept, err := keptFlags(path, again)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if args, kept, err = withoutHub(args, kept); err != nil {
+			t.Fatal(err)
+		}
+		o, err := ParseOptions(unitArgs(args))
+		if err != nil || o.serve.hub != 0 || o.serve.hubName != "" || o.serve.show != "nas" || !slices.Equal(kept, []string{"-show"}) {
+			t.Errorf("%q leaves %q, kept %q: %v", off, args, kept, err)
+		}
+	}
+	if _, err := ParseOptions([]string{"-serve", "-hub=0"}); err == nil {
+		t.Error("a kakel that isn't installed takes port 0")
+	}
+	// An invite is spent once: also given as -join, the service has none.
+	if u := serviceUnit("/opt/kakel/kakel", []string{"-serve", "-install", "-join", "kakel://network?invite=x"}); strings.Contains(u, "invite") {
+		t.Errorf("the service joins again at each start:\n%s", u)
+	}
+}
+
+// A server installed with -offer-port, -show and -relay is told, after its
+// hub was taken over in another place, to type kakel -serve -install -hub-at
+// <name>. That changes -hub-at: the others stay, and are named, without the
+// relay's URL, which holds a secret. Given empty, one is taken away. A unit
+// whose line can't be read is left as it is.
+func TestAnInstallWithSomeFlagsKeepsTheServicesOthers(t *testing.T) {
+	root, units := t.TempDir(), t.TempDir()
+	var ran []string
+	s := fakeService(t, root, units, &ran)
+	install := func(args ...string) (string, error) {
+		t.Helper()
+		opts, err := ParseOptions(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		err = installService(t.Context(), &out, opts, args, s)
+		return out.String(), err
+	}
+	unit := func() string {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(units, ServiceName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	const relayURL = "https://relay.example.com/k/SECRET"
+	if _, err := install("-serve", "-install", "-offer-port", "SSH=127.0.0.1:22", "-offer-port", "Web=127.0.0.1:80",
+		"-show", "nas", "-relay", relayURL, "-home"); err != nil {
+		t.Fatal(err)
+	}
+	said, err := install("-serve", "-install", "-hub-at", "robin-office.example.net")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := unit()
+	for _, want := range []string{`"-hub-at" "robin-office.example.net"`, `"-offer-port" "SSH=127.0.0.1:22"`, `"-offer-port" "Web=127.0.0.1:80"`,
+		`"-show" "nas"`, `"-relay" "` + relayURL + `"`, `"-home"`} {
+		if !strings.Contains(u, want) {
+			t.Errorf("the unit lost %s:\n%s", want, u)
+		}
+	}
+	if strings.Contains(u, "-install") {
+		t.Errorf("the unit installs again:\n%s", u)
+	}
+	if !strings.Contains(said, "Kept from the service before: -offer-port, -show, -relay, -home.") || strings.Contains(said, "SECRET") {
+		t.Errorf("the install said:\n%s", said)
+	}
+
+	// Given again, a flag is the new one; empty or =false, it is off.
+	if _, err := install("-serve", "-install", "-show=", "-offer-port=", "-home=false"); err != nil {
+		t.Fatal(err)
+	}
+	u = unit()
+	if strings.Contains(u, "nas") || strings.Contains(u, "SSH=") || !strings.Contains(u, `"-home=false"`) || !strings.Contains(u, "robin-office.example.net") {
+		t.Errorf("taken away, the unit is:\n%s", u)
+	}
+	if opts, err := ParseOptions(unitArgsOf(t, u)); err != nil || opts.serve.show != "" || opts.serve.offers != "" || opts.serve.home {
+		t.Errorf("the service starts with %+v, %v", opts.serve, err)
+	}
+
+	// One it can't read is refused, and stays.
+	odd := strings.Replace(u, `"-home=false"`, `-home=false`, 1)
+	if err := os.WriteFile(filepath.Join(units, ServiceName), []byte(odd), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := install("-serve", "-install", "-hub-at", "robin-cabin.example.net"); err == nil || !strings.Contains(err.Error(), "deleting it") {
+		t.Errorf("over a unit it can't read, the install said %v", err)
+	}
+	if unit() != odd {
+		t.Errorf("the unit it couldn't read was written over")
+	}
+}
+
+// unitArgsOf is the flags the service of unit starts with.
+func unitArgsOf(t *testing.T, unit string) []string {
+	t.Helper()
+	for l := range strings.SplitSeq(unit, "\n") {
+		if v, ok := strings.CutPrefix(l, "ExecStart="); ok {
+			w, ok := sysunit.Words(v)
+			if !ok {
+				t.Fatalf("ExecStart=%s", v)
+			}
+			return w[1:]
+		}
+	}
+	t.Fatalf("no ExecStart in\n%s", unit)
+	return nil
 }
 
 // A desktop that is its network's hub keeps its hub's settings when

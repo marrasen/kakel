@@ -865,6 +865,11 @@ func inviteWords(err error) error {
 	return err
 }
 
+// errInviteWithdrawn says a join with the invite was cancelled before
+// anybody let it in, as with Ctrl+C or Cancel: nobody came in by it.
+var errInviteWithdrawn = errors.New("a join with this invite was cancelled before anybody let it in, and an invite works once. " +
+	"Make a new one on a laptop or desktop in the network: Add a computer…")
+
 // errInviteClosed says the kakel that made the invite closed it.
 var errInviteClosed = errors.New("this invite was closed where it was made. Make a new one there")
 
@@ -874,7 +879,9 @@ func joinWords(err error, inv network.Invite) error {
 	switch {
 	case relay.AnsweredStatus(err) == http.StatusConflict:
 		return inviteWords(network.ErrInviteUsed)
-	case errors.As(err, &ref) && ref.Status == http.StatusGone && (ref.Why == relay.InviteUsed || ref.Why == relay.InviteWithdrawn):
+	case errors.As(err, &ref) && ref.Status == http.StatusGone && ref.Why == relay.InviteWithdrawn:
+		return errInviteWithdrawn
+	case errors.As(err, &ref) && ref.Status == http.StatusGone && ref.Why == relay.InviteUsed:
 		return inviteWords(network.ErrInviteUsed)
 	case errors.As(err, &ref) && ref.Status == http.StatusGone && ref.Why == relay.InviteClosed:
 		return errInviteClosed

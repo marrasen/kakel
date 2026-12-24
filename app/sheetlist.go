@@ -144,7 +144,8 @@ func (a *app) sheetRows(look netmember.SheetLook, gone string, now time.Time) []
 					r.Fixed = true
 					say = append(say, "It needs a new invite to come back.")
 				case w.Kind == netmember.SheetKakel && !w.Aside:
-					say = append(say, "Tick to put it back. If it stays away then, it needs a new invite.")
+					// A thief may have it: what is said first is not to tick it (#475).
+					say = append(say, "Leave it unticked if it was lost or stolen. Tick it only to put it back: if it stays away then, it needs a new invite.")
 				}
 			case w.Doubt != "" && w.Doubt != w.ID:
 				marked = true
@@ -190,7 +191,40 @@ func (a *app) sheetRows(look netmember.SheetLook, gone string, now time.Time) []
 		head(rest, "Also in the network")
 	}
 	head(off, "Not in the network now")
-	return slices.Concat(first, rest, off)
+	rows := slices.Concat(first, rest, off)
+	tellApart(rows, len(first)+len(rest), gone)
+	return rows
+}
+
+// tellApart says, of rows that have the same label, which is which: those
+// before in are in the network, but for gone, which is on its way out, and the
+// others not. A computer removed isn't to be taken for the one of its name in
+// the network now, as a laptop stolen and joined again. Said first under it, as
+// the label stays on one line.
+func tellApart(rows []AskRow, in int, gone string) {
+	stays := func(i int) bool { return i < in && (gone == "" || rows[i].ID != gone) }
+	count, there := map[string]int{}, map[string]int{}
+	for i, r := range rows {
+		count[r.Label]++
+		if stays(i) {
+			there[r.Label]++
+		}
+	}
+	for i, r := range rows {
+		name, _, _ := strings.Cut(r.Label, ",")
+		say := ""
+		switch {
+		case count[r.Label] < 2 || there[r.Label] == 0:
+			continue
+		case !stays(i):
+			say = "Not the " + name + " in the network now."
+		case there[r.Label] == 1:
+			say = "The " + name + " in the network now."
+		default:
+			say = "In the network now."
+		}
+		rows[i].Detail = strings.TrimSpace(say + " " + r.Detail)
+	}
 }
 
 // secretsNote says what the sheet makes of the synced secrets on this computer, whose

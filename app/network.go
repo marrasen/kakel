@@ -655,6 +655,9 @@ func (a *app) netFound(root string, m *netmember.Member) {
 		a.netTakes(m)
 		a.netInvitesAgain(m)
 		a.newsMissed()
+		// A change that dropped computers, which kakel ended in: what they
+		// could read is listed now.
+		a.goneAfterStart(m)
 	} else if !a.opts.serve.on && netmember.Rescuing(root) {
 		a.recoverGoOn(root)
 	}
@@ -1292,6 +1295,10 @@ func (a *app) netSynced(addr string, rep netmember.SyncReport, err error) {
 	rh.stale = stale
 	rh.waiting, rh.aside = rep.Waiting, rep.Aside
 	rh.synced = err == nil
+	if c := a.sync.local.Change; rh.synced && c != nil && c.Wait {
+		// The list waits for a settling after a sync, and this may be it.
+		a.secretsLook()
+	}
 	rh.problem = ""
 	if err != nil && !errors.Is(err, context.Canceled) {
 		rh.problem = err.Error()

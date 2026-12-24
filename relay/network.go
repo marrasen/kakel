@@ -283,6 +283,10 @@ type NetworkServer struct {
 	Log func(format string, args ...any)
 	// early holds what was said before Log was attached, for SetLog.
 	early []string
+	// awayEvery is how often the addresses of the kakels' connections are
+	// looked at, 0 for the constant's: a test's own, so that no other test's
+	// server reads what it set.
+	awayEvery time.Duration
 
 	dir string
 	// cur is the certificate the roster pins, next one made for it to

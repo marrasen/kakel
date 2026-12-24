@@ -18,6 +18,7 @@ import (
 	"runtime"
 	"runtime/pprof"
 	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -101,9 +102,40 @@ func main() {
 			log.Printf("couldn't start %s again: %v", exe, serr)
 		}
 	}
+	var told toldError
+	if errors.As(err, &told) {
+		// Said to the person who typed the command, as a sentence, with
+		// no time of day before it.
+		fmt.Fprintln(os.Stderr, sentence(told.err.Error()))
+		os.Exit(1)
+	}
 	if err != nil {
 		log.Fatal(err)
 	}
+}
+
+// toldError is an error of a command a person types and waits for, as
+// kakel -serve -install: said as words, not logged.
+type toldError struct{ err error }
+
+func (e toldError) Error() string { return e.err.Error() }
+func (e toldError) Unwrap() error { return e.err }
+
+// told makes err a toldError; nil stays nil.
+func told(err error) error {
+	if err == nil {
+		return nil
+	}
+	return toldError{err}
+}
+
+// sentence is s ending in a full stop, or the mark it has.
+func sentence(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" || strings.ContainsAny(s[len(s)-1:], ".!?:") {
+		return s
+	}
+	return s + "."
 }
 
 // runHold runs the holder of kakel's shells, in the folder args name or else its own, until it is idle or stopped.
@@ -175,22 +207,25 @@ func run() error {
 	}
 	if opts.PrintsHubClaim() || opts.AcceptsHub() || opts.LeavesNetwork() || opts.InstallsService() {
 		quiet.ToParentConsole()
+		// Commands a person types and reads: what is logged is said to
+		// them, with no time of day before it.
+		log.SetFlags(0)
 	}
 	if opts.PrintsHubClaim() {
-		return app.PrintHubClaim(os.Stdout)
+		return told(app.PrintHubClaim(os.Stdout))
 	}
 	if opts.AcceptsHub() {
-		return app.AcceptHub(os.Stdin, os.Stdout)
+		return told(app.AcceptHub(os.Stdin, os.Stdout))
 	}
 	if opts.LeavesNetwork() {
-		return app.LeaveNetwork(os.Stdin, os.Stdout)
+		return told(app.LeaveNetwork(os.Stdin, os.Stdout))
 	}
 	if opts.InstallsService() {
 		// It goes on without its terminal: a join waits for somebody elsewhere.
 		stop()
 		ctx, stop = signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		return app.InstallService(ctx, os.Stdout, opts, os.Args[1:])
+		return told(app.InstallService(ctx, os.Stdout, opts, os.Args[1:]))
 	}
 	if path := os.Getenv("KAKEL_PROFILE"); path != "" {
 		f, err := os.Create(path)

@@ -62,9 +62,11 @@ type SecretsSync struct {
 	Deleted []DeletedItem
 	Listed  uint64
 	// Change is what a computer removed could read, to change, nil when
-	// there is none; ShowChange counts the times it was asked to be shown.
+	// there is none. ShowChange asks the window to show it, until it says it
+	// does (SecretsNewsSeen): the pane may only open now, or the list be made
+	// a moment later.
 	Change     *SecretsChange
-	ShowChange uint64
+	ShowChange bool
 }
 
 // SecretsNews is a line that asks for a look: Kind says which, Text what it
@@ -121,6 +123,9 @@ type secretsSync struct {
 	// only, past the limits of the network's history, as the last look
 	// found (#517).
 	historyHere map[string]bool
+	// showChange says the user asked for the list of what a removed computer
+	// could read, and no window shows it yet.
+	showChange bool
 	// looking says a look runs (secretsLook), and again that another was
 	// asked for meanwhile.
 	looking, again bool
@@ -201,6 +206,9 @@ type secretsLooked struct {
 	// stays says by ID which stay passphrases, and why (adoptKeyFiles).
 	tried map[string]bool
 	stays map[string]string
+	// edits is heldKeys.edits as the look began: a change here since makes
+	// what it found of the key files old.
+	edits uint64
 	// adopted counts the passphrases that became SSH keys, and the SSH keys
 	// made one with others the same (JoinSameKeys).
 	adopted int
@@ -224,10 +232,10 @@ func (a *app) secretsLook() {
 		v = a.secrets
 	}
 	counts := a.net.counts
-	tried := maps.Clone(a.heldKeys.tried)
+	tried, edits := maps.Clone(a.heldKeys.tried), a.heldKeys.edits
 	go func() {
 		out := a.secretsLookOff(m, v, info, tried)
-		out.counts = counts
+		out.counts, out.edits = counts, edits
 		a.toLoop(func() { a.secretsLooked(m, out) })
 	}()
 }
@@ -301,7 +309,9 @@ func (a *app) secretsLooked(m *netmember.Member, out secretsLooked) {
 	if a.net.m != m {
 		return
 	}
-	if out.stays != nil {
+	// What it found of a key file changed here meanwhile, as one written
+	// after its passphrase was read, is found again by the look after.
+	if out.stays != nil && out.edits == a.heldKeys.edits {
 		h := &a.heldKeys
 		if h.tried == nil {
 			h.tried = map[string]bool{}
@@ -344,11 +354,13 @@ func (a *app) secretsLooked(m *netmember.Member, out secretsLooked) {
 	if out.rep.Sent > 0 || out.mended {
 		a.netKickAll()
 	}
+	came := false
 	switch {
 	case out.settled:
 		s.err = nil
 		if out.rep.Waiting == 0 && out.rep.WaitHere == 0 && !a.secretsUnsent() && a.secretsSetAside() == 0 {
 			s.checked = time.Now()
+			came = true
 			for _, id := range s.had {
 				if a.net.online[id] {
 					if s.same == nil {
@@ -363,6 +375,10 @@ func (a *app) secretsLooked(m *netmember.Member, out secretsLooked) {
 		if r := out.rep; r.Added+r.Changed+r.Removed+r.PutBack+r.Joined+out.adopted > 0 {
 			// What came is in the file: the list reads it again.
 			a.showVault()
+		}
+		if came {
+			// Once what came is among the items: the list is made of those.
+			a.secretsCameHere()
 		}
 	case out.err != nil && !errors.Is(out.err, netmember.ErrSecretsOff) && !errors.Is(out.err, netmember.ErrNotReader):
 		s.err = out.err
@@ -496,6 +512,7 @@ func (a *app) netKickAll() {
 // locked is settled.
 func (a *app) secretsOpened() {
 	a.heldKeys.tried, a.heldKeys.stays = nil, nil
+	a.heldKeys.edits++
 	a.secretsLook()
 }
 
@@ -503,6 +520,7 @@ func (a *app) secretsOpened() {
 // change goes to the others. A passphrase of a key file is tried again.
 func (a *app) secretsEdited() {
 	a.heldKeys.tried, a.heldKeys.stays = nil, nil
+	a.heldKeys.edits++
 	a.secretsLook()
 }
 
@@ -608,7 +626,7 @@ func (a *app) secretsSyncState() SecretsSync {
 			Text:   fmt.Sprintf("%s could read %d of these. %s ticked off.", c.Device, c.Total, isAre(c.Ticked)),
 			Button: "Show"})
 	}
-	out.ShowChange = s.local.Shows
+	out.ShowChange = s.showChange
 	out.Deleted, out.Listed = s.deleted, s.listed
 	if s.stand.Here {
 		out.Kakels = a.secretsKakels(others)
@@ -1203,6 +1221,8 @@ func (a *app) handleSecretsSync(in any) bool {
 		switch in.Kind {
 		case NewsTwice:
 			a.sync.twice, a.sync.added, a.sync.split = nil, 0, ""
+		case NewsChange:
+			a.sync.showChange = false
 		}
 	case KeepSecretHere:
 		a.keepSecretHere(in.ID, in.OthersKeep)

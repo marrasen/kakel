@@ -38,13 +38,11 @@ type secretsLocal struct {
 	Places    map[string][]string `json:"places,omitempty"`
 	PlaceFrom map[string]string   `json:"placeFrom,omitempty"`
 	// Change is what a computer removed could read, to change, nil for
-	// none (secretschange.go). Shows counts the times the user asked to
-	// see it.
+	// none (secretschange.go).
 	Change *changeList `json:"change,omitempty"`
 	// Refused is the kakel that refused this one's question to be let in,
 	// by device ID, until the switch is turned on again or it is let in.
 	Refused string `json:"refused,omitempty"`
-	Shows   uint64 `json:"shows,omitempty"`
 }
 
 // secretsLocalPath is where the file is.

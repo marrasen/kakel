@@ -546,6 +546,10 @@ func NewWindow(sh *screen.Shells, keys *ui.Keymap, all []look.Themed) *Window {
 		if i < len(w.paletteChips) && chip < len(w.paletteChips[i]) {
 			w.paletteLast[machines.ID(strings.TrimPrefix(w.paletteIDs[i], "machine:"))] = w.paletteChips[i][chip]
 			w.palette.Items[i].Chip = chip
+			if in, ok := w.palettePicks[w.paletteChips[i][chip]]; ok {
+				u.Send(w, in)
+				return nil
+			}
 			w.run(w.paletteChips[i][chip], u)
 		}
 		return nil
@@ -1601,6 +1605,15 @@ func (w *Window) servers(saved []remote.Host) {
 		cmd := w.cmdName(m)
 		var titles, ids []string
 		chip := func(title, id string) { titles, ids = append(titles, title), append(ids, id) }
+		// A kakel of the network opens a window on it first, as its card
+		// does, connected or not.
+		if i := slices.IndexFunc(w.kakels, func(d app.NetDevice) bool { return !d.This && d.Machine == m }); i >= 0 && m != "" {
+			device, _ := m.NetDevice()
+			id := kakelOpenPrefix + device
+			chip("Open Window", id)
+			w.palettePicks[id] = app.OpenKakel{Device: device}
+			also = append(also, "open window", "window", "kakel", "network", "computer")
+		}
 		if m == "" && len(w.shellChoices) > 0 {
 			// The shells, in the order the user put them in.
 			shellIDs := w.shellIDs()
@@ -1657,9 +1670,11 @@ func (w *Window) servers(saved []remote.Host) {
 		w.paletteIDs = append(w.paletteIDs, "machine:"+string(m))
 		w.paletteChips = append(w.paletteChips, ids)
 	}
+	lined := map[machines.ID]bool{}
 	for _, m := range w.paletteMachines() {
 		if !w.offersNothing(m) {
 			machineLine(m)
+			lined[m] = true
 		}
 	}
 	// The layouts, each to open: a window is opened as one is a
@@ -1669,6 +1684,20 @@ func (w *Window) servers(saved []remote.Host) {
 		w.palette.Items = append(w.palette.Items, it)
 		w.paletteIDs = append(w.paletteIDs, ids[i])
 		w.paletteChips = append(w.paletteChips, nil)
+	}
+	// The kakels of the network that no line above has: each opens a
+	// window on it, as its card's Open Window does.
+	for _, d := range w.kakels {
+		if d.This || d.Machine == "" || lined[d.Machine] {
+			continue
+		}
+		device, _ := d.Machine.NetDevice()
+		w.palette.Items = append(w.palette.Items, widget.PaletteItem{Title: d.Name, Detail: kakelNote(d), Icon: openWindowIcon,
+			Chips: []string{"Open Window"}, Also: []string{"open window", "window", "kakel", "machine", "computer", "network", "terminal", "connect"}})
+		id := kakelOpenPrefix + device
+		w.paletteIDs = append(w.paletteIDs, id)
+		w.paletteChips = append(w.paletteChips, []string{id})
+		w.palettePicks[id] = app.OpenKakel{Device: device}
 	}
 	// Then the windows of the user's other kakels, connected or not.
 	for _, k := range w.keptWindows {
@@ -2334,8 +2363,15 @@ func (w *Window) Update(st app.State, u *gunim.UI) {
 	rows := sidebarRows(own, st.Tunnels, app.Share{Panes: st.AgentPanes()}, st.Windows, saved, w.named, st.Dropped...)
 	rows = withoutShareMachines(rows, st.Joined)
 	rows = joinedRows(rows, all, app.Share{Panes: st.AgentPanes()}, st.Joined)
-	// The kakels of the network, each with a card, connected or not.
+	// The kakels of the network, each with a card, connected or not, and
+	// a line in the palette.
+	kakelsAgain := !slices.EqualFunc(w.kakels, st.Network.Devices, func(x, y app.NetDevice) bool {
+		return x.Machine == y.Machine && x.Name == y.Name && x.Role == y.Role
+	})
 	w.kakels, w.netRelay = st.Network.Devices, relayHostOf(firstReached(st.Network))
+	if kakelsAgain {
+		defer func() { w.servers(w.saved) }()
+	}
 	w.netAway = st.Network.Away
 	w.netShares, w.netName = st.Network.Shares, st.Network.Name
 	w.netIn, w.netShown, w.netShowing, w.netLeft = st.Network.In, st.Network.Shown, st.Network.Showing, st.Network.Left
@@ -2876,6 +2912,13 @@ func titleIn(list []machines.Info, p app.Pane) string {
 		return p.Title + " on " + p.From
 	case p.Machine == "":
 		return p.Title
+	case p.Gone != "" && !slices.ContainsFunc(list, func(m machines.Info) bool { return m.ID == p.Machine }):
+		// Its kakel was removed from the network, and from the list: the
+		// tab still says where it ran.
+		if strings.Contains(p.Title, p.Gone) {
+			return p.Title
+		}
+		return p.Title + " on " + p.Gone
 	case p.Kind == app.KindFileManager:
 		return captionIn(list, p) + ": " + p.Title
 	case p.Kind != app.KindTerminal || !slices.ContainsFunc(list, func(m machines.Info) bool { return m.ID == p.Machine && m.Window }):

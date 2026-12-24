@@ -279,9 +279,16 @@ func (a *app) netLetGo(device, why string) {
 	delete(a.startReconnect, id)
 	if why != "" {
 		var ended []string
-		for _, p := range a.st.Panes {
+		name := a.machines.Name(id)
+		if name == "" || name == string(id) {
+			name = a.kakelCalled(device)
+		}
+		for i, p := range a.st.Panes {
 			if p.Machine.Of(id) {
 				a.removedFrom[p.ID] = why
+				// Its tab keeps saying where it ran, once the machine is
+				// gone from the list (#475).
+				a.st.Panes[i].Gone = name
 				if p.Ended {
 					ended = append(ended, p.ID)
 				}

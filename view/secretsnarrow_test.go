@@ -63,6 +63,37 @@ func TestThePanesPagesTakeTheKeyboardAndEscapeGoesBack(t *testing.T) {
 	}
 }
 
+// Show in the question after a removal opens the list also where the pane only
+// opens now, and where the list is made after it did (#475).
+func TestShowOpensTheListInAPaneThatOpensNow(t *testing.T) {
+	win, _, publish := windowStageOf(t, geom.Sz(1000, 760))
+	sentIntents()
+	sy := ssOn()
+	sy.ShowChange = true
+	publish(ssSecrets(sy, ssItems(true, nil))())
+	settle()
+	if win.secrets.page != "" || len(sentOf[app.SecretsNewsSeen]()) != 0 {
+		t.Fatal("it opens a list that isn't there")
+	}
+	sy.Change = &app.SecretsChange{Device: ssLaptop, Total: 1, Items: []app.ChangeItem{{ID: "Bank", Name: "Bank"}}}
+	publish(ssSecrets(sy, ssItems(true, nil))())
+	settle()
+	if win.secrets.page != "change" {
+		t.Fatal("the list isn't shown")
+	}
+	if got := sentOf[app.SecretsNewsSeen](); len(got) != 1 || got[0].Kind != app.NewsChange {
+		t.Errorf("it said %+v", got)
+	}
+	// Left, it stays away: the program was told.
+	win.secrets.back(lastUI)
+	sy.ShowChange = false
+	publish(ssSecrets(sy, ssItems(true, nil))())
+	settle()
+	if win.secrets.page != "" {
+		t.Error("it opens again by itself")
+	}
+}
+
 // The list of what a removed computer could read slides in with the
 // keyboard on it. A tick of its own ticks them all off, where a button would
 // need a verb kakel doesn't have, and an item under Recently deleted has no

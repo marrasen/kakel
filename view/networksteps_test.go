@@ -606,3 +606,26 @@ func TestTheHubsLineOnTheOtherComputers(t *testing.T) {
 		}
 	}
 }
+
+// The hub on another computer can't be reached: the line names that computer, as
+// the guide says, and Make this computer the hub folds in right under it (#475).
+func TestTheLineNamesTheHubThatCantBeReached(t *testing.T) {
+	rl := app.NetRelay{Where: "home.example.net:51820", Hub: app.NetHubIn}
+	n := app.NetworkState{In: true, Admin: true, Relays: []app.NetRelay{rl}, HubElse: &app.NetHubElse{Name: "robin-desktop"}}
+	l := newStateLine()
+	showStanding(l, n)
+	if want := "robin-desktop is the hub, and can't be reached now"; l.says.Text != want {
+		t.Errorf("it says %q, want %q", l.says.Text, want)
+	}
+	h := newHubElseSection()
+	h.show(n, nil)
+	if !h.top.Open() {
+		t.Error("Make this computer the hub isn't under the line")
+	}
+	n.HubElse.Reached = true
+	showStanding(l, n)
+	h.show(n, nil)
+	if h.top.Open() || strings.Contains(l.says.Text, "robin-desktop") {
+		t.Errorf("reached, it says %q, and the way on is open: %v", l.says.Text, h.top.Open())
+	}
+}

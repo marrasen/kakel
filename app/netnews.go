@@ -71,7 +71,10 @@ func (a *app) netChanged(was, now *network.Roster) {
 			// What it is called may come only after its new keys.
 			a.net.gone[n.Device.ID] = s
 		}
-		if n.By == a.net.info.Device || n.Here || n.Follows {
+		// This computer let in to the synced secrets is told so by Secrets
+		// itself, and is no warning of a thief here (#475).
+		self := n.Kind == netmember.NewsSecrets && n.Device.ID == a.net.info.Device
+		if n.By == a.net.info.Device || n.Here || n.Follows || self {
 			a.sayNews(n, func(title, body string) { log.Printf("network: %s. %s", title, body) })
 			continue
 		}

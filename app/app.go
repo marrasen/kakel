@@ -435,6 +435,9 @@ type Pane struct {
 	// On is the machine the pane runs on when that is a server the
 	// window in Machine reached, and "" for the window's own.
 	On string
+	// Gone is what the kakel in Machine was called, once it was removed
+	// from the network: its tab still says where it ran.
+	Gone string
 	// Joined is the key of the share joined that the pane shows a pane
 	// of, as JoinedShare.Key, and From who shares it; "" for a pane of
 	// this kakel's own.

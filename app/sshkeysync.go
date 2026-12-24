@@ -73,6 +73,9 @@ type heldKeys struct {
 	// tried are the passphrases of key files tried, which aren't read again
 	// until the secrets open or are changed here.
 	tried map[string]bool
+	// edits counts the times the secrets opened or were changed here, after
+	// which a key file is tried again.
+	edits uint64
 	// answer is the answer to the last SSH key form, and adding says an Add
 	// SSH Key runs.
 	answer KeyForm

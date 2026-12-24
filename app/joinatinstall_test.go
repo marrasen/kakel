@@ -92,7 +92,7 @@ func TestInstallWaitsToBeLetIn(t *testing.T) {
 	}
 	// Once more, it joins nothing.
 	var again bytes.Buffer
-	if err := joinAtInstall(t.Context(), &again, root, l.invite(t, network.RoleServer).Link, func() {}); err != nil || !strings.Contains(again.String(), "not needed again") {
+	if err := joinAtInstall(t.Context(), &again, root, l.invite(t, network.RoleServer).Link); err != nil || !strings.Contains(again.String(), "not needed again") {
 		t.Fatalf("again: %v, %q", err, again.String())
 	}
 }
@@ -434,24 +434,32 @@ func TestAJoinThatRanOutLeavesTheNextOneAlone(t *testing.T) {
 	}
 }
 
-// Where the user's services stop at logout, the one sudo line that keeps them running
-// has to be said before the install waits: it goes on without its SSH connection, and
-// nobody reads what it prints after that.
-func TestWhatKeepsTheServiceRunningIsSaidBeforeTheWait(t *testing.T) {
+// Where the user's services stop at logout, the one sudo line that keeps them
+// running is said before the wait, as something to do once this computer is in:
+// who reads it after may have lost the SSH session the join went on without. It
+// is said again after the service started, which doesn't claim that the service
+// starts with the computer before that line is typed.
+func TestWhatKeepsTheServiceRunningIsSaidBeforeTheWaitAndAfterItStarted(t *testing.T) {
 	l := startNetLaptop(t)
 	root, units := testhome.Dir(t), t.TempDir()
 	inv := l.invite(t, network.RoleServer)
 	out, done := installing(t.Context(), t, root, units, inv.Link)
 	saysSoon(t, out, "Waiting to be let in")
-	read := out.String() // and here the SSH connection ends
+	before := out.String()
+	when, line := strings.Index(before, "When this computer is in the network:"), strings.Index(before, sysunit.Linger)
+	if when < 0 || line < when || line > strings.Index(before, "Waiting to be let in") {
+		t.Errorf("before the wait it says:\n%s", before)
+	}
 	e := l.asked(t, inv)
 	must(t, l.approve(t.Context(), e.Enrolment))
 	must(t, <-done)
-	if after := out.String()[len(read):]; strings.Contains(after, sysunit.Linger) && !strings.Contains(read, sysunit.Linger) {
-		t.Errorf("only after the wait does it say:\n%s", after)
+	said := out.String()
+	started, again := strings.Index(said, "Started it."), strings.LastIndex(said, sysunit.Linger)
+	if started < 0 || again < started || strings.Count(said, sysunit.Linger) != 2 {
+		t.Errorf("the line isn't said again after it started:\n%s", said)
 	}
-	if n := strings.Count(out.String(), sysunit.Linger); n != 1 {
-		t.Errorf("it says it %d times:\n%s", n, out.String())
+	if strings.Contains(said, "start with the computer") || strings.Contains(said, "starts with the computer") {
+		t.Errorf("it says it starts with the computer before it does:\n%s", said)
 	}
 }
 

@@ -218,7 +218,10 @@ func nameSays(host string, at []netip.Addr, err error, wan WAN, later bool) NetP
 	case errors.As(err, &gone) && gone.IsNotFound || err == nil && len(at) == 0:
 		return NetPhoneLine{Text: host + " has no address. Check the spelling, and that the name is turned on in your router.", Tone: "bad"}
 	case err != nil:
-		return NetPhoneLine{Text: "kakel couldn't look up " + host + " now. Check that this computer is on the internet.", Tone: "unsure"}
+		// A name not turned on yet often fails so too, not only a computer off
+		// the internet: SERVFAIL, or no answer, for a new dynamic name.
+		return NetPhoneLine{Text: host + " isn't found. Check the spelling, and that the name is turned on in your router. " +
+			"If it is, check that this computer is on the internet.", Tone: "unsure"}
 	}
 	var out []string
 	var four, six []netip.Addr

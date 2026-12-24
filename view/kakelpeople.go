@@ -38,7 +38,7 @@ func kakelMay(d app.NetDevice) string {
 	if d.LetIn {
 		return settings.EverythingName + ", by your network"
 	}
-	return "not let in: a server kakel"
+	return "a server: it can't open windows here"
 }
 
 // kakelPage is the page of the kakel of the network with device ID id:
@@ -69,7 +69,7 @@ func (p *sharingPane) kakelPage(id string) spPage {
 		}
 		may.Text = "It may use " + settings.EverythingShare + " as you, while that is on."
 		if !d.LetIn {
-			may.Text = "It may not connect to this kakel: a server kakel gets nothing on your other kakels."
+			may.Text = "It is a server: it can't open windows here, nor on your other kakels. They open windows on it."
 		}
 		if u != nil {
 			u.Invalidate()

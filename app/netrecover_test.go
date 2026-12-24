@@ -1397,3 +1397,19 @@ func TestTheListIsNamedLater(t *testing.T) {
 		t.Errorf("named, it lists %+v", now.part().Rows)
 	}
 }
+
+// A sheet or backup saved in the home folder, as with no dialog to ask where,
+// says where it went and to move it off this computer, the one it is there for
+// when it is lost. One saved where the user chose says where.
+func TestASheetSavedWithNoDialogSaysToMoveIt(t *testing.T) {
+	home := savedWhere("/home/robin/kakel backup Home.kakelbackup", true)
+	if !strings.Contains(home, "your home folder: /home/robin/kakel backup Home.kakelbackup.") || !strings.Contains(home, "USB stick") {
+		t.Errorf("saved with no dialog: %q", home)
+	}
+	if keepAway(true) != "" || keepAway(false) == "" {
+		t.Error("the backup says twice, or never, to keep it elsewhere")
+	}
+	if got := savedWhere("/media/stick/sheet.txt", false); got != "It is in /media/stick/sheet.txt." {
+		t.Errorf("saved where chosen: %q", got)
+	}
+}

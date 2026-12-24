@@ -788,6 +788,11 @@ func showStanding(l *stateLine, n app.NetworkState) {
 			n.Hub = &app.NetHubHere{Runs: true, Named: true, Away: rl.Away, Away6: rl.Away6, AwayBy: rl.AwayBy, AwayAt: rl.AwayAt}
 		}
 	}
+	if e := n.HubElse; n.Hub == nil && e != nil && !e.Reached && len(n.Relays) <= 1 {
+		// Named, as the hub section says it, with the way on right under it.
+		l.show(e.Name+" is the hub, and can't be reached now", look.Faint, false)
+		return
+	}
 	if n.Hub == nil || len(n.Relays) > 1 {
 		words, on := relaysWords(n.Relays)
 		ink := look.Faint

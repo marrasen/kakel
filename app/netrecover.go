@@ -1291,9 +1291,24 @@ func (a *app) recoverSign(r *netmember.Rescue, req netmember.RescueSign) {
 	var m *netmember.Member
 	var out netmember.Removal
 	var hubErr error
+	// Who could open the synced secrets, of those the list leaves out: this
+	// computer opens them after it, and so did they.
+	var w goneWatch
+	if top := req.Look.Top; top != nil {
+		// This computer isn't among them yet: each one could.
+		w = goneWatchOf(top, "", nil)
+		for _, rd := range top.SecretsReaders() {
+			w.Readers = append(w.Readers, rd.Device)
+		}
+		w.Wait = true
+	}
+	here := false
 	a.netStep(func(ctx context.Context) error {
 		if len(req.Hub.Pin) > 0 {
 			a.recoverHubOn(true)
+		}
+		if w.Network != "" {
+			a.watchGone(w)
 		}
 		var err error
 		if m, out, err = r.Sign(ctx, req); err != nil {
@@ -1302,6 +1317,7 @@ func (a *app) recoverSign(r *netmember.Rescue, req netmember.RescueSign) {
 			}
 			return err
 		}
+		here = m.SecretsNow().Here
 		hubErr = a.recoverFound(m, srv, port)
 		return nil
 	}, func(err error) {
@@ -1318,10 +1334,12 @@ func (a *app) recoverSign(r *netmember.Rescue, req netmember.RescueSign) {
 			a.netProblem(recoverForm, errors.New(signedWords(err, "Click Next to")))
 			return
 		case errors.Is(err, netmember.ErrNobodyTook):
+			a.unwatchGone()
 			a.recoverNotSigned()
 			a.netProblem(recoverForm, fmt.Errorf("%w. Click Next to see who is in the network, and sign again", err))
 			return
 		case err != nil:
+			a.unwatchGone()
 			a.recoverNotSigned()
 			if !errors.Is(err, netmember.ErrSheetReplaced) {
 				err = fmt.Errorf("%w. Nothing changed. Click Next to see who is in the network, and sign again", err)
@@ -1333,6 +1351,13 @@ func (a *app) recoverSign(r *netmember.Rescue, req netmember.RescueSign) {
 		a.net.recover = recoverHere{fills: re.fills}
 		a.netProblem(recoverForm, nil)
 		a.recoverDone(m, out.Lost, hubErr, req.Look.Top != nil && !hasHub(req.Look.Top))
+		if !here {
+			a.unwatchGone()
+			return
+		}
+		// What they could read comes here with the next syncs: the list is
+		// filled once it has.
+		a.goneListed(w, devicesOf(out.Gone))
 	})
 }
 

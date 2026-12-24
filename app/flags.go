@@ -134,52 +134,7 @@ func ReadCommandLine(args []string) (Options, error) {
 // ParseOptions reads the command line.
 func ParseOptions(args []string) (Options, error) {
 	var o Options
-	fs := flag.NewFlagSet(ProgramName, flag.ContinueOnError)
-	fs.Float64Var(&o.fontSize, "font-size", float64(defaultFontSize), "font size in logical pixels")
-	fs.StringVar(&o.command, "e", "",
-		"run this command instead of the login shell; split on spaces, no quoting")
-	fs.IntVar(&o.scrollback, "scrollback", vt.DefaultScrollback, "lines of history to keep")
-	fs.StringVar(&o.ssh, "ssh", "",
-		"connect to [user@]host[:port] over SSH instead of running a local shell")
-	fs.StringVar(&o.fontFiles, "font", "",
-		"font files to use instead of the bundled DejaVu Sans Mono, comma separated,"+
-			" in the order regular,bold,italic,bold-italic")
-	fs.StringVar(&o.fontFamily, "font-family", "",
-		"use this installed monospace family instead of the bundled DejaVu Sans Mono")
-	fs.BoolVar(&o.listFonts, "list-fonts", false, "print the installed monospace families and exit")
-	fs.BoolVar(&o.version, "version", false, "print which kakel this is and exit")
-	fs.BoolVar(&o.asMCP, "mcp", false,
-		"serve this computer's panes to an agent over the Model Context Protocol,"+
-			" on standard input and output, instead of opening a window")
-	fs.BoolVar(&o.stats, "stats", os.Getenv("KAKEL_STATS") == "1",
-		"say each second how many frames were drawn, on standard error")
-	fs.BoolVar(&o.tray, "tray", false, "start in the tray, with no window, as kakel does with the computer")
-	fs.StringVar(&o.files, "files", "",
-		"open this folder in a file manager window, in the kakel already running if there is one; empty for home,"+
-			" and a file opens its folder with the file selected")
-	fs.StringVar(&o.join, "join", "",
-		"join the share this link is to, in the Machines pane of the kakel already running if there is one;"+
-			" a link alone on the command line does the same")
-	fs.StringVar(&o.networkJoin, "network-join", "",
-		"join your network of kakels with this invite, a kakel://network link made in Settings › Network › Add a computer;"+
-			" with -serve, it prints four words to pick on the kakel that made the invite, and waits to be let in")
-	fs.BoolVar(&o.quit, "quit", false, "end the kakel running, asking first as Exit does while anything is open")
-	fs.BoolVar(&o.launcher, "launcher", false,
-		"open the launcher, in the kakel already running if there is one;"+
-			" bind this to a key where kakel cannot take one itself, as under Wayland")
-	fs.StringVar(&o.shot, "shot", "",
-		"drive the window through a script and write PNGs, then exit;"+
-			" steps are wait:<ms> until:<text> key:<chord> type:<text>"+
-			" shot:<file>, and for the pointer click:<x>,<y> (also rclick: mclick: dclick: move: down: up:),"+
-			" drag:<x>,<y>,<x2>,<y2> and scroll:<x>,<y>,<notches>, with keys held as click:ctrl+<x>,<y>;"+
-			" e.g. \"until:$ type:make key:Enter until:done shot:built.png\"")
-	fs.BoolVar(&o.hubClaim, "hub-claim", false,
-		"print again the line that claims the hub kakel -serve -hub runs here, kakelhub1., and exit: it stays good until it is used")
-	fs.BoolVar(&o.acceptHub, "network-accept-hub", false,
-		"show the new hub of your network that waits for a yes on this computer, ask whether you made it, and exit")
-	fs.BoolVar(&o.leaveNetwork, "network-leave", false,
-		"have this server leave its network: it says what is deleted here, asks first, and exits")
-	o.serve.flags(fs)
+	fs := optionFlags(&o)
 	if err := fs.Parse(args); err != nil {
 		return o, err
 	}
@@ -615,4 +570,55 @@ func folderArg(s string) string {
 		s += string(filepath.Separator)
 	}
 	return filepath.Clean(s)
+}
+
+// optionFlags is the command line's flags, read into o.
+func optionFlags(o *Options) *flag.FlagSet {
+	fs := flag.NewFlagSet(ProgramName, flag.ContinueOnError)
+	fs.Float64Var(&o.fontSize, "font-size", float64(defaultFontSize), "font size in logical pixels")
+	fs.StringVar(&o.command, "e", "",
+		"run this command instead of the login shell; split on spaces, no quoting")
+	fs.IntVar(&o.scrollback, "scrollback", vt.DefaultScrollback, "lines of history to keep")
+	fs.StringVar(&o.ssh, "ssh", "",
+		"connect to [user@]host[:port] over SSH instead of running a local shell")
+	fs.StringVar(&o.fontFiles, "font", "",
+		"font files to use instead of the bundled DejaVu Sans Mono, comma separated,"+
+			" in the order regular,bold,italic,bold-italic")
+	fs.StringVar(&o.fontFamily, "font-family", "",
+		"use this installed monospace family instead of the bundled DejaVu Sans Mono")
+	fs.BoolVar(&o.listFonts, "list-fonts", false, "print the installed monospace families and exit")
+	fs.BoolVar(&o.version, "version", false, "print which kakel this is and exit")
+	fs.BoolVar(&o.asMCP, "mcp", false,
+		"serve this computer's panes to an agent over the Model Context Protocol,"+
+			" on standard input and output, instead of opening a window")
+	fs.BoolVar(&o.stats, "stats", os.Getenv("KAKEL_STATS") == "1",
+		"say each second how many frames were drawn, on standard error")
+	fs.BoolVar(&o.tray, "tray", false, "start in the tray, with no window, as kakel does with the computer")
+	fs.StringVar(&o.files, "files", "",
+		"open this folder in a file manager window, in the kakel already running if there is one; empty for home,"+
+			" and a file opens its folder with the file selected")
+	fs.StringVar(&o.join, "join", "",
+		"join the share this link is to, in the Machines pane of the kakel already running if there is one;"+
+			" a link alone on the command line does the same")
+	fs.StringVar(&o.networkJoin, "network-join", "",
+		"join your network of kakels with this invite, a kakel://network link made in Settings › Network › Add a computer;"+
+			" with -serve, it prints four words to pick on the kakel that made the invite, and waits to be let in")
+	fs.BoolVar(&o.quit, "quit", false, "end the kakel running, asking first as Exit does while anything is open")
+	fs.BoolVar(&o.launcher, "launcher", false,
+		"open the launcher, in the kakel already running if there is one;"+
+			" bind this to a key where kakel cannot take one itself, as under Wayland")
+	fs.StringVar(&o.shot, "shot", "",
+		"drive the window through a script and write PNGs, then exit;"+
+			" steps are wait:<ms> until:<text> key:<chord> type:<text>"+
+			" shot:<file>, and for the pointer click:<x>,<y> (also rclick: mclick: dclick: move: down: up:),"+
+			" drag:<x>,<y>,<x2>,<y2> and scroll:<x>,<y>,<notches>, with keys held as click:ctrl+<x>,<y>;"+
+			" e.g. \"until:$ type:make key:Enter until:done shot:built.png\"")
+	fs.BoolVar(&o.hubClaim, "hub-claim", false,
+		"print again the line that claims the hub kakel -serve -hub runs here, kakelhub1., and exit: it stays good until it is used")
+	fs.BoolVar(&o.acceptHub, "network-accept-hub", false,
+		"show the new hub of your network that waits for a yes on this computer, ask whether you made it, and exit")
+	fs.BoolVar(&o.leaveNetwork, "network-leave", false,
+		"have this server leave its network: it says what is deleted here, asks first, and exits")
+	o.serve.flags(fs)
+	return fs
 }

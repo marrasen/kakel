@@ -64,6 +64,19 @@ func TestShotsNewHub(t *testing.T) {
 		Missing: []string{"robin-office"}, Since: "18:40", Phones: true}
 	publish(st)
 	moving("heard")
+	// The old hub's name leads elsewhere: the page asks for this place's
+	// address, and then says so.
+	st.Network.NewHub.Home, st.Network.NewHub.AskWAN = "home.example.net", true
+	publish(st)
+	moving("ask-wan")
+	st.Network.NewHub.WAN, st.Network.NewHub.AskWAN = "198.51.100.20", false
+	st.Network.NewHub.WANSays = app.NetPhoneLine{Text: "The router here is at 198.51.100.20.", Tone: "good"}
+	st.Network.NewHub.Elsewhere = "home.example.net leads to 203.0.113.10, and the router here has 198.51.100.20: this computer is in another place than the old hub. Your computers look for the hub at home.example.net: give them the new name, as Settings › Network says once this one is the hub."
+	publish(st)
+	moving("elsewhere-says")
+	st.Network.NewHub.Home, st.Network.NewHub.Elsewhere, st.Network.NewHub.WAN, st.Network.NewHub.WANSays = "", "", "", app.NetPhoneLine{}
+	publish(st)
+	moving("elsewhere-gone")
 	st.Network.Form, st.Network.Problem, st.Network.Problems = "newhub", "There is no recovery code in that: copy the whole sheet, or type its code.", 1
 	publish(st)
 	moving("refused")
@@ -76,12 +89,23 @@ func TestShotsNewHub(t *testing.T) {
 	st.Network.Code = code
 	st.Network.Hub = &app.NetHubHere{Runs: true, Port: 24873, At: "192.168.1.30", Awake: true, Held: true, Named: true}
 	st.Network.Sheet = &app.NetSheet{Lines: paperOf(code).Lines(), Text: paperOf(code).Text(),
-		Old: "robin-desktop", OldDevice: "d2", Phones: "pixel (codes on this kakel)"}
+		Old: "robin-desktop", OldDevice: "d2", Phones: "pixel (codes on this kakel)",
+		Elsewhere: "This computer is in another place than robin-desktop was: give your other computers the hub's new name."}
 	publish(st)
 	moving("sheet")
+	st.Network.Sheet.OldDevice = ""
+	publish(st)
+	moving("sheet-removed")
 	st.Network.Code, st.Network.Sheet = "", nil
 	publish(st)
 	moving("is-hub")
+	st.Network.Hub.Moved = &app.NetHubMoved{Name: "office.example.net", Old: "home.example.net",
+		Laptops: []string{"robin-cabin"}, Servers: []string{"media-server"}}
+	publish(st)
+	moving("moved")
+	st.Network.Hub.Moved = nil
+	publish(st)
+	moving("moved-gone")
 
 	// On the other laptop, without the sheet.
 	st.Network.Hub, st.Network.HubElse = nil, &app.NetHubElse{Name: "robin-desktop"}

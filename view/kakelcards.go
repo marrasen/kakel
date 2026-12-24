@@ -294,6 +294,19 @@ func (r *sideRow) kakelAway() bool { return r.kakelOpens() && r.card.state != ca
 // openWindowIcon is the icon of Open Window.
 var openWindowIcon = icon.AppWindow
 
+// kakelOpenPrefix starts the palette's ID of a kakel of the network's
+// line, before its device ID.
+const kakelOpenPrefix = "kakel.open."
+
+// kakelNote is what the palette and the launcher say beside a kakel of
+// the network's name.
+func kakelNote(d app.NetDevice) string {
+	if d.Role == "server" {
+		return "your server, in your network"
+	}
+	return "your kakel, in your network"
+}
+
 // firstReached is what a kakel's card calls the first relay in the
 // roster's order this kakel holds its control socket on, as a kakel not
 // connected to yet would be reached through: the first relay when none is
