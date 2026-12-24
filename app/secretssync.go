@@ -185,7 +185,10 @@ type secretsSync struct {
 	// about now.
 	records               map[string]string
 	listGone, listUnknown []string
-	reminding             map[string]bool
+	reminding             map[string]*reminder
+	// toldTooLarge says the user was told that the list is too long to
+	// sync.
+	toldTooLarge bool
 	// edited are the items changed with Edit whose records the list didn't
 	// have yet, each with when (editsCame).
 	edited map[string]int64
@@ -637,7 +640,7 @@ func (a *app) secretsSyncState() SecretsSync {
 	if c := a.secretsChangeState(); c != nil {
 		out.Change = c
 		out.News = append(out.News, SecretsNews{Kind: NewsChange,
-			Text:   fmt.Sprintf("%s could read %d of these. %s ticked off.", c.Device, c.Total, isAre(c.Ticked)),
+			Text:   fmt.Sprintf("%s could read %d of these. %s ticked off.", c.Device, c.Total, isAre(c.Ticked)) + elsewhereSaid(c.Elsewhere),
 			Button: "Show"})
 	}
 	out.ShowChange = s.showChange
@@ -961,7 +964,7 @@ func (a *app) secretsRefused(m *netmember.Member) {
 	by := a.kakelListed(a.sync.refused)
 	a.sync.words, a.sync.fresh = "", false
 	log.Printf("network: %s refused to give this computer the synced passwords, notes and SSH keys", by)
-	a.netStep(func(ctx context.Context) error { return m.StopAsking(ctx) }, func(err error) {
+	a.netStep(func(ctx context.Context) error { return m.AskRefused(ctx) }, func(err error) {
 		if err != nil {
 			log.Printf("network: take back the question to be let in to the synced passwords, notes and SSH keys: %v", err)
 		}
@@ -1239,13 +1242,11 @@ func (a *app) handleSecretsSync(in any) bool {
 			a.sync.showChange = false
 			// The list was shown: its computers aren't asked about here
 			// again.
-			if l := a.changeOpen(); l != nil {
-				var keys []string
-				for _, r := range l.Removed {
-					keys = append(keys, r.Key())
-				}
-				a.changeSeen(keys...)
+			var keys []string
+			for _, r := range a.changeOpen() {
+				keys = append(keys, r.Key())
 			}
+			a.changeSeen(keys...)
 		}
 	case KeepSecretHere:
 		a.keepSecretHere(in.ID, in.OthersKeep)
@@ -1331,4 +1332,13 @@ func isAre(n int) string {
 		return "1 is"
 	}
 	return itoa(n) + " are"
+}
+
+// elsewhereSaid says that n more on the list, not ticked off, are on the
+// user's other computers: "" for none.
+func elsewhereSaid(n int) string {
+	if n == 0 {
+		return ""
+	}
+	return " " + words.ManyOf(n, "more is", "more are") + " on your other computers."
 }

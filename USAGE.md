@@ -2723,11 +2723,15 @@ does; the Window Log says why.
   **Edit** is ticked off again, as that one could read the new password; what
   you ticked yourself stays ticked. Each of your computers that has your
   passwords, notes and SSH keys has the same list, and asks you about it once.
-  A tick on one shows on the others, and **All of them are changed** on one
-  ends it on all. So the list stays if the computer that removed is lost too.
-  The list holds no name and no password: only which items are on it, sealed
-  like them, so a computer removed can't read it. Each computer counts only
-  the items it has.
+  A tick on one shows on the others. **All of them are changed** ticks off
+  what that computer shows: if another computer has items this one hasn't
+  got yet, the line says *2 more are on your other computers*, and the list
+  stays until those are ticked off too. So the list stays if the computer
+  that removed is lost too. An earlier value put back from History is no
+  longer ticked off, as the removed computer may have read it. The list holds
+  no name and no password: only which items are on it, sealed like them, so a
+  computer removed can't read it, nor say that you are done. With syncing
+  off, the list is kept on that computer alone.
 - **Turning it off** on a computer leaves its passwords, notes and SSH keys there, and
   the others keep their copies. What you change on one no longer reaches the
   other.

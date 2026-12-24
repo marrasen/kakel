@@ -270,6 +270,9 @@ type settling struct {
 	hist   []*network.Roster
 	heads  []network.SignedHead
 	called func(id string) string
+	// dt is how much of the time since the last settling counts, as age
+	// counts it.
+	dt int64
 }
 
 // secretsNotes is what this kakel notes of the synced secrets for itself, in
@@ -283,6 +286,13 @@ type secretsNotes struct {
 	// Wrote is, by record, a version made here from the vault file and put in
 	// the store, that the file doesn't say yet.
 	Wrote map[string]wroteNote `json:"wrote,omitempty"`
+	// Epoch is, by record, the oldest secrets key a copy of it was seen
+	// sealed with here: a computer removed that held that key could read it
+	// (secretchange.go).
+	Epoch map[string]uint64 `json:"epoch,omitempty"`
+	// DoneFor is, by removal on the list, how long it has been done, as
+	// counted here (settling.closeDone).
+	DoneFor map[string]int64 `json:"doneFor,omitempty"`
 }
 
 // wroteNote is a version made here from the vault file, as the store got it
@@ -325,7 +335,7 @@ func (m *Member) secretsNotes() (secretsNotes, error) {
 		log.Printf("network: the notes of the synced passwords, notes and SSH keys don't read, and are started anew")
 		return n, nil
 	}
-	for part, into := range map[string]any{"tick": &n.Tick, "gone": &n.Gone, "wrote": &n.Wrote} {
+	for part, into := range map[string]any{"tick": &n.Tick, "gone": &n.Gone, "wrote": &n.Wrote, "epoch": &n.Epoch, "doneFor": &n.DoneFor} {
 		if v, ok := parts[part]; ok && json.Unmarshal(v, into) != nil {
 			log.Printf("network: the notes of the synced passwords, notes and SSH keys don't read (%s): what does is kept", part)
 		}
@@ -635,6 +645,7 @@ func (m *Member) settleSecrets(u Unlocked, f SecretsFile) (SecretsReport, error)
 			return rep, err
 		}
 	}
+	st.noteEpochs(waiting)
 	if err := st.settleList(list); err != nil {
 		return rep, err
 	}
@@ -1090,6 +1101,7 @@ func (st *settling) age() {
 		dt = min(max(st.now-st.notes.Tick, 0), mostJump.Milliseconds())
 	}
 	st.notes.Tick = max(st.notes.Tick, st.now)
+	st.dt = dt
 	gone := map[string]int64{}
 	for _, id := range slices.Sorted(maps.Keys(st.final)) {
 		end := st.final[id]

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -16,22 +17,28 @@ import (
 
 // The list after a computer that could read the synced secrets is removed
 // (#474, #577). It could read them all, and may be in a thief's hands: so
-// Secrets keeps the list of them until the user is done. Changing one with
-// Edit ticks it off, as the user changes it first where it is used, and then
-// here; one that doesn't matter is ticked by hand.
+// Secrets lists them until the user is done. Changing one with Edit ticks it
+// off, as the user changes it first where it is used, and then here; one that
+// doesn't matter is ticked by hand.
 //
-// Every computer that syncs the secrets has the same list: it is a record of
-// its own, sealed with the secrets key, that holds the records' IDs and the
-// ticks, never a name nor a value (network/secretchange.go). Each computer
-// keeps its own copy in secrets-sync.json, with its ticks not sent yet, and
-// hands it to each settling, which joins it with the others' copies. So a tick
-// made on one shows on the others, and the list stays when the computer that
-// removed is lost too. Each computer that hears of a removal, by its news or by
-// making it, puts it on its copy; and each asks its user about it once.
+// Every computer that syncs the secrets has the same list: a record of its
+// own, sealed with the secrets key, that holds the records' IDs, the computers
+// removed and the ticks, never a name nor a value (network/secretchange.go).
+// It only grows: whether a removal is done is worked out each time, from the
+// ticks. Each computer keeps its own copy in secrets-sync.json, with its ticks
+// not sent yet, and hands it to each settling, which puts it together with the
+// others' copies, and with each item that the removed computer could read. So
+// a tick made on one shows on the others, and the list stays when the computer
+// that removed is lost too. Each computer that hears of a removal, by its news
+// or by making it, puts it on its copy, and asks its user about it once.
+//
+// Where syncing is off, the list is the same thing kept on this computer
+// alone: one a kakel kept before lists were synced, its items by their IDs in
+// the vault.
 
 // changeList is the list as a kakel kept it before lists were synced: on the
 // computer that removed alone, by item ID. It is read, and carried over into
-// the synced list at the first look with the secrets open (carryChange).
+// the list at once (carryChange).
 type changeList struct {
 	Devices []string     `json:"devices"`
 	At      time.Time    `json:"at"`
@@ -62,13 +69,16 @@ type SecretsChange struct {
 	Items []ChangeItem
 	// Ticked are how many are ticked off, of Total.
 	Ticked, Total int
+	// Elsewhere are how many more, not ticked off, this computer hasn't
+	// got: the user's other computers have them.
+	Elsewhere int
 }
 
 // ChangeItem is an item on the list: ID is its own, or goneID of its record
-// under Recently deleted, About says who it
-// signs in as, where, and when it was ticked off, or what changing it takes.
-// Server says it signs in to a server, Key that it is an SSH key, and Gone that
-// it is under Recently deleted, so there is nothing here to edit.
+// under Recently deleted, About says who it signs in as, where, and when it
+// was ticked off, or what changing it takes. Server says it signs in to a
+// server, Key that it is an SSH key, and Gone that it is under Recently
+// deleted, so there is nothing here to edit.
 type ChangeItem struct {
 	ID, Name, About           string
 	Server, Key, Ticked, Gone bool
@@ -81,7 +91,7 @@ type (
 		ID string
 		On bool
 	}
-	// TickAllSecretChanges ticks every item off: the list ends, on all.
+	// TickAllSecretChanges ticks off every item this computer shows.
 	TickAllSecretChanges struct{}
 	// ShowSecretsChange opens Secrets on the list.
 	ShowSecretsChange struct{}
@@ -89,15 +99,6 @@ type (
 
 // goneID is the ID on the list of the item record, under Recently deleted.
 func goneID(record string) string { return "gone:" + record }
-
-// recordOfRow is the record of the row id of the list: an item's, or one
-// under Recently deleted (goneID).
-func (a *app) recordOfRow(id string) string {
-	if rec, ok := strings.CutPrefix(id, "gone:"); ok {
-		return rec
-	}
-	return a.sync.records[id]
-}
 
 // removedKakel is a computer removed, by its device ID, "" where only its name
 // is known, and its name.
@@ -108,77 +109,99 @@ func (k removedKakel) changeKey() string {
 	return network.ChangeRemoved{Device: k.ID, Name: k.Name}.Key()
 }
 
-// changeOpen is the list open now, nil for none.
-func (a *app) changeOpen() *network.ChangeList {
+// changeSet is the list as this computer knows it.
+func (a *app) changeSet() network.SecretChange {
 	a.secretsLocalRead()
 	if c := a.sync.local.List; c != nil {
-		return c.List
+		return *c
 	}
-	return nil
+	return network.SecretChange{}
 }
 
-// secretsCouldRead starts the list of what the computer called name could
-// read, as it is removed, where only its name is known.
-func (a *app) secretsCouldRead(name string) { a.secretsCouldReadAs([]removedKakel{{Name: name}}) }
+// setChange keeps c as the list this computer knows: not saved yet.
+func (a *app) setChange(c network.SecretChange) {
+	c = c.Tidy()
+	if c.Empty() {
+		a.sync.local.List = nil
+		return
+	}
+	a.sync.local.List = &c
+}
 
-// secretsCouldReadAs puts the computers gone on the list, beginning one where
-// there is none, and asks the user to look at it, once: every item they could
-// read, those under Recently deleted too. One on the list already, or on one
-// that ended, isn't put on again. It is called on the program's goroutine, once
-// the removal stands.
+// changeGone reports whether the record id is gone for good, as the last
+// settling found: nothing is left to change.
+func (a *app) changeGone(id string) bool { return slices.Contains(a.sync.listGone, id) }
+
+// changeOpen are the removals on the list that aren't done, nil for none:
+// where syncing is on here, also each that no settling put together with the
+// others' copies yet, as this computer may lack items the others have.
+func (a *app) changeOpen() []network.ChangeRemoved {
+	a.carryChange()
+	c := a.changeSet()
+	out := c.Undone(a.changeGone)
+	if a.sync.stand.Here {
+		for _, r := range c.Open() {
+			if !a.changeSettled(r.Key()) && !slices.ContainsFunc(out, func(o network.ChangeRemoved) bool { return o.Key() == r.Key() }) {
+				out = append(out, r)
+			}
+		}
+	}
+	return out
+}
+
+// changeSettled reports whether a settling put the removal key together with
+// the others' copies.
+func (a *app) changeSettled(key string) bool { return slices.Contains(a.sync.local.Settled, key) }
+
+// secretsCouldReadAs puts the computers gone on the list, and asks the user to
+// look at it, once: every item they could read, those under Recently deleted
+// too. One on it already isn't put on again. It is called on the program's
+// goroutine, once the removal stands.
 func (a *app) secretsCouldReadAs(gone []removedKakel) {
-	a.secretsLocalRead()
+	a.carryChange()
 	// Asked for by hand from here on, not by a question before this one.
 	a.sync.showChange = false
-	c := network.SecretChange{}
-	if a.sync.local.List != nil {
-		c = *a.sync.local.List
-	}
-	l := c.List
-	if l == nil {
-		l = &network.ChangeList{ID: network.NewSecretID()}
-	} else {
-		cp := *l
-		l = &cp
-	}
+	c := a.changeSet()
 	now := time.Now().UnixMilli()
-	added := false
+	var add network.SecretChange
 	for _, k := range gone {
-		key := k.changeKey()
-		if slices.Contains(c.Past, key) || slices.ContainsFunc(l.Removed, func(r network.ChangeRemoved) bool { return r.Key() == key }) {
+		if _, ok := c.Removal(k.changeKey()); ok {
 			continue
 		}
-		l.Removed = append(slices.Clone(l.Removed), network.ChangeRemoved{Device: k.ID, Name: k.Name, At: now, Filled: true})
-		added = true
+		add.Removed = append(add.Removed, network.ChangeRemoved{Device: k.ID, Name: k.Name, At: now})
 	}
-	if !added {
+	if len(add.Removed) == 0 {
 		a.remindChange()
 		return
 	}
-	c.List = l
-	c = c.Tidy()
-	a.sync.local.List = &c
-	a.secretsChangeFill()
+	a.setChange(network.JoinChange(c, add))
 	a.secretsLocalSave()
 	a.secretsSyncShown()
 	// What was removed, it could read too: listed once Recently deleted is.
 	a.recentlyDeleted()
 	a.remindChange()
-	// The others get it with the next settling.
+	// What it could read the next settling finds, and the others get it.
 	a.secretsLook()
 }
 
-// remindChange asks the user about the computers on the list that this one
-// didn't ask about yet: once on each computer, and not again once the user
-// saw it, here or by opening the list.
+// reminder is a question about the list, open now: of the removals keys.
+// dropped says it was taken back, as those are done.
+type reminder struct {
+	keys    []string
+	cancel  context.CancelFunc
+	dropped bool
+}
+
+// remindChange asks the user about the removals on the list that aren't done
+// and that this computer didn't ask about yet: once on each computer, and not
+// again once the user saw it, here or by opening the list.
 func (a *app) remindChange() {
-	l := a.changeOpen()
-	if l == nil {
-		return
-	}
+	open := a.changeOpen()
 	var names, keys []string
-	for _, r := range l.Removed {
-		if slices.Contains(a.sync.local.Seen, r.Key()) || a.sync.reminding[r.Key()] {
+	for _, r := range network.ByWhen(open) {
+		if slices.Contains(a.sync.local.Seen, r.Key()) || a.sync.reminding[r.Key()] != nil ||
+			a.sync.stand.Here && !a.changeSettled(r.Key()) {
+			// Asked once a settling says what it could read here.
 			continue
 		}
 		names, keys = append(names, cmpName(r)), append(keys, r.Key())
@@ -186,15 +209,9 @@ func (a *app) remindChange() {
 	if len(keys) == 0 {
 		return
 	}
-	if a.sync.reminding == nil {
-		a.sync.reminding = map[string]bool{}
-	}
-	for _, k := range keys {
-		a.sync.reminding[k] = true
-	}
-	n, keyN := 0, 0
+	n, keyN, elsewhere := 0, 0, 0
 	if st := a.secretsChangeState(); st != nil {
-		n = st.Total
+		n, elsewhere = st.Total, st.Elsewhere
 		for _, it := range st.Items {
 			if it.Key {
 				keyN++
@@ -223,26 +240,70 @@ func (a *app) remindChange() {
 		stolen = "If one was stolen or lost, or you don't know who has it now"
 		broke = "If they only broke, and nobody else can have them"
 	}
-	q := Ask{Title: title + netName(a.net.info), Yes: "Show", No: "Close", Wide: true,
-		Text: could + what + ". " + stolen + ", somebody else may read them too. " + change +
-			"\n\n" + broke + ", there is nothing to change: tick All of them are changed in the list." +
-			"\n\nSecrets keeps the list until you are done, on each of your computers that has them."}
+	q := Ask{Title: title + netName(a.net.info), Yes: "Show", No: "Close", Wide: true}
+	text := could + what + ". " + stolen + ", somebody else may read them too. " + change
+	switch {
+	case n > 0:
+		text += "\n\n" + broke + ", there is nothing to change: tick All of them are changed in the list."
+		if elsewhere > 0 {
+			text += " " + words.ManyOf(elsewhere, "more is", "more are") + " on your other computers: tick those off there."
+		}
+		text += "\n\nSecrets keeps the list until you are done, on each of your computers that has them."
+	default:
+		// This computer has none of them, or doesn't know which yet:
+		// there is no list here to show.
+		q.Yes, q.No = "OK", ""
+		text += "\n\n" + broke + ", there is nothing to change." +
+			"\n\nSecrets lists them on each of your computers that has them, until you are done."
+	}
+	q.Text = text
+	ctx, cancel := context.WithCancel(a.ctx)
+	rm := &reminder{keys: keys, cancel: cancel}
+	if a.sync.reminding == nil {
+		a.sync.reminding = map[string]*reminder{}
+	}
+	for _, k := range keys {
+		a.sync.reminding[k] = rm
+	}
 	go func() {
-		ans, err := a.ask(a.ctx, q)
+		ans, err := a.ask(ctx, q)
 		a.toLoop(func() {
+			cancel()
 			for _, k := range keys {
-				delete(a.sync.reminding, k)
+				if a.sync.reminding[k] == rm {
+					delete(a.sync.reminding, k)
+				}
 			}
-			if err != nil && !errors.Is(err, errDeclined) {
+			if err != nil && !errors.Is(err, errDeclined) && !rm.dropped {
 				// kakel ends: asked again as it starts.
 				return
 			}
 			a.changeSeen(keys...)
-			if ans.Yes {
+			if ans.Yes && q.No != "" {
 				a.showSecretsChange()
 			}
 		})
 	}()
+}
+
+// dropDoneAsks takes back each question about the list whose removals are
+// all done now, here or on another computer: from the window, and from the
+// questions waiting for one, as under kakel -serve.
+func (a *app) dropDoneAsks() {
+	if len(a.sync.reminding) == 0 {
+		return
+	}
+	open := map[string]bool{}
+	for _, r := range a.changeOpen() {
+		open[r.Key()] = true
+	}
+	for _, rm := range a.sync.reminding {
+		if rm.dropped || slices.ContainsFunc(rm.keys, func(k string) bool { return open[k] }) {
+			continue
+		}
+		rm.dropped = true
+		rm.cancel()
+	}
 }
 
 // cmpName is what the computer removed r is called.
@@ -342,130 +403,131 @@ func (a *app) secretsRemovedNews(was *network.Roster, n netmember.News) {
 	a.secretsGoneCouldRead(readers, []string{n.Device.ID})
 }
 
-// changeHas reports whether the computer id is on the list, or on one that
-// ended: by its ID, and by its name where a list kept before named it so.
+// changeHas reports whether the computer id is on the list, by its device ID:
+// a list kept before named its computers by name alone, and another computer
+// may have had that name, so no name hides one.
 func (a *app) changeHas(id string) bool {
-	a.secretsLocalRead()
-	name := a.kakelCalled(id)
-	if old := a.sync.local.Change; old != nil && slices.Contains(old.Devices, name) {
-		return true
-	}
-	c := a.sync.local.List
-	if c == nil {
-		return false
-	}
-	keys := slices.Clone(c.Past)
-	if c.List != nil {
-		for _, r := range c.List.Removed {
-			keys = append(keys, r.Key())
-		}
-	}
-	return slices.Contains(keys, id) || slices.Contains(keys, removedKakel{Name: name}.changeKey())
+	_, ok := a.changeSet().Removal(id)
+	return ok
 }
 
 // secretsListCame takes what a settling found of the list, on the program's
-// goroutine: the others' copies joined with this one's, the record of each
-// item, and which are gone for good. A list kept before is carried over, the
-// items the computers removed could read are put on it, and one that is done
-// ends. What changed here goes to the others at the next settling.
+// goroutine: the others' copies with this one's, the record of each item, and
+// which are gone for good. What changed here goes to the others at the next
+// settling.
 func (a *app) secretsListCame(rep netmember.SecretsReport) {
-	a.secretsLocalRead()
+	a.carryChange()
 	s := &a.sync
 	s.records = rep.Records
 	s.listGone, s.listUnknown = rep.List.Gone, rep.List.Unknown
-	was := network.SecretChange{}
-	if s.local.List != nil {
-		was = *s.local.List
-	}
+	was := a.changeSet()
 	c := was
 	if rep.List.List != nil {
 		c = network.JoinChange(c, *rep.List.List)
 	}
-	if c.List != nil || len(c.Ended) > 0 {
-		s.local.List = &c
-	}
-	a.carryChange()
-	a.secretsChangeFill()
+	a.setChange(c)
+	a.rekeyChange()
 	a.editsCame()
-	a.secretsChangeEnd()
-	now := network.SecretChange{}
-	if s.local.List != nil {
-		now = *s.local.List
-	}
-	if !network.SameChange(network.NewChangeVersion(now, "-", "", 1), network.NewChangeVersion(was, "-", "", 1)) {
-		a.secretsLocalSave()
-	}
-	if rep.List.List == nil || !network.SameChange(network.NewChangeVersion(now, "-", "", 1), network.NewChangeVersion(*rep.List.List, "-", "", 1)) {
-		if now.List != nil || len(now.Ended) > 0 {
-			// The others get what changed here.
-			defer a.secretsLook()
+	now := a.changeSet()
+	settled := false
+	if rep.List.List != nil && !rep.List.Waits {
+		for _, r := range rep.List.List.Removed {
+			if !a.changeSettled(r.Key()) {
+				s.local.Settled, settled = append(s.local.Settled, r.Key()), true
+			}
 		}
 	}
+	if !now.Same(was) || settled {
+		a.secretsLocalSave()
+	}
+	if rep.List.List == nil && !now.Synced().Empty() || rep.List.List != nil && !now.Synced().Same(rep.List.List.Synced()) {
+		// The others get what changed here.
+		defer a.secretsLook()
+	}
+	if rep.List.TooLarge && !s.toldTooLarge {
+		s.toldTooLarge = true
+		a.secretNotice(NoticeFailed, "The list of what a removed computer could read is too long to sync",
+			"What you tick off here stays on this computer. Tick it off on your other computers too.",
+			"secrets: the list of what a removed computer could read is too long to sync")
+	} else if !rep.List.TooLarge {
+		s.toldTooLarge = false
+	}
 	a.remindChange()
+	a.dropDoneAsks()
 }
 
-// carryChange carries a list kept before lists were synced over into the
-// synced one, once the record of each item is known: what was ticked stays
-// ticked, and the computers on it aren't asked about again.
+// rekeyChange gives the items on the list kept on this computer alone, by
+// their IDs in the vault, their records, once a settling says them.
+func (a *app) rekeyChange() {
+	c := a.changeSet()
+	for item, rec := range a.sync.records {
+		if _, ok := c.Item(item); ok {
+			c.Rekey(item, rec)
+		}
+	}
+	a.setChange(c)
+}
+
+// carryChange carries a list kept before lists were synced over: its
+// computers by name, its items by their records where they are known, and
+// else by their IDs in the vault. What was ticked stays ticked, and the
+// computers on it aren't asked about again.
 func (a *app) carryChange() {
+	a.secretsLocalRead()
 	s := &a.sync
 	old := s.local.Change
-	if old == nil || s.records == nil {
+	if old == nil {
 		return
 	}
-	l := &network.ChangeList{ID: network.NewSecretID()}
+	s.local.Change = nil
 	at, last := old.At.UnixMilli(), old.Last.UnixMilli()
 	if old.Last.IsZero() {
 		last = at
 	}
+	var c network.SecretChange
 	var keys []string
 	for i, name := range old.Devices {
-		r := network.ChangeRemoved{Name: name, At: last, Filled: true}
+		r := network.ChangeRemoved{Name: name, At: last}
 		if i == 0 {
 			r.At = at
 		}
-		// Its ID, where one kakel the network heard of has that name.
-		var ids []string
-		for id, n := range a.net.gone {
-			if n == name {
-				ids = append(ids, id)
-			}
-		}
-		if len(ids) == 1 {
-			r.Device = ids[0]
-		}
-		l.Removed = append(l.Removed, r)
+		c.Removed = append(c.Removed, r)
 		keys = append(keys, r.Key())
 	}
-	if len(l.Removed) == 0 {
-		s.local.Change = nil
+	if len(keys) == 0 {
+		a.secretsLocalSave()
 		return
 	}
 	for _, ci := range old.Items {
-		rec, ok := strings.CutPrefix(ci.ID, "gone:")
+		id, ok := strings.CutPrefix(ci.ID, "gone:")
 		if !ok {
-			rec = s.records[ci.ID]
+			if rec := s.records[ci.ID]; rec != "" {
+				id = rec
+			}
 		}
-		if rec == "" {
+		c.Items = append(c.Items, network.ChangeItem{ID: id, Also: keys})
+	}
+	c = c.Tidy()
+	for _, ci := range old.Items {
+		if !ci.Ticked {
 			continue
 		}
-		l.Items = append(l.Items, rec)
-		if ci.Ticked {
-			l.SetTick(rec, true, ci.By == "edit", ci.At.UnixMilli())
+		id, ok := strings.CutPrefix(ci.ID, "gone:")
+		if !ok {
+			if rec := s.records[ci.ID]; rec != "" {
+				id = rec
+			}
 		}
+		c.SetTick(id, true, ci.By == "edit", ci.At.Unix(), keys)
 	}
-	c := network.SecretChange{}
-	if s.local.List != nil {
-		c = *s.local.List
-	}
-	c = network.JoinChange(c, network.SecretChange{List: l})
-	s.local.List, s.local.Change = &c, nil
+	a.setChange(network.JoinChange(a.changeSet(), c))
 	for _, k := range keys {
 		if !slices.Contains(s.local.Seen, k) {
 			s.local.Seen = append(s.local.Seen, k)
 		}
 	}
-	log.Printf("secrets: the list of what a removed computer could read is carried over, to sync with the others")
+	a.secretsLocalSave()
+	log.Printf("secrets: the list of what a removed computer could read is carried over")
 }
 
 // showSecretsChange opens Secrets on the list.
@@ -476,62 +538,33 @@ func (a *app) showSecretsChange() {
 	})
 }
 
-// changeSyncs reports whether an item of kind syncs.
-func changeSyncs(it SecretItem) bool {
-	return (it.Kind == secrets.Password || it.Kind == secrets.Note || it.Kind == secrets.SSHKey) && it.File == ""
-}
-
-// secretsChangeFill puts on the list every item the computers removed could
-// read, while the secrets are open and the record of each item is known: each
-// synced record whose item was made by the time the last of them was removed, and
-// each under Recently deleted removed by then. Those on it stay. So a
-// computer whose secrets came only after the removal, as one that recovered
-// the network, puts each on it as it comes. It reports whether it added any.
-func (a *app) secretsChangeFill() bool {
-	c := a.sync.local.List
-	if c == nil || c.List == nil || !a.st.Secrets.Open || a.sync.records == nil {
-		return false
-	}
-	var last int64
-	for _, r := range c.List.Removed {
-		last = max(last, r.At)
-	}
-	on := map[string]bool{}
-	for _, id := range c.List.Items {
-		on[id] = true
-	}
-	var add []string
-	for _, it := range a.st.Secrets.Items {
-		rec := a.sync.records[it.ID]
-		if rec != "" && !on[rec] && changeSyncs(it) && (it.Made.IsZero() || it.Made.UnixMilli() <= last) {
-			on[rec] = true
-			add = append(add, rec)
+// changeKeyOf is the ID on the list of the item, or row, id: its record's, an
+// item's kept on this computer alone, or one under Recently deleted (goneID).
+// "" where it isn't on the list.
+func (a *app) changeKeyOf(id string) string {
+	c := a.changeSet()
+	if rec, ok := strings.CutPrefix(id, "gone:"); ok {
+		id = rec
+	} else if rec := a.sync.records[id]; rec != "" {
+		if _, ok := c.Item(rec); ok {
+			return rec
 		}
 	}
-	for _, d := range a.sync.deleted {
-		if !on[d.Record] && d.Gone.UnixMilli() <= last {
-			on[d.Record] = true
-			add = append(add, d.Record)
-		}
+	if _, ok := c.Item(id); ok {
+		return id
 	}
-	if len(add) == 0 {
-		return false
-	}
-	l := *c.List
-	l.Items = slices.Concat(l.Items, add)
-	next := network.SecretChange{Ended: c.Ended, Past: c.Past, List: &l}
-	next = next.Tidy()
-	a.sync.local.List = &next
-	return true
+	return ""
 }
 
-// itemsByRecord are the items here by their records' IDs.
-func (a *app) itemsByRecord() map[string]SecretItem {
+// changeHere are the items here by their IDs on the list: records, and the
+// items kept on this computer alone by their own.
+func (a *app) changeHere() map[string]SecretItem {
+	out := map[string]SecretItem{}
 	byID := map[string]SecretItem{}
 	for _, it := range a.st.Secrets.Items {
 		byID[it.ID] = it
+		out[it.ID] = it
 	}
-	out := map[string]SecretItem{}
 	for item, rec := range a.sync.records {
 		if it, ok := byID[item]; ok {
 			out[rec] = it
@@ -541,40 +574,42 @@ func (a *app) itemsByRecord() map[string]SecretItem {
 }
 
 // secretsChangeState is the list as the window shows it, nil for none: the
-// items on it that are on this computer, so what it counts is true here.
+// items on it that are on this computer, and how many more aren't, of the
+// removals that aren't done.
 func (a *app) secretsChangeState() *SecretsChange {
-	a.secretsLocalRead()
-	if a.sync.local.List == nil || a.sync.local.List.List == nil || !a.st.Secrets.Open || a.sync.records == nil {
+	open := a.changeOpen()
+	if len(open) == 0 || !a.st.Secrets.Open {
 		return nil
 	}
-	if a.secretsChangeFill() {
-		a.secretsLocalSave()
-	}
-	l := a.sync.local.List.List
-	here := a.itemsByRecord()
+	c := a.changeSet()
+	here := a.changeHere()
 	gone := map[string]DeletedItem{}
 	for _, d := range a.sync.deleted {
 		gone[d.Record] = d
 	}
 	var names []string
-	for _, r := range l.Removed {
+	for _, r := range network.ByWhen(open) {
 		names = append(names, cmpName(r))
 	}
 	out := &SecretsChange{Device: words.And(names)}
-	for _, rec := range l.Items {
-		it, ok := here[rec]
-		d, was := gone[rec]
-		deleted := !ok && was
-		if deleted {
-			it, ok = SecretItem{ID: goneID(rec), Name: d.Name}, true
-		}
-		if !ok {
-			// Gone for good, or not on this computer: nobody signs in with
-			// it here.
+	for _, ci := range c.Items {
+		if !slices.ContainsFunc(open, func(r network.ChangeRemoved) bool { return r.In(ci) }) || a.changeGone(ci.ID) {
 			continue
 		}
-		t, _ := l.Tick(rec)
-		ticked := l.Ticked(rec)
+		ticked := ci.Done(open)
+		it, ok := here[ci.ID]
+		d, was := gone[ci.ID]
+		deleted := !ok && was
+		if deleted {
+			it, ok = SecretItem{ID: goneID(ci.ID), Name: d.Name}, true
+		}
+		if !ok {
+			// Not on this computer: another one has it.
+			if !ticked {
+				out.Elsewhere++
+			}
+			continue
+		}
 		row := ChangeItem{ID: it.ID, Name: it.Name, Ticked: ticked, Server: len(it.Logins) > 0, Key: it.Kind == secrets.SSHKey}
 		about := it.User
 		if row.Key {
@@ -592,8 +627,8 @@ func (a *app) secretsChangeState() *SecretsChange {
 			about = strings.TrimSpace(it.User + " on " + host)
 		}
 		switch {
-		case ticked && t.Edit:
-			about = joinDot(about, "changed "+dayAt(time.UnixMilli(t.At)))
+		case ticked && ci.ByEdit(open) && ci.At > 0:
+			about = joinDot(about, "changed "+dayAt(time.Unix(ci.At, 0)))
 		case ticked:
 			about = joinDot(about, "ticked by you")
 		}
@@ -627,8 +662,9 @@ func (a *app) secretsChangeState() *SecretsChange {
 	return out
 }
 
-// secretsChangePutBack is called as the item record is put back: it keeps its
-// record, so it is on the list as it was, ticked or not.
+// secretsChangePutBack is called as the item record is put back from
+// Recently deleted: it keeps its record, so it is on the list as it was,
+// ticked or not.
 func (a *app) secretsChangePutBack(record, id string) {
 	if a.sync.records != nil {
 		a.sync.records[id] = record
@@ -644,10 +680,26 @@ func joinDot(a, b string) string {
 	return a + " · " + b
 }
 
+// coversOf are the removals open now that could read the item id: those a
+// tick of it is for.
+func (a *app) coversOf(id string) []string {
+	it, ok := a.changeSet().Item(id)
+	if !ok {
+		return nil
+	}
+	var out []string
+	for _, r := range a.changeOpen() {
+		if r.In(it) {
+			out = append(out, r.Key())
+		}
+	}
+	return out
+}
+
 // tickSecretChange ticks the row id off the list, or on again, by hand.
 func (a *app) tickSecretChange(id string, on bool) {
-	if rec := a.recordOfRow(id); rec != "" {
-		a.secretsChangeTick(rec, on, false)
+	if key := a.changeKeyOf(id); key != "" {
+		a.secretsChangeTick(key, on, false)
 	}
 }
 
@@ -655,107 +707,139 @@ func (a *app) tickSecretChange(id string, on bool) {
 // One whose record isn't known here yet, or isn't on the list yet, waits for
 // the next settling, which says it (editsCame).
 func (a *app) secretsChanged(id string) {
-	if a.changeOpen() == nil {
+	if len(a.changeOpen()) == 0 {
 		return
 	}
-	a.secretsChangeFill()
-	rec := a.recordOfRow(id)
-	if c := a.sync.local.List; rec != "" && c.List != nil && slices.Contains(c.List.Items, rec) {
-		a.secretsChangeTick(rec, true, true)
+	if key := a.changeKeyOf(id); key != "" {
+		a.secretsChangeTick(key, true, true)
 		return
 	}
 	if a.sync.edited == nil {
 		a.sync.edited = map[string]int64{}
 	}
-	a.sync.edited[id] = time.Now().UnixMilli()
+	a.sync.edited[id] = time.Now().Unix()
+}
+
+// secretsPutBackOnList takes the tick of the item id back, as an earlier
+// value of it was put back from History: it may be one a computer removed
+// could read. It reports whether it was ticked.
+func (a *app) secretsPutBackOnList(id string) bool {
+	key := a.changeKeyOf(id)
+	open := a.changeOpen()
+	it, ok := a.changeSet().Item(key)
+	if key == "" || !ok || !slices.ContainsFunc(open, func(r network.ChangeRemoved) bool { return r.In(it) && it.Covered(r) }) {
+		return false
+	}
+	a.secretsChangeTick(key, false, false)
+	return true
 }
 
 // editsCame ticks off the items changed with Edit before a settling said their
 // records, now that one did.
 func (a *app) editsCame() {
-	c := a.sync.local.List
 	for id, at := range a.sync.edited {
-		rec := a.recordOfRow(id)
-		if rec == "" {
+		if a.sync.records[id] == "" {
 			continue
 		}
 		delete(a.sync.edited, id)
-		if c == nil || c.List == nil || !slices.Contains(c.List.Items, rec) {
+		key := a.changeKeyOf(id)
+		if key == "" {
 			continue
 		}
-		l := *c.List
-		l.SetTick(rec, true, true, at)
-		next := network.SecretChange{Ended: c.Ended, Past: c.Past, List: &l}
-		a.sync.local.List, c = &next, &next
+		c := a.changeSet()
+		c.SetTick(key, true, true, at, a.coversOf(key))
+		a.setChange(c)
 	}
 }
 
-// secretsChangeTick ticks the item of the record id, on or off, by Edit where
-// edit says so; the list ends once all are ticked off. The others get the tick
-// at the next settling.
-func (a *app) secretsChangeTick(id string, on, edit bool) {
-	a.secretsLocalRead()
-	c := a.sync.local.List
-	if c == nil || c.List == nil || !slices.Contains(c.List.Items, id) {
+// secretsChangeTick ticks the item of the ID key on the list, on or off, by
+// Edit where edit says so: for each removal open now that could read it. The
+// others get the tick at the next settling.
+func (a *app) secretsChangeTick(key string, on, edit bool) {
+	covers := a.coversOf(key)
+	if on && len(covers) == 0 {
 		return
 	}
-	if on && !edit && c.List.Ticked(id) {
-		return
-	}
-	l := *c.List
-	l.SetTick(id, on, edit, time.Now().UnixMilli())
-	next := network.SecretChange{Ended: c.Ended, Past: c.Past, List: &l}
-	a.sync.local.List = &next
-	a.secretsChangeEnd()
+	wasOpen := len(a.changeOpen()) > 0
+	who := a.changeWho()
+	c := a.changeSet()
+	c.SetTick(key, on, edit, time.Now().Unix(), covers)
+	a.setChange(c)
 	a.secretsLocalSave()
+	a.changeDone(wasOpen, who)
 	a.secretsLook()
 }
 
-// tickAllSecretChanges ticks every item off: the list ends, on each computer.
+// tickAllSecretChanges ticks off each item this computer shows: those it
+// hasn't got are ticked off on the computers that have them.
 func (a *app) tickAllSecretChanges() {
-	a.secretsLocalRead()
-	c := a.sync.local.List
-	if c == nil || c.List == nil {
+	st := a.secretsChangeState()
+	if st == nil {
 		return
 	}
 	who := a.changeWho()
-	next := *c
-	next.End()
-	a.sync.local.List = &next
+	c := a.changeSet()
+	now := time.Now().Unix()
+	for _, row := range st.Items {
+		if key := a.changeKeyOf(row.ID); key != "" && !row.Ticked {
+			c.SetTick(key, true, false, now, a.coversOf(key))
+		}
+	}
+	a.setChange(c)
 	a.secretsLocalSave()
 	a.secretsLook()
-	a.worked("Every one is ticked off", fmt.Sprintf("Secrets no longer lists what %s could read.", who), "")
+	if !a.changeDone(true, who) {
+		left := a.secretsChangeElsewhere()
+		a.worked("Every one here is ticked off",
+			words.ManyOf(left, "more is", "more are")+fmt.Sprintf(" on your other computers: %s there.", tickThem(left)), "")
+	}
+}
+
+// tickThem asks the user to tick n off.
+func tickThem(n int) string {
+	if n == 1 {
+		return "tick it off"
+	}
+	return "tick them off"
+}
+
+// secretsChangeElsewhere is how many items on the list, not ticked off, this
+// computer hasn't got.
+func (a *app) secretsChangeElsewhere() int {
+	open := a.changeOpen()
+	here := a.changeHere()
+	gone := map[string]bool{}
+	for _, d := range a.sync.deleted {
+		gone[d.Record] = true
+	}
+	n := 0
+	for _, it := range a.changeSet().Items {
+		if _, ok := here[it.ID]; !ok && !gone[it.ID] && !a.changeGone(it.ID) && !it.Done(open) &&
+			slices.ContainsFunc(open, func(r network.ChangeRemoved) bool { return r.In(it) }) {
+			n++
+		}
+	}
+	return n
+}
+
+// changeDone says so where the list, open before as wasOpen says, is done
+// now, of the computers who; and reports whether it is.
+func (a *app) changeDone(wasOpen bool, who string) bool {
+	if len(a.changeOpen()) > 0 {
+		return false
+	}
+	a.dropDoneAsks()
+	if wasOpen {
+		a.worked("Every one is ticked off", fmt.Sprintf("Secrets no longer lists what %s could read.", who), "")
+	}
+	return true
 }
 
 // changeWho says who is on the list.
 func (a *app) changeWho() string {
-	l := a.changeOpen()
-	if l == nil {
-		return ""
-	}
 	var names []string
-	for _, r := range l.Removed {
+	for _, r := range network.ByWhen(a.changeOpen()) {
 		names = append(names, cmpName(r))
 	}
 	return words.And(names)
-}
-
-// secretsChangeEnd ends the list once each item on it is ticked off, or gone
-// for good: an item that this computer doesn't know yet holds it, as another
-// may have it still. It needs the records the last look found.
-func (a *app) secretsChangeEnd() {
-	c := a.sync.local.List
-	if c == nil || c.List == nil || a.sync.records == nil {
-		return
-	}
-	for _, id := range c.List.Items {
-		if !c.List.Ticked(id) && !slices.Contains(a.sync.listGone, id) {
-			return
-		}
-	}
-	who := a.changeWho()
-	next := *c
-	next.End()
-	a.sync.local.List = &next
-	a.worked("Every one is ticked off", fmt.Sprintf("Secrets no longer lists what %s could read.", who), "")
 }

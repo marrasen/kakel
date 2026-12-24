@@ -122,8 +122,9 @@ type SecretVersion struct {
 	N       int             `json:"page,omitzero"`
 	History []SecretEarlier `json:"history,omitempty"`
 	// Change is the list of what removed computers could read, in the record
-	// of the list alone (secretchange.go).
-	Change *SecretChange `json:"change,omitempty"`
+	// of the list alone (secretchange.go). An empty one is written too, as
+	// "{}", or it would read as no list.
+	Change *SecretChange `json:"change,omitzero"`
 	// Unknown holds the fields a newer kakel wrote that this one does not know.
 	Unknown jsontext.Value `json:",embed"`
 }

@@ -41,13 +41,18 @@ type secretsLocal struct {
 	PlaceFrom map[string]string   `json:"placeFrom,omitempty"`
 	// List is the list of what removed computers could read, as this
 	// computer knows it, with the ticks made here that the others may not
-	// have yet: the same on every computer that syncs the secrets
-	// (secretschange.go). Seen are the computers on it whose question the
-	// user saw here (network.ChangeRemoved.Key). Change is the list as a
-	// kakel kept it before lists were synced, to carry over.
-	List   *network.SecretChange `json:"list,omitempty"`
-	Seen   []string              `json:"seen,omitempty"`
-	Change *changeList           `json:"change,omitempty"`
+	// have yet: the same on every computer that syncs the secrets, and
+	// this computer's alone where syncing is off (secretschange.go). Seen
+	// are the computers on it whose question the user saw here
+	// (network.ChangeRemoved.Key). Change is the list as a kakel kept it
+	// before lists were synced, to carry over.
+	// Settled are the computers on it that a settling put together with
+	// the others' copies: before, this computer may lack what the others
+	// know of it, and doesn't call it done.
+	List    *network.SecretChange `json:"changes,omitempty"`
+	Seen    []string              `json:"seen,omitempty"`
+	Settled []string              `json:"settled,omitempty"`
+	Change  *changeList           `json:"change,omitempty"`
 	// Refused is the kakel that refused this one's question to be let in,
 	// by device ID, until the switch is turned on again or it is let in.
 	Refused string `json:"refused,omitempty"`
@@ -153,7 +158,7 @@ func joinedLocal(path string, b []byte) []byte {
 		return b
 	}
 	var was, now secretsLocal
-	if json.Unmarshal(disk, &was) != nil || json.Unmarshal(b, &now) != nil || was.List == nil && len(was.Seen) == 0 {
+	if json.Unmarshal(disk, &was) != nil || json.Unmarshal(b, &now) != nil || was.List == nil && len(was.Seen) == 0 && len(was.Settled) == 0 {
 		return b
 	}
 	if was.List != nil {
@@ -166,6 +171,11 @@ func joinedLocal(path string, b []byte) []byte {
 	for _, k := range was.Seen {
 		if !slices.Contains(now.Seen, k) {
 			now.Seen = append(now.Seen, k)
+		}
+	}
+	for _, k := range was.Settled {
+		if !slices.Contains(now.Settled, k) {
+			now.Settled = append(now.Settled, k)
 		}
 	}
 	out, err := json.MarshalIndent(now, "", "  ")
