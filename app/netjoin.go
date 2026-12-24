@@ -902,6 +902,10 @@ func notLetIn(name string) (title, why string) {
 		"To try again, make a new invite, and send it another way, as by phone. Somebody may have changed this one."
 }
 
+// slipWords is what is said when other words than those the kakel sent were
+// picked: most likely a slip. A notice shows three lines of it.
+const slipWords = "Picked by mistake? Make a new invite, and try again. If the words really differed, send it another way, as by phone."
+
 // netAskLetIn asks whether to let in the kakel that sent e. It is never let in
 // without the user's yes, who picked the words it shows, or compared its
 // fingerprint. The question goes when the invite runs out, and when the other
@@ -963,7 +967,8 @@ func (a *app) netAskLetIn(m *netmember.Member, inv netmember.Invited, e netmembe
 			default:
 				title, body := notLetIn(name)
 				if err == nil {
-					title = "Those are not the words that " + name + " sent"
+					// Most likely a slip of the hand (#475).
+					title, body = "Those are not the words that "+name+" sent", slipWords
 				}
 				a.failed(title, body)
 			}

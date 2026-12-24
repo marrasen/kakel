@@ -177,7 +177,12 @@ func TestWrongWordsLetNobodyIn(t *testing.T) {
 				t.Fatalf("%d in the network", n)
 			}
 			said := a.st.Notices[len(a.st.Notices)-1]
-			if said.Kind != NoticeFailed || !strings.Contains(said.Body, "make a new invite, and send it another way") {
+			want := "make a new invite, and send it another way"
+			if how != "none of these" {
+				// Most likely a slip: try again, and only then think of somebody in between.
+				want = "Picked by mistake? Make a new invite, and try again. If the words really differed"
+			}
+			if said.Kind != NoticeFailed || !strings.Contains(said.Body, want) {
 				t.Errorf("it says %+v", said)
 			}
 			// A notice shows three lines, of some 45 letters each, and cuts off the rest.
