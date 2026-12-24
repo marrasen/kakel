@@ -22,6 +22,12 @@ func TestOneAnswerClosesTheOtherQuestionWithALine(t *testing.T) {
 	desk.handle(rightWords(asksAbout(desk, lap), lap))
 	waitAll(t, "the office closes its question", func() bool { office.secretsLook(); return asksAbout(office, lap).ID == 0 }, all...)
 	name := lap.net.info.DeviceName
+	// The question may close before the roster that lets the laptop in is
+	// here, and the line comes with that.
+	waitAll(t, "the office to say how it ended", func() bool {
+		office.secretsLook()
+		return lastSaid(office, name+" gets your secrets").Title != ""
+	}, all...)
 	if n := lastSaid(office, name+" gets your secrets"); !strings.HasPrefix(n.Title, "Done: ") || !strings.Contains(n.Body, "Another of your computers let it in") {
 		t.Errorf("the office says %+v", office.st.Notices)
 	}
