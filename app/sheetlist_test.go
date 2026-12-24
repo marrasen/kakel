@@ -299,13 +299,13 @@ func TestWhomAThiefRemovedCanBePutBack(t *testing.T) {
 // one in the network now, and the one removed, and each says which it is.
 func TestRowsOfTheSameNameAreToldApart(t *testing.T) {
 	rows := []AskRow{{ID: "d2", Label: "robin-laptop, laptop or desktop"}, {ID: "d3", Label: "robin-desktop, laptop or desktop"},
-		{ID: "d1", Label: "robin-laptop, laptop or desktop"}, {ID: "d4", Label: "robin-cabin, server"}}
+		{ID: "d1", Label: "robin-laptop, laptop or desktop", Detail: "Removed by robin-desktop at 05:12."}, {ID: "d4", Label: "robin-cabin, server"}}
 	tellApart(rows, 2)
-	want := []string{"robin-laptop, laptop or desktop (in the network now)", "robin-desktop, laptop or desktop",
-		"robin-laptop, laptop or desktop (the one removed)", "robin-cabin, server"}
+	want := []string{"The robin-laptop in the network now.", "",
+		"Not the robin-laptop in the network now. Removed by robin-desktop at 05:12.", ""}
 	for i, r := range rows {
-		if r.Label != want[i] {
-			t.Errorf("row %d is %q, want %q", i, r.Label, want[i])
+		if r.Detail != want[i] {
+			t.Errorf("row %d says %q, want %q", i, r.Detail, want[i])
 		}
 	}
 }

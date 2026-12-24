@@ -37,7 +37,7 @@ func staysAsk() app.Ask {
 func staysSheet(q app.Ask, n int) app.Ask {
 	rows := []app.AskRow{
 		{ID: "laptop", Label: "robin-laptop, laptop or desktop", Detail: "Removed from the network.", Head: "Look at these first", Fixed: true},
-		{ID: "mini", Label: "robin-mini, laptop or desktop", Detail: "Let in by robin-laptop at 18:40.", Ticked: true},
+		{ID: "mini", Label: "robin-mini, laptop or desktop", Detail: "The robin-mini in the network now. Let in by robin-laptop at 18:40.", Ticked: true},
 		{ID: "key", Label: "An unknown admin key", Detail: "It belongs to none of your computers, and whoever has it can change the network. Added by robin-laptop at 18:42."},
 		{ID: "desk", Label: "robin-desktop (this computer)", Head: "Also in the network", Ticked: true, Fixed: true},
 		{ID: "nas", Label: "robin-nas, server", Ticked: true},
@@ -48,7 +48,9 @@ func staysSheet(q app.Ask, n int) app.Ask {
 	rows = append(rows, app.AskRow{ID: "hub", Label: "The hub on robin-nas", Ticked: true, With: "nas"},
 		app.AskRow{ID: "phone", Label: "Robin's phone, a phone", Ticked: true},
 		app.AskRow{ID: "cabin", Label: "robin-cabin, server", Head: "Not in the network now",
-			Detail: "Removed by robin-laptop at 18:45. Leave it unticked if it was lost or stolen. Tick it only to put it back: if it stays away then, it needs a new invite."})
+			Detail: "Removed by robin-laptop at 18:45. Leave it unticked if it was lost or stolen. Tick it only to put it back: if it stays away then, it needs a new invite."},
+		app.AskRow{ID: "mini-was", Label: "robin-mini, laptop or desktop",
+			Detail: "Not the robin-mini in the network now. Removed by robin-desktop at 17:10. Leave it unticked if it was lost or stolen. Tick it only to put it back: if it stays away then, it needs a new invite."})
 	q.Problem = "The hub at home.example.net, UDP port 24873 was given other changes of the network before this one, so an admin key doesn't remove the computer now. The recovery sheet does."
 	q.List.Open = false
 	q.Later = app.AskPart{Open: true, Prompt: "Recovery sheet", Rows: rows,

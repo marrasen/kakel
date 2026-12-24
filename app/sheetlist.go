@@ -196,21 +196,27 @@ func (a *app) sheetRows(look netmember.SheetLook, gone string, now time.Time) []
 	return rows
 }
 
-// tellApart names the rows that have the same label: those before in are in
-// the network, the others not, so that a computer removed isn't taken for the
-// one of its name in the network now, as a laptop stolen and joined again.
+// tellApart says, of rows that have the same label, which is which: those
+// before in are in the network, the others not. A computer removed isn't to be
+// taken for the one of its name in the network now, as a laptop stolen and
+// joined again. Said first under it, as the label stays on one line.
 func tellApart(rows []AskRow, in int) {
 	count := map[string]int{}
 	for _, r := range rows {
 		count[r.Label]++
 	}
 	for i, r := range rows {
+		name, _, _ := strings.Cut(r.Label, ",")
 		switch {
 		case count[r.Label] < 2:
+			continue
 		case i < in:
-			rows[i].Label += " (in the network now)"
+			rows[i].Detail = "The " + name + " in the network now."
 		default:
-			rows[i].Label += " (the one removed)"
+			rows[i].Detail = "Not the " + name + " in the network now."
+		}
+		if r.Detail != "" {
+			rows[i].Detail += " " + r.Detail
 		}
 	}
 }
