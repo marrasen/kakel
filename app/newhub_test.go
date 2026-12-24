@@ -51,7 +51,7 @@ func deadHub(t *testing.T) (l netLaptop, a, b *app) {
 	synced := func(x *app) bool { h := x.net.relays[l.addr]; return h != nil && h.synced }
 	waitAll(t, "both to have synced", func() bool { return synced(a) && synced(b) }, a, b)
 	_ = l.srv.Close()
-	waitAll(t, "both to lose the hub", both(false), a, b)
+	waitAllFor(t, losesHubWithin, "both to lose the hub", both(false), a, b)
 	return l, a, b
 }
 
@@ -406,7 +406,7 @@ func TestAnOldHubWakesUpAndStandsDown(t *testing.T) {
 	hubPortOf = func(old int) int { return old }
 	desk.hubClose()
 	desk.net.stop()
-	waitAll(t, "the laptop to lose the hub", func() bool { lap.showNetwork(); return !lap.st.Network.Reached }, lap)
+	waitAllFor(t, losesHubWithin, "the laptop to lose the hub", func() bool { lap.showNetwork(); return !lap.st.Network.Reached }, lap)
 	lap.handle(NetworkNewHub{})
 	lap.handle(NetworkNewHubGo{Sheet: desk.st.Network.Code})
 	if desk.st.Network.Code == "" {
