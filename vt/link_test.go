@@ -206,8 +206,9 @@ func TestLinksTakeWhatTheyAreCountedAs(t *testing.T) {
 			counted += len(uri) + linkBytes
 			feed(t, term, "\x1b]8;;"+uri+"\x07")
 		}
-		// And what a heap is out by.
-		if got := heap() - was; got > counted+64<<10 {
+		// And what a heap is out by: Go rounds each string up to its next size, here some 14 bytes a link, 58 KB in
+		// all, and what the process does beside the test comes on top.
+		if got := heap() - was; got > counted+128<<10 {
 			t.Errorf("links %d long take %d bytes, counted as %d", long, got, counted)
 		}
 		runtime.KeepAlive(term)

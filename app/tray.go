@@ -131,7 +131,7 @@ func (a *app) showTray() {
 			// The icon was the way back to kakel: with no window
 			// shown, one opens rather than kakel ending, or going on
 			// with nothing to reach it by.
-			if len(a.liveWins()) == 0 {
+			if len(a.shownWins()) == 0 {
 				a.newWindow(a.showServers)
 			}
 			a.traySet.StayOpen(false)
@@ -178,6 +178,7 @@ func (a *app) traySig() string {
 	for _, m := range a.machines.Connected() {
 		sig.WriteString(string(m) + "\x00")
 	}
+	sig.WriteString("\x01" + a.hiddenSig())
 	return sig.String()
 }
 
@@ -226,8 +227,12 @@ func (a *app) trayMenu(gen int) ([]gunim.TrayItem, map[int]func()) {
 		}
 		items = append(items, machine(m, title))
 	}
+	items = append(items, gunim.TrayItem{Separator: true})
+	// A window another kakel opened here, not shown: found here
+	for _, w := range a.hiddenWins() {
+		items = append(items, gunim.TrayItem{Title: "Show " + a.hiddenName(w), ID: act(func() { a.showHidden(w) })})
+	}
 	items = append(items,
-		gunim.TrayItem{Separator: true},
 		gunim.TrayItem{Title: "New Window", ID: act(func() { a.newWindow(func() { a.handle(NewTerminal{}) }) })},
 		gunim.TrayItem{Title: "Secrets", ID: act(func() { a.toTray(func() { a.showSecretsPane(func(string) {}) }) })},
 		gunim.TrayItem{Title: "Settings", ID: act(func() { a.toTray(a.showSettings) })},
@@ -264,9 +269,9 @@ func (a *app) leaveTray() {
 // brought to the front, or in a window of its own when none is open.
 func (a *app) toTray(f func()) {
 	w := a.work
-	if w == nil || w.gone {
+	if w == nil || w.gone || w.hidden {
 		w = nil
-		for _, o := range a.liveWins() {
+		for _, o := range a.shownWins() {
 			w = o
 			break
 		}
@@ -339,11 +344,19 @@ func (a *app) rehome() {
 	if a.gone {
 		return
 	}
-	var lost []string
+	var lost, far []string
 	for _, p := range a.st.Panes {
 		if w := a.ownerOf(p.ID); w == nil || w.gone {
+			if a.hidesPane(p.ID) {
+				// Opened for another kakel while no window shows here: unseen
+				far = append(far, p.ID)
+				continue
+			}
 			lost = append(lost, p.ID)
 		}
+	}
+	if len(far) > 0 {
+		a.hideFar(far)
 	}
 	asks := false
 	for _, q := range a.st.Asks {
@@ -354,7 +367,7 @@ func (a *app) rehome() {
 	if len(lost) == 0 && !asks {
 		return
 	}
-	live := a.liveWins()
+	live := a.shownWins()
 	if len(live) == 0 {
 		if a.opening == 0 {
 			a.newWindow(func() {})
@@ -362,7 +375,7 @@ func (a *app) rehome() {
 		return
 	}
 	w := a.cur
-	if w == nil || w.gone {
+	if w == nil || w.gone || w.hidden {
 		w = live[0]
 		a.front(w)
 	}

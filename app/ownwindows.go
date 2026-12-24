@@ -69,6 +69,13 @@ type ownWin struct {
 	name, called, calledAs string
 	// arrangedBy is what the last kakel to arrange this window called that arrangement.
 	arrangedBy string
+	// hidden says it opened unseen, for what another kakel opened here while no window of kakel showed, and has
+	// not been shown since; hiddenFor names the kakels it was opened for, each said once (see farwindows.go).
+	// said are those of hiddenFor its notice has been shown for, and logged those the Window Log has it for.
+	hidden    bool
+	hiddenFor []string
+	said      []string
+	logged    map[string]bool
 }
 
 // windowIn is an intent from one of the windows, or word that it
@@ -119,12 +126,21 @@ type WindowOpener func(from *gunim.Window, at geom.Point, size geom.Size, place 
 // addWindow adds a window to the program's, and returns it. What it
 // asks for is heard once serveWin starts listening.
 func (a *app) addWindow(c gunim.Client, gw *gunim.Window) *ownWin {
+	return a.addWindowHow(c, gw, false)
+}
+
+// addWindowHow is addWindow, for a window opened unseen where hidden says: it is never put in front.
+func (a *app) addWindowHow(c gunim.Client, gw *gunim.Window, hidden bool) *ownWin {
 	a.nextWin++
-	w := &ownWin{id: a.nextWin, c: c, gw: gw}
+	w := &ownWin{id: a.nextWin, c: c, gw: gw, hidden: hidden}
 	a.wins = append(a.wins, w)
 	a.keepWindow(w.id)
-	if a.cur == nil {
+	if a.cur == nil && !hidden {
 		a.cur = w
+	}
+	if hidden {
+		// Nobody here sees it: what waits for a window waits on.
+		return w
 	}
 	// A notice that asks, posted with no window open, has waited for
 	// this one.
@@ -171,7 +187,8 @@ func (a *app) ownerOf(id string) *ownWin {
 
 // front puts w in front: the program's focus becomes w's.
 func (a *app) front(w *ownWin) {
-	if w == nil || w == a.cur {
+	// A window that doesn't show here is never in front: what kakel says and asks there, nobody would see
+	if w == nil || w == a.cur || w.hidden {
 		return
 	}
 	if a.cur != nil {
@@ -295,17 +312,29 @@ func (a *app) openWindowFrom(gw *gunim.Window, at geom.Point, size geom.Size, pl
 
 // openWindowOr is openWindowFrom, calling failed, when set, after saying a window could not open.
 func (a *app) openWindowOr(gw *gunim.Window, at geom.Point, size geom.Size, place *driver.Placement, then func(w *ownWin) bool, failed func()) {
-	if a.openWindow == nil {
+	a.openWindowHow(gw, at, size, place, false, then, failed)
+}
+
+// openWindowHow is openWindowOr, the window opened unseen where hidden says: it opens from no other window, and
+// does not come to the front.
+func (a *app) openWindowHow(gw *gunim.Window, at geom.Point, size geom.Size, place *driver.Placement, hidden bool, then func(w *ownWin) bool, failed func()) {
+	open := a.openWindow
+	if hidden && a.openHidden != nil {
+		open = a.openHidden
+	}
+	if open == nil {
 		a.failed("Couldn't open another window", "This kakel can't open windows.")
 		if failed != nil {
 			failed()
 		}
 		return
 	}
-	if gw == nil && a.cur != nil && !a.cur.gone {
+	switch {
+	case hidden:
+		gw = nil
+	case gw == nil && a.cur != nil && !a.cur.gone:
 		gw = a.cur.gw
 	}
-	open := a.openWindow
 	a.opening++
 	go func() {
 		c, nw, err := open(gw, at, size, place)
@@ -318,11 +347,14 @@ func (a *app) openWindowOr(gw *gunim.Window, at geom.Point, size geom.Size, plac
 				}
 				return
 			}
-			w := a.addWindow(c, nw)
+			w := a.addWindowHow(c, nw, hidden)
 			a.serveWin(w)
 			_ = c.SetTheme(a.st.Theme)
 			if !then(w) {
 				a.letWindowGo(w)
+				return
+			}
+			if hidden {
 				return
 			}
 			a.front(w)
@@ -337,7 +369,8 @@ func (a *app) openWindowOr(gw *gunim.Window, at geom.Point, size geom.Size, plac
 // pane: one is what the user sees closing. The last window asks as Exit
 // does.
 func (a *app) closeWindow(w *ownWin) {
-	if len(a.liveWins()) <= 1 && !a.inTray() {
+	// The last shown, a window hidden here or not: nothing would be left to find it by
+	if len(a.shownWins()) <= 1 && !w.hidden && !a.inTray() {
 		a.askToQuit()
 		return
 	}
@@ -402,7 +435,7 @@ func (a *app) letWindowGo(w *ownWin) {
 	if w.gone {
 		return
 	}
-	if live := a.liveWins(); len(live) == 1 && live[0] == w || a.filesWin(w) {
+	if live := a.shownWins(); len(live) == 1 && live[0] == w || a.filesWin(w) {
 		// The last one, going into the tray, or a file manager's: where
 		// it was is kept.
 		a.keepPlaceOf(w)
@@ -418,11 +451,15 @@ func (a *app) windowLeft(w *ownWin) {
 	if a.cur != w {
 		return
 	}
+	// Only one shown here, and none where none is: a.cur stays the one gone, as when the last closes in the tray
 	for _, o := range a.wins {
-		if !o.gone {
+		if !o.gone && !o.hidden {
 			a.front(o)
 			break
 		}
+	}
+	if a.cur == w {
+		return
 	}
 	for i := range a.st.Asks {
 		if a.st.Asks[i].win == w.id {
@@ -451,7 +488,12 @@ func (a *app) windowClosed(w *ownWin) {
 // stays open.
 func (a *app) leaveEmpty() {
 	for _, w := range a.liveWins() {
-		if len(a.liveWins()) > 1 && len(a.panesIn(w)) == 0 && !(w == a.cur && (len(a.machines.Dialing()) > 0 || a.opening > 0 || a.starting > 0)) {
+		// A window shown stays for another shown, not for a hidden one: nothing would be left on the screen
+		others := a.liveWins()
+		if !w.hidden {
+			others = a.shownWins()
+		}
+		if len(others) > 1 && len(a.panesIn(w)) == 0 && !(w == a.cur && (len(a.machines.Dialing()) > 0 || a.opening > 0 || a.starting > 0)) {
 			a.letWindowGo(w)
 		}
 	}

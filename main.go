@@ -304,7 +304,7 @@ func run() error {
 		}
 		go stressWindows(ctx, a)
 		return app.Start(ctx, app.Config{
-			Client: c, Window: w, Shells: sh, OpenWindow: ws.openFrom, WindowClosed: ws.closed, Options: opts,
+			Client: c, Window: w, Shells: sh, OpenWindow: ws.openFrom, OpenHiddenWindow: ws.openHidden, WindowClosed: ws.closed, Options: opts,
 			Themes: all, ThemeTrouble: trouble, RegisterThemes: ws.registerThemes,
 			Tray: app.Tray{Set: a.SetTray, StayOpen: a.StayOpen, Notify: a.TrayNotify}, Handovers: handovers,
 			OpenLauncher: ws.openLauncher, HotKeys: a.RegisterHotKey, OpenPrompt: ws.openPrompt, Sound: sounds,
@@ -405,6 +405,18 @@ func (ws *ownWindows) openFrom(from *gunim.Window, at geom.Point, size geom.Size
 		o.Place, o.Parent = place, nil
 	case from == nil && ws.place != nil:
 		// With none open, as from the tray: where the last one was.
+		o.Place = ws.place()
+	}
+	w, c, err := ws.open(o)
+	return c, w, err
+}
+
+// openHidden opens a window size large as openFrom does with none open,
+// where the last one was, without showing it: for what another kakel
+// opens here while no window of kakel shows.
+func (ws *ownWindows) openHidden(_ *gunim.Window, _ geom.Point, size geom.Size, _ *driver.Placement) (gunim.Client, *gunim.Window, error) {
+	o := gunim.WindowOptions{Size: size, Hidden: true}
+	if ws.place != nil {
 		o.Place = ws.place()
 	}
 	w, c, err := ws.open(o)

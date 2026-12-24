@@ -170,7 +170,7 @@ func (a *app) overviewOpen() bool {
 func (a *app) overview() []OverWindow {
 	var out []OverWindow
 	names := a.windowNames()
-	for _, w := range a.liveWins() {
+	for _, w := range a.shownWins() {
 		ow := OverWindow{ID: w.id, Name: names[w.id], Stage: w.stage.Size(), StageAt: w.stage, Size: w.size, TabsAt: w.tabsAt}
 		ow.Tabs = OverTabs(&a.layout, w.id)
 		if len(ow.Tabs) > 0 {
@@ -316,7 +316,7 @@ func (a *app) toggleOverview() {
 			a.publishOverview()
 			c.ToFront()
 			// The windows step aside as their cards come out of them.
-			a.over.faded = a.liveWins()
+			a.over.faded = a.shownWins()
 			for _, w := range a.over.faded {
 				w.c.Fade(true)
 			}
@@ -460,7 +460,7 @@ func (a *app) overviewGone() {
 		raise = a.cur
 	}
 	if raise != nil && !raise.gone && !a.gone {
-		raise.c.ToFront()
+		a.raise(raise)
 	}
 }
 

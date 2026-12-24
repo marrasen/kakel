@@ -3,6 +3,9 @@
 package main
 
 import (
+	"maps"
+	"slices"
+
 	x11wire "golang.design/x/x11"
 )
 
@@ -12,6 +15,17 @@ import (
 // bar is dragged. kakel draws its own title bar and hands the WM moves,
 // resizes and maximizing, as on a desktop. It ignores minimizing: a
 // screen with no task bar couldn't bring the window back.
+//
+// As every desktop's does, it keeps a window that asks to stay on top
+// (_NET_WM_STATE_ABOVE, as kakel's question windows do) over the others,
+// and a window over the one it belongs to (WM_TRANSIENT_FOR), whichever
+// is raised after (#577). Without that, a click on a maximized window, or
+// the window coming to the front, covered the questions it waits on, and
+// it then took no clicks.
+
+// atomWindow and atomTransientFor are the atoms X has from the start for
+// the type WINDOW and the property WM_TRANSIENT_FOR.
+const atomWindow, atomTransientFor = 33, 68
 
 // desktopColour is the colour behind the windows, so their edges show.
 const desktopColour = 0x3b5560
@@ -29,7 +43,11 @@ type wm struct {
 	// to the top: a popup window, which the WM leaves alone, may be made
 	// before the window it opens from is raised, and shown again later
 	// without a raise of its own, and so stays above all of them.
-	guard        uint32
+	guard uint32
+	// above are the windows that stay on top, and owner the window each
+	// transient one belongs to.
+	above        map[uint32]bool
+	owner        map[uint32]uint32
 	from         [4]int
 	fromX, fromY int
 }
@@ -41,10 +59,11 @@ func runWM(n int) error {
 		return err
 	}
 	x.keepEvents = true
-	w := &wm{x: x, atoms: map[string]uint32{}, saved: map[uint32][4]int{}}
+	w := &wm{x: x, atoms: map[string]uint32{}, saved: map[uint32][4]int{}, above: map[uint32]bool{}, owner: map[uint32]uint32{}}
 	for _, a := range []string{"_NET_SUPPORTED", "_NET_SUPPORTING_WM_CHECK", "_NET_WM_NAME", "UTF8_STRING", "WINDOW",
 		"_NET_WM_STATE", "_NET_WM_STATE_MAXIMIZED_VERT", "_NET_WM_STATE_MAXIMIZED_HORZ", "_NET_WM_STATE_FULLSCREEN",
-		"_NET_WM_MOVERESIZE", "_NET_ACTIVE_WINDOW", "_NET_REQUEST_FRAME_EXTENTS", "_NET_FRAME_EXTENTS", "CARDINAL", "WM_STATE"} {
+		"_NET_WM_MOVERESIZE", "_NET_ACTIVE_WINDOW", "_NET_REQUEST_FRAME_EXTENTS", "_NET_FRAME_EXTENTS", "CARDINAL", "WM_STATE",
+		"_NET_WM_STATE_ABOVE"} {
 		if w.atoms[a], err = x.atom(a); err != nil {
 			x.close()
 			return err
@@ -74,7 +93,7 @@ func runWM(n int) error {
 	_, _ = x.send(x11wire.ChangeProperty(x.root, w.atoms["_NET_SUPPORTED"], x11wire.AtomATOM, 32, x11wire.AtomList(
 		w.atoms["_NET_SUPPORTED"], w.atoms["_NET_SUPPORTING_WM_CHECK"], w.atoms["_NET_WM_STATE"], w.atoms["_NET_WM_STATE_MAXIMIZED_VERT"],
 		w.atoms["_NET_WM_STATE_MAXIMIZED_HORZ"], w.atoms["_NET_WM_STATE_FULLSCREEN"], w.atoms["_NET_WM_MOVERESIZE"],
-		w.atoms["_NET_ACTIVE_WINDOW"], w.atoms["_NET_REQUEST_FRAME_EXTENTS"], w.atoms["_NET_FRAME_EXTENTS"])))
+		w.atoms["_NET_ACTIVE_WINDOW"], w.atoms["_NET_REQUEST_FRAME_EXTENTS"], w.atoms["_NET_FRAME_EXTENTS"], w.atoms["_NET_WM_STATE_ABOVE"])))
 	if err := x.sync(); err != nil {
 		x.close()
 		return err
@@ -118,6 +137,13 @@ func (w *wm) handle(e []byte) {
 		le.PutUint16(grab[16:], 0)     // any button
 		le.PutUint16(grab[18:], 0x8000)
 		_, _ = x.send(xreq(28, 1, grab)) // GrabButton, with owner events
+		// What it asked for before it showed: to stay on top, and whose it is
+		if owner := w.property(win, atomTransientFor, atomWindow); len(owner) > 0 && owner[0] != 0 {
+			w.owner[win] = owner[0]
+		}
+		if slices.Contains(w.property(win, w.atoms["_NET_WM_STATE"], x11wire.AtomATOM), w.atoms["_NET_WM_STATE_ABOVE"]) {
+			w.above[win] = true
+		}
 		_, _ = x.send(xreq(8, 0, le.AppendUint32(nil, win)))
 		w.raise(win)
 	case 23: // ConfigureRequest
@@ -136,11 +162,25 @@ func (w *wm) handle(e []byte) {
 			vals = le.AppendUint32(vals, uint32(e[1]))
 		}
 		w.configure(win, mask&0x7f, vals)
+		if mask&0x40 != 0 {
+			// Restacked by itself: what stays over it goes back over it
+			w.keepOver(win)
+		}
+	case 17: // DestroyNotify
+		win := le.Uint32(e[8:])
+		delete(w.above, win)
+		delete(w.owner, win)
+		delete(w.saved, win)
 	case 33: // ClientMessage
 		win, typ := le.Uint32(e[4:]), le.Uint32(e[8:])
 		d := func(i int) uint32 { return le.Uint32(e[12+4*i:]) }
 		switch typ {
 		case w.atoms["_NET_WM_STATE"]:
+			if d(1) == w.atoms["_NET_WM_STATE_ABOVE"] || d(2) == w.atoms["_NET_WM_STATE_ABOVE"] {
+				w.above[win] = d(0) == 1 || d(0) == 2 && !w.above[win]
+				w.setState(win)
+				w.raise(win)
+			}
 			for _, prop := range []uint32{d(1), d(2)} {
 				if prop == w.atoms["_NET_WM_STATE_MAXIMIZED_VERT"] || prop == w.atoms["_NET_WM_STATE_MAXIMIZED_HORZ"] || prop == w.atoms["_NET_WM_STATE_FULLSCREEN"] {
 					_, was := w.saved[win]
@@ -182,12 +222,76 @@ func (w *wm) configure(win uint32, mask uint16, vals []byte) {
 }
 
 // raise puts win over the other managed windows, under the guard, and
-// gives it the keyboard.
+// gives it the keyboard. What stays over it goes back over it.
 func (w *wm) raise(win uint32) {
-	w.configure(win, 0x20|0x40, le.AppendUint32(le.AppendUint32(nil, w.guard), 1)) // sibling the guard, stack mode Below
+	w.toTop(win)
+	w.keepOver(win)
 	focus := le.AppendUint32(nil, win)
 	focus = le.AppendUint32(focus, 0)
 	_, _ = w.x.send(xreq(42, 1, focus)) // SetInputFocus, back to PointerRoot
+}
+
+// toTop puts win over the other managed windows, under the guard.
+func (w *wm) toTop(win uint32) {
+	w.configure(win, 0x20|0x40, le.AppendUint32(le.AppendUint32(nil, w.guard), 1)) // sibling the guard, stack mode Below
+}
+
+// keepOver puts back over win, just raised, the windows that belong to it,
+// and then every window that stays on top, each with the windows that
+// belong to it over it.
+func (w *wm) keepOver(win uint32) {
+	w.ownedOver(win, 0)
+	if w.above[win] {
+		return
+	}
+	for _, a := range slices.Sorted(maps.Keys(w.above)) {
+		w.toTop(a)
+		w.ownedOver(a, 0)
+	}
+}
+
+// ownedOver raises the windows that belong to win over it, and theirs over
+// them, depth deep so far.
+func (w *wm) ownedOver(win uint32, depth int) {
+	if depth > 8 {
+		return
+	}
+	for _, t := range slices.Sorted(maps.Keys(w.owner)) {
+		if w.owner[t] == win && t != win {
+			w.toTop(t)
+			w.ownedOver(t, depth+1)
+		}
+	}
+}
+
+// property is win's property prop of type typ, as 32-bit values, nil for
+// none.
+func (w *wm) property(win, prop, typ uint32) []uint32 {
+	r, err := w.x.reply(x11wire.GetProperty(false, win, prop, typ, 0, 64))
+	if err != nil || len(r) < 32 || r[1] != 32 {
+		return nil
+	}
+	n := int(le.Uint32(r[16:]))
+	var out []uint32
+	for i := range n {
+		if 32+4*i+4 > len(r) {
+			break
+		}
+		out = append(out, le.Uint32(r[32+4*i:]))
+	}
+	return out
+}
+
+// setState writes win's _NET_WM_STATE as the WM has it.
+func (w *wm) setState(win uint32) {
+	var states []uint32
+	if _, maxed := w.saved[win]; maxed {
+		states = append(states, w.atoms["_NET_WM_STATE_MAXIMIZED_VERT"], w.atoms["_NET_WM_STATE_MAXIMIZED_HORZ"])
+	}
+	if w.above[win] {
+		states = append(states, w.atoms["_NET_WM_STATE_ABOVE"])
+	}
+	_, _ = w.x.send(x11wire.ChangeProperty(win, w.atoms["_NET_WM_STATE"], x11wire.AtomATOM, 32, x11wire.AtomList(states...)))
 }
 
 // geometry is where win is, and its size.
@@ -218,15 +322,14 @@ func (w *wm) maximize(win uint32, on bool) {
 			w.saved[win] = g
 		}
 		w.configure(win, 0x0f, geom([4]int{0, 0, w.x.width, w.x.height}))
-		_, _ = w.x.send(x11wire.ChangeProperty(win, w.atoms["_NET_WM_STATE"], x11wire.AtomATOM, 32,
-			x11wire.AtomList(w.atoms["_NET_WM_STATE_MAXIMIZED_VERT"], w.atoms["_NET_WM_STATE_MAXIMIZED_HORZ"])))
+		w.setState(win)
 		return
 	}
 	if g, was := w.saved[win]; was {
 		delete(w.saved, win)
 		w.configure(win, 0x0f, geom(g))
 	}
-	_, _ = w.x.send(x11wire.ChangeProperty(win, w.atoms["_NET_WM_STATE"], x11wire.AtomATOM, 32, nil))
+	w.setState(win)
 }
 
 // startMove moves or resizes win, way dir as _NET_WM_MOVERESIZE says,
