@@ -88,6 +88,13 @@ older kakel lacks the hub's door key.
 
 ### Changed
 
+- **A window opened on a computer from afar stays off its screen** while no
+  window of kakel is open there, as when kakel is only in the tray. A notice
+  there says only which computer opened it, and the tray's menu shows the
+  window. What its programs copy, their titles, bells and an agent's question
+  stay off that computer; the question is answered from the computer that
+  opened it, as before. With no tray there for 20 seconds it shows. With a window of kakel open there, it opens there,
+  as before.
 - **The Secrets pane fits the room it has.** As it narrows, a step at a time
   and only where the room runs out: first the buttons fold to their icons, each
   saying its name in a tooltip; then User or key and Kind fade out whole,
@@ -139,6 +146,9 @@ older kakel lacks the hub's door key.
 
 ### Fixed
 
+- **A terminal opened on another kakel starts with its prompt once**, at the
+  top, not after a screenful of blank lines, where its pane there was laid
+  out smaller before the screen reached it.
 - **Two kakels at home meet directly.** Soon after a laptop joins at home, it
   and the hub's computer reach each other straight over the LAN, every time,
   not through the hub in some runs. kakel now tries the hub at its address at

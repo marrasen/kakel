@@ -257,7 +257,7 @@ func listOf(what []string) string {
 // it was before.
 func (a *app) keepPlaces() {
 	kept := map[bool]bool{}
-	for _, w := range append([]*ownWin{a.cur}, a.liveWins()...) {
+	for _, w := range append([]*ownWin{a.cur}, a.shownWins()...) {
 		if w == nil || w.gone || kept[a.filesWin(w)] {
 			continue
 		}
@@ -269,7 +269,8 @@ func (a *app) keepPlaces() {
 // keepPlaceOf keeps where w is: for the next file manager window when
 // w is one, and else for the next window opened with none open.
 func (a *app) keepPlaceOf(w *ownWin) {
-	if a.settings == nil || w == nil {
+	if a.settings == nil || w == nil || w.hidden {
+		// Never shown, it is nowhere the user put it
 		return
 	}
 	place, ok := a.placeOf(w)
@@ -346,7 +347,7 @@ func (a *app) filesPlace() *driver.Placement {
 	}
 	for moved := true; moved; {
 		moved = false
-		for _, w := range a.liveWins() {
+		for _, w := range a.shownWins() {
 			o, ok := a.placement(w)
 			if d := o.Bounds.Min.Sub(p.Bounds.Min); ok && !o.Maximized && abs32(d.X) < cascade/2 && abs32(d.Y) < cascade/2 {
 				p.Bounds = p.Bounds.Add(geom.Pt(cascade, cascade))

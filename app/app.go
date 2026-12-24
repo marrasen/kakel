@@ -360,9 +360,9 @@ func (a *app) done()    { a.pingsIn(a.cur).Dones++ }
 
 // pingsIn is what window w sends echoes out for: a pane's from the
 // window it is in, which is where the user looks for it. A window gone
-// counts nothing that is shown.
+// counts nothing that is shown, nor does a hidden one: nothing of a window opened from afar rings or flashes here.
 func (a *app) pingsIn(w *ownWin) *Pings {
-	if w == nil {
+	if w == nil || w.hidden {
 		return &Pings{}
 	}
 	return &w.pings
@@ -772,6 +772,15 @@ type app struct {
 	fills      int
 	intents    chan windowIn
 	openWindow WindowOpener
+	// openHidden opens a window that does not show on this screen, for
+	// what another kakel opens here while no window of kakel shows; nil
+	// opens it as openWindow does (see farwindows.go).
+	openHidden WindowOpener
+	// openedNames are what the connections of the kakels that opened panes here called them, by their keys.
+	openedNames map[string]string
+	// hiding says a hidden window is on its way, and noTraySince since when there has been no tray to find one in.
+	hiding      bool
+	noTraySince time.Time
 	// placed, when set, says where a window is on the screen, in place
 	// of asking it, for a test.
 	placed func(w *ownWin) (driver.Placement, bool)
@@ -1478,6 +1487,7 @@ func (a *app) run(ctx context.Context) error {
 // kakel is done.
 func (a *app) settle() bool {
 	a.rehome()
+	a.hiddenAlone()
 	a.leaveIfEmpty()
 	a.leaveEmpty()
 	a.showPrompt()
@@ -2035,8 +2045,8 @@ func (a *app) handle(in gunim.Intent) {
 		err = a.renameServerWindow(in)
 	case ShowWindow:
 		if w := a.winByID(in.Window); w != nil && !w.gone {
+			a.raise(w)
 			a.front(w)
-			w.c.ToFront()
 		}
 	case NextPane:
 		a.nextPane(in.Back)
@@ -2582,7 +2592,7 @@ func (a *app) postIn(win int, n Notice) {
 	// A window shows only the notices meant for it. One that asks, with
 	// no window open, waits for the next: see addWindow.
 	n.ID, n.win = a.notices, win
-	if len(n.Buttons) > 0 && len(a.liveWins()) == 0 {
+	if len(n.Buttons) > 0 && len(a.shownWins()) == 0 {
 		n.win = 0
 	}
 	a.st.Notices = append(a.st.Notices, n)
@@ -2609,6 +2619,10 @@ func (a *app) trimNotices() {
 // its command line, which may hold a password, so a command is only
 // called one, and what may be one a terminal.
 func (a *app) paneForLog(p Pane) string {
+	if a.paneHidden(p.ID) {
+		// Nothing of what is in a window opened from afar, whose title its program sets from what it does there
+		return "a hidden pane opened from " + oneLine(a.openerOf(p.ID))
+	}
 	s := fmt.Sprintf("%q", oneLine(p.Title))
 	switch {
 	case p.Command:
@@ -2625,8 +2639,11 @@ func (a *app) paneForLog(p Pane) string {
 	return s
 }
 
-// titleOf returns a pane's title, or empty.
+// titleOf returns a pane's title, or empty; "Hidden pane" for one in a window opened from afar, as All Panes says.
 func (a *app) titleOf(id string) string {
+	if a.paneHidden(id) {
+		return "Hidden pane"
+	}
 	for _, p := range a.st.Panes {
 		if p.ID == id {
 			return p.Title
@@ -2723,7 +2740,7 @@ func (a *app) hooks(id string) screen.Hooks {
 					// A pane waiting for a window: the one in front.
 					w = a.cur
 				}
-				if w != nil {
+				if w != nil && !w.hidden {
 					w.bells++
 				}
 				if w == nil || a.focusIn(w) != id {
@@ -2751,6 +2768,11 @@ func (a *app) hooks(id string) screen.Hooks {
 // happens when a file is sent as it is, base64 once, where the program
 // meant to copy the file's base64.
 func (a *app) programCopied(id, s string) {
+	if a.paneHidden(id) {
+		// The kakel that opened it copies it there, from what it is sent; nothing of it on this screen or clipboard
+		log.Printf("a program in a window opened from afar copied something: left to %s", a.openerOf(id))
+		return
+	}
 	if !utf8.ValidString(s) || strings.ContainsRune(s, 0) {
 		a.failed("Not copied", fmt.Sprintf("%s sent %d bytes that are not text, and the clipboard holds text. To copy a file's base64, base64 it twice: once for the text, once for OSC 52.", a.titleOf(id), len(s)))
 		return
@@ -3416,15 +3438,18 @@ func (a *app) previewTheme(name string) {
 // gone, the command line, and the themes on offer, with what went wrong
 // reading them.
 type Config struct {
-	Client         gunim.Client
-	Window         *gunim.Window
-	Shells         *screen.Shells
-	OpenWindow     WindowOpener
-	WindowClosed   func(*gunim.Window)
-	Options        Options
-	Themes         []look.Themed
-	ThemeTrouble   error
-	RegisterThemes func([]look.Themed)
+	Client     gunim.Client
+	Window     *gunim.Window
+	Shells     *screen.Shells
+	OpenWindow WindowOpener
+	// OpenHiddenWindow opens a window as OpenWindow does, without
+	// showing it; unset, OpenWindow opens it.
+	OpenHiddenWindow WindowOpener
+	WindowClosed     func(*gunim.Window)
+	Options          Options
+	Themes           []look.Themed
+	ThemeTrouble     error
+	RegisterThemes   func([]look.Themed)
 	// Tray shows kakel in the system tray, and Handovers are the command
 	// lines kakels started later hand this one; either may be unset.
 	Tray      Tray
@@ -3459,6 +3484,7 @@ func Start(ctx context.Context, cfg Config) error {
 	a := newApp(cfg.Client, cfg.Shells)
 	a.wins[0].gw = cfg.Window
 	a.openWindow = cfg.OpenWindow
+	a.openHidden = cfg.OpenHiddenWindow
 	a.closedWindow = cfg.WindowClosed
 	a.opts = cfg.Options
 	a.themes = cfg.Themes

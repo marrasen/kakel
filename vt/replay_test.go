@@ -324,3 +324,30 @@ func TestALargeScreenIsTakenAtOnce(t *testing.T) {
 		t.Errorf("it took %v, and %v to write", took, sent)
 	}
 }
+
+// A screen holding only a prompt, sent to a far end with fewer rows than
+// this one, as a pane that laid out before the screen reached it, leaves
+// the prompt at the top there and nothing in its history: the rows under
+// the prompt are not sent as line feeds that scroll it away (#577).
+func TestAShortScreenSentToFewerRowsKeepsItsPrompt(t *testing.T) {
+	a := New(80, 24, DefaultPalette(), 50, Callbacks{})
+	_, _ = a.Write([]byte("robin@robin-desktop:~$ "))
+	seq, _ := a.Replay()
+	b := New(120, 10, DefaultPalette(), 50, Callbacks{})
+	_, _ = b.Write([]byte(seq))
+	if got := history(b); got != "" {
+		t.Fatalf("the far end's history holds %q", got)
+	}
+	g := grid.New(120, 10, b.scr.palette.FG, b.scr.palette.BG)
+	b.RenderLive(g)
+	var top strings.Builder
+	for x := range 23 {
+		top.WriteRune(max(g.At(x, 0).Rune, ' '))
+	}
+	if got := top.String(); got != "robin@robin-desktop:~$ " {
+		t.Fatalf("the far end's top row reads %q", got)
+	}
+	if cur := g.Cursor(); cur.X != 23 || cur.Y != 0 {
+		t.Fatalf("the far end's cursor is at %d,%d", cur.X, cur.Y)
+	}
+}

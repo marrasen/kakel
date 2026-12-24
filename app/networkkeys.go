@@ -331,6 +331,7 @@ func (a *app) openingFor(key ssh.PublicKey) func() {
 // the kakel signed in with from, nil for none known.
 func (a *app) noteOpenedFor(id string, from ssh.PublicKey) {
 	a.openedFor[id] = true
+	a.keepOpenerName(from)
 	if from == nil {
 		return
 	}
