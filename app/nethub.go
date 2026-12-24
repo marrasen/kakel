@@ -321,6 +321,9 @@ func (a *app) hubAt(addr, at string) {
 		a.showNetwork()
 		return
 	}
+	// Kept only once a hub of this network answered there: a typo, or a
+	// hub of another's, would be called at every connection from now on.
+	was := m.HubAt(addr)
 	m.SetHubAt(addr, []string{hostPort})
 	a.net.hubTrying = addr
 	a.showNetwork()
@@ -343,6 +346,9 @@ func (a *app) hubAt(addr, at string) {
 		a.events <- func() {
 			if a.net.hubTrying == addr {
 				a.net.hubTrying = ""
+			}
+			if err != nil || moved && foundAt != hostPort {
+				m.SetHubAt(addr, was)
 			}
 			if moved {
 				title, body := "The hub answered at "+hostPort, "Another computer is the hub now, and this one found it there."
