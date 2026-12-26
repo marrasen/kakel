@@ -226,8 +226,9 @@ type pageAsk struct {
 	salt          []byte
 }
 
-// ask is Ask, and what it found besides.
-func (g *pageDoor) ask(phone, hub string, key []byte) (pageAsk, error) {
+// gateAsk is Ask, and what it found besides. It runs on serve's goroutines,
+// never the program's.
+func (g *pageDoor) gateAsk(phone, hub string, key []byte) (pageAsk, error) {
 	m := g.member()
 	if m == nil {
 		return pageAsk{}, errors.New("this kakel is in no network")
@@ -290,7 +291,7 @@ func pinSays(st netmember.PINTry) serve.PhoneSays {
 
 // Ask is serve.PhoneGate's.
 func (g *pageDoor) Ask(phone, hub string, key []byte) (string, serve.PhoneSays, error) {
-	a, err := g.ask(phone, hub, key)
+	a, err := g.gateAsk(phone, hub, key)
 	return a.name, a.ask, err
 }
 
@@ -298,7 +299,7 @@ func (g *pageDoor) Ask(phone, hub string, key []byte) (string, serve.PhoneSays, 
 // computer (netmember.TryPhonePIN), and says each wrong one in the Window
 // Log.
 func (g *pageDoor) PIN(phone, hub string, key []byte, pin string) error {
-	a, err := g.ask(phone, hub, key)
+	a, err := g.gateAsk(phone, hub, key)
 	if err != nil {
 		return err
 	}
