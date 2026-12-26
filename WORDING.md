@@ -655,20 +655,22 @@ asked for, and the page says it isn't the router's:
   name, and that this computer is online.*; *"\<host\>" isn't a host name
   or address: give it without a port, as home.example.net.*
 - From outside: *From outside: trying…*; *\<Hub\> answers on UDP
-  \<number\> from outside (\<hub\> tried it).*; *There is no other hub
-  to try UDP \<number\> from outside. Try it on mobile data after.*;
-  *\<Hub\> can't be reached to try it from outside. Try it on mobile
-  data after.*; *From outside, \<host\> has no address: check the name.*;
+  \<number\> from outside (\<hub\> tried it).*; *kakel can't check
+  from here whether the phone gets in over mobile data. Try that with its
+  Wi-Fi off once you are done. The router must forward UDP port
+  \<number\>.*; *\<Hub\> can't be reached now, so kakel can't check
+  whether the phone gets in over mobile data. Try that with its Wi-Fi off
+  once you are done.*; *From outside, \<host\> has no address: check the name.*;
   *kakel couldn't try \<hub\> from outside: \<why\>. Try it on mobile
-  data after.*
-- *From the internet, \<hub\>'s tunnel can't be reached: check the
+  data once you are done.*
+- *The phone can't get in to \<hub\> from the internet: check the
   router forwards UDP \<number\> to the hub's box.* For every hub but
   the first: *check the server's firewall lets UDP \<number\> in.* Both
   end *Until then it doesn't work on mobile data.*
 - Of a hub whose tunnel doesn't answer at its public name from here:
-  *…can't be reached. The phone gets a second code, for the Wi-Fi at
+  *…can't be reached. The phone gets a second code, for use at
   home.* With no answer in 10 seconds: *From this Wi-Fi, \<hub\> hasn't
-  answered yet. The phone gets a second code, for the Wi-Fi at home.* Of a
+  answered yet. The phone gets a second code, for use at home.* Of a
   hub with no public name: *\<Hub\> has no public name, so
   the phone gets a code for home alone: it reaches \<hub\> on the Wi-Fi
   at home, at \<address\>. Give a public name for a code that works
@@ -679,9 +681,9 @@ asked for, and the page says it isn't the router's:
 - From here: *From this Wi-Fi: trying…*; *\<Hub\> answers from this
   Wi-Fi.*; *\<Hub\> also answers from this Wi-Fi.*; *From this Wi-Fi,
   \<host\> has no address: check the name.*; *kakel couldn't try \<hub\>
-  from this Wi-Fi: \<why\>.*; *From this Wi-Fi, \<hub\>'s tunnel can't
-  be reached*, where outside worked *: the router doesn't send it back
-  in*, and then *On this Wi-Fi the phone will need \<hub\>.*
+  from this Wi-Fi: \<why\>.*; *From this Wi-Fi, \<hub\> can't be
+  reached by its public name*, where outside worked *, as with many
+  routers*, and then *On this Wi-Fi the phone will need \<hub\>.*
 - A \<why\> of both: *it has too many tests running; try again in a
   minute*.
 - While a hub is asked, *Use it* is off: *Wait for the hub to answer*.
@@ -699,18 +701,16 @@ asked for, and the page says it isn't the router's:
   the network. kakel keeps its key, and takes both away once every hub
   answers and your secrets are unlocked.*
 
-**Add a phone**, a hub's code. The steps at the top are the hubs'
-names and *Start page*:
+**Add a phone**, a hub's code. The steps at the top are *Code*, or
+the hubs' names where there are more, and *Start page*:
 
 - A hub's **code at home** is a step of its own after its other code,
   *\<hub\> at home*, or *At home* where no other hub has a code. Its
   tunnel is the other's name with *-at-home*, at most 15 characters, and a
-  number where another has that, as *-at-home-2*. It says first: *At home
-  this phone may not reach \<hub\> by its public name, so it gets a code
-  of its own for home. Turn this tunnel on at home, and \<tunnel\> when you
-  are out.* With no public name: *\<Hub\>
-  has no public name, so this code works on the Wi-Fi at home alone,
-  where it reaches \<hub\> at \<address\>.*
+  number where another has that, as *-at-home-2*. It says first: *This
+  second code is for when you are at home. Turn it on there, and
+  \<tunnel\> when you are out.* With no public name: *\<Hub\>
+  has no public name, so this code works on the Wi-Fi at home only.*
 - The code, for a screen reader: *The code for \<hub\>'s tunnel*.
 - *On the phone, install **WireGuard** from the Play Store or App Store.*
   For the second hub: *Open **WireGuard** on the phone again.* For codes

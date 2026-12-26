@@ -3102,15 +3102,16 @@ takes back what the page shared.
    - *Home answers on UDP 51820 from outside (picard tried it).* One
      hub tried the other over the internet. The phone will get in on
      mobile data.
-   - *From the internet, home's tunnel can't be reached: check the router
+   - *The phone can't get in to home from the internet: check the router
      forwards UDP 51820 to the hub's box.* Fix the forward or the
      firewall, and click **Try again**.
-   - *There is no other hub to try UDP 51820 from outside.* You have
-     one hub. Try the phone on mobile data.
+   - *kakel can't check from here whether the phone gets in over mobile
+     data.* You have one hub. Try it with the phone's Wi-Fi off once you are
+     done.
    - *Home also answers from this Wi-Fi.* The phone can use home at home
      too.
-   - *From this Wi-Fi, home's tunnel can't be reached: the router doesn't
-     send it back in.* Many routers don't take in what your own network
+   - *From this Wi-Fi, home can't be reached by its public name, as with
+     many routers.* Many routers don't take in what your own network
      sends to your public address. Mobile data still works. On this Wi-Fi
      the phone needs picard.
 2. Click **Show the code**. The first code is for home. On the phone, open
