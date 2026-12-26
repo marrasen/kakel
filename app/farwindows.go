@@ -63,8 +63,20 @@ func (a *app) openerKey(id string) string {
 	return ""
 }
 
-// openerOf is what to call the kakel pane id was opened for, as its notice names it.
-func (a *app) openerOf(id string) string { return a.openerName(a.openerKey(id)) }
+// openerOf is what to call the kakel pane id was opened for, as its notice names it: for a phone's own window, what the
+// window is called, after the phone.
+func (a *app) openerOf(id string) string {
+	if phone := a.phoneOfPane(id); phone != "" {
+		if w := a.phoneWin(phone); w != nil && w.called != "" {
+			return w.called
+		}
+		if name := a.phones[phone].Name; name != "" {
+			return name
+		}
+		return "Your phone"
+	}
+	return a.openerName(a.openerKey(id))
+}
 
 // openerName is what to call the kakel that signed in with key: by its name in the network now, so a kakel renamed
 // is called its new name, or else the name its connection gave, kept from when it opened something here.
@@ -168,6 +180,10 @@ func (a *app) sayHidden(w *ownWin, key string) {
 // hiddenName is what the Machines pane and the tray call hidden window w: after the kakels it was opened for, as
 // they are called now, and numbered when there are more.
 func (a *app) hiddenName(w *ownWin) string {
+	if w.phone.ID != "" {
+		// A phone's own window, by the phone's name, as it is called shown
+		return w.called
+	}
 	var names []string
 	for _, key := range w.hiddenFor {
 		if name := a.openerName(key); !slices.Contains(names, name) {
@@ -217,7 +233,9 @@ func (a *app) showHidden(w *ownWin) {
 // shown, so a program never runs on in one nobody can get at. A tray gone for a moment, as while the panel starts
 // again, shows nothing.
 func (a *app) hiddenAlone() {
-	if a.gone || a.inTray() || a.opening > 0 || len(a.shownWins()) > 0 || len(a.hiddenWins()) == 0 {
+	// A phone's own window stays hidden: the phone reaches what runs in it
+	hidden := slices.DeleteFunc(a.hiddenWins(), func(w *ownWin) bool { return w.phone.ID != "" })
+	if a.gone || a.inTray() || a.opening > 0 || len(a.shownWins()) > 0 || len(hidden) == 0 {
 		a.noTraySince = time.Time{}
 		return
 	}
@@ -238,7 +256,6 @@ func (a *app) hiddenAlone() {
 		return
 	}
 	a.noTraySince = time.Time{}
-	hidden := a.hiddenWins()
 	for _, w := range hidden {
 		a.unhide(w)
 	}
@@ -260,6 +277,10 @@ func (a *app) hiddenSig() string {
 
 // paneHidden reports whether pane id is in a window that doesn't show here.
 func (a *app) paneHidden(id string) bool {
+	if a.toPhone[id] != "" {
+		// On its way to its phone's own window, hidden
+		return true
+	}
 	w := a.ownerOf(id)
 	return w != nil && !w.gone && w.hidden
 }

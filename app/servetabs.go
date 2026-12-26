@@ -11,9 +11,11 @@ import (
 	"path/filepath"
 	"slices"
 
+	"github.com/marrasen/gunim/geom"
 	"github.com/marrasen/gunim/widget/dock"
 
 	"github.com/marrasen/kakel/hold"
+	"github.com/marrasen/kakel/serve"
 	"github.com/marrasen/kakel/session"
 )
 
@@ -24,11 +26,14 @@ type serverTabs struct {
 
 // tabsWindow is one window: its tree, its tabs named by their shells' IDs at the holder, and the names the user gave
 // its tabs, by the same IDs. Name is what the user called the window, "" for nothing, and Called what it was called.
+// Phone and PhoneName are the ID and name of the phone it is the own window of, "" for none.
 type tabsWindow struct {
-	Name   string            `json:"name,omitempty"`
-	Called string            `json:"called,omitempty"`
-	Root   *dock.Node        `json:"root"`
-	Names  map[string]string `json:"names,omitempty"`
+	Name      string            `json:"name,omitempty"`
+	Called    string            `json:"called,omitempty"`
+	Root      *dock.Node        `json:"root"`
+	Names     map[string]string `json:"names,omitempty"`
+	Phone     string            `json:"phone,omitempty"`
+	PhoneName string            `json:"phoneName,omitempty"`
 }
 
 // tabsKeeper is what keeps the windows: the file as last written, and whether they may be written.
@@ -81,7 +86,7 @@ func (a *app) serverTabsNow() serverTabs {
 		if len(names) == 0 {
 			names = nil
 		}
-		out.Windows = append(out.Windows, tabsWindow{Name: w.name, Called: w.called, Root: root, Names: names})
+		out.Windows = append(out.Windows, tabsWindow{Name: w.name, Called: w.called, Root: root, Names: names, Phone: w.phone.ID, PhoneName: w.phone.Name})
 	}
 	for _, w := range a.tabs.pending {
 		out.Windows = append(out.Windows, *w)
@@ -219,8 +224,10 @@ func (a *app) openServerTabs(byID map[string]hold.Shell) (placed map[string]bool
 			wins = append(wins, w)
 		}
 	}
+	// The window open already takes the first that is no phone's: a phone's own window opens hidden, as it did
+	first := slices.IndexFunc(wins, func(w tabsWindow) bool { return w.Phone == "" })
 	for i, w := range wins {
-		if i == 0 && a.cur != nil && !a.cur.gone {
+		if i == first && a.cur != nil && !a.cur.gone {
 			opened = a.fillHeld(a.cur, w, byID) || opened
 			continue
 		}
@@ -230,6 +237,10 @@ func (a *app) openServerTabs(byID map[string]hold.Shell) (placed map[string]bool
 		a.tabs.pending = append(a.tabs.pending, p)
 		unpend := func() {
 			a.tabs.pending = slices.DeleteFunc(a.tabs.pending, func(q *tabsWindow) bool { return q == p })
+		}
+		if w.Phone != "" {
+			a.openHeldPhoneWin(p, byID, unpend)
+			continue
 		}
 		a.newWindowOr(nil, func() {
 			if unpend(); !a.gone {
@@ -242,6 +253,31 @@ func (a *app) openServerTabs(byID map[string]hold.Shell) (placed map[string]bool
 		})
 	}
 	return used, opened, nil
+}
+
+// openHeldPhoneWin opens a phone's own window kept, hidden, around the shells of it the holder still keeps, and calls
+// unpend once it has opened or could not. One that could not has its shells as tabs in the window in front.
+func (a *app) openHeldPhoneWin(kept *tabsWindow, byID map[string]hold.Shell, unpend func()) {
+	phone := serve.Phone{ID: kept.Phone, Name: kept.PhoneName}
+	a.openWindowHow(nil, geom.Pt(40, 40), a.opts.WindowSize(), nil, true, func(w *ownWin) bool {
+		if unpend(); a.gone {
+			return false
+		}
+		w.phone = phone
+		if !a.fillHeld(w, *kept, byID) {
+			return false
+		}
+		if a.phones == nil {
+			a.phones = map[string]serve.Phone{}
+		}
+		a.phones[phone.ID] = phone
+		log.Printf("window %d, for what the phone %s opens here, is back, hidden", w.id, oneLine(w.called))
+		return true
+	}, func() {
+		if unpend(); !a.gone {
+			a.heldAsTabs(*kept, byID)
+		}
+	})
 }
 
 // heldAsTabs opens the shells of window kept as tabs in the window in front, as its own window could not open.

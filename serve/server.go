@@ -355,6 +355,10 @@ type Client struct {
 	// At is when they arrived.
 	At time.Time
 
+	// Phone is the phone they came from, signed in from its browser through
+	// the phone's door. It is zero for any other client.
+	Phone Phone
+
 	conn *ssh.ServerConn
 	// key is the key they signed with, as its wire bytes.
 	key string
@@ -396,6 +400,13 @@ type Client struct {
 	// are under Server.mu.
 	listened bool
 	listens  chan struct{}
+}
+
+// Phone is one of the user's phones, as the network's roster names it.
+type Phone struct {
+	// ID is the phone's ID in the roster, which lasts while the phone
+	// is in it. Name is what the user called it there.
+	ID, Name string
 }
 
 // AllowedBy reports whether the key the client signed with is among a.

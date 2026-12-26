@@ -45,7 +45,11 @@ func (a *app) notePanes() {
 		}
 		p.Asking = t.SecretAsked()
 		var say []string
-		if a.openedFor[p.ID] {
+		switch {
+		case a.phoneOfPane(p.ID) != "":
+			// A phone's, by the phone's name
+			say = append(say, "opened from "+a.openerOf(p.ID))
+		case a.openedFor[p.ID]:
 			// Said for as long as the pane is open, whatever its
 			// program calls it.
 			say = append(say, openedForNote)
@@ -57,7 +61,7 @@ func (a *app) notePanes() {
 		if num != 0 && a.noticed[p.ID] != num {
 			a.noticed[p.ID] = num
 			// What a program in a window not shown here says isn't put on this screen
-			if w := a.ownerOf(p.ID); text != "" && (w == nil || !w.hidden) {
+			if w := a.ownerOf(p.ID); text != "" && (w == nil || !w.hidden) && a.toPhone[p.ID] == "" {
 				from := "This computer"
 				switch {
 				case p.On != "":

@@ -8,6 +8,7 @@ import (
 	"github.com/marrasen/gunim/driver"
 	"github.com/marrasen/gunim/geom"
 	"github.com/marrasen/gunim/widget/dock"
+	"github.com/marrasen/kakel/serve"
 	"github.com/marrasen/kakel/settings"
 	"github.com/marrasen/kakel/words"
 )
@@ -76,6 +77,8 @@ type ownWin struct {
 	hiddenFor []string
 	said      []string
 	logged    map[string]bool
+	// phone is the phone this window is the own window of, the zero Phone for none (see phonewindow.go).
+	phone serve.Phone
 }
 
 // windowIn is an intent from one of the windows, or word that it
