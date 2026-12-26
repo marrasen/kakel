@@ -222,6 +222,29 @@ computer of another version fails alone, never the whole page.
 
 The hub refuses a WebSocket that another web page opens (`Origin`, `Host`).
 
+### What passes between the page, the hub and a computer
+
+Fixed before parts 4 to 7, so that they can be built side by side.
+
+- **The hub's list.** `GET /computers` on the page's address answers JSON:
+  `{"computers": [{"id": "<device>", "online": true, "seen": <Unix ms, 0 for
+  never>, "page": true}]}`. They are the computers this phone may use, by the
+  roster the hub holds, the hub's own included. `page` says that its kakel is
+  new enough. The page asks again as it comes into sight, and every 15 seconds
+  while it is.
+- **The way to a computer.** A WebSocket at `/to/<device>`, of binary messages:
+  the bytes of one `serve` connection, as a share's stream is carried. The hub
+  closes one it can't open with code 4000 and one of these reasons: `offline`,
+  `old`, `not-allowed`, `behind`, `everything-off`, `busy`. The page has words
+  for each.
+- **The knock** has the phone's ID and the address `kakel`. A kakel that takes
+  such knocks says `page=1` as it opens its control socket, beside `phones=1`,
+  and no other is knocked so.
+- **Signing in** is the browser's key, and then, where the computer wants it, one
+  secret: the PIN, or the pairing secret. The computer says which, and why one
+  was refused, in a form a program reads: `pin` with the tries left, `wait` with
+  the seconds, `locked`, `unpaired`. The names are in `serve`, for both ends.
+
 ### The phone's own window
 
 A new terminal goes into a window on that computer named after the phone. It is
