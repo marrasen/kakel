@@ -182,11 +182,9 @@ The whole list. The [README](README.md) has the short version.
   LAN addresses, so a kakel at home goes direct even when the roster
   names the hub by a public name. Settings has a switch for it, and a
   headless kakel takes `kakel -serve -home`. On Linux and Windows.
-- **Your keys follow you.** kakel keeps a marked block in
-  `authorized_keys` on each shared machine (and the Windows
-  administrators file), holding your kakels' device keys and the keys
-  you list, with a tick per server kakel. Forward agent on a kakel's
-  card carries your SSH agent there, and the shells `kakel -serve` holds
+- **Your keys follow you.** The SSH keys in Secrets are on each of your
+  laptops and desktops. kakel changes nothing on your machines. Forward agent
+  on a kakel's card carries your SSH agent there, and the shells `kakel -serve` holds
   keep one `SSH_AUTH_SOCK` across connections. Both ends sign only SSH
   sign-ins, never the vault's challenge.
 - **Keys while your laptops are closed.** A desktop left on lends its

@@ -476,8 +476,8 @@ func (t *networkTab) memberPage() gunim.Node {
 	home.OnChange = func(on bool, _ *gunim.UI) gunim.Intent { return app.NetworkHome{On: on} }
 	ports := newNetPorts()
 	t.ports = ports
-	keys := newNetKeys()
 	lend := newNetLend()
+	oldKeys := newOldKeysSection()
 	hub := newHubHereSection(t)
 	hubElse := newHubElseSection()
 	moved := newHubMovedNote()
@@ -502,8 +502,8 @@ func (t *networkTab) memberPage() gunim.Node {
 		phones.show(n, u)
 		addrs.show(n, u)
 		ports.show(n, u)
-		keys.show(n, u)
 		lend.show(n, u)
+		oldKeys.show(n, u)
 		showStanding(state, n)
 		standing.show(n, u)
 		relays.show(n, u)
@@ -530,14 +530,13 @@ func (t *networkTab) memberPage() gunim.Node {
 	}
 	// What is used most comes first: Add a computer… at the head of the kakels, then
 	// the ports, used each day, and the switch for home. What is set up
-	// once follows: keys, lending, the relays, and this kakel's keys.
+	// once follows: lending, the relays, and this kakel's keys.
 	parts := []gunim.Node{pageHead(title, nil), folded(state.node, hubElse.top, standing.node), foldsAt(fork.fold, split.fold, moved.fold), asks.node,
 		section("Your computers", "Each computer in the network, by the name it gave.", buttons(add), note.fold, list),
-		secretsSync.fold, phones.node, foldsAt(hub.node, hubElse.fold, paper.fold)}
+		oldKeys.fold, secretsSync.fold, phones.node, foldsAt(hub.node, hubElse.fold, paper.fold)}
 	parts = append(parts, ports.sections()...)
 	parts = append(parts, addrs.node,
 		section("Direct at home", "At home, your computers reach each other without the hub.", lanSays, home))
-	parts = append(parts, keys.sections()...)
 	parts = append(parts, lend.sections()...)
 	parts = append(parts,
 		section("Every hub, in order", "The hub is where your computers meet. With several, they try them from the top down.", relays.node),

@@ -196,7 +196,10 @@ func (a *app) putServerShell(id, profile string) error {
 // putHere keeps h for the shared machine id in a.netsh.here, or forgets
 // it when it keeps nothing.
 func (a *app) putHere(id string, h hereMachine) {
-	if len(h.Identities) == 0 && !h.ForwardAgent && h.Shell == "" {
+	if h.KeysOff == 0 {
+		h.KeysOff = a.netsh.here.Machines[id].KeysOff
+	}
+	if len(h.Identities) == 0 && !h.ForwardAgent && h.Shell == "" && h.KeysOff == 0 {
 		delete(a.netsh.here.Machines, id)
 		return
 	}

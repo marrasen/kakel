@@ -21,26 +21,31 @@ import (
 	"github.com/pkg/sftp"
 )
 
-// AuthBlock is kakel's block in a machine's authorized_keys (#356): the
-// keys of the user's network, kept by kakel between two marker lines.
-// Every line outside it is the user's, and left exactly as it is.
-type AuthBlock struct {
+// kakel v0.12.2-beta.31 to beta.33 wrote the keys of the user's network into
+// authorized_keys on each shared machine, between two marker lines. kakel writes
+// none now, and must not: the machine may be a friend's, a customer's or a
+// borrowed account. What is here takes those lines off again (RemoveAuthKeys),
+// for the user who asks for it. Only tests write a block with lines.
+
+// authBlock is kakel's block in a machine's authorized_keys. Every line outside
+// it is the user's, and left exactly as it is.
+type authBlock struct {
 	// Network is the network's ID, so two networks each keep their own
 	// block, and Name what it is called, for the marker to say.
-	Network, Name string
+	network, name string
 	// Lines are the authorized_keys lines. None takes the block away.
-	Lines []string
+	lines []string
 }
 
 // begin and end are the block's marker lines.
-func (b AuthBlock) begin() string {
-	return "# >>> kakel network " + b.Network + ": your computers' keys for " + oneLineName(b.Name) + ". kakel rewrites this block; add your own lines outside it."
+func (b authBlock) begin() string {
+	return "# >>> kakel network " + b.network + ": your computers' keys for " + oneLineName(b.name) + ". kakel rewrites this block; add your own lines outside it."
 }
-func (b AuthBlock) end() string { return "# <<< kakel network " + b.Network }
+func (b authBlock) end() string { return "# <<< kakel network " + b.network }
 
 func oneLineName(s string) string { return strings.Join(strings.Fields(s), " ") }
 
-// WithBlock is old, an authorized_keys file, with b in place of the
+// withBlock is old, an authorized_keys file, with b in place of the
 // block it had: where it was, or at the end. Its own lines keep their
 // line endings; the block's take the file's. A marker line with spaces
 // around it is still the marker. Lines between kakel's block and a
@@ -51,20 +56,20 @@ func oneLineName(s string) string { return strings.Join(strings.Fields(s), " ") 
 // A start marker with no end marker after it is an error, and nothing
 // is made: where the block ends can't be told, and guessing would drop
 // the user's lines after it.
-func (b AuthBlock) WithBlock(old []byte) ([]byte, error) {
+func (b authBlock) withBlock(old []byte) ([]byte, error) {
 	nl := "\n"
 	if bytes.Contains(old, []byte("\r\n")) {
 		nl = "\r\n"
 	}
 	var block bytes.Buffer
-	if len(b.Lines) > 0 {
+	if len(b.lines) > 0 {
 		block.WriteString(b.begin() + nl)
-		for _, l := range b.Lines {
+		for _, l := range b.lines {
 			block.WriteString(oneLineName(l) + nl)
 		}
 		block.WriteString(b.end() + nl)
 	}
-	beginMark, endMark := []byte("# >>> kakel network "+b.Network+":"), []byte(b.end())
+	beginMark, endMark := []byte("# >>> kakel network "+b.network+":"), []byte(b.end())
 	lines := bytes.SplitAfter(old, []byte("\n"))
 	// pending are the lines since kakel's last block ended, held back
 	// until it is known whose they are: an end line after them, with no
@@ -110,7 +115,7 @@ func (b AuthBlock) WithBlock(old []byte) ([]byte, error) {
 	if inside {
 		return nil, fmt.Errorf("%w: kakel's start line for network %s is there, but its end line %q is not after it, so where kakel's block ends can't be told. "+
 			"kakel leaves the file as it is rather than lose your lines: put the end line back after kakel's lines, or delete kakel's lines and its start line",
-			ErrNoBlockEnd, b.Network, b.end())
+			ErrNoBlockEnd, b.network, b.end())
 	}
 	if !placed && block.Len() > 0 {
 		if out.Len() > 0 && !bytes.HasSuffix(out.Bytes(), []byte("\n")) {
@@ -140,53 +145,66 @@ var adminsAuthKeys = func(drive string) string {
 	return "/" + drive + ":/ProgramData/ssh/administrators_authorized_keys"
 }
 
-// WriteAuthorizedKeys writes b into ~/.ssh/authorized_keys on the
-// machine c is connected to. On a Unix machine the file is written
-// beside it, under a name of its own, and moved over it, so a reader
-// never sees half of it. On Windows it is written in place, so the
-// file keeps its permissions: Windows OpenSSH refuses a file whose
-// permissions changed. There it writes administrators_authorized_keys
-// too, which Windows OpenSSH reads in place of the user's own file for
-// an administrator; where that can't be written, the note says so. It
-// returns the files it changed: none when each held b already.
-func WriteAuthorizedKeys(c *sftp.Client, b AuthBlock) (changed []string, note string, err error) {
+// AuthKeysGone is what RemoveAuthKeys did.
+type AuthKeysGone struct {
+	// Files are the files it took kakel's lines out of, none where there
+	// were none.
+	Files []string
+	// Others are the names of other kakel networks with lines there, which
+	// stay: they may be somebody else's.
+	Others []string
+	// Note says what couldn't be looked at, "" for nothing.
+	Note string
+}
+
+// RemoveAuthKeys takes the lines kakel wrote for network out of
+// authorized_keys on the machine c is connected to, for the user signed in, and
+// on Windows out of the administrators' file. Every other line stays as it is,
+// and where there are none it writes nothing at all.
+func RemoveAuthKeys(c *sftp.Client, network string) (AuthKeysGone, error) {
+	var out AuthKeysGone
 	home, err := c.Getwd()
 	if err != nil {
-		return nil, "", fmt.Errorf("find the home folder: %w", err)
+		return out, fmt.Errorf("find the home folder: %w", err)
 	}
+	b := authBlock{network: network}
 	m := windowsHome.FindStringSubmatch(home)
-	inPlace := m != nil
-	dir := path.Join(home, ".ssh")
-	if _, err := c.Stat(dir); errors.Is(err, fs.ErrNotExist) {
-		if err := c.Mkdir(dir); err != nil {
-			return nil, "", fmt.Errorf("make %s: %w", dir, err)
+	remove := func(name string) error {
+		old, _, err := readAuthKeys(c, name)
+		if err != nil {
+			return err
 		}
-		if !inPlace {
-			if err := c.Chmod(dir, 0o700); err != nil {
-				log.Printf("remote: keep %s private: %v", dir, err)
+		for _, l := range bytes.Split(old, []byte("\n")) {
+			of := blockStart.FindSubmatch(bytes.TrimSpace(l))
+			if of == nil || string(of[1]) == network {
+				continue
+			}
+			if name := string(of[2]); !slices.Contains(out.Others, name) {
+				out.Others = append(out.Others, name)
 			}
 		}
+		if !bytes.Contains(old, []byte("kakel network "+network)) {
+			return nil
+		}
+		did, err := writeBlock(c, name, b, m != nil)
+		if did && err == nil {
+			out.Files = append(out.Files, name)
+		}
+		return err
 	}
-	file := path.Join(dir, "authorized_keys")
-	did, err := writeBlock(c, file, b, inPlace)
-	if err != nil {
-		return nil, "", err
-	}
-	if did {
-		changed = append(changed, file)
+	if err := remove(path.Join(home, ".ssh", "authorized_keys")); err != nil {
+		return out, err
 	}
 	if m != nil {
-		admins := adminsAuthKeys(m[1])
-		did, err := writeBlock(c, admins, b, true)
-		switch {
-		case err != nil:
-			note = "administrators_authorized_keys couldn't be written (" + err.Error() + "): if this account is an administrator, Windows reads only that file, so add the keys there by hand"
-		case did:
-			changed = append(changed, admins)
+		if err := remove(adminsAuthKeys(m[1])); err != nil {
+			out.Note = "administrators_authorized_keys couldn't be changed (" + err.Error() + "): if this account is an administrator, delete kakel's lines there by hand"
 		}
 	}
-	return changed, note, nil
+	return out, nil
 }
+
+// blockStart is a block's start line: the network's ID and its name.
+var blockStart = regexp.MustCompile(`^# >>> kakel network ([^:]+): your computers' keys for (.*)\. kakel rewrites this block`)
 
 // writeBlock puts b into the file at name, and reports whether it
 // changed it. A link is followed, and the file it names written. With
@@ -195,7 +213,7 @@ func WriteAuthorizedKeys(c *sftp.Client, b AuthBlock) (changed []string, note st
 // over it. Just before that move the file is read again: when another
 // writer changed it meanwhile, b goes into what that one wrote instead,
 // so neither loses the other's lines.
-func writeBlock(c *sftp.Client, name string, b AuthBlock, inPlace bool) (bool, error) {
+func writeBlock(c *sftp.Client, name string, b authBlock, inPlace bool) (bool, error) {
 	name, err := followLinks(c, name)
 	if err != nil {
 		return false, err
@@ -210,7 +228,7 @@ func writeBlock(c *sftp.Client, name string, b AuthBlock, inPlace bool) (bool, e
 		if err != nil {
 			return false, err
 		}
-		next, err := b.WithBlock(old)
+		next, err := b.withBlock(old)
 		if err != nil {
 			return false, fmt.Errorf("%s: %w", name, err)
 		}
@@ -425,7 +443,7 @@ func lockUnchangedFor(lock, token string, mtime time.Time) time.Duration {
 
 // errLockLost is what a write fails with when the lock it held was
 // taken over by another kakel meanwhile: nothing is written then.
-var errLockLost = errors.New("kakel no longer held its lock on the file, so it wrote nothing; it writes again at the next change")
+var errLockLost = errors.New("kakel no longer held its lock on the file, so it wrote nothing; try again")
 
 // authLock is the lock a kakel holds beside an authorized_keys: the
 // file at path, holding token, which no other kakel's lock holds.

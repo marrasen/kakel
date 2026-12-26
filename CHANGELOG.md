@@ -7,6 +7,27 @@ and the numbering follows [semantic versioning](https://semver.org/spec/v2.0.0.h
 While the major version is 0 the shape is still moving: a minor bump may
 change how something behaves.
 
+## v0.12.2-beta.34
+
+**kakel no longer puts keys on your machines.** Earlier betas connected to each
+shared machine by themselves, and wrote your computers' public keys into
+`~/.ssh/authorized_keys` there. beta.31 to beta.33 did, and are withdrawn. That is gone, with *Your keys on your servers*
+in Settings › Network. kakel changes nothing on a shared machine, and connects
+to one only when you do. To sign in from another computer, keep the key or the
+password in Secrets.
+
+Update every laptop and desktop: an older one can write them again. Then take
+off what was written, with **Take kakel's keys off your machines** in
+Settings › Network. kakel goes to a machine only when you press its button, and
+deletes only its own lines.
+
+### Changed
+
+- **Sharing another kakel** says how that one joins your network, with a button
+  for *Add a computer…*.
+- **Settings › Network** is in plainer words, and *Add a phone* says what each
+  step is for.
+
 ## v0.12.2-beta.33
 
 **Your own network, step by step.** Create a network now takes you through it,

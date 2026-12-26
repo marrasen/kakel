@@ -87,15 +87,16 @@ var removeCarryWait = 10 * time.Second
 // role, may already have read and reached, and what removing it does.
 // carried are the keys carried into its vault.
 func removeWords(name string, role network.Role, carried []carriedRec) string {
-	could := "open windows on your computers with Everything, and sign in to the shared machines that let it in"
+	could := "open windows on your computers with Everything, and sign in to your machines with the keys and passwords it has"
 	if role == network.RoleServer {
-		could = "sign in to the shared machines it was let into, use your SSH agent while you were connected to it with forwarding on, " +
+		could = "use your SSH agent while you were connected to it with forwarding on, " +
 			"sign in with a key lent to it without asking or for 10 minutes, and use the ports of your computers it turned on"
 	}
 	s := fmt.Sprintf("%s could see your shared settings: your machines, their addresses, users, folders and host keys. "+
 		"It could %s. What it copied, it keeps, removed or not.\n\n", name, could)
 	s += "Once removed, it is shut out of the network, and can't read what changes after. " +
-		"Its key is taken off the shared machines this kakel reaches, and your forwarded SSH agent stops answering it."
+		"Your forwarded SSH agent stops answering it. " +
+		"kakel changes nothing on your machines: change passwords and keys it had."
 	if role == network.RoleAdmin {
 		s += " It can't change who is in the network any more."
 	}

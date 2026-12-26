@@ -2626,44 +2626,38 @@ A machine a removed kakel showed or shared stands grey on your computers,
 under Left by a removed kakel. On a laptop or desktop, its ⋯ menu has
 **Take Over** and **Delete**.
 
-### Your keys on your servers
+### Signing in to your machines from another computer
 
-Your computers sign in to your shared machines with no key copied by hand.
-A laptop or desktop holding the admin key keeps one marked block in
-`~/.ssh/authorized_keys` on each shared machine. The block sits between
-two marker lines, the first starting `# >>> kakel network`. kakel
-rewrites what is between them, and never touches a line outside them:
-add your own lines outside the block.
+Sharing a machine shares where it is and who you sign in as. kakel changes
+nothing on the machine, and never connects to it by itself for this. To sign
+in from another of your computers, share what you sign in with:
 
-The block holds:
+- **A key.** Keep the SSH key in Secrets, with its passphrase, and it is on
+  each of your laptops and desktops. See
+  [SSH keys in Secrets](#ssh-keys-in-secrets).
+- **A password.** Save it in Secrets for that login.
 
-- the device key of each laptop and desktop of the network;
-- the public keys listed under **Your keys on your servers** in
-  Settings › Network: paste one, as `ssh-ed25519 AAAA… you@laptop`, and
-  click **Add key**. A line that isn't a key stays in the field to fix;
-- the device key of each server kakel ticked for that machine.
+Both need **Keep passwords, notes and SSH keys the same** on, in
+Settings › Network.
 
-A machine that asks you something as you sign in, as a password, can't get
-the keys by itself. Its row says *Your keys aren't on it yet*. Click
-**Sign in…** there and answer once: kakel puts the keys there, and signs
-in without asking after that. Opening the machine from Machines does the
-same.
+kakel v0.12.2-beta.31 to beta.33 put your computers' keys on each shared
+machine by themselves. This one doesn't. To take them off:
 
-Each shared machine has a row there, saying whether your keys are on
-it, and under it a tick for each server kakel: **Let \<server\> sign in
-with its own key**. Tick it only where that server needs to sign in: a
-stolen server reaches every machine it is ticked for. A laptop or
-desktop signs in with its own device key first.
+1. Update kakel on all your laptops and desktops: an older one can put them
+   back.
+2. Open Settings › Network › **Take kakel's keys off your machines**. It lists
+   each shared machine.
+3. Click **Take off…** for one, or **Take them off all**. kakel signs in there
+   and asks what it needs, deletes its own lines from
+   `~/.ssh/authorized_keys`, and says what it did. On a Windows server it
+   looks in `C:\ProgramData\ssh\administrators_authorized_keys` too. Your own
+   lines stay.
 
-kakel writes the block whenever the roster, the list or the shared
-machines change, so a kakel added signs in at once and a kakel removed
-loses its line at once. **Write again** writes it to every shared
-machine now. A machine no longer shared has the block taken off.
+A machine you no longer share isn't in the list. Delete the lines by hand
+there: these two, and all between them.
 
-On a Windows server, kakel writes the block to the user's own file, and
-to `C:\ProgramData\ssh\administrators_authorized_keys` too: Windows
-OpenSSH reads only that file for an administrator. If that file can't
-be written, the machine's row says so: add the keys there by hand.
+    # >>> kakel network …
+    # <<< kakel network …
 
 ### Your SSH agent on your computers
 

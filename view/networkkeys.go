@@ -1,8 +1,6 @@
 package view
 
 import (
-	"slices"
-	"strings"
 	"time"
 
 	"github.com/marrasen/gunim"
@@ -11,204 +9,95 @@ import (
 
 	"github.com/marrasen/kakel/app"
 	"github.com/marrasen/kakel/look"
+	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/words"
 )
 
-// Settings › Network shows the keys kakel puts on the machines shared
-// with your kakels (#356): the public keys listed, with a form that
-// lists another, and each shared machine, saying whether your keys are
-// on it, with a tick for each server kakel that may sign in to it with
-// its own key. Keys and machines grow into their lists and shrink out;
-// what a machine says fades as it changes, and its ticks grow in once
-// there is a server kakel to tick.
+// Settings › Network has a way to take off the keys that earlier kakels put on
+// the shared machines by themselves: each machine with a button of its own, and
+// one for all. Nothing is done on a machine before its button is pressed. The
+// section folds away where no machine is shared.
 
-// netKeys is the two key sections of Settings › Network.
-type netKeys struct {
-	keys, machines *widget.List
-	none, noMach   *widget.Fold
-	line           *widget.TextField
-	add            *widget.Button
-	again          *widget.Button
-	form           *widget.Fold
-	servers        []app.NetDevice
-	admin          bool
-	// adding is the fingerprint of the key Add key sent, "" when none:
-	// the field is cleared once that key is listed, and not before.
-	adding string
+// oldKeysSection is that section.
+type oldKeysSection struct {
+	fold *widget.Fold
+	list *widget.List
+	all  *widget.Button
+	left []machines.ID
 }
 
-func newNetKeys() *netKeys {
-	n := &netKeys{keys: widget.NewList(), machines: widget.NewList(),
-		none:   widget.NewFold(faintLabel("No other keys. Your laptops and desktops have keys of their own."), true),
-		noMach: widget.NewFold(faintLabel("No machine is shared with your computers yet. Share one from its menu in Machines."), true),
-		line:   ntField("Paste a public key, as ssh-ed25519 AAAA… you@laptop")}
-	n.add = widget.NewButton("Add key")
-	n.add.Icon = icon.Plus
-	n.add.OnClick = func(u *gunim.UI) gunim.Intent {
-		line := strings.TrimSpace(n.line.Text())
-		if line == "" {
-			return nil
+func newOldKeysSection() *oldKeysSection {
+	s := &oldKeysSection{list: widget.NewList()}
+	s.all = widget.NewButton("Take them off all")
+	s.all.Icon = icon.KeyRound
+	s.all.Tooltip = "Sign in to each in turn, and delete kakel's lines from authorized_keys there"
+	s.all.Why = "kakel's keys are off all of them, or on their way off."
+	s.all.OnClick = func(*gunim.UI) gunim.Intent { return app.NetworkKeysOff{Machines: s.left} }
+	s.fold = widget.NewFold(section("Take kakel's keys off your machines",
+		"Earlier betas put your computers' keys on each machine you share, without asking. This kakel doesn't. "+
+			"Update kakel on all your laptops and desktops first: an older one can put them back. "+
+			"Then press the button for a machine. kakel signs in there, and deletes only its own lines from authorized_keys.",
+		s.list, buttons(s.all)), false)
+	return s
+}
+
+// show shows the machines in n.
+func (s *oldKeysSection) show(n app.NetworkState, u *gunim.UI) {
+	s.left = nil
+	for _, m := range n.Keys.Old {
+		if m.State == "" || m.State == "failed" {
+			s.left = append(s.left, m.ID)
 		}
-		// The field keeps the line until it is listed, so a bad paste
-		// is still there to fix when the toast says what is wrong.
-		n.adding = app.KeyPrint(line)
-		return app.NetworkAddKey{Line: line}
 	}
-	n.again = widget.NewButton("Write again")
-	n.again.Icon = icon.RefreshCw
-	n.again.Tooltip = "Put your keys on every shared machine again now"
-	n.again.OnClick = func(*gunim.UI) gunim.Intent { return app.NetworkWriteKeys{} }
-	form := widget.Row(n.line, n.add).Grow(n.line, 1)
-	form.Cross, form.Gap = widget.CrossCenter, settingsButtons
-	n.form = widget.NewFold(form, false)
-	return n
+	s.all.Disabled = len(s.left) == 0
+	widget.Sync(s.list, u, n.Keys.Old, func(m app.NetOldKeys) widget.Key { return widget.Key(m.ID) },
+		func(m app.NetOldKeys) *oldKeysRow { r := newOldKeysRow(); r.show(m, nil); return r },
+		func(r *oldKeysRow, m app.NetOldKeys, u *gunim.UI) { r.show(m, u) })
+	s.fold.SetOpen(len(n.Keys.Old) > 0, u)
 }
 
-// sections are the two sections, for the member page.
-func (n *netKeys) sections() []gunim.Node {
-	return []gunim.Node{
-		section("Your keys on your servers", "kakel puts your laptops' and desktops' keys on each machine you share, so any of them signs in there with no password. Keys that you list here go there too.",
-			n.none, n.keys, n.form),
-		section("Shared machines", "Whether your keys are on each. A server of yours signs in to one only where you tick it.",
-			n.noMach, n.machines, buttons(n.again)),
-	}
-}
-
-// show shows the keys in st.
-func (n *netKeys) show(st app.NetworkState, u *gunim.UI) {
-	k := st.Keys
-	n.admin, n.servers = st.Admin, k.Servers
-	n.none.SetOpen(len(k.Listed) == 0, u)
-	n.noMach.SetOpen(len(k.Machines) == 0, u)
-	n.form.SetOpen(st.Admin, u)
-	if print := app.KeyPrint(n.line.Text()); print != "" && print == n.adding && slices.ContainsFunc(k.Listed, func(l app.NetListedKey) bool { return l.Fingerprint == print }) {
-		// Listed now: the field is done with it.
-		n.line.SetText("", u)
-		n.adding = ""
-	}
-	n.again.Disabled = !st.Admin || len(k.Machines) == 0
-	n.again.Why = "Only a laptop or desktop holding the network's admin key writes your keys."
-	widget.Sync(n.keys, u, k.Listed, func(l app.NetListedKey) widget.Key { return widget.Key(l.Fingerprint) },
-		func(l app.NetListedKey) *listedKeyRow { r := n.newListedKeyRow(); r.show(l, nil); return r },
-		func(r *listedKeyRow, l app.NetListedKey, u *gunim.UI) { r.show(l, u) })
-	widget.Sync(n.machines, u, k.Machines, func(m app.NetKeysMachine) widget.Key { return widget.Key(m.ID) },
-		func(m app.NetKeysMachine) *keysMachineRow { r := n.newMachineRow(); r.show(m, nil); return r },
-		func(r *keysMachineRow, m app.NetKeysMachine, u *gunim.UI) { r.show(m, u) })
-}
-
-// listedKeyRow is one listed key: what it is, its fingerprint, and Remove.
-type listedKeyRow struct {
+// oldKeysRow is one machine: its name, how it stands, and its button.
+type oldKeysRow struct {
 	held
-	name, print *widget.Label
-	remove      *widget.Button
-	key         app.NetListedKey
+	name, says *widget.Label
+	off        *widget.Button
+	machine    machines.ID
 }
 
-func (n *netKeys) newListedKeyRow() *listedKeyRow {
-	r := &listedKeyRow{name: widget.NewLabel(""), print: ntMono("")}
-	r.name.Fades, r.print.Fades = true, true
-	r.remove = widget.NewButton("Remove")
-	r.remove.OnClick = func(*gunim.UI) gunim.Intent { return app.NetworkRemoveKey{Fingerprint: r.key.Fingerprint} }
-	text := widget.Column(r.name, r.print)
-	text.Cross = widget.CrossStretch
-	row := widget.Row(widget.NewIcon(icon.KeyRound, ""), text, r.remove).Grow(text, 1)
+func newOldKeysRow() *oldKeysRow {
+	r := &oldKeysRow{name: widget.NewLabel(""), says: widget.NewLabel(""), off: widget.NewButton("Take off…")}
+	r.name.Fades, r.says.Fades = true, true
+	r.name.Face = widget.BoldFont
+	r.says.Size = widget.CaptionSize
+	r.off.Small = true
+	r.off.Why = "kakel is at it."
+	r.off.OnClick = func(*gunim.UI) gunim.Intent { return app.NetworkKeysOff{Machines: []machines.ID{r.machine}} }
+	text := widget.Column(r.name, r.says)
+	text.Cross, text.Gap = widget.CrossStretch, settingsDetail
+	row := widget.Row(text, r.off).Grow(text, 1)
 	row.Cross, row.Gap = widget.CrossCenter, settingsButtons
 	r.node = row
 	return r
 }
 
-func (r *listedKeyRow) show(l app.NetListedKey, u *gunim.UI) {
-	r.key = l
-	r.name.Text = strings.TrimPrefix(l.Type, "ssh-")
-	if l.Comment != "" {
-		r.name.Text += " · " + l.Comment
-	}
-	r.print.Text = l.Fingerprint
-	r.remove.Tooltip = "Take this key off your shared machines"
-	if u != nil {
-		u.Invalidate()
-	}
-}
-
-// keysMachineRow is one shared machine: its name, whether your keys are
-// on it, and a tick for each server kakel.
-type keysMachineRow struct {
-	held
-	n          *netKeys
-	name, says *widget.Label
-	// signIn asks what putting the keys there needs, in signInIn.
-	signIn    *widget.Button
-	signInIn  *widget.Fold
-	ticks     *widget.List
-	ticksFold *widget.Fold
-	machine   app.NetKeysMachine
-}
-
-func (n *netKeys) newMachineRow() *keysMachineRow {
-	r := &keysMachineRow{n: n, name: widget.NewLabel(""), says: widget.NewLabel(""), ticks: widget.NewList()}
-	r.name.Fades, r.says.Fades = true, true
-	r.name.Face = widget.BoldFont
-	r.says.Size = widget.CaptionSize
-	r.ticksFold = widget.NewFold(r.ticks, false)
-	r.signIn = widget.NewButton("Sign in…")
-	r.signIn.Icon, r.signIn.Small = icon.LogIn, true
-	r.signIn.OnClick = func(*gunim.UI) gunim.Intent { return app.NetworkKeysSignIn{Machine: r.machine.ID} }
-	r.signInIn = widget.NewFold(under(buttons(r.signIn), stepUnder), false)
-	col := widget.Column(r.name, r.says, r.signInIn, r.ticksFold)
-	col.Cross, col.Gap = widget.CrossStretch, settingsDetail
-	r.node = col
-	return r
-}
-
-func (r *keysMachineRow) show(m app.NetKeysMachine, u *gunim.UI) {
-	r.machine = m
-	r.name.Text = m.Name
-	r.says.Text = m.Says
-	if !m.When.IsZero() && m.State != "waiting" {
+func (r *oldKeysRow) show(m app.NetOldKeys, u *gunim.UI) {
+	r.machine = m.ID
+	r.name.Text, r.says.Text = m.Name, m.Says
+	if !m.When.IsZero() {
 		r.says.Text += " · " + words.Ago(time.Since(m.When))
 	}
 	// says fades, so its colour fades to the new state's too.
 	switch m.State {
-	case "written":
+	case "off":
 		r.says.Color = widget.ToastSuccessInk
 	case "failed":
 		r.says.Color = widget.FieldErrorInk
-	case "asks":
-		r.says.Color = widget.ToastWarningInk
 	default:
 		r.says.Color = look.Faint
 	}
-	r.signIn.Tooltip = "Connect to " + m.Name + ", which asks what it needs"
-	r.signInIn.SetOpen(m.State == "asks", u)
-	widget.Sync(r.ticks, u, r.n.servers, func(d app.NetDevice) widget.Key { return widget.Key(d.ID) },
-		func(d app.NetDevice) *tickRow { t := r.newTick(d.ID); t.show(d, nil); return t },
-		func(t *tickRow, d app.NetDevice, u *gunim.UI) { t.show(d, u) })
-	r.ticksFold.SetOpen(len(r.n.servers) > 0, u)
+	r.off.Tooltip = "Sign in to " + m.Name + ", and delete kakel's lines from authorized_keys there"
+	r.off.Disabled = m.State == "waiting" || m.State == "working"
 	if u != nil {
 		u.Invalidate()
 	}
-}
-
-// tickRow is the tick that lets one server kakel sign in to a shared
-// machine with its own key.
-type tickRow struct {
-	held
-	row *keysMachineRow
-	box *widget.Checkbox
-}
-
-func (r *keysMachineRow) newTick(device string) *tickRow {
-	t := &tickRow{row: r, box: widget.NewCheckbox("")}
-	t.box.OnChange = func(on bool, _ *gunim.UI) gunim.Intent {
-		return app.NetworkTickServer{Machine: r.machine.ID, Device: device, On: on}
-	}
-	t.node = t.box
-	return t
-}
-
-func (t *tickRow) show(d app.NetDevice, u *gunim.UI) {
-	t.box.Label = "Let " + d.Name + " sign in with its own key"
-	t.box.Detail = "Only where it needs to: a stolen server reaches every machine it is ticked for."
-	t.box.Disabled = !t.row.n.admin
-	t.box.SetChecked(slices.Contains(t.row.machine.Servers, d.ID), u)
 }

@@ -16,7 +16,7 @@ func TestRemoveWordsAreShortAndWhole(t *testing.T) {
 	for role, facts := range map[network.Role][]string{
 		network.RoleAdmin: {"could see your shared settings", "machines, their addresses, users, folders and host keys",
 			"open windows on your computers with Everything", "What it copied, it keeps", "shut out of the network",
-			"can't read what changes after", "Its key is taken off the shared machines this kakel reaches", "SSH agent stops answering it",
+			"can't read what changes after", "kakel changes nothing on your machines", "SSH agent stops answering it",
 			"can't change who is in the network"},
 		network.RoleServer: {"could see your shared settings", "use your SSH agent", "without asking or for 10 minutes",
 			"use the ports of your computers it turned on", "What it copied, it keeps", "shut out of the network"},

@@ -114,6 +114,14 @@ func nameClash(have, h Host) error {
 	return nil
 }
 
+// KakelNotShared is why the kakel Name, saved as a server, can't be a shared
+// machine: it joins the network itself.
+type KakelNotShared struct{ Name string }
+
+func (e KakelNotShared) Error() string {
+	return fmt.Sprintf("%q is another kakel: it joins your network itself, not as a shared machine", e.Name)
+}
+
 // CheckShared reports why h can't be a machine shared with the user's
 // kakels, beside shared, the shared machines: a kakel window is not
 // shared this way, and a shared machine is reached only through another
@@ -121,7 +129,7 @@ func nameClash(have, h Host) error {
 // a kakel alone, which the other kakels don't have.
 func CheckShared(h Host, shared []Host) error {
 	if h.Window || h.Code != "" {
-		return fmt.Errorf("%q is another kakel: it joins your network as a kakel of its own, not as a shared machine", h.Name)
+		return KakelNotShared{Name: h.Name}
 	}
 	switch {
 	case h.Via == "", IsKakelVia(h.Via):

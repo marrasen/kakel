@@ -56,6 +56,9 @@ type (
 	// NetworkInvite makes a one-use invite for a kakel of Role, "admin"
 	// or "server", in place of the one open.
 	NetworkInvite struct{ Role string }
+
+	// NetworkAddComputer opens Settings › Network at Add a computer….
+	NetworkAddComputer struct{}
 	// NetworkInviteClose closes the invite open.
 	NetworkInviteClose struct{}
 	// NetworkCopy copies the recovery sheet shown ("sheet") or the invite
@@ -561,6 +564,9 @@ func (a *app) handleNetwork(in any) bool {
 		a.networkOpenAgain()
 	case NetworkSetAside:
 		a.networkSetAside()
+	case NetworkAddComputer:
+		a.handle(ShowSettings{Tab: SettingsTabNetwork})
+		a.handle(NetworkInvite{Role: string(network.RoleAdmin)})
 	case NetworkInvite:
 		a.stepsPast()
 		a.networkInvite(network.Role(in.Role))

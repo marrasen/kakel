@@ -456,9 +456,9 @@ func TestTheWindowLogNamesNoSSHKey(t *testing.T) {
 // among them.
 func TestTheNetworksOwnKeysAreRefused(t *testing.T) {
 	desk, _ := syncedPair(t)
-	s := desk.deviceSigner()
-	if s == nil {
-		t.Fatal("no device key")
+	s, err := desk.net.cur.Load().DeviceSigner()
+	if err != nil {
+		t.Fatal(err)
 	}
 	if err := desk.refuseKey(s.PublicKey()); !errors.Is(err, errNetworkKey) {
 		t.Errorf("the device key: %v", err)
