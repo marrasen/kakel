@@ -2590,6 +2590,13 @@ profiles, files default and locations. **Keep on this kakel only**
 takes it back to this kakel. Creating or joining a network offers to
 share your saved machines, and to merge one the network shares already.
 
+A machine you use now can't be shared yet: it gets a new ID as it is shared,
+and its open connection goes by the old one. kakel says so, and shares it by
+itself once you disconnect it in Machines and close what is open on it, also
+after a restart. The others are shared at once. Its gear says **Don't share it
+once disconnected** until then, to change your mind. If a share fails, choose
+**Share with your kakels** in the gear to try again.
+
 A host key that changes on a shared machine fails everywhere, as it
 would on one kakel.
 

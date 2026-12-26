@@ -49,6 +49,8 @@ func (w *Window) openGearMenu(r *sideRow, u *gunim.UI) {
 	case remote.IsShared(string(m)) && w.netShares:
 		add(icon.Laptop, "Keep on this kakel only", send(app.KeepMachineHere{Machine: m}))
 		add(icon.KeyRound, "Forget host key on all kakels", send(app.ForgetSharedHostKey{Machine: m}))
+	case w.netShares && slices.ContainsFunc(w.netWaits, func(o app.NetStepMachine) bool { return o.ID == string(m) }):
+		add(icon.Laptop, "Don't share it once disconnected", send(app.KeepMachineHere{Machine: m}))
 	case w.netShares:
 		add(icon.Share2, "Share with your kakels", send(app.ShareMachine{Machine: m}))
 	}

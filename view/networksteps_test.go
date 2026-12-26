@@ -647,6 +647,28 @@ func TestThePortForwardWordsDontSayHome(t *testing.T) {
 	}
 }
 
+// The last page says which machines wait to be shared, and why, and the line
+// folds away once they are.
+func TestTheLastPageSaysWhatIsSharedLater(t *testing.T) {
+	st := stepsOf(app.StepReady)
+	st.Network.In, st.Network.Name = true, "Home"
+	st.Network.ShareWaits = []app.NetStepMachine{{ID: "m1", Name: "web"}}
+	tab, publish := stepsWindow(t, st)
+	const says = "web isn't shared with your other computers yet"
+	if got := openTexts(tab.steps.page.node); !strings.Contains(got, says) {
+		t.Errorf("the last page says %s", got)
+	}
+	st.Network.ShareWaits = nil
+	publish(st)
+	settle()
+	if got := openTexts(tab.steps.page.node); strings.Contains(got, says) {
+		t.Error("the line stays once web is shared")
+	}
+	if got := shareWaitsLine([]app.NetStepMachine{{Name: "a"}, {Name: "b"}, {Name: "c"}}).Text; !strings.HasPrefix(got, "a, b and c aren't shared") {
+		t.Errorf("of three: %s", got)
+	}
+}
+
 // With a hub elsewhere that has a name, the router's step says where the name
 // leads, and one click says that the router shows that address. Skipping isn't
 // said to leave the network at home. A hub without a name has none of it.

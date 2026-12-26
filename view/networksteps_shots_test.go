@@ -216,6 +216,12 @@ func TestShotsNetworkSteps(t *testing.T) {
 	stepsAt(s, app.StepReady, ids...)
 	again()
 	moving("17-ready")
+	st.Network.ShareWaits = []app.NetStepMachine{{ID: "m1", Name: "web"}}
+	again()
+	moving("17b-ready-shared-later")
+	st.Network.ShareWaits = nil
+	again()
+	settle()
 	was := *hub
 	stand := func(change func(h *app.NetHubHere)) {
 		h := was
