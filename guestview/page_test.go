@@ -1458,7 +1458,7 @@ func TestAHeldKeyWaitsForNoWord(t *testing.T) {
 	s.settle()
 	s.click(row.ctrl) // A mouse's click folds the row away, and holds the key all the same.
 	v := s.page.win.panes["p1"]
-	if !v.term.ctrl {
+	if !row.ctrlOn {
 		t.Fatal("Ctrl is not held")
 	}
 	s.win.Input(gi.Composing{Text: "c", Selected: [2]int{1, 1}})
@@ -1474,9 +1474,9 @@ func TestAHeldKeyWaitsForNoWord(t *testing.T) {
 	s.sent("p1", "\x03d")
 	s.typing("cd")
 	s.sent("p1", "\x03dcd")
-	v.term.alt = true
+	row.altOn = true
 	s.typing("x")
-	v.term.alt = true
+	row.altOn = true
 	s.typing("1")
 	s.sent("p1", "\x03dcd\x1bx\x1b1")
 }
