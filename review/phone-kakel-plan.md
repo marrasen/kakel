@@ -1,7 +1,8 @@
 # kakel on the phone: your computers' terminals and files in its browser
 
 Drafted 2026-12-26 against main 2a4742bb, for issue #586, and changed after
-two reviews the same day. Claims about
+two reviews the same day. Agreed, and tried on a real phone, the same day: see
+*What the trial showed*. Claims about
 today's code name their file. Drawings: `review/phone-kakel/drawings.png`.
 
 ## The goal
@@ -31,6 +32,30 @@ their own phone, with their own hub.
 - **Open it only with WireGuard on.** Without it, the Wi-Fi the phone is on can
   answer in the hub's place. The last step has the phone keep WireGuard on.
 - Terminals first, then files.
+
+## What the trial showed
+
+2026-12-26, on an Android phone with Firefox, over mobile data, through a hub
+at home (#592). It was a page of its own with today's web client in it, not
+the page of this plan.
+
+- **Fast enough.** A key press took 45 to 79 ms there and back. The client, 10.7
+  MB packed, was sent in 1.6 and 3.8 seconds.
+- **It was sent anew each time**, as each link has an address of its own. The
+  page here has one address, so its files must be kept by their hash.
+- **Copy works without HTTPS** through a hidden text field, and paste with the
+  phone's own menu.
+- **After 3 minutes locked, the connection was gone.** The page was told nothing
+  until it was in sight again, and then connected in 0.15 seconds. So it
+  connects as it comes into sight, and doesn't wait for a timer.
+- **The home screen's page had the same data as the browser's**, and what
+  follows the `#`. It opens in the browser, with the address bar.
+- **After the phone restarted**, the page opened and had kept its data.
+
+Not tried: an iPhone, Chrome, and whether a browser drops the data after some
+days unused. So nothing may lean on the data being there: a browser that lost it
+pairs again, as the table below says. The goal test runs in Chrome, and the last
+review tries Firefox too.
 
 ## What exists today
 
@@ -217,8 +242,8 @@ The computer showing the code signs the key and the PIN's hash into the roster.
   made anew every ten minutes. Wrong ones are limited.
 - Four, as a page on an iPhone's home screen keeps its own data, apart from
   Safari, and pairs separately. The secret stays in the page's address until
-  the step closes, so that the copy on the home screen has it. Issue 1 tries
-  this on an iPhone.
+  the step closes, so that the copy on the home screen has it. This is not
+  tried on an iPhone.
 
 ### The PIN
 
@@ -289,7 +314,7 @@ was to need neither. WireGuard encrypts the way to the hub already. The cost:
    over mobile data: time to open, typing, copy and paste, coming back after
    sleep, Always-on and On Demand, and what the home screen's copy keeps and
    carries. Safari may delete what a page keeps after 7 days. A throwaway
-   branch. What fails changes this plan before the rest starts.
+   branch. *Done on Android: see above.*
 2. **The goal as a test.** A phone in its own network namespace, as in
    `e2e/nothing_linux_test.go`, with Chrome: pair, PIN, take over a terminal,
    sleep, come back, kakel restarted, be removed, and fail to come back.
