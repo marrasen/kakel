@@ -159,10 +159,16 @@ A new phone: *Add it as a new phone, then remove the old one.*
 All of it is signed by a laptop or desktop, and carried unread by older kakels
 (`Unknown`).
 
-    Phone.kakel:      { all: true | devices: [ids],
-                        keys: [{hub, key, browser, at}],
-                        pin: {hash, salt} }
-    Relay.phoneKakel: { addr: "10.98.100.<n>" }
+    Phone.kakel: { all: true | devices: [ids],
+                   keys: [{hub, key, browser, at}],
+                   pin: {hash, salt, time, memory} | noPin: true }
+    kakelHubs:   [{ hub: <the relay's address>, addr: "10.98.100.<n>", off }]
+
+The hubs' addresses are a list of the roster's own, not a field of each
+`Relay`: an older kakel takes any change of a hub's entry for another hub,
+and an older hub would keep that version out (`network.Keeps`). An entry is
+never taken off, also after its hub is removed, so no address is given twice.
+A key's `hub` is that address. The PIN's hash is Argon2id, with what it cost.
 
 A phone without `kakel` can do what it can today. `Phone` stays no device: it
 gets no data key, and no door of the network but this one. Each field gets its

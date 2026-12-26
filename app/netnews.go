@@ -43,7 +43,9 @@ type newsCount struct {
 func newsOfPhones(n netmember.News) bool {
 	switch n.Kind {
 	case netmember.NewsPhones, netmember.NewsPhonesOff, netmember.NewsPhoneKeys, netmember.NewsAddrs, netmember.NewsAddrsOff,
-		netmember.NewsAddrsChanged, netmember.NewsNames, netmember.NewsNamesOff:
+		netmember.NewsAddrsChanged, netmember.NewsNames, netmember.NewsNamesOff,
+		netmember.NewsPhoneUse, netmember.NewsPhoneBrowsers, netmember.NewsPhoneBrowsersOff, netmember.NewsPhonePIN,
+		netmember.NewsPhonePINOff, netmember.NewsKakelHub, netmember.NewsKakelHubOff:
 		return true
 	}
 	return false
@@ -322,6 +324,9 @@ func (a *app) newsWords(n netmember.News) (title, body string) {
 	case netmember.NewsPhoneKeys:
 		title, undo = "New codes for "+wordsAnd(phones), "give new codes from here"
 		body = "The old codes stopped working. "
+	case netmember.NewsPhoneUse, netmember.NewsPhoneBrowsers, netmember.NewsPhoneBrowsersOff, netmember.NewsPhonePIN,
+		netmember.NewsPhonePINOff, netmember.NewsKakelHub, netmember.NewsKakelHubOff:
+		title, body, undo = a.newsKakelWords(n, wordsAnd(phones))
 	case netmember.NewsAdminKey:
 		title = netw + " has an admin key that belongs to none of your computers"
 		body = "Whoever has it can change the network, and removing a computer doesn't take it off. Your recovery sheet does. "
@@ -443,4 +448,47 @@ func (a *app) netNames() {
 	for _, p := range r.Phones {
 		a.net.gone[p.ID] = a.phoneNameOf(p.ID)
 	}
+}
+
+// newsKakelWords say what n did to kakel on the phones: what phone may use in
+// its browser, its browsers and its PIN, or which hub shows kakel. undo is
+// what to do when it wasn't the user.
+func (a *app) newsKakelWords(n netmember.News, phone string) (title, body, undo string) {
+	browsers := func(were string) string {
+		if len(n.Browsers) == 1 {
+			return "A browser on " + phone + " was " + were
+		}
+		return strconv.Itoa(len(n.Browsers)) + " browsers on " + phone + " were " + were
+	}
+	switch n.Kind {
+	case netmember.NewsPhoneUse:
+		undo = "choose again what " + phone + " may use"
+		switch {
+		case n.Use == nil:
+			return capital(phone) + " no longer opens kakel in its browser", "", undo
+		case n.Use.All:
+			return capital(phone) + " may use all your computers in its browser now", "", undo
+		case len(n.Use.Devices) == 0:
+			return capital(phone) + " may use none of your computers in its browser now", "", undo
+		}
+		var names []string
+		for _, d := range n.Use.Devices {
+			names = append(names, a.kakelTold(d))
+		}
+		return capital(phone) + " may use " + wordsAnd(names) + " in its browser now", "", undo
+	case netmember.NewsPhoneBrowsers:
+		return browsers("paired"), "It may use what " + phone + " may use. ", "remove that browser"
+	case netmember.NewsPhoneBrowsersOff:
+		return browsers("removed"), "", "pair it again"
+	case netmember.NewsPhonePIN:
+		if n.Use != nil && n.Use.PIN == nil {
+			return capital(phone) + "'s PIN was cleared", "kakel opens on it once a new PIN is chosen. ", "choose a new PIN"
+		}
+		return capital(phone) + " has a new PIN", "", "choose a new PIN"
+	case netmember.NewsPhonePINOff:
+		return capital(phone) + " asks for no PIN now", "Whoever has the phone, unlocked, can use your computers in its browser. ", "turn the PIN on again"
+	case netmember.NewsKakelHub:
+		return a.hubCalledFirst(n.Hub) + " shows kakel on your phones now", "Whoever runs it could use your computers through your phones. ", "untick that hub"
+	}
+	return a.hubCalledFirst(n.Hub) + " no longer shows kakel on your phones", "", "tick it again"
 }

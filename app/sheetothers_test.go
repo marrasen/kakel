@@ -304,7 +304,7 @@ func TestEveryKindOfNewsHasWords(t *testing.T) {
 	a.net.info.Name = "Home"
 	addr := []network.PhoneAddr{{Addr: netip.MustParseAddrPort("10.98.99.2:80"), Port: "Web", Device: "dev"}}
 	titles := map[string]netmember.NewsKind{}
-	for kind := netmember.NewsHub; kind <= netmember.NewsOther; kind++ {
+	for kind := netmember.NewsHub; kind <= netmember.NewsKakelHubOff; kind++ {
 		n := netmember.News{Kind: kind, Device: network.Device{ID: "dev", Role: network.RoleServer}, Was: "old", Phones: []string{"phone"}, Addrs: addr, AddrsWas: addr,
 			Hub: network.Relay{Address: "relay.example:1"}, Old: network.Relay{Address: "relay.example:2"}}
 		title, body := a.newsWords(n)
@@ -324,7 +324,7 @@ func TestEveryKindOfNewsHasWords(t *testing.T) {
 			t.Errorf("kind %d, done before the list was shown, is undone as %q", kind, s)
 		}
 	}
-	if !slices.Contains([]int{int(netmember.NewsOther) + 1}, len(titles)) {
+	if !slices.Contains([]int{int(netmember.NewsKakelHubOff) + 1}, len(titles)) {
 		t.Errorf("%d kinds are told", len(titles))
 	}
 }

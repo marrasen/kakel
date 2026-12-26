@@ -158,6 +158,11 @@ type Roster struct {
 	PhoneAddrs []PhoneAddr `json:"phoneAddrs,omitempty"`
 	// PhoneNames turns on the name server at 10.98.99.1 in the tunnel.
 	PhoneNames bool `json:"phoneNames,omitzero"`
+	// KakelHubs are the hubs ever given an address for kakel on the
+	// phones (phonekakel.go), ticked or not. They are here and not on
+	// each Relay: an older kakel takes any change of a hub's entry for a
+	// new hub, and its hub would keep the version out.
+	KakelHubs []KakelHub `json:"kakelHubs,omitempty"`
 	// DoorKey is the network's door key: the DoorKeySize bytes each datagram to
 	// a hub is tagged with (relay/hubdoor.go). It comes with the first
 	// hub, and never changes after, so a kakel that was away can always
@@ -322,8 +327,12 @@ func (r *Roster) AdminDevices() int {
 //
 // Signing version 1 is how a network is made, and the roster Sign hands
 // back is the first one its maker trusts.
+//
+// It tidies what kakel on the phone holds first (tidyKakel), so a computer
+// or a hub that leaves takes what names it along, whichever way it left.
 func Sign(r Roster, admin ed25519.PrivateKey) (SignedRoster, *Roster, error) {
 	r.Format = max(r.Format, Format)
+	r.tidyKakel()
 	if err := r.check(); err != nil {
 		return SignedRoster{}, nil, err
 	}

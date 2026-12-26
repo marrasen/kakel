@@ -183,6 +183,9 @@ type Phone struct {
 	WireGuard []byte `json:"wireguard"`
 	// Addr is the phone's own address, in PhonesRange.
 	Addr netip.Addr `json:"addr"`
+	// Kakel, when not nil, lets the phone open kakel in its browser
+	// (phonekakel.go).
+	Kakel *PhoneKakel `json:"kakel,omitzero"`
 	// Unknown holds fields this kakel does not know, as on Device.
 	Unknown jsontext.Value `json:",embed"`
 }
@@ -435,6 +438,7 @@ func (a PhoneAddr) Carries(key []byte) bool {
 func (r *Roster) clonePhones(n *Roster) {
 	for _, p := range r.Phones {
 		p.WireGuard = slices.Clone(p.WireGuard)
+		p.Kakel = p.Kakel.clone()
 		p.Unknown = slices.Clone(p.Unknown)
 		n.Phones = append(n.Phones, p)
 	}
@@ -451,6 +455,7 @@ func (r *Roster) clonePhones(n *Roster) {
 		n.PhoneAddrs = append(n.PhoneAddrs, pa)
 	}
 	n.PhoneNames = r.PhoneNames
+	r.cloneKakelHubs(n)
 }
 
 // cloneWG deep-copies a relay's WireGuard.

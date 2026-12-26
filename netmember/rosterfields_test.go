@@ -50,9 +50,13 @@ func fullRoster(pub, loose ed25519.PublicKey) *network.Roster {
 		Admins: []ed25519.PublicKey{pub, loose}, RecoveryKey: key(2), RecoveryBoxKey: key(3), Epoch: 4, KeyCheck: key(4),
 		Relays: []network.Relay{{Address: "hub-1", Pin: key(5), WireGuard: &network.RelayWG{Key: key(6), Port: 51820, Host: "wg.example"},
 			Hub: &network.Hub{Device: server.ID, Port: 24000, Hosts: []string{"home.example"}, TCP: true, Moves: 1}}},
-		Phones:     []network.Phone{{ID: "phone-1", WireGuard: key(7), Addr: netip.MustParseAddr("10.98.99.50")}},
+		Phones: []network.Phone{{ID: "phone-1", WireGuard: key(7), Addr: netip.MustParseAddr("10.98.99.50"),
+			Kakel: &network.PhoneKakel{All: true, Devices: []string{laptop.ID},
+				Keys: []network.PhoneBrowser{{Hub: netip.MustParseAddr("10.98.100.1"), Key: key(40), Browser: "Firefox", At: 1}},
+				PIN:  &network.PhonePIN{Hash: key(41), Salt: key(42)[:16], Time: 2, Memory: 19 << 10}}}},
 		PhoneAddrs: []network.PhoneAddr{{Addr: netip.MustParseAddrPort("10.98.99.2:80"), Device: server.ID, Port: "Web", Name: "web", Via: [][]byte{key(6)}}},
 		PhoneNames: true, DoorKey: key(8),
+		KakelHubs: []network.KakelHub{{Hub: "hub-1", Addr: netip.MustParseAddr("10.98.100.1")}},
 		Secrets: &network.Secrets{Epoch: 3, KeyCheck: key(9), Recovery: key(30), RecoveryFor: key(3), Past: key(31), Due: true,
 			Readers: []network.SecretsReader{{Device: laptop.ID, Vault: network.VaultKey{Key: key(32), Sig: key(33)}, Box: key(34)}}},
 	}
@@ -112,6 +116,8 @@ func eachField(t *testing.T, v reflect.Value, path string, f func(path, how stri
 		put("changed", reflect.ValueOf(!v.Bool()))
 	case reflect.Int:
 		put("changed", reflect.ValueOf(int(v.Int())+1))
+	case reflect.Int64:
+		put("changed", reflect.ValueOf(v.Int()+1).Convert(v.Type()))
 	case reflect.Uint64:
 		put("changed", reflect.ValueOf(v.Uint()+1))
 	default:
