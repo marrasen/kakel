@@ -69,7 +69,7 @@ func JudgeWAN(typed, router, here string) WAN {
 	if err != nil {
 		says := "This is not an address. It looks like 192.0.2.44: four numbers with dots."
 		if strings.ContainsFunc(s, unicode.IsLetter) && !strings.Contains(s, ":") {
-			says = "This is a name. The next step asks for it. Here, type the address: four numbers with dots."
+			says = "This is a name, and it goes in a field of its own. Here, type the address: four numbers with dots."
 		}
 		return WAN{Kind: WANWrong, Says: NetPhoneLine{Text: says, Tone: "bad"}}
 	}

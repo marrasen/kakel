@@ -121,6 +121,19 @@ func TestShotsNetworkSteps(t *testing.T) {
 	s.Draft.ElseHost, s.NameOf, s.Name = "home.example.com", "home.example.com", app.NetPhoneLine{Text: "home.example.com leads to 192.0.2.44.", Tone: "good"}
 	pickHub(tab, app.HubElse)
 	moving("04-hub-elsewhere")
+	s.Draft.ElseHost, s.NameOf, s.Name = "", "", app.NetPhoneLine{}
+	anew(app.StepHub)
+	settle()
+	shot("04b-hub-no-name")
+	typeStep(tab, "Name, as home.example.com", "home.example.com")
+	moving("04c-hub-name-typed")
+	s.ToThis, s.HubHost, s.NameOf, s.NameAt, s.Draft.ElseHost = false, "home.example.com", "home.example.com", "8.8.4.4", "home.example.com"
+	s.Name = app.NetPhoneLine{Text: "home.example.com leads to 8.8.4.4.", Tone: "good"}
+	anew(app.StepRouter)
+	moving("04d-router-hub-elsewhere")
+	typeStep(tab, "Address, as 192.0.2.44", "8.8.4.4")
+	moving("04e-router-same")
+	s.ToThis, s.HubHost, s.NameAt, s.Draft.ElseHost = true, "", "", ""
 	s.Draft.Hub, s.Laptop, s.Installed, s.Windows = app.HubThis, true, false, true
 	anew(app.StepHub)
 	moving("05-hub-laptop")
