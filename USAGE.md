@@ -2174,8 +2174,13 @@ is made once, when you click **Create** in step 6. Nothing is made before that.
      closed. Leave **Start kakel when I sign in** and **Keep this computer
      awake** ticked. Only an installed kakel can start when you sign in.
    - **Another computer of mine**: one without a screen, or one you are not
-     at. The page shows the command to run there. Paste the line it prints:
-     see [The hub on a server](#the-hub-on-a-server). For an older `kakel
+     at. Type its name on the internet first, as `home.example.net`: the
+     page puts it in the command as `-hub-name`. Without it, your other
+     computers find the hub only while they are at the same place as it.
+     Run the command there, with another port after `-hub` if you like, and
+     paste the line it prints. If you ran it without the name, type the
+     name on the page anyway: it is kept for the hub all the same. See
+     [The hub on a server](#the-hub-on-a-server). For an older `kakel
      -relay`, paste its `kakel-claim` line there, or open **My hub there is
      an older kakel -relay** and type its address, its fingerprint and the claim
      token it printed.
@@ -2185,6 +2190,10 @@ is made once, when you click **Create** in step 6. Nothing is made before that.
    Type the address it shows for the internet: kakel says whether a port
    forward can work with it. Then add the port forward with the values shown,
    each with **Copy**. **Skip** makes a network that works at home only.
+   When the hub is another computer and has a name, your computers use that
+   name, and the address is only a check. The page says where the name leads:
+   if your router shows the same address, click **My router shows …**. **Skip**
+   leaves out the check, and the hub keeps its name.
 4. **Address.** Your home's name on the internet. kakel looks it up, and says
    whether it leads to the address your router shows. See [A name for your
    home](#a-name-for-your-home).

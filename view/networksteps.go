@@ -400,6 +400,8 @@ func (s *networkSteps) hubPage() stepPage {
 	copyRun := s.copyValue("the command", func() string { return run.Text })
 	runRow := widget.Row(run, copyRun).Grow(run, 1)
 	runRow.Cross, runRow.Gap = widget.CrossCenter, settingsControl
+	noName := widget.NewFold(under(faintLabel("Type its name or address above, and the command gets -hub-name with it. "+
+		"Without it, your other computers find the hub only while they are at the same place as it."), stepUnder), true)
 	line := s.typeIn("The line, kakelhub1.…", &s.draft.Line, again)
 	relayAt := s.typeIn("The hub's address, as home.example.com:7443", &s.draft.Relay, again)
 	print := s.typeIn("Fingerprint the hub printed, SHA256:…", &s.draft.Print, again)
@@ -412,7 +414,7 @@ func (s *networkSteps) hubPage() stepPage {
 	elsewhere := widget.NewFold(ntColumn(
 		stepPart("Where is that computer?", "Your other computers must be able to reach it from where they are.", folded(placed, atHome)),
 		stepPart("Its name on the internet", "Type an address if it has no name.", folded(host, leads.fold)),
-		stepPart("Run this on it", "Install kakel there first. The command starts the hub, and starts it again after a restart.", stepCard(runRow)),
+		stepPart("Run this on it", "Install kakel there first. The command starts the hub, and starts it again after a restart.", folded(stepCard(runRow), noName)),
 		stepPart("Paste the line it prints", "It starts with kakelhub1. and shows that the hub is yours.", line),
 		older), s.draft.Hub == app.HubElse)
 
@@ -442,6 +444,7 @@ func (s *networkSteps) hubPage() stepPage {
 		awake.Detail = "While it is on mains power. Without it, " + sleeps + " when nobody uses it, and nobody can reach it."
 		leads.show(stepName(st, d.ElseHost), u)
 		run.Text = hubCommand(st.HubPort, d.ElseHost)
+		noName.SetOpen(app.HomeHost(d.ElseHost) == "", u)
 		why := ""
 		if d.Hub == app.HubElse {
 			switch {
@@ -497,6 +500,16 @@ func (s *networkSteps) routerPage() stepPage {
 	wan := s.typeIn("Address, as 192.0.2.44", &s.draft.WAN, again)
 	v.enter(wan)
 	says := newPhoneLineIn(stepUnder)
+	// A hub elsewhere has its name already: it says which address to look for,
+	// and one click says that the router shows it.
+	leads := newPhoneLineIn(stepBelow)
+	same := widget.NewButton("")
+	same.Icon = icon.Check
+	same.OnClick = func(u *gunim.UI) gunim.Intent {
+		wan.SetText(s.st.NameAt, u)
+		return wan.OnChange(s.st.NameAt, u)
+	}
+	sameRow := widget.NewFold(under(buttons(same), stepBelow), false)
 	waysBack := rich("Go ", "Back", " and put the hub in another place of yours, or on a server you rent.")
 	if away {
 		waysBack = rich("Put the hub ", "in another place of yours", ", or on a server you rent: under Every hub, in order, on the Network page, choose Add a hub….")
@@ -532,11 +545,20 @@ func (s *networkSteps) routerPage() stepPage {
 				"Only kakel listens behind this one, and it answers nobody but your own computers and phones. "+
 				"Also give "+whom+" a fixed address in the router, often called a DHCP reservation, or the door may lead to the wrong computer one day."), false)), true)
 
+	// The hub elsewhere has its name, and keeps it when this is skipped.
+	named := !away && s.st.HubHost != ""
+	means := "Look for WAN, Internet or Status on the router's page. It tells whether this can work at all."
+	if named {
+		means = "Look for WAN, Internet or Status on the router's page. This is only a check that a port forward can work: your computers use " + s.st.HubHost + "."
+	}
 	parts := []gunim.Node{intro, buttons(open),
-		stepPart("1. The address your router shows for the internet",
-			"Look for WAN, Internet or Status on the router's page. It tells whether this can work at all.", folded(wan, says.fold)),
+		stepPart("1. The address your router shows for the internet", means, folded(leads.fold, sameRow, wan, says.fold)),
 		foldsAt(ways, forward), v.node}
-	if !away {
+	switch {
+	case named:
+		parts = append(parts, faintLabel("Skip this if your router leads the port to the hub already, or to do it later. "+
+			"Your computers look for the hub at "+s.st.HubHost+", and reach it from outside once the port is forwarded."))
+	case !away:
 		parts = append(parts, faintLabel("Skip this to use the network at home only. You can do it later."))
 	}
 	p.first = wan
@@ -547,6 +569,13 @@ func (s *networkSteps) routerPage() stepPage {
 		open.Tooltip = "http://" + st.Router
 		got := app.JudgeWAN(s.draft.WAN, st.Router, st.Here)
 		says.show(got.Says, u)
+		if named {
+			leads.show(stepName(st, st.HubHost), u)
+			if st.NameAt != "" {
+				same.Label = "My router shows " + st.NameAt
+			}
+			sameRow.SetOpen(st.NameAt != "" && st.NameOf == st.HubHost, u)
+		}
 		ways.SetOpen(got.Dead(), u)
 		forward.SetOpen(!got.Dead(), u)
 		port := strconv.Itoa(st.Port)
