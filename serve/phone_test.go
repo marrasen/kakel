@@ -364,6 +364,9 @@ func TestAPhonesBrowserSignsIn(t *testing.T) {
 	if c.Name != "pixel" || c.Phone.ID != "pixel-id" || c.PhoneHub() != "home" || c.Scope() != nil || c.Share() != "" {
 		t.Fatalf("in as %q, phone %q through %q, scope %v, share %q", c.Name, c.Phone.ID, c.PhoneHub(), c.Scope(), c.Share())
 	}
+	// Told its phone's name, for the page to say.
+	p.srv.Publish(Snapshot{Window: "desk", Open: []Open{}})
+	waitFor(t, "the phone's name", func() bool { return w.Phone() == "pixel" })
 	// The network's own are not a phone's.
 	if ok, _, _ := w.client.SendRequest(reqNetwork, true, ssh.Marshal(netSaid{JSON: `{"network":"n1"}`})); ok {
 		t.Error("a phone's browser was told where this kakel stands in its network")

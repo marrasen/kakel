@@ -458,6 +458,11 @@ type Snapshot struct {
 	// do there. A client that reaches everything, or nothing, is sent
 	// none, and so is one a window of an older build serves.
 	Shared []SharedFolder `json:"shared,omitempty"`
+
+	// Phone is, to a phone's browser alone, what the user called that
+	// phone in the roster, for its page to say: "pixel". Any other client
+	// is sent none, and so is one a window of an older build serves.
+	Phone string `json:"phone,omitempty"`
 }
 
 // SharedFolder is one folder a scoped client reaches, as it is told of

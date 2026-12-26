@@ -278,8 +278,17 @@ func lineFor(w *watcher, snap Snapshot, full []byte) ([]byte, error) {
 	w.client.held.mu.Lock()
 	sc, waiting := w.client.held.scope, w.client.held.waiting
 	w.client.held.mu.Unlock()
-	if sc == nil {
+	if sc == nil && w.client.Phone.Name == "" {
 		return full, nil
+	}
+	if sc == nil {
+		// A phone's browser is told the phone's name, and nobody else is.
+		snap.Phone = w.client.Phone.Name
+		line, err := json.Marshal(snap)
+		if err != nil {
+			return nil, err
+		}
+		return append(line, '\n'), nil
 	}
 	out := sc.filtered(snap)
 	if waiting {
