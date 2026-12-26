@@ -156,6 +156,9 @@ type pinState struct {
 	pin    network.PhonePIN
 	locked bool
 	count  pinCount
+	// capped says the count's wait was longer than the longest, as after
+	// the wall clock went back, and was cut to it: to be written.
+	capped bool
 }
 
 // pinState reads where the phone id's PIN stands, with counts as read. A new
@@ -181,7 +184,13 @@ func (m *Member) pinState(id string, counts map[string]pinCount) (pinState, erro
 	if !bytes.Equal(c.Salt, k.PIN.Salt) || c.Lock != "" && slices.Contains(cleared, c.Lock) {
 		c = pinCount{Salt: k.PIN.Salt}
 	}
-	return pinState{r: r, pin: *k.PIN, locked: locked, count: c}, nil
+	// The end of a wait is the wall clock's: one set back never makes it
+	// longer than the longest there is.
+	capped := false
+	if most := pinNow().Add(PINWaitAfter(PINTriesBeforeLock)).UnixMilli(); c.Until > most {
+		c.Until, capped = most, true
+	}
+	return pinState{r: r, pin: *k.PIN, locked: locked, count: c, capped: capped}, nil
 }
 
 // answer is what st says to a try, before it is hashed: locked, a wait, or
@@ -191,11 +200,8 @@ func (st pinState) answer(now time.Time) PINTry {
 	case st.locked || st.count.Wrong >= PINTriesBeforeLock:
 		return PINTry{Locked: true}
 	case st.count.Until > now.UnixMilli():
-		// Rounded up, so a wait is never said as none. The end is the
-		// wall clock's: one set back is never longer than the longest
-		// wait.
-		until := min(st.count.Until, now.Add(PINWaitAfter(PINTriesBeforeLock)).UnixMilli())
-		secs := (until - now.UnixMilli() + 999) / 1000
+		// Rounded up, so a wait is never said as none.
+		secs := (st.count.Until - now.UnixMilli() + 999) / 1000
 		return PINTry{Wait: time.Duration(secs) * time.Second}
 	}
 	return PINTry{Left: max(0, PINTriesBeforeWait-st.count.Wrong)}
@@ -211,6 +217,23 @@ func (m *Member) PhonePIN(id string) (PINTry, error) {
 	st, err := m.pinState(id, counts)
 	if err != nil {
 		return PINTry{}, err
+	}
+	if st.capped {
+		// Written cut, so it ends.
+		err := m.locked(func() error {
+			counts, err := m.readPINs()
+			if err != nil {
+				return err
+			}
+			if st, err = m.pinState(id, counts); err != nil || !st.capped {
+				return err
+			}
+			counts[id] = st.count
+			return m.writePINs(st.r, counts)
+		})
+		if err != nil {
+			return PINTry{}, err
+		}
 	}
 	return st.answer(pinNow()), nil
 }
@@ -247,6 +270,10 @@ func (m *Member) TryPhonePIN(id, pin string) (PINTry, error) {
 		}
 		if a := st.answer(pinNow()); a.Locked || a.Wait > 0 {
 			early = &a
+			if st.capped {
+				counts[id] = st.count
+				return m.writePINs(st.r, counts)
+			}
 			return nil
 		}
 		st.count.Wrong++
