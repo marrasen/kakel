@@ -137,7 +137,9 @@ type computer struct {
 	id   string
 	host ssh.Signer
 	gate *gate
-	mu   sync.Mutex
+	// pairer pairs browsers while it is set to.
+	pairer *pairer
+	mu     sync.Mutex
 	name string
 	run  string
 	open []serve.Open
@@ -154,7 +156,8 @@ func newComputer(t *testing.T, h *hub, id, name string, key ssh.PublicKey) *comp
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := &computer{t: t, id: id, host: host, name: name, run: "run-1", sizes: make(chan string, 64), gate: newGate(key),
+	g := newGate(key)
+	c := &computer{t: t, id: id, host: host, name: name, run: "run-1", sizes: make(chan string, 64), gate: g, pairer: &pairer{gate: g},
 		open: []serve.Open{{ID: "p1", Host: "Local", Kind: "terminal", Label: "~", Shell: true, State: "opened", Phone: "phone-pixel"}}}
 	c.start()
 	h.mu.Lock()
@@ -186,7 +189,7 @@ func (c *computer) start() {
 			default:
 			}
 		},
-		Phones: c.gate,
+		Phones: c.gate, PhonePairs: c.pairer,
 	})
 	if err != nil {
 		c.t.Fatal(err)
@@ -336,6 +339,61 @@ func (c *computer) snapshot() serve.Snapshot {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return serve.Snapshot{Window: c.name, Run: c.run, Open: append([]serve.Open(nil), c.open...)}
+}
+
+// pairer is a computer's serve.PhonePairer: while secret is set, a key the
+// gate doesn't know pairs with it, and a PIN chosen where choose says so.
+type pairer struct {
+	gate   *gate
+	mu     sync.Mutex
+	secret string
+	choose bool
+	// got is every answer taken.
+	got []serve.PhonePairing
+}
+
+func (p *pairer) set(secret string, choose bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.secret, p.choose = secret, choose
+}
+
+func (p *pairer) answers() []serve.PhonePairing {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]serve.PhonePairing(nil), p.got...)
+}
+
+func (p *pairer) Pairing(phone, hub string) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	switch {
+	case p.secret == "":
+		return ""
+	case p.choose:
+		return serve.PhonePairPIN
+	}
+	return serve.PhonePair
+}
+
+func (p *pairer) Pair(phone, hub string, key []byte, ask string, got serve.PhonePairing) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.got = append(p.got, got)
+	if p.secret == "" || got.Secret != p.secret {
+		return &serve.PhoneRefusedError{Says: serve.PhoneSays{Word: serve.PhoneUnpaired}}
+	}
+	if ask == serve.PhonePairPIN && !serve.PhonePINRight(got.PIN) {
+		return &serve.PhoneRefusedError{Says: serve.PhoneSays{Word: serve.PhonePairPIN}}
+	}
+	p.gate.set(func(g *gate) {
+		g.keys[string(key)] = true
+		g.took[string(key)] = true
+		if ask == serve.PhonePairPIN {
+			g.pin = got.PIN
+		}
+	})
+	return nil
 }
 
 // rename has c call itself name, and say so.

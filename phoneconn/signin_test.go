@@ -197,7 +197,8 @@ func TestTheRefusalsWords(t *testing.T) {
 		{Word: serve.PhoneWait, N: 60}: {kind: Wait, wait: 60},
 		{Word: serve.PhoneLocked}:      {kind: Locked},
 		{Word: serve.PhoneUnpaired}:    {kind: Unpaired},
-		{Word: serve.PhonePair}:        {kind: Unpaired, wrong: true},
+		{Word: serve.PhonePair}:        {kind: Unpaired},
+		{Word: serve.PhonePairPIN}:     {kind: ChoosePIN},
 	} {
 		got, ok := refusedBy(&serve.PhoneRefusedError{Says: says})
 		if !ok || got != want {
@@ -206,5 +207,101 @@ func TestTheRefusalsWords(t *testing.T) {
 	}
 	if _, ok := refusedBy(&serve.GoneError{Why: "kicked"}); !ok {
 		t.Error("a GoneError says nothing")
+	}
+}
+
+// Pairing where a PIN is to be chosen: the secret goes alone first, which
+// counts nothing and says the code is good; the PIN chosen goes with it
+// next, and the browser is in. Another computer that says unpaired is tried
+// again as it hears of it, and given the PIN chosen where it asks for one.
+// Neither the secret nor the PIN is logged or kept.
+func TestABrowserPairsAndChoosesItsPIN(t *testing.T) {
+	h := newHub(t)
+	key := browserKey(t)
+	other := browserKey(t)
+	// Both computers know another browser, not this one.
+	laptop := newComputer(t, h, "laptop-id", "laptop", other.PublicKey())
+	nas := newComputer(t, h, "nas-id", "nas", other.PublicKey())
+	secret := "c2VjcmV0c2VjcmV0c2VjcmV0"
+	laptop.pairer.set(secret, true)
+	h.set(nil, "laptop-id", "nas-id")
+	store := newMemStore()
+	p := openPage(t, h, Config{Key: key, Store: store, Browser: "Firefox"})
+	p.awaitKinds(map[string]Kind{"laptop-id": Unpaired, "nas-id": Unpaired})
+	p.Pair(secret)
+	p.awaitKinds(map[string]Kind{"laptop-id": ChoosePIN, "nas-id": Unpaired})
+	if got := laptop.pairer.answers(); len(got) != 1 || got[0].Secret != secret || got[0].PIN != "" || got[0].Browser != "Firefox" {
+		t.Fatalf("the laptop was answered %+v", got)
+	}
+	// The nas hears of the browser by the roster, a moment later, and asks
+	// for the PIN chosen.
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		nas.gate.set(func(g *gate) {
+			g.keys[string(key.PublicKey().Marshal())] = true
+			g.pin = "135790"
+		})
+	}()
+	p.ChoosePIN("135790")
+	v := p.awaitKinds(map[string]Kind{"laptop-id": Open, "nas-id": Open})
+	if !v.Paired {
+		t.Error("the page doesn't say it paired")
+	}
+	if v.Phone != "pixel" {
+		t.Errorf("the phone is called %q", v.Phone)
+	}
+	if got := typed(nas); !slices.Equal(got, []string{"135790"}) {
+		t.Errorf("the nas was given %q", got)
+	}
+	store.mu.Lock()
+	for k, v := range store.kept {
+		if strings.Contains(v, secret) || strings.Contains(v, "135790") {
+			t.Errorf("the browser keeps a secret in %q", k)
+		}
+	}
+	store.mu.Unlock()
+	if l := p.logs.all(); strings.Contains(l, secret) || strings.Contains(l, "135790") {
+		t.Errorf("a secret was logged:\n%s", l)
+	}
+}
+
+// A code used up, or whose step closed, is refused as unpaired: the page
+// says so, and gives that computer the secret no more.
+func TestAUsedCodeIsUnpaired(t *testing.T) {
+	h := newHub(t)
+	key := browserKey(t)
+	laptop := newComputer(t, h, "laptop-id", "laptop", browserKey(t).PublicKey())
+	laptop.pairer.set("the new one", false)
+	h.set(nil, "laptop-id")
+	p := openPage(t, h, Config{Key: key})
+	p.Pair("an old one")
+	p.await(func(v View) string {
+		if c, _ := of(v, "laptop-id"); c.State.Kind != Unpaired || !c.State.Wrong {
+			return "waiting for the laptop to refuse the secret"
+		}
+		return ""
+	})
+	p.Retry("laptop-id")
+	time.Sleep(500 * time.Millisecond)
+	if got := laptop.pairer.answers(); len(got) != 1 {
+		t.Errorf("the secret was given %d times", len(got))
+	}
+	if c, _ := of(p.View(), "laptop-id"); c.State.Kind != Unpaired || !c.State.Wrong {
+		t.Errorf("tried again, the laptop is %+v", c.State)
+	}
+}
+
+// A browser paired before is let in without the secret: the page may take
+// it off its address.
+func TestABrowserPairedBeforeIsInWithout(t *testing.T) {
+	h := newHub(t)
+	key := browserKey(t)
+	newComputer(t, h, "laptop-id", "laptop", key.PublicKey())
+	h.set(nil, "laptop-id")
+	p := openPage(t, h, Config{Key: key})
+	p.Pair("c2VjcmV0c2VjcmV0c2VjcmV0")
+	v := p.awaitKinds(map[string]Kind{"laptop-id": Open})
+	if v.Paired || !v.InWithout {
+		t.Errorf("paired %v, in without the secret %v", v.Paired, v.InWithout)
 	}
 }

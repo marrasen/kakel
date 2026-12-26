@@ -39,8 +39,14 @@ const (
 	// phone.
 	Locked
 	// Unpaired: the computer doesn't know this browser's key: it pairs
-	// again.
+	// again. State.Wrong says it refused the pairing secret the page gave,
+	// as a code used up, or one whose step has closed. State.Soon says the
+	// browser paired at another computer a moment ago: this one is tried
+	// again until it hears of it, at State.Next.
 	Unpaired
+	// ChoosePIN: the computer took the pairing secret, and asks for a PIN
+	// to be chosen with it. Conns.ChoosePIN gives it.
+	ChoosePIN
 	// OtherVersion: the computer answered in another version of the
 	// protocol than this page speaks. State.Theirs is its.
 	OtherVersion
@@ -80,6 +86,8 @@ func (k Kind) String() string {
 		return "locked"
 	case Unpaired:
 		return "unpaired"
+	case ChoosePIN:
+		return "asks for a PIN to be chosen"
 	case OtherVersion:
 		return "another version"
 	case Lost:
@@ -99,13 +107,18 @@ type State struct {
 	// Tries is, for AsksPIN, how many wrong PINs may be tried before a
 	// wait, and -1 where the computer didn't say, as it first asks.
 	Tries int
-	// Wrong says, for AsksPIN, that the last PIN given was wrong.
+	// Wrong says, for AsksPIN, that the last PIN given was wrong, and for
+	// Unpaired that the pairing secret given was refused.
 	Wrong bool
+	// Soon says, for Unpaired, that the browser paired at another computer
+	// a moment ago, and this one is tried again until it hears of it.
+	Soon bool
 	// Until is, for Wait, when a PIN may be tried again.
 	Until time.Time
 	// Theirs is, for OtherVersion, the version the computer said.
 	Theirs serve.Version
-	// Next is, for Lost, Busy, Behind and EverythingOff, when it is tried
+	// Next is, for Lost, Busy, Behind, EverythingOff and Unpaired with
+	// Soon, when it is tried
 	// again by itself, zero for not by itself: only once the page comes
 	// into sight, the browser is online again, or Retry.
 	Next time.Time

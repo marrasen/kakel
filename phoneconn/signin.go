@@ -18,12 +18,20 @@ import (
 // answers the PIN with "" first, which tries none and is refused with the
 // tries left. It asks the person, and signs in again with what they typed.
 
+// Pairing is a sign-in too (review/phone-kakel-plan.md, "Pairing"): a key the
+// computer doesn't know, while the phone is being paired there, is asked for
+// the secret from the code's address, and where a PIN is to be chosen, for
+// the PIN with it. The page gives the secret alone first: a right one is
+// refused as pair-pin, which counts nothing, and the person chooses the PIN
+// only then, once the code is known to be good. A wrong one is refused as
+// unpaired, and is given that computer no more.
+
 // asked is what a computer asked for after the browser's key.
 type asked struct {
-	// pair asks for the pairing secret, and else the PIN, with tries
-	// wrong PINs left before a wait.
-	pair  bool
-	tries int
+	// pair asks for the pairing secret, and choose for a PIN chosen with
+	// it; else the PIN, with tries wrong PINs left before a wait.
+	pair, choose bool
+	tries        int
 }
 
 // refusal is what a computer said as it refused the sign-in.
@@ -48,8 +56,8 @@ func signIn(cfg *serve.DialConfig, give func(asked) string) {
 		switch ask.Word {
 		case serve.PhonePIN:
 			return give(asked{tries: ask.N}), nil
-		case serve.PhonePair:
-			if s := give(asked{pair: true}); s != "" {
+		case serve.PhonePair, serve.PhonePairPIN:
+			if s := give(asked{pair: true, choose: ask.Word == serve.PhonePairPIN}); s != "" {
 				return s, nil
 			}
 			return "", errNoSecret
@@ -70,9 +78,11 @@ func refusedBy(err error) (refusal, bool) {
 			return refusal{kind: Wait, wait: r.Says.N}, true
 		case serve.PhoneLocked:
 			return refusal{kind: Locked}, true
-		case serve.PhonePair:
-			return refusal{kind: Unpaired, wrong: true}, true
+		case serve.PhonePairPIN:
+			return refusal{kind: ChoosePIN}, true
 		}
+		// unpaired, pair (an empty answer, which the page never gives), and
+		// any word a newer computer has.
 		return refusal{kind: Unpaired}, true
 	}
 	if _, ok := errors.AsType[*serve.GoneError](err); ok {

@@ -38,6 +38,9 @@ type Config struct {
 	// Yield lets the browser draw while a computer's screen is read, as
 	// serve.DialConfig's.
 	Yield func()
+	// Browser names the browser, as Firefox, for the computer that pairs
+	// it to show the user.
+	Browser string
 	// Logf logs, nil for log.Printf. Nothing it is given has a secret.
 	Logf func(format string, args ...any)
 
@@ -100,6 +103,14 @@ type View struct {
 	// KeyKept says the browser's key is kept past the page: without it,
 	// the browser pairs again once the page is opened anew.
 	KeyKept bool
+	// Phone is the phone's name, as a computer said it, "" while none
+	// did.
+	Phone string
+	// Paired says a computer took the pairing secret while this page was
+	// open, and InWithout that one let the browser in without asking for
+	// it: the browser was paired before. The page takes the secret out of
+	// its address on an open that is InWithout and not Paired.
+	Paired, InWithout bool
 }
 
 // Conns are the page's connections to the user's computers.
@@ -131,6 +142,18 @@ type Conns struct {
 	pinAt   time.Time
 	pinRest []string
 	pair    string
+	// chosen is the PIN the person chose as the browser pairs, while it is
+	// given with the secret, and chosenAt when. pairedAt is when a computer
+	// took the secret, and pairPIN the PIN chosen then, which the computers
+	// that ask for the PIN in the pairing's first minutes are given once.
+	chosen   string
+	chosenAt time.Time
+	pairedAt time.Time
+	pairPIN  string
+	// phone is the phone's name, as a computer last said it; inWithout says
+	// a computer let the browser in without the secret.
+	phone     string
+	inWithout bool
 	// hidAt is when the page went out of sight, and hungUp says its
 	// connections were closed since.
 	hidAt  time.Time
@@ -156,10 +179,12 @@ type comp struct {
 	tries int
 	// again says a computer that refused is tried once more.
 	again bool
-	// pin is a PIN to give at the next try, once; pairTried says the
-	// pairing secret was given.
+	// pin is a PIN to give at the next try, once. pairWrong says the
+	// computer refused the pairing secret, which it is given no more, and
+	// pairPIN that it was given the PIN chosen as the browser paired.
 	pin       string
-	pairTried bool
+	pairWrong bool
+	pairPIN   bool
 	// showing is what the page shows of it, and wanted when it last
 	// showed it.
 	showing []string
@@ -171,6 +196,11 @@ type comp struct {
 // pinHeld is the longest the page holds a PIN the person typed: past it,
 // a computer that still asks for it asks the person again.
 const pinHeld = time.Minute
+
+// pairedFor is how long after a computer took the pairing secret the others
+// that say unpaired are tried again, as they hear of the browser by the
+// roster, and are given the PIN chosen where they ask for it.
+const pairedFor = 2 * time.Minute
 
 // New makes the page's connections. Nothing is asked of the hub until the
 // page says it is in sight, and Run runs.
@@ -231,7 +261,8 @@ func (c *Conns) Changed() <-chan struct{} { return c.changed }
 func (c *Conns) View() View {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	v := View{InSight: c.shown, Hub: c.hub, KeyKept: c.kept}
+	v := View{InSight: c.shown, Hub: c.hub, KeyKept: c.kept, Phone: c.phone,
+		Paired: !c.pairedAt.IsZero(), InWithout: c.inWithout}
 	for _, id := range c.order {
 		m := c.comps[id]
 		out := Computer{ID: id, Name: c.names.of(id), State: m.state}
@@ -326,7 +357,7 @@ func (c *Conns) stillThere(w *serve.Window) {
 // would refuse again, and a PIN tried counts.
 func held(k Kind) bool {
 	switch k {
-	case Old, NotAllowed, AsksPIN, Locked, Unpaired, OtherVersion:
+	case Old, NotAllowed, AsksPIN, Locked, Unpaired, ChoosePIN, OtherVersion:
 		return true
 	}
 	return false
@@ -392,11 +423,29 @@ func (c *Conns) Pair(secret string) {
 	if secret != c.pair {
 		c.pair = secret
 		for _, m := range c.comps {
-			m.pairTried = false
+			m.pairWrong = false
 		}
 	}
 	for _, m := range c.comps {
 		if m.state.Kind == Unpaired {
+			m.again = true
+		}
+	}
+	c.kickLocked()
+}
+
+// ChoosePIN gives pin, the PIN the person chose twice as the browser pairs,
+// with the pairing secret, to each computer that asks for one, once. It is
+// held only for that, for a minute at most, and never kept in the browser.
+func (c *Conns) ChoosePIN(pin string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.chosen, c.chosenAt = pin, time.Now()
+	if pin == "" {
+		return
+	}
+	for _, m := range c.comps {
+		if m.state.Kind == ChoosePIN {
 			m.again = true
 		}
 	}
@@ -492,6 +541,12 @@ func (c *Conns) step(ctx context.Context) time.Time {
 	if c.pin != "" && now.Sub(c.pinAt) >= pinHeld {
 		c.dropPINLocked()
 	}
+	if c.chosen != "" && now.Sub(c.chosenAt) >= pinHeld {
+		c.chosen = ""
+	}
+	if c.pairPIN != "" && now.Sub(c.pairedAt) >= pairedFor {
+		c.pairPIN = ""
+	}
 	if !c.shown {
 		if c.hungUp {
 			return wake
@@ -580,6 +635,11 @@ func (c *Conns) dueLocked(m *comp, now time.Time) (time.Time, bool) {
 	case m.state.Kind == Wait:
 		if m.state.Until.After(now) && !m.again {
 			return m.state.Until, false
+		}
+		return now, true
+	case m.state.Kind == Unpaired && m.state.Soon && !m.again:
+		if m.state.Next.After(now) {
+			return m.state.Next, false
 		}
 		return now, true
 	case held(m.state.Kind):
@@ -737,9 +797,11 @@ func (c *Conns) dialLocked(ctx context.Context, m *comp) {
 // and what was given.
 type tried struct {
 	asked *asked
-	// gave is the secret given, and pin says it was the PIN.
-	gave string
-	pin  bool
+	// gave is the secret given, pin says it was the PIN, pairing that it
+	// was the pairing secret, and chose that a PIN chosen went with it.
+	gave           string
+	pin            bool
+	pairing, chose bool
 }
 
 // dial opens a connection to m, and takes what comes of it.
@@ -807,6 +869,24 @@ func (c *Conns) dial(ctx context.Context, cancel context.CancelFunc, m *comp, ge
 		if t.pin {
 			c.pinRightLocked()
 		}
+		if t.pairing {
+			c.pairedAt = now
+			if t.chose {
+				c.pairPIN = c.chosen
+			}
+			c.chosen = ""
+			c.cfg.Logf("kakel's page: computer %s… paired this browser", network.IDPrefix(m.id))
+			// The others hear of it by the roster: tried again until
+			// they do.
+			for _, o := range c.comps {
+				if o != m && o.state.Kind == Unpaired && !o.state.Wrong {
+					o.tries = 0
+					o.state.Soon, o.state.Next = true, now
+				}
+			}
+		} else {
+			c.inWithout = true
+		}
 		m.w, m.tries = w, 0
 		m.state = State{Kind: Open, Seen: m.listed.Seen}
 		c.keepNameLocked(m.id, w)
@@ -851,16 +931,45 @@ func (c *Conns) dial(ctx context.Context, cancel context.CancelFunc, m *comp, ge
 			st.Tries, st.Wrong = r.tries, t.gave != ""
 			if t.gave == "" {
 				why = "it asks for the PIN"
+				if c.pairPIN != "" && !m.pairPIN {
+					// The PIN chosen a moment ago, as the browser
+					// paired at another computer.
+					m.pairPIN, m.pin, m.again = true, c.pairPIN, true
+				}
 			}
 		case Wait:
 			st.Until = now.Add(time.Duration(r.wait) * time.Second)
+		case Unpaired:
+			switch {
+			case t.pairing:
+				// The secret was refused: a code used up, or one whose
+				// step has closed.
+				m.pairWrong, st.Wrong = true, true
+				why = "it refused the pairing secret"
+			case !c.pairedAt.IsZero() && now.Sub(c.pairedAt) < pairedFor:
+				// It hasn't heard of the pairing yet.
+				m.tries++
+				st.Soon, st.Next = true, now.Add(c.wait(m.tries))
+				why = "it doesn't know this browser yet"
+			}
+		case ChoosePIN:
+			why = "it took the pairing secret, and asks for a PIN to be chosen"
+			if t.chose {
+				// The PIN went, and wasn't taken: asked for again.
+				c.chosen = ""
+				why = "it took the pairing secret, and not the PIN chosen with it"
+			}
 		}
 		c.failedLocked(m, st, why)
 		return
 	}
 	switch {
 	case t.asked != nil && t.asked.pair && t.gave == "":
-		c.failedLocked(m, State{Kind: Unpaired}, "it asks for the pairing secret, and the page has none for it")
+		why := "it asks for the pairing secret, and the page has none for it"
+		if m.pairWrong {
+			why = "it asks for the pairing secret, and refused the one the page has"
+		}
+		c.failedLocked(m, State{Kind: Unpaired, Wrong: m.pairWrong}, why)
 		return
 	case t.asked == nil && strings.Contains(err.Error(), "unable to authenticate"):
 		// Refused without a word: by a kakel that lets no phone in.
@@ -878,9 +987,12 @@ func (c *Conns) secretFor(m *comp, a asked, t *tried) string {
 	t.asked = &a
 	switch {
 	case a.pair:
-		if c.pair != "" && !m.pairTried {
-			m.pairTried = true
-			t.gave = c.pair
+		if c.pair != "" && !m.pairWrong {
+			p := serve.PhonePairing{Secret: c.pair, Browser: c.cfg.Browser}
+			if a.choose && c.chosen != "" {
+				p.PIN, t.chose = c.chosen, true
+			}
+			t.gave, t.pairing = p.Encode(), true
 		}
 	case m.pin != "":
 		t.gave, t.pin = m.pin, true
@@ -936,6 +1048,9 @@ func (c *Conns) heard(m *comp, w *serve.Window) {
 // keepNameLocked keeps the name w gives the computer id in the browser.
 // One the browser can't keep is logged once. c.mu is held.
 func (c *Conns) keepNameLocked(id string, w *serve.Window) {
+	if phone := w.Phone(); phone != "" {
+		c.phone = phone
+	}
 	name := w.Name()
 	if name == "" {
 		return
