@@ -602,7 +602,7 @@ func phoneLabel(s, other string) string {
 
 // ErrPhoneAddrsChanged says the address map is no longer the one the
 // caller edited.
-var ErrPhoneAddrsChanged = errors.New("another kakel changed the phone addresses meanwhile: look at them again, then save")
+var ErrPhoneAddrsChanged = errors.New("another kakel changed what phones can open meanwhile: look at it again, then save")
 
 // phoneStartName is the name of the start page in the tunnel, which no
 // address may take.
@@ -939,7 +939,7 @@ func (m *Member) ChangeRelayWireGuard(ctx context.Context, admin ed25519.Private
 		return err
 	}
 	// The relays new addresses start with name the relay by its key too.
-	const again = "pick the hubs new addresses start with again, in Phone addresses"
+	const again = "pick the hubs new programs start with again, in What your phones can open"
 	set, ok := m.PhoneSettings()
 	if !ok {
 		return nil
@@ -952,7 +952,7 @@ func (m *Member) ChangeRelayWireGuard(ctx context.Context, admin ed25519.Private
 	}
 	if changed {
 		if err := m.SetPhoneSettings(set); err != nil {
-			return fmt.Errorf("the hub's new key is in the network, but the hubs new addresses start with still name its old one: %s: %w", again, err)
+			return fmt.Errorf("the hub's new key is in the network, but the hubs new programs start with still name its old one: %s: %w", again, err)
 		}
 		return nil
 	}
@@ -964,7 +964,7 @@ func (m *Member) ChangeRelayWireGuard(ctx context.Context, admin ed25519.Private
 	}
 	for _, v := range set.Via {
 		if !slices.ContainsFunc(r.Relays, func(x network.Relay) bool { return x.WireGuard != nil && bytes.Equal(x.WireGuard.Key, v) }) {
-			return fmt.Errorf("the hubs new addresses start with name a hub key the network no longer has: %s", again)
+			return fmt.Errorf("the hubs new programs start with name a hub key the network no longer has: %s", again)
 		}
 	}
 	return nil

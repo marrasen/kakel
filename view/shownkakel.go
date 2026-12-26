@@ -13,7 +13,7 @@ import (
 )
 
 // Machines of one kakel (#354) in the Machines pane. A machine another
-// kakel shows stands under YOUR KAKELS, right after that kakel's card,
+// kakel shows stands under YOUR COMPUTERS, right after that kakel's card,
 // saying it is reached through it; its card greys out while the kakel
 // is away, and comes back as it returns. Machines a removed kakel left
 // stand grey under LEFT BY REMOVED KAKELS, each with Delete and Take
@@ -64,7 +64,7 @@ func (w *Window) leftOf(m machines.ID) (app.NetLeft, bool) {
 }
 
 // shownCard makes c the card of the machine sh another kakel shows: it
-// stands under YOUR KAKELS, says which kakel it is reached through, and
+// stands under YOUR COMPUTERS, says which kakel it is reached through, and
 // greys out while that kakel is away and the machine is not connected.
 func (w *Window) shownCard(c *cardInfo, sh app.NetShown) {
 	c.section = sectionKakels

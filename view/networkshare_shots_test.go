@@ -52,7 +52,7 @@ func TestShotsNetworkShare(t *testing.T) {
 	settle()
 	shot("before")
 	st.Asks = []app.Ask{{ID: 1, Title: "Move these kakels into your network?",
-		Text: "These kakels you saved have joined Home. Each one ticked moves to its card under Your kakels, " +
+		Text: "These kakels you saved have joined Home. Each one ticked moves to its card under Your computers, " +
 			"keeping its name, its folder and its kept tunnels, and is reached through the network from then on: no code, no fingerprint. " +
 			"A kakel connected now is connected again through the network.",
 		Ticks: []string{"Move attic to its card (it calls itself nas)"}, Ticked: []bool{true},

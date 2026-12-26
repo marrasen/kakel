@@ -63,7 +63,7 @@ func (b *Book) Shared() []Host {
 	return cloneHosts(b.shared)
 }
 
-// Own are the machines kept on this kakel only, the ones servers.json
+// Own are the machines kept on this computer only, the ones servers.json
 // holds, by name.
 func (b *Book) Own() []Host {
 	b.mu.Lock()
@@ -129,7 +129,7 @@ func CheckShared(h Host, shared []Host) error {
 	case IsShared(h.Via) && slices.ContainsFunc(shared, func(o Host) bool { return o.ID == h.Via }):
 		return nil
 	}
-	return fmt.Errorf("%q is shared with your kakels, so it can be reached only through a shared machine or one of your kakels, not through one kept on this kakel only", h.Name)
+	return fmt.Errorf("%q is shared with your computers, so it can be reached only through a shared machine or one of your computers, not through one kept on this computer only", h.Name)
 }
 
 // putSharedLocked saves h in place of the shared machine at i, through

@@ -2411,7 +2411,7 @@ func (s *Settings) saveLocked() error {
 	// but none is added or changed here.
 	for host, id := range sharedShells(s.have.ServerShells) {
 		if was, ok := s.oldShared[host]; !ok || was != id {
-			return fmt.Errorf("settings: will not write the settings %s: server %q is shared with your kakels, and its shell is kept in the network's folder", s.path, host)
+			return fmt.Errorf("settings: will not write the settings %s: server %q is shared with your computers, and its shell is kept in the network's folder", s.path, host)
 		}
 	}
 	s.have.Version = fileVersion

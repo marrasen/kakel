@@ -48,29 +48,29 @@ type netPorts struct {
 
 func newNetPorts() *netPorts {
 	n := &netPorts{theirs: widget.NewList(), mine: widget.NewList(),
-		none:     widget.NewFold(faintLabel("None of your other kakels offers a port."), true),
-		noneMine: widget.NewFold(faintLabel("This kakel offers no ports."), true),
+		none:     widget.NewFold(faintLabel("None of your other computers shares a program."), true),
+		noneMine: widget.NewFold(faintLabel("This computer shares no program yet."), true),
 		name:     ntField("Name, as T3 Code"), addr: ntField("Address, as 127.0.0.1:3773, or socks"),
 		problem: widget.NewLabel("")}
 	n.problem.Fades, n.problem.Color = true, widget.FieldErrorInk
 	n.problemFold = widget.NewFold(n.problem, false)
-	n.offer = widget.NewButton("Offer")
+	n.offer = widget.NewButton("Share")
 	n.offer.Icon = icon.Plus
 	n.offer.OnClick = func(u *gunim.UI) gunim.Intent { return n.add(u) }
 	offHead := widget.NewLabel(settings.EverythingName + " is off")
 	offHead.Face, offHead.Color = widget.BoldFont, widget.ToastWarningInk
-	offSays := widget.NewLabel("Your other kakels and your phones can't reach these ports until " + settings.EverythingName +
+	offSays := widget.NewLabel("Your other computers and your phones can't open these until " + settings.EverythingName +
 		" is on here: they come in through it.")
 	n.serve = widget.NewButton("Turn " + settings.EverythingName + " on")
 	n.serve.Icon = icon.Power
 	n.serve.OnClick = func(*gunim.UI) gunim.Intent { return app.TurnShare{ID: settings.EverythingID, On: true} }
 	n.off = widget.NewFold(ntColumn(offHead, offSays, buttons(n.serve)), false)
-	n.ssh = widget.NewButton("Offer this computer's SSH")
+	n.ssh = widget.NewButton("Share this computer's SSH")
 	n.ssh.Icon = icon.SquareTerminal
 	n.ssh.OnClick = func(*gunim.UI) gunim.Intent { return app.NetworkOfferSSH{} }
 	n.sshNote = newFormNote()
 	ssh := widget.Column(buttons(n.ssh),
-		faintLabel("It lets your other kakels, and phones you give an address for it, reach the SSH server here, at port 22. They still sign in to it."),
+		faintLabel("Other computers of yours can then use SSH to get into this one, and so can your phones if you add it under What your phones can open. They still sign in."),
 		n.sshNote.fold)
 	ssh.Cross, ssh.Gap, ssh.PartGaps = widget.CrossStretch, settingsDetail, true
 	n.sshFold = widget.NewFold(ssh, true)
@@ -82,8 +82,8 @@ func (n *netPorts) sections() []gunim.Node {
 	form := widget.Row(n.name, n.addr, n.offer).Grow(n.name, 1).Grow(n.addr, 1)
 	form.Cross, form.Gap = widget.CrossCenter, settingsButtons
 	return []gunim.Node{
-		section("Ports of your kakels", "Turn a port on to reach it on this computer, at 127.0.0.1.", n.none, n.theirs),
-		section("Ports this kakel offers", "Your other kakels can turn these on. Phones reach one only once it has an address under Phone addresses.",
+		section("Programs on your other computers", "A program turned on here opens on this computer as if it ran here, at 127.0.0.1.", n.none, n.theirs),
+		section("Programs this computer shares", "A program that runs here, as a web page, for your other computers to open. For your phones, add it under What your phones can open too.",
 			n.noneMine, n.mine, n.off, form, n.problemFold, n.sshFold),
 	}
 }
@@ -212,7 +212,7 @@ func (n *netPorts) newOfferRow() *offerRow {
 	r := &offerRow{name: widget.NewLabel(""), about: faintLabel("")}
 	r.name.Fades, r.about.Fades = true, true
 	r.about.Size = widget.CaptionSize
-	r.stop = widget.NewButton("Stop offering")
+	r.stop = widget.NewButton("Stop sharing")
 	r.stop.OnClick = func(*gunim.UI) gunim.Intent {
 		return app.NetworkOffer{Ports: slices.DeleteFunc(slices.Clone(n.offers), func(p netmember.Port) bool { return p.Name == r.port.Name })}
 	}
@@ -229,7 +229,7 @@ func (r *offerRow) show(p netmember.Port, u *gunim.UI) {
 	r.name.Text = p.Name
 	r.about.Text = p.Where()
 	r.about.Color = look.Faint
-	r.stop.Tooltip = "Stop offering " + p.Name + " to your other kakels"
+	r.stop.Tooltip = "Stop sharing " + p.Name + " with your other computers"
 	if u != nil {
 		u.Invalidate()
 	}

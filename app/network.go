@@ -202,7 +202,7 @@ type NetworkState struct {
 	Phones   []NetPhone
 	PhoneAdd *NetPhoneAdd
 	// PhoneMap is where phones reach the kakels' ports, and OfferSSH how
-	// Offer this computer's SSH stands.
+	// Share this computer's SSH stands.
 	PhoneMap NetPhoneMap
 	OfferSSH NetOfferSSH
 	// Secrets is how syncing the passwords, notes and SSH keys stands, as Settings ›
@@ -1094,7 +1094,7 @@ func (a *app) netRefresh(ctx context.Context, m *netmember.Member, c *relay.Netw
 		if a.net.info.Name == "" && name != "" {
 			// A kakel that recovered with the code learns the name late.
 			a.net.info.Name = name
-			log.Printf("network: the network is called %s, as its other kakels say", name)
+			log.Printf("network: the network is called %s, as its other computers say", name)
 		}
 		a.netSynced(c.Addr, rep, err)
 		a.netForkWaits(fork, forkOK)
@@ -1951,7 +1951,7 @@ func (a *app) networkRelayAdd(in NetworkRelayAdd) {
 			}
 			a.net.relaysAdded++
 			log.Printf("network: added the hub at %s, fingerprint %s", rl.Where(), relay.Fingerprint(rl.Pin))
-			a.worked("Added the hub at "+rl.Where(), "Your kakels use it too now, after the hubs before it.", "")
+			a.worked("Added the hub at "+rl.Where(), "Your computers use it too now, after the hubs before it.", "")
 		})
 }
 
@@ -1986,7 +1986,7 @@ func (a *app) networkHubLet(l relay.HubLine, where string) {
 			}
 			a.net.relaysAdded++
 			log.Printf("network: added the hub at %s, fingerprint %s", where, relay.Fingerprint(l.Pin))
-			a.worked("Added the hub at "+where, "Your kakels and phones use it too now, and the kakel that runs it is one of yours.", "")
+			a.worked("Added the hub at "+where, "Your computers and phones use it too now, and the kakel that runs it is one of yours.", "")
 		})
 }
 
@@ -1999,7 +1999,7 @@ func (a *app) networkRelayRemove(addr string) {
 	where := a.relayWhere(addr)
 	q := Ask{
 		Title: "Remove the hub at " + cleanName(where, 60) + "?",
-		Text: "Your kakels stop using it, and reach each other through the other hubs. " +
+		Text: "Your computers stop using it, and reach each other through the other hubs. " +
 			"The hub keeps what it holds until you wipe it.",
 		Yes: "Remove", No: "Keep it", Icon: "server",
 	}
@@ -2023,7 +2023,7 @@ func (a *app) networkRelayRemove(addr string) {
 						return
 					}
 					log.Printf("network: removed %s", what)
-					a.worked("Removed "+what, "Your kakels use the other hubs now.", "")
+					a.worked("Removed "+what, "Your computers use the other hubs now.", "")
 				})
 			a.showNetwork()
 		}
@@ -2037,7 +2037,7 @@ func (a *app) hubOffAsk(rl network.Relay) {
 	rm := &removal{m: a.net.m, addr: rl.Address, name: what, opened: a.net.roster, byCode: a.net.info.AdminItem == ""}
 	rm.q = Ask{
 		Title: "Remove " + cleanName(what, 60) + " as a hub?", Icon: "server",
-		Text: "Your kakels reach each other through the other hubs then. ",
+		Text: "Your computers reach each other through the other hubs then. ",
 		Yes:  "Remove", No: "Keep it", Wide: true, Later: AskPart{Prompt: "Recovery sheet"},
 	}
 	h := a.net.relays[rl.Address]

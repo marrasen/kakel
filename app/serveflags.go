@@ -106,7 +106,7 @@ func (s *serveOptions) flags(fs *flag.FlagSet) {
 	fs.BoolVar(&s.on, "serve", false,
 		"run as a service on a server with no screen: no window, Everything on through the relay;"+
 			" prints the link to connect with. In a network of kakels it needs no -relay or -port:"+
-			" your kakels reach it through the network's hubs, and directly at home")
+			" your computers reach it through the network's hubs, and directly at home")
 	fs.StringVar(&s.relay, "relay", "", "with -serve, the relay to serve through; the default relay when empty")
 	fs.IntVar(&s.port, "port", 0, "with -serve, listen on this port too, on every network")
 	fs.StringVar(&s.allow, "allow", "", "with -serve, let the keys in these .pub files connect, comma separated")
@@ -133,7 +133,7 @@ func (s *serveOptions) flags(fs *flag.FlagSet) {
 		})
 	fs.BoolVar(&s.home, "home", false,
 		"with -serve in a network, take each network this computer is on as home, as Settings › Network › Direct at home"+
-			" does: your kakels on the same LAN reach it directly, without the hub. A start without -home"+
+			" does: your computers on the same LAN reach it directly, without the hub. A start without -home"+
 			" takes away the marks -home made; marks made in Settings stay, and -home leaves a network"+
 			" Settings marked not home as it is")
 	fs.Func("use-port", "with -serve in a network, turn on a port another kakel offers, as 'nas/T3 Code': the kakel's name,"+
@@ -159,17 +159,17 @@ func (s *serveOptions) flags(fs *flag.FlagSet) {
 			" harm, as the hub's certificate decides. It is kept until -hub-at= takes it away",
 		func(v string) error { s.hubAt, s.hubAtSet = v, true; return nil })
 	fs.IntVar(&s.hub, "hub", 0,
-		"with -serve, run your network's hub on this UDP port, as 24873: your kakels and phones meet through it, and"+
+		"with -serve, run your network's hub on this UDP port, as 24873: your computers and phones meet through it, and"+
 			" need no TCP port. Forward the port on the router to this computer. With no network yet, it prints one line,"+
 			" kakelhub1., to paste into kakel on a laptop or desktop: Create a network, or Add a hub. That claims it,"+
 			" and makes this kakel one of yours")
 	fs.StringVar(&s.hubName, "hub-name", "",
-		"with -hub, the hub's public names or addresses, comma separated, as home.example.net: your kakels elsewhere"+
+		"with -hub, the hub's public names or addresses, comma separated, as home.example.net: your computers elsewhere"+
 			" reach it there. Claiming the hub puts them in the network")
 	fs.BoolVar(&s.hubTCP, "hub-tcp", false,
 		"with -hub, also listen on TCP at the hub's port, for kakels on networks that block UDP")
 	fs.StringVar(&s.show, "show", "",
-		"with -serve in a network, show these machines to your other kakels, comma separated: saved ones by name,"+
+		"with -serve in a network, show these machines to your other computers, comma separated: saved ones by name,"+
 			" or [user@]host[:port], saved first; they reach each through this kakel and sign in with their own keys."+
 			" Given or not, it is the whole list: a machine it no longer names stops being shown")
 }

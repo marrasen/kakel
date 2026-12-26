@@ -346,9 +346,9 @@ func (a *app) netLend(line, mode string) {
 		a.net.lend.mu.Unlock()
 		switch mode {
 		case lendAsk:
-			log.Printf("network: lends %s (%s) to your other kakels, asking each time", name, print)
+			log.Printf("network: lends %s (%s) to your other computers, asking each time", name, print)
 		case lendFree:
-			log.Printf("network: lends %s (%s) to your other kakels without asking", name, print)
+			log.Printf("network: lends %s (%s) to your other computers without asking", name, print)
 		default:
 			log.Printf("network: lends %s (%s) to nobody", name, print)
 		}

@@ -140,7 +140,9 @@ type NetPhoneAdd struct {
 // whether the phone reached that relay.
 type NetPhoneStep struct {
 	Label string
-	Done  bool
+	// Reaches is the hub the step's code leads to, by name.
+	Reaches string
+	Done    bool
 	// Code says it is a code's step, ticked as the phone gets in.
 	Code bool
 }
@@ -1230,7 +1232,7 @@ func (a *app) phoneAddState() *NetPhoneAdd {
 		out.Steps[0].Label = "Hubs"
 	}
 	if add.asksFor {
-		out.Steps = append([]NetPhoneStep{{Label: "For", Done: add.forPassed || add.forDone}}, out.Steps...)
+		out.Steps = append([]NetPhoneStep{{Label: "Programs", Done: add.forPassed || add.forDone}}, out.Steps...)
 		if add.forPassed || add.forDone {
 			out.At = 1
 		} else {
@@ -1243,10 +1245,12 @@ func (a *app) phoneAddState() *NetPhoneAdd {
 	if add.step == 0 {
 		out.Why = a.phoneWaits(add)
 	}
+	// first is the first step with a code.
+	first := len(out.Steps)
 	for i, pr := range add.relays {
 		name := a.phoneRelayName(pr.rl.Address)
 		if add.step == 0 && (add.hasCode(pr) || pr.state != phoneAway && pr.state != phoneNoWG && pr.state != phoneOtherKey && pr.state != phoneRefused) {
-			out.Steps = append(out.Steps, NetPhoneStep{Label: name})
+			out.Steps = append(out.Steps, NetPhoneStep{Label: name, Reaches: name})
 		}
 		l := a.phoneRelayLines(add, i, pr, name)
 		out.Again = out.Again || pr.state == phoneAway || pr.state == phoneNoWG || pr.state == phoneRefused || pr.state == phoneOtherKey || pr.state == phoneUnsigned && a.net.busy == "" ||
@@ -1254,7 +1258,15 @@ func (a *app) phoneAddState() *NetPhoneAdd {
 		out.Relays = append(out.Relays, l)
 	}
 	for i := range add.codes {
-		out.Steps = append(out.Steps, NetPhoneStep{Label: a.phoneCodeName(add, i+1), Done: add.reached[i+1], Code: true})
+		out.Steps = append(out.Steps, NetPhoneStep{Label: a.phoneCodeName(add, i+1), Reaches: a.phoneRelayName(add.codes[i].addr), Done: add.reached[i+1], Code: true})
+	}
+	hubs := map[string]bool{}
+	for _, s := range out.Steps[first:] {
+		hubs[s.Reaches] = true
+	}
+	if len(hubs) == 1 && out.Steps[first].Label == out.Steps[first].Reaches {
+		// The hub's name says nothing where there is no other to tell it from.
+		out.Steps[first].Label = "Code"
 	}
 	out.Steps = append(out.Steps, NetPhoneStep{Label: "Start page"})
 	if add.step > 0 {
@@ -1358,27 +1370,27 @@ func (a *app) phoneRelayLines(add *phoneAdding, i int, pr *phoneRelay, name stri
 	case o.ok:
 		out.Outside = NetPhoneLine{Text: fmt.Sprintf("%s answers on UDP %s from outside (%s tried it).", big, port, a.phoneRelayName(o.by)), Tone: "good"}
 	case o.alone:
-		out.Outside = NetPhoneLine{Text: "There is no other hub to try UDP " + port + " from outside. Try it on mobile data after.", Tone: "unsure"}
+		out.Outside = NetPhoneLine{Text: "kakel can't check from here whether the phone gets in over mobile data. Try that with its Wi-Fi off once you are done. The router must forward UDP port " + port + ".", Tone: "unsure"}
 	case o.away != "":
-		out.Outside = NetPhoneLine{Text: capital(o.away) + " can't be reached to try it from outside. Try it on mobile data after.", Tone: "unsure"}
+		out.Outside = NetPhoneLine{Text: capital(o.away) + " can't be reached now, so kakel can't check whether the phone gets in over mobile data. Try that with its Wi-Fi off once you are done.", Tone: "unsure"}
 	case o.noName:
 		out.Outside = NetPhoneLine{Text: "From outside, " + host + " has no address: check the name.", Tone: "bad"}
 	case !o.tried:
-		out.Outside = NetPhoneLine{Text: "kakel couldn't try " + name + " from outside: " + o.why + ". Try it on mobile data after.", Tone: "unsure"}
+		out.Outside = NetPhoneLine{Text: "kakel couldn't try " + name + " from outside: " + o.why + ". Try it on mobile data once you are done.", Tone: "unsure"}
 	default:
 		fix := "check the router forwards UDP " + port + " to the hub's box."
 		if i > 0 {
 			fix = "check the server's firewall lets UDP " + port + " in."
 		}
-		out.Outside = NetPhoneLine{Text: "From the internet, " + name + "'s tunnel can't be reached: " + fix +
-			" Until then the phone won't get in by it on mobile data.", Tone: "bad"}
+		out.Outside = NetPhoneLine{Text: "The phone can't get in to " + name + " from the internet: " + fix +
+			" Until then it doesn't work on mobile data.", Tone: "bad"}
 	}
 	h, homeToo := pr.here, ""
 	if pr.homeToo(add.show) {
 		// Some routers don't send a connection to the home's own name back
 		// in: the phone gets a second code, with the hub's address on the
 		// LAN.
-		homeToo = " The phone gets a second code, for the Wi-Fi at home."
+		homeToo = " The phone gets a second code, for use at home."
 	}
 	switch {
 	case !h.done && pr.waited:
@@ -1394,9 +1406,9 @@ func (a *app) phoneRelayLines(add *phoneAdding, i int, pr *phoneRelay, name stri
 	case !h.tried:
 		out.Here = NetPhoneLine{Text: "kakel couldn't try " + name + " from this Wi-Fi: " + h.why + "." + homeToo, Tone: "unsure"}
 	default:
-		says := "From this Wi-Fi, " + name + "'s tunnel can't be reached"
+		says := "From this Wi-Fi, " + name + " can't be reached by its public name"
 		if i == 0 && o.ok {
-			says += ": the router doesn't send it back in"
+			says += ", as with many routers"
 		}
 		says += "."
 		tone := "bad"

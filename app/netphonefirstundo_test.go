@@ -106,7 +106,7 @@ func (p phoneTest) forT3(t *testing.T) {
 // takes back the port it offered and the addresses it gave, and no more:
 // the port offered before stays.
 func TestAddAPhoneClosedTakesBackWhatItOffered(t *testing.T) {
-	for _, during := range []string{"Offering port 8080 to your kakels…", "Giving the phone its addresses…", "Adding pixel to the network…"} {
+	for _, during := range []string{"Sharing port 8080 with your computers…", "Giving the phone its addresses…", "Adding pixel to the network…"} {
 		t.Run(during, func(t *testing.T) {
 			p := phoneTestOn(t, false, func() netLaptop { return startHubLaptopAt(t, []string{"127.0.0.1"}) })
 			a := p.a
@@ -114,7 +114,7 @@ func TestAddAPhoneClosedTakesBackWhatItOffered(t *testing.T) {
 			a.handle(NetworkPhoneNext{Step: 0, Name: "pixel"})
 			waitFor(t, a, during, func() bool { return a.net.busy == during })
 			a.handle(NetworkPhoneDone{})
-			waitFor(t, a, "the page's work to end", func() bool { return p.said.has("this kakel no longer offers Port 8080") })
+			waitFor(t, a, "the page's work to end", func() bool { return p.said.has("this kakel no longer shares Port 8080") })
 			p.nothingLeft(t)
 			if len(a.net.roster.Phones) != 0 {
 				t.Fatalf("a phone is left: %+v", a.net.roster.Phones)
@@ -296,7 +296,7 @@ func TestThePortTypedIsOnThisComputer(t *testing.T) {
 }
 
 // The port of this computer's SSH, typed, is offered as SSH once it
-// answers there, as by Offer this computer's SSH.
+// answers there, as by Share this computer's SSH.
 func TestSSHTypedMustAnswer(t *testing.T) {
 	wasAt, wasOS, wasWithin := sshHere, sshHereOS, sshHereWithin
 	t.Cleanup(func() { sshHere, sshHereOS, sshHereWithin = wasAt, wasOS, wasWithin })

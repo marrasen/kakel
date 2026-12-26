@@ -197,12 +197,10 @@ func phoneHomeTunnel(tunnel string, n int) string {
 // phoneHomeWords says what the code at home of the hub called name is
 // for. tunnel is the name of its other tunnel.
 func phoneHomeWords(name, tunnel string, c phoneCodeAt) string {
-	host, _, _ := net.SplitHostPort(c.home)
 	if c.alone {
-		return capital(name) + " has no public name, so this code works on the Wi-Fi at home alone, where it reaches " + name + " at " + host + "."
+		return capital(name) + " has no public name, so this code works on the Wi-Fi at home only."
 	}
-	return "At home this phone may not reach " + name + " by its public name, so it gets a code of its own for home. " +
-		"Turn this tunnel on at home, and " + tunnel + " when you are out."
+	return "This second code is for when you are at home. Turn it on there, and " + tunnel + " when you are out."
 }
 
 // phoneHomeLines are the lines of the hub pr, called name, with no public
@@ -300,7 +298,7 @@ func phoneOtherPort(typed string) (string, error) {
 		case h == "::1":
 			host = h
 		default:
-			return "", fmt.Errorf("%q is not on this computer: type the number of a port here, as 8080. A port of another computer is offered by the kakel there", typed)
+			return "", fmt.Errorf("%q is not on this computer: type the number of a port here, as 8080. A port of another computer is shared by the kakel there", typed)
 		}
 		port = p
 	}
@@ -485,7 +483,7 @@ func (a *app) phoneForOffer(add *phoneAdding, port netmember.Port, picks []NetPh
 	own := a.phoneOwnPorts()
 	if slices.ContainsFunc(own, func(p netmember.Port) bool { return strings.EqualFold(p.Name, port.Name) }) {
 		// Offered by hand this moment: not this page's to take back.
-		a.netProblem("phone", fmt.Errorf("this kakel offers a port called %s by now: try again", port.Name))
+		a.netProblem("phone", fmt.Errorf("this kakel shares a program called %s by now: try again", port.Name))
 		return
 	}
 	if err := a.phoneForNoted(add, func(n *netmember.PhoneForNote) { n.Offer = &port }); err != nil {
@@ -493,16 +491,16 @@ func (a *app) phoneForOffer(add *phoneAdding, port netmember.Port, picks []NetPh
 		return
 	}
 	add.forWorks = true
-	a.net.busy = "Offering " + strings.ToLower(port.Name[:1]) + port.Name[1:] + " to your kakels…"
+	a.net.busy = "Sharing " + strings.ToLower(port.Name[:1]) + port.Name[1:] + " with your computers…"
 	if atSSHHere(port.Addr) {
-		a.net.busy = "Offering SSH to your kakels…"
+		a.net.busy = "Sharing SSH with your computers…"
 	}
 	a.netOfferThen(append(own, port), func() {
 		a.net.busy, add.forWorks = "", false
 		_, ok := a.phonePort(a.net.info.Device, port.Name)
 		if !ok && a.net.adding == add {
 			// netOfferThen said why, and logged it.
-			a.netProblem("phone", fmt.Errorf("couldn't offer %s to your kakels", port.Name))
+			a.netProblem("phone", fmt.Errorf("couldn't share %s with your computers", port.Name))
 		}
 		if !ok || a.net.adding != add || add.step != 0 {
 			a.phoneForUndo(add)
@@ -551,7 +549,7 @@ func (a *app) phoneForMap(picks []NetPhonePick, offer *netmember.Port) (phoneFor
 			if in {
 				on = a.netKakelName(d)
 			}
-			return none, fmt.Errorf("%s no longer offers %s: pick another", on, p.Port)
+			return none, fmt.Errorf("%s no longer shares %s: pick another", on, p.Port)
 		}
 		if slices.ContainsFunc(out.addrs, func(pa network.PhoneAddr) bool { return pa.Device == p.Kakel && pa.Port == p.Port }) {
 			continue

@@ -133,7 +133,7 @@ func (s *Server) answerAgent(c *Client, req *ssh.Request) bool {
 	case reqAgent:
 		if c.seat != nil {
 			if req.WantReply {
-				_ = req.Reply(false, []byte("only your own kakels forward their SSH agent here"))
+				_ = req.Reply(false, []byte("only your own computers forward their SSH agent here"))
 			}
 			return true
 		}

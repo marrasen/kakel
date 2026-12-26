@@ -87,10 +87,10 @@ var removeCarryWait = 10 * time.Second
 // role, may already have read and reached, and what removing it does.
 // carried are the keys carried into its vault.
 func removeWords(name string, role network.Role, carried []carriedRec) string {
-	could := "open windows on your kakels with Everything, and sign in to the shared machines that let it in"
+	could := "open windows on your computers with Everything, and sign in to the shared machines that let it in"
 	if role == network.RoleServer {
 		could = "sign in to the shared machines it was let into, use your SSH agent while you were connected to it with forwarding on, " +
-			"sign in with a key lent to it without asking or for 10 minutes, and use the ports of your kakels it turned on"
+			"sign in with a key lent to it without asking or for 10 minutes, and use the ports of your computers it turned on"
 	}
 	s := fmt.Sprintf("%s could see your shared settings: your machines, their addresses, users, folders and host keys. "+
 		"It could %s. What it copied, it keeps, removed or not.\n\n", name, could)
@@ -378,7 +378,7 @@ func (a *app) networkLeave() {
 // leaveWords is what leaving the network called name means, r its roster, nil
 // when that isn't known. ends says that nothing is left of the network then.
 func (a *app) leaveWords(name string, r *network.Roster) (text string, ends bool) {
-	parts := []string{"Removes this kakel's copy of " + name + " and its keys from this computer. Windows open on your other kakels are closed. " +
+	parts := []string{"Removes this kakel's copy of " + name + " and its keys from this computer. Windows open on your other computers are closed. " +
 		"To come back, join with a new invite."}
 	say := func(s string) { parts = append(parts, s) }
 	if r != nil {
@@ -409,7 +409,7 @@ func (a *app) leaveWords(name string, r *network.Roster) (text string, ends bool
 			say("The hub on this computer is removed too, and with it every way through it.")
 		}
 		if listed && laptops {
-			say("Your other kakels still list this one: remove it there too.")
+			say("Your other computers still list this one: remove it there too.")
 		}
 		if last && !only {
 			say("This is the last laptop or desktop in " + name + ": after this, only your recovery sheet can change the network.")
@@ -671,7 +671,7 @@ func (a *app) networkReplaceKeys() {
 		Title: "Replace this kakel's keys?",
 		Text: "kakel makes new keys for this kakel, and a new admin key, and signs them into the roster in place of the old. " +
 			"The old ones are refused from then on, and the network's data key is replaced too. " +
-			"Your other kakels follow with no question; windows open between them connect again.",
+			"Your other computers follow with no question; windows open between them connect again.",
 		Yes: "Replace keys", Icon: "key-round",
 	}
 	go func() {
@@ -781,7 +781,7 @@ func (a *app) networkReplaceRelayCert(addr string) {
 	q := Ask{
 		Title: "Replace the certificate of the hub at " + a.relayWhere(addr) + "?",
 		Text: "The hub makes a new certificate, and this kakel signs its fingerprint into the roster in place of the old. " +
-			"Your kakels follow with no question. The old certificate keeps answering until every kakel has moved, or a week has passed.",
+			"Your computers follow with no question. The old certificate keeps answering until every kakel has moved, or a week has passed.",
 		Yes: "Replace certificate", Icon: "refresh-cw",
 	}
 	go func() {

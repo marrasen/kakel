@@ -180,7 +180,7 @@ func (a *app) netPortsKnow(changed bool) {
 		switch {
 		case !ok:
 			a.netPortClose(k, "")
-			log.Printf("network: %s no longer offers %s; it closed here", a.netPortKakelName(k.kakel), k.name)
+			log.Printf("network: %s no longer shares %s; it closed here", a.netPortKakelName(k.kakel), k.name)
 		case q == run.port:
 		case q.Local() != run.port.Local() || q.SOCKS != run.port.SOCKS:
 			a.netPortClose(k, "")
@@ -360,7 +360,7 @@ func (a *app) netPort(k portKey, on bool) {
 	delete(a.net.ports.problems, k)
 	if on {
 		if _, ok := a.netPortOffered(k); !ok {
-			a.failed("Couldn't turn "+k.name+" on", a.netPortKakelName(k.kakel)+" doesn't offer it any more.")
+			a.failed("Couldn't turn "+k.name+" on", a.netPortKakelName(k.kakel)+" doesn't share it any more.")
 			return
 		}
 		if !a.netPortOpen(k) {
@@ -386,7 +386,7 @@ func (a *app) netPortAtStart(k portKey, at bool) {
 	} else if q, ok := a.netPortOffered(k); ok {
 		port = q
 	} else if at {
-		a.failed("Couldn't keep whether "+k.name+" opens at start", a.netPortKakelName(k.kakel)+" doesn't offer it any more.")
+		a.failed("Couldn't keep whether "+k.name+" opens at start", a.netPortKakelName(k.kakel)+" doesn't share it any more.")
 		return
 	}
 	c := netmember.ChoiceFor(k.kakel, port, at)
@@ -535,7 +535,7 @@ func (a *app) netOffer(ports []netmember.Port) { a.netOfferThen(ports, func() {}
 func (a *app) netOfferThen(ports []netmember.Port, done func()) {
 	m := a.net.m
 	if m == nil || !m.Joined() {
-		a.failed("Couldn't offer the ports", errNotInNetwork.Error())
+		a.failed("Couldn't share the programs", errNotInNetwork.Error())
 		done()
 		return
 	}
@@ -551,7 +551,7 @@ func (a *app) netOfferThen(ports []netmember.Port, done func()) {
 			return
 		}
 		if err != nil {
-			a.failed("Couldn't offer the ports", err.Error())
+			a.failed("Couldn't share the programs", err.Error())
 			return
 		}
 		a.netOwnStore(&ports)

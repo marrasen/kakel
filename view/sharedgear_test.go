@@ -23,7 +23,7 @@ import (
 const sharedTestID = remote.SharedPrefix + "0123456789abcdef0123456789abcdef"
 
 // sharedState is a window of a kakel in a network, as an admin, with
-// picard kept on this kakel only and nas shared with the others.
+// picard kept on this computer only and nas shared with the others.
 func sharedState() app.State {
 	st := kakelsState(time.Now())
 	st.Network.Shares = true
@@ -76,13 +76,13 @@ func TestTheGearOffersToShare(t *testing.T) {
 	}
 	picard.chips[chipGear].OnClick(lastUI)
 	frames(2)
-	if got := labels(picard); !slices.Equal(got, []string{"Settings", "Your kakels", "Share with your kakels", "Show to your kakels"}) {
+	if got := labels(picard); !slices.Equal(got, []string{"Settings", "Your computers", "Share with your computers", "Show to your computers"}) {
 		t.Fatalf("picard's gear menu is %q", got)
 	}
 	drainIntents()
 	picard.menu.OnPick(2, lastUI)
 	if sent := sentIntents(); !slices.Contains(sent, any(app.ShareMachine{Machine: "a1b2c3d4e5f60718"})) {
-		t.Errorf("Share with your kakels sent %#v", sent)
+		t.Errorf("Share with your computers sent %#v", sent)
 	}
 	settle()
 	picard.chips[chipGear].OnClick(lastUI)
@@ -90,12 +90,12 @@ func TestTheGearOffersToShare(t *testing.T) {
 	drainIntents()
 	picard.menu.OnPick(3, lastUI)
 	if sent := sentIntents(); !slices.Contains(sent, any(app.ShowToKakels{Machine: "a1b2c3d4e5f60718"})) {
-		t.Errorf("Show to your kakels sent %#v", sent)
+		t.Errorf("Show to your computers sent %#v", sent)
 	}
 	settle()
 	nas.chips[chipGear].OnClick(lastUI)
 	frames(2)
-	if got := labels(nas); !slices.Equal(got, []string{"Settings", "Your kakels", "Keep on this kakel only", "Forget host key on all kakels"}) {
+	if got := labels(nas); !slices.Equal(got, []string{"Settings", "Your computers", "Keep on this computer only", "Forget host key on all computers"}) {
 		t.Fatalf("nas's gear menu is %q", got)
 	}
 	nas.closeMenu(lastUI)
@@ -107,7 +107,7 @@ func TestTheGearOffersToShare(t *testing.T) {
 	settle()
 	picard.chips[chipGear].OnClick(lastUI)
 	frames(2)
-	if got := labels(picard); !slices.Equal(got, []string{"Settings", "Your kakels", "Show to your kakels"}) {
+	if got := labels(picard); !slices.Equal(got, []string{"Settings", "Your computers", "Show to your computers"}) {
 		t.Fatalf("picard's gear menu, not sharing, is %q", got)
 	}
 	picard.closeMenu(lastUI)
@@ -175,8 +175,8 @@ func TestTheShareOfferTicks(t *testing.T) {
 
 // shareOffer is the question a kakel asks once its network is made.
 func shareOffer() app.Ask {
-	return app.Ask{ID: 7, Title: "Share these with your kakels?",
-		Text:  "These machines are kept on this kakel only. Each one ticked is shared with every kakel in Home, with its folder and profiles. Key files and passwords stay on this kakel.",
+	return app.Ask{ID: 7, Title: "Share these with your computers?",
+		Text:  "These machines are kept on this computer only. Each one ticked is shared with every kakel in Home, with its folder and profiles. Key files and passwords stay on this kakel.",
 		Ticks: []string{"Share picard (marcus@picard.example)", "Share web (web.example)"}, Ticked: []bool{true, true},
 		Yes: "Share Ticked", No: "Not Now", Icon: "share-2"}
 }

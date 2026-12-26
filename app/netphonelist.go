@@ -491,7 +491,7 @@ func (a *app) phoneRename(id string) {
 	}
 	name := a.phoneNameOf(id)
 	go a.phoneRenameAsk(id, name, Ask{Title: "Rename " + name, Prompts: []string{"Name, as pixel"}, Values: []string{name}, Yes: "Rename", Icon: "smartphone",
-		Text: "The name is for your kakels. The phone itself, and its tunnels, stay as they are."})
+		Text: "The name is for your computers. The phone itself, and its tunnels, stay as they are."})
 }
 
 func (a *app) phoneRenameAsk(id, was string, q Ask) {
@@ -937,7 +937,7 @@ func (a *app) phoneTakeOff(m *netmember.Member, admin ed25519.PrivateKey, id, na
 		}
 		if behind != nil {
 			// The clean-up takes its key out once no relay has the phone.
-			a.failed(name+"'s key still works on a hub", phoneBehindWords(behind)+" Until it does, "+name+" can connect there, but your kakels refuse it once they know it was removed.")
+			a.failed(name+"'s key still works on a hub", phoneBehindWords(behind)+" Until it does, "+name+" can connect there, but your computers refuse it once they know it was removed.")
 			return
 		}
 		a.phoneItemsOff(name, a.phoneOldItems(id, ""))

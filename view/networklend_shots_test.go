@@ -44,8 +44,8 @@ func TestShotsNetworkLend(t *testing.T) {
 			{ID: "d2", Name: "desktop", Role: "admin", Online: true}},
 		Relays: []app.NetRelay{{Address: "home.example.net:7443", Fingerprint: "SHA256:mSpdUgWJFCZfN7RyHDwUnfZY1Sv2zgT3YPtyhmjZgjk",
 			Reached: true, Sync: "Synced", SyncTone: "synced"}}}
-	agentKey := app.NetLendKey{Line: "ssh-ed25519 AAAA1 marcus@laptop", Fingerprint: "SHA256:q1Xb9uQ0cR2v7Lk3mWnZ8pYt4sJ6hG5fD1aE0oI9uT8",
-		Type: "ssh-ed25519", Comment: "marcus@laptop", Here: true}
+	agentKey := app.NetLendKey{Line: "ssh-ed25519 AAAA1 robin@laptop", Fingerprint: "SHA256:q1Xb9uQ0cR2v7Lk3mWnZ8pYt4sJ6hG5fD1aE0oI9uT8",
+		Type: "ssh-ed25519", Comment: "robin@laptop", Here: true}
 	fileKey := app.NetLendKey{Line: "ssh-rsa AAAA2 github", Fingerprint: "SHA256:Zt3Kp8wQ1nR5vX7cB2mL9yH4jF6dS0aG1eU3oI8tY2q",
 		Type: "ssh-rsa", Comment: "github", File: "~/.ssh/id_github", Here: true}
 	desktop := app.NetCarryKakel{Device: "d2", Name: "desktop", Keys: []app.NetCarryKey{

@@ -1079,7 +1079,7 @@ func emptyWait(ctx context.Context, rc *relay.NetworkClient, rl network.Relay, d
 		if err != nil {
 			if !door && !relay.KeyRefused(err) {
 				return pull, fmt.Errorf("the hub at %s didn't answer over TCP. Check the address and the fingerprint. "+
-					"If it takes your kakels over UDP alone, give its UDP port and its door key, kept in the file door_key in the hub's -dir: %w",
+					"If it takes your computers over UDP alone, give its UDP port and its door key, kept in the file door_key in the hub's -dir: %w",
 					rl.Where(), err)
 			}
 			if !relay.KeyRefused(err) {

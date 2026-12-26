@@ -21,9 +21,9 @@ import (
 func staysAsk() app.Ask {
 	return app.Ask{ID: 41, Title: "Remove robin-laptop from Home?", Yes: "Remove", No: "Cancel", Danger: true, Wide: true, Stays: true,
 		Text: "Until now robin-laptop could read your network's shared settings: the machines, their addresses, users, folders and host keys. " +
-			"It could open windows with Everything on your kakels, and sign in to the shared machines that know its key. " +
+			"It could open windows with Everything on your computers, and sign in to the shared machines that know its key. " +
 			"It may have copied any of that, and keeps what it copied: removing it can't take that back.\n\n" +
-			"Once removed, the hub refuses it, your kakels hang up on it, and what changes after is sealed with a new key it never gets. " +
+			"Once removed, the hub refuses it, your computers hang up on it, and what changes after is sealed with a new key it never gets. " +
 			"Its key is taken off the shared machines this kakel reaches, and a forwarded SSH agent no longer answers it. " +
 			"Its admin key can't change who is in the network any more.",
 		Facts: []app.AskFact{{Label: "Device key", Name: "SHA256:8dKq1m…", Note: "robin-laptop, a laptop or desktop"}},

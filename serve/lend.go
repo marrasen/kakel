@@ -115,7 +115,7 @@ func (s *Server) answerCarry(c *Client, req *ssh.Request) bool {
 	var err error
 	switch {
 	case c.seat != nil:
-		err = errors.New("only your own kakels carry keys here")
+		err = errors.New("only your own computers carry keys here")
 	case s.cfg.Carry == nil:
 		err = errors.New("this kakel keeps no carried keys")
 	case ssh.Unmarshal(req.Payload, &want) != nil || want.Op != CarryPut && want.Op != CarryDrop ||
@@ -136,7 +136,7 @@ func (s *Server) answerCarry(c *Client, req *ssh.Request) bool {
 func (s *Server) runLend(ctx context.Context, nch ssh.NewChannel, c *Client) {
 	switch {
 	case c.seat != nil:
-		_ = nch.Reject(ssh.Prohibited, "only your own kakels borrow keys here")
+		_ = nch.Reject(ssh.Prohibited, "only your own computers borrow keys here")
 		return
 	case s.cfg.Lend == nil:
 		_ = nch.Reject(ssh.Prohibited, "this kakel lends no keys")

@@ -33,7 +33,7 @@ func kakelsState(now time.Time) app.State {
 	return withDefaults(st)
 }
 
-// The kakels of the network stand under YOUR KAKELS, after this
+// The kakels of the network stand under YOUR COMPUTERS, after this
 // computer and before the folders: each with its role, online or when it
 // was last seen, Open Window, and a chip saying the path while it is
 // online. A kakel going away fades its dot rather than switching it.
@@ -47,8 +47,8 @@ func TestYourKakelsCards(t *testing.T) {
 	for _, g := range win.cards.groups {
 		groups = append(groups, g.key+" "+g.title)
 	}
-	if len(groups) < 2 || groups[0] != groupHere+" THIS COMPUTER" || groups[1] != groupKakels+" YOUR KAKELS" {
-		t.Fatalf("YOUR KAKELS is not after this computer: %q", groups)
+	if len(groups) < 2 || groups[0] != groupHere+" THIS COMPUTER" || groups[1] != groupKakels+" YOUR COMPUTERS" {
+		t.Fatalf("YOUR COMPUTERS is not after this computer: %q", groups)
 	}
 	desk, nas := win.cards.cards[machines.NetID("d2")], win.cards.cards[machines.NetID("d3")]
 	if desk == nil || nas == nil {
@@ -155,7 +155,7 @@ func TestRemoveFromNetworkInTheMenu(t *testing.T) {
 	}
 }
 
-// TestShotsKakels writes the Machines pane with YOUR KAKELS, and frames
+// TestShotsKakels writes the Machines pane with YOUR COMPUTERS, and frames
 // of a kakel going away and another coming online: run with KAKEL_SHOTS
 // and DISPLAY set, as TestShots is.
 func TestShotsKakels(t *testing.T) {
@@ -206,9 +206,9 @@ func TestShotsKakels(t *testing.T) {
 		// It asks first, and says plainly what the desktop could read.
 		st.Asks = []app.Ask{{ID: 1, Title: "Remove desktop-win from Home?",
 			Text: "Until now desktop-win could read your network's shared settings: the machines, their addresses, users, folders and host keys. " +
-				"It could open windows with Everything on your kakels, and sign in to the shared machines that know its key. " +
+				"It could open windows with Everything on your computers, and sign in to the shared machines that know its key. " +
 				"It may have copied any of that, and keeps what it copied: removing it can't take that back.\n\n" +
-				"Once removed, the hub refuses it, your kakels hang up on it, and what changes after is sealed with a new key it never gets. " +
+				"Once removed, the hub refuses it, your computers hang up on it, and what changes after is sealed with a new key it never gets. " +
 				"Its admin key can't change who is in the network any more.",
 			Facts: []app.AskFact{{Label: "Device key", Name: "SHA256:9fQx2Lm…", Note: "desktop-win, a laptop or desktop"}},
 			Yes:   "Remove", No: "Cancel", Danger: true}}
@@ -566,7 +566,7 @@ func TestTheKakelRowsInSettingsHaveTheCardsMenu(t *testing.T) {
 			rows[r.name.Text] = r
 		}
 	})
-	me, desk, nas := rows["laptop · this kakel"], rows["desktop-win"], rows["nas"]
+	me, desk, nas := rows["laptop · this computer"], rows["desktop-win"], rows["nas"]
 	if me == nil || desk == nil || nas == nil {
 		t.Fatalf("the rows are %v", slices.Collect(maps.Keys(rows)))
 	}

@@ -253,7 +253,7 @@ func TestAPortPickedIsWithdrawn(t *testing.T) {
 	}
 	for what, ports := range map[string][]app.NetPhonePort{"the port": all[1].Ports[1:], "every port of the kakel": nil} {
 		with(ports...)
-		const want = "Desktop no longer offers T3 Code."
+		const want = "Desktop no longer shares T3 Code."
 		if f.on != "d2" || f.of != "T3 Code" || !f.stopsIn.Open() || !strings.Contains(f.stops.Text, want) {
 			t.Fatalf("%s gone: %q on %q, saying %q", what, f.of, f.on, f.stops.Text)
 		}

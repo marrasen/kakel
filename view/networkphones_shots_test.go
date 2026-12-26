@@ -102,7 +102,7 @@ func TestShotsNetworkPhones(t *testing.T) {
 	home.Outside = app.NetPhoneLine{Text: "Home answers on UDP 51820 from outside (picard tried it).", Tone: "good"}
 	add.Relays = relays(home, picard)
 	show("2-outside-answers")
-	home.Here = app.NetPhoneLine{Text: "From this Wi-Fi, home's tunnel can't be reached: the router doesn't send it back in. On this Wi-Fi the phone will need picard.", Tone: "bad"}
+	home.Here = app.NetPhoneLine{Text: "From this Wi-Fi, home can't be reached by its public name, as with many routers. On this Wi-Fi the phone will need picard.", Tone: "bad"}
 	picard.Outside = app.NetPhoneLine{Text: "Picard answers on UDP 51820 from outside (home tried it).", Tone: "good"}
 	picard.Here = app.NetPhoneLine{Text: "Picard also answers from this Wi-Fi.", Tone: "good"}
 	add.Relays, add.Again = relays(home, picard), true
@@ -257,7 +257,7 @@ func phoneAsks() []app.Ask {
 			Text: "Its old key stops working on both hubs at once, and its WireGuard tunnels go dead. kakel then shows its new codes, to scan with the phone. " +
 				"It keeps its address, and reaches the same services.\n\nFrom then on this kakel keeps its key, and shows its codes."},
 		{Title: "Rename pixel", Yes: "Rename", Icon: "smartphone", Prompts: []string{"Name, as pixel"}, Values: []string{"pixel"},
-			Text: "The name is for your kakels. The phone itself, and its tunnels, stay as they are."},
+			Text: "The name is for your computers. The phone itself, and its tunnels, stay as they are."},
 		{Title: "Use picard's new WireGuard key?", Yes: "Use the new key", Icon: "key-round",
 			Text: "It runs WireGuard with another key than the network has for it, so no phone gets in by it. That is so after its folder was lost or replaced. " +
 				"If you didn't change anything on it, find out why first: whoever holds the new key reads what phones send through it.\n\n" +
@@ -294,11 +294,11 @@ func TestShotsPhoneFirst(t *testing.T) {
 	publish(st)
 	settle()
 	home := app.NetPhoneRelay{Address: "hub-3fa29c01.invalid:1", Name: "home",
-		Outside: app.NetPhoneLine{Text: "There is no other relay to try UDP 24873 from outside. Try it on mobile data after.", Tone: "unsure"},
-		Here:    app.NetPhoneLine{Text: "From this Wi-Fi, home's tunnel can't be reached. The phone gets a second code, for the Wi-Fi at home.", Tone: "unsure"}}
+		Outside: app.NetPhoneLine{Text: "kakel can't check from here whether the phone gets in over mobile data. Try that with its Wi-Fi off once you are done. The router must forward UDP port 24873.", Tone: "unsure"},
+		Here:    app.NetPhoneLine{Text: "From this Wi-Fi, home can't be reached by its public name. The phone gets a second code, for use at home.", Tone: "unsure"}}
 	// The app knows of the code at home once the phone is added: its step
 	// comes with the first code.
-	steps := []app.NetPhoneStep{{Label: "For"}, {Label: "Name"}, {Label: "home"}, {Label: "Start page"}}
+	steps := []app.NetPhoneStep{{Label: "Programs"}, {Label: "Name"}, {Label: "Code"}, {Label: "Start page"}}
 	add := app.NetPhoneAdd{Seq: 1, Title: "Add a phone", Steps: steps, Relays: []app.NetPhoneRelay{home},
 		For: &app.NetPhoneFor{Ports: []app.NetPhoneForPort{
 			{Kakel: "d1", Port: "T3 Code", Label: "T3 Code on laptop", Where: "127.0.0.1:3773"},
@@ -316,12 +316,12 @@ func TestShotsPhoneFirst(t *testing.T) {
 	add.For, add.At, add.Steps[0].Done = nil, 1, true
 	show("3-name")
 	add.Step, add.At, add.Name, add.Steps[1].Done = 1, 2, "pixel", true
-	add.Steps = []app.NetPhoneStep{add.Steps[0], add.Steps[1], {Label: "home", Code: true}, {Label: "At home", Code: true}, {Label: "Start page"}}
+	add.Steps = []app.NetPhoneStep{add.Steps[0], add.Steps[1], {Label: "Code", Code: true}, {Label: "At home", Code: true}, {Label: "Start page"}}
 	add.Code = app.NetPhoneCode{Text: testPhoneCode("home"), Relay: "home", Tunnel: "home", Carries: []string{"T3 Code on laptop"}}
 	show("4-code-and-at-home-arrives")
 	add.Step, add.At = 2, 3
 	add.Code = app.NetPhoneCode{Text: testPhoneCode("192.168.1.20"), Relay: "home", Tunnel: "home-at-home", Carries: []string{"T3 Code on laptop"},
-		Home: "At home this phone may not reach home by its public name, so it gets a code of its own for home. Turn this tunnel on at home, and home when you are out."}
+		Home: "This second code is for when you are at home. Turn it on there, and home when you are out."}
 	show("5-code-at-home")
 	add.Code.Reached, add.Steps[3].Done = true, true
 	show("6-tick-at-home")

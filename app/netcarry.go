@@ -388,7 +388,7 @@ func (a *app) netCarry(in NetworkCarry) {
 		a.showNetwork()
 		return
 	case !a.netAdmin():
-		a.failed(what, "Only a laptop or desktop in your network carries keys to your kakels.")
+		a.failed(what, "Only a laptop or desktop in your network carries keys to your computers.")
 		a.showNetwork()
 		return
 	case in.Device == a.net.info.Device:

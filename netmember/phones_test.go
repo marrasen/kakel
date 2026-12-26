@@ -432,7 +432,7 @@ func TestPhoneAddrsChangedMeanwhile(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := laptop.SetPhoneAddrs(ctx, admin, read, []network.PhoneAddr{entry("10.98.99.2:3773", dev, "T3 Code", home)})
-	if err == nil || !strings.Contains(err.Error(), "changed the phone addresses meanwhile") {
+	if err == nil || !strings.Contains(err.Error(), "changed what phones can open meanwhile") {
 		t.Fatalf("saving over another admin's change: %v", err)
 	}
 	if got := rosterOf(t, laptop).PhoneAddrs; len(got) != 1 || !samePhoneAddr(got[0], other) {

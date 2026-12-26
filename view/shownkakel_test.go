@@ -25,7 +25,7 @@ func shownState(now time.Time) app.State {
 }
 
 // A machine a kakel shows stands right after that kakel's card under
-// YOUR KAKELS, saying it is reached through it, and greys out while the
+// YOUR COMPUTERS, saying it is reached through it, and greys out while the
 // kakel is away; it fades back as the kakel comes online. What a
 // removed kakel left stands grey under LEFT BY REMOVED KAKELS, its menu
 // offering Take Over and Delete.

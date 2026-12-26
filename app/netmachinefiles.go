@@ -162,7 +162,7 @@ func (a *app) putServerShell(id, profile string) error {
 			// Never in settings.json: an older kakel refuses the whole
 			// file over a shared machine's shell. One not read yet, or
 			// shared no longer, has nowhere to keep it.
-			err := fmt.Errorf("%s is not among the machines shared with your kakels here, so its shell can't be kept", id)
+			err := fmt.Errorf("%s is not among the machines shared with your computers here, so its shell can't be kept", id)
 			log.Printf("network: keep the shell of a shared machine: %v", err)
 			return err
 		}
@@ -419,10 +419,10 @@ func (a *app) netMoveFilesOut() {
 		rec := sm.Rec
 		// The user didn't ask for it, so a failure is logged, not said:
 		// the folders stay in settings.json, and still show.
-		a.netWriteOr("keep the folders of "+name+" for your kakels", func(m *netmember.Member) error {
+		a.netWriteOr("keep the folders of "+name+" for your computers", func(m *netmember.Member) error {
 			return m.WriteShared(rec, network.KindMachine, body)
 		}, func() {
-			log.Printf("network: moved where the files of %s open and its locations from settings.json to its record, for your kakels", name)
+			log.Printf("network: moved where the files of %s open and its locations from settings.json to its record, for your computers", name)
 			drop()
 		}, func(err error) {
 			log.Printf("network: couldn't move the folders of %s from settings.json to its record, so they stay there until kakel starts again: %v", name, err)

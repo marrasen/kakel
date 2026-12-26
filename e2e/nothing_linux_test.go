@@ -1157,7 +1157,7 @@ func (d *newcomer) machine() {
 	if !d.holdsMachine(k) {
 		k.command(d.dw, "Go to Machines")
 		d.click(k, d.dw, "#353", sharedMachine+"'s gear menu", starting("button", "Settings for "+sharedMachine))
-		d.click(k, d.dw, "#353", "Share with your kakels", named("menu item", "Share with your kakels"))
+		d.click(k, d.dw, "#353", "Share with your computers", named("menu item", "Share with your computers"))
 	}
 	for _, k := range []*kakel{k, d.laptop, d.office, d.server} {
 		d.awaitNet(k, "#462", sharedMachine+" shared", longest, func() string {
@@ -1347,7 +1347,7 @@ func (d *newcomer) phone() {
 	np := d.networkPane(l, d.lw)
 	d.click(l, np, at, "Add a phone…", named("button", "Add a phone…"))
 	d.asksNothing(l, at)
-	d.needs(l, np, at, "what the phone is for", saying("A phone opens web pages and SSH on your computers"))
+	d.needs(l, np, at, "what the phone is for", saying("What should the phone be able to open?"))
 	d.click(l, np, at, portName+", to pick", checked(portName, false))
 	d.next(l, np, at)
 	p := &phones{day: d.day}

@@ -361,13 +361,13 @@ func (k shownKeys) Known(string) []ssh.PublicKey { return k.keys }
 // Learned implements remote.SharedHostKeys: only the showing kakel
 // writes its record.
 func (k shownKeys) Learned(hostname string, key ssh.PublicKey) {
-	log.Printf("network: took the %s host key of %s here; only %s keeps the keys of the machines it shows for your other kakels", key.Type(), hostname, k.kakel)
+	log.Printf("network: took the %s host key of %s here; only %s keeps the keys of the machines it shows for your other computers", key.Type(), hostname, k.kakel)
 }
 
 // ChangedFix implements remote.KeyFixer: the showing kakel knows the
 // machine's key.
 func (k shownKeys) ChangedFix() string {
-	return "If the machine was rebuilt, connect to it on " + k.kakel + " and take its new key there; " + k.kakel + " then gives it to your other kakels"
+	return "If the machine was rebuilt, connect to it on " + k.kakel + " and take its new key there; " + k.kakel + " then gives it to your other computers"
 }
 
 // shownDial is how a stream to the shown machine id goes out from the
@@ -398,7 +398,7 @@ func (a *app) dialShown(ctx context.Context, rec string) (net.Conn, error) {
 			log.Printf("network: carrying a stream to %s (%s) for another kakel of yours", h.Name, hostKeyName(h))
 			return hostKeyName(h), nil
 		}
-		return "", errors.New("this kakel doesn't show that machine to your kakels any more")
+		return "", errors.New("this kakel doesn't show that machine to your computers any more")
 	})
 	if err != nil {
 		return nil, err
@@ -428,7 +428,7 @@ func showable(h remote.Host) error {
 	case h.Window || h.Code != "":
 		return fmt.Errorf("%s is another kakel: it joins your network as a kakel of its own", h.Name)
 	case h.Via != "":
-		return fmt.Errorf("%s is reached through another machine: only a machine this kakel reaches itself can be shown to your kakels", h.Name)
+		return fmt.Errorf("%s is reached through another machine: only a machine this kakel reaches itself can be shown to your computers", h.Name)
 	}
 	return nil
 }
@@ -439,7 +439,7 @@ func (a *app) shownBodyOf(h remote.Host) shownBody {
 	b := shownBody{Machine: h.ID, Name: h.Name, Address: h.Address, Port: h.Port, User: h.User}
 	keys, err := a.knownHostKeys(hostKeyName(h))
 	if err != nil {
-		log.Printf("network: read the host keys of %s to show it to your kakels: %v", h.Name, err)
+		log.Printf("network: read the host keys of %s to show it to your computers: %v", h.Name, err)
 	}
 	for _, k := range keys {
 		b.HostKeys = append(b.HostKeys, strings.TrimSpace(string(ssh.MarshalAuthorizedKey(k))))
@@ -491,16 +491,16 @@ func (a *app) netShowSync() {
 			if why == nil {
 				why = errors.New("it is no longer saved on this kakel")
 			}
-			log.Printf("network: stopped showing %s to your kakels: %v", sm.Body.Name, why)
+			log.Printf("network: stopped showing %s to your computers: %v", sm.Body.Name, why)
 			a.stopShownRec(sm, nil)
 			continue
 		}
 		if body := a.shownBodyOf(h); !body.same(sm.Body) {
-			a.netWriteShown(sm.Rec, body, "show "+h.Name+" to your kakels as it is saved now", nil)
+			a.netWriteShown(sm.Rec, body, "show "+h.Name+" to your computers as it is saved now", nil)
 		}
 	}
 	for _, sm := range a.netsh.extra {
-		a.netWrite("tidy the records of the machines shown to your kakels", func(m *netmember.Member) error {
+		a.netWrite("tidy the records of the machines shown to your computers", func(m *netmember.Member) error {
 			_, err := m.Write(sm.Rec, network.KindDeviceMachine, self, nil, true)
 			return err
 		})
@@ -534,9 +534,9 @@ func (a *app) showToKakels(id machines.ID) error {
 	h, ok := a.ownHost(string(id))
 	if !ok {
 		if remote.IsShared(string(id)) {
-			return fmt.Errorf("%s is shared with your kakels already: each of them reaches it itself", a.machines.Name(id))
+			return fmt.Errorf("%s is shared with your computers already: each of them reaches it itself", a.machines.Name(id))
 		}
-		return errors.New("only a machine saved on this kakel can be shown to your kakels")
+		return errors.New("only a machine saved on this kakel can be shown to your computers")
 	}
 	if err := showable(h); err != nil {
 		return err
@@ -554,9 +554,9 @@ func (a *app) showToKakels(id machines.ID) error {
 		a.netsh.mine = map[string]shownMachine{}
 	}
 	a.netsh.mine[h.ID] = shownMachine{Rec: rec, Owner: a.net.info.Device, Body: body, Keys: parseKeys(body.HostKeys)}
-	a.netWriteShown(rec, body, "show "+name+" to your kakels", func() {
-		a.worked("Showing "+name+" to your kakels",
-			"Your other kakels list it under this kakel's card, and reach it through this kakel. They sign in with their own keys.", "")
+	a.netWriteShown(rec, body, "show "+name+" to your computers", func() {
+		a.worked("Showing "+name+" to your computers",
+			"Your other computers list it under this kakel's card, and reach it through this kakel. They sign in with their own keys.", "")
 	})
 	a.showNetwork()
 	return nil
@@ -566,11 +566,11 @@ func (a *app) showToKakels(id machines.ID) error {
 func (a *app) stopShowing(id machines.ID) error {
 	sm, ok := a.netsh.mine[string(id)]
 	if !ok {
-		return errors.New("this kakel doesn't show that machine to your kakels")
+		return errors.New("this kakel doesn't show that machine to your computers")
 	}
 	name := sm.Body.Name
 	a.stopShownRec(sm, func() {
-		a.worked("Stopped showing "+name, "Your other kakels don't list it any more, and this kakel carries no new connection to it for them.", "")
+		a.worked("Stopped showing "+name, "Your other computers don't list it any more, and this kakel carries no new connection to it for them.", "")
 	})
 	a.showNetwork()
 	return nil
@@ -587,7 +587,7 @@ func (a *app) stopShownRec(sm shownMachine, ok func()) {
 		delete(a.netsh.mine, sm.Body.Machine)
 	}
 	self := a.net.info.Device
-	a.netWriteThen("stop showing "+sm.Body.Name+" to your kakels", func(m *netmember.Member) error {
+	a.netWriteThen("stop showing "+sm.Body.Name+" to your computers", func(m *netmember.Member) error {
 		_, err := m.Write(sm.Rec, network.KindDeviceMachine, self, nil, true)
 		return err
 	}, ok)
@@ -625,7 +625,7 @@ func (a *app) deleteLeft(rec string) error {
 		_, err := m.Write(lm.Rec, lm.Kind, owner, nil, true)
 		return err
 	}, func() {
-		a.worked("Deleted "+lm.Name, "It came from "+from+", which was removed from the network. It is gone from all your kakels.", "")
+		a.worked("Deleted "+lm.Name, "It came from "+from+", which was removed from the network. It is gone from all your computers.", "")
 	})
 	return nil
 }
@@ -645,7 +645,7 @@ func (a *app) takeOverLeft(rec string) error {
 	}
 	from := a.netDeviceName(lm.From)
 	done := func() {
-		a.worked("Took over "+lm.Name, "It came from "+from+", which was removed. It is now shared with all your kakels.", "")
+		a.worked("Took over "+lm.Name, "It came from "+from+", which was removed. It is now shared with all your computers.", "")
 	}
 	if lm.Kind == network.KindMachine {
 		a.netWriteThen("take over "+lm.Name, func(m *netmember.Member) error { return m.TakeOverRecord(lm.Rec) }, done)
@@ -689,7 +689,7 @@ func (a *app) carryLeftKeys(host string, keys []ssh.PublicKey) {
 	if have := (sharedKeysOf{a}).Known(host); len(have) > 0 {
 		for _, k := range keys {
 			if !slices.ContainsFunc(have, func(h ssh.PublicKey) bool { return string(h.Marshal()) == string(k.Marshal()) }) {
-				log.Printf("network: your kakels keep a host key for %s already; the different one a removed kakel left is not added", host)
+				log.Printf("network: your computers keep a host key for %s already; the different one a removed kakel left is not added", host)
 				break
 			}
 		}
@@ -727,7 +727,7 @@ func (a *app) handleShown(in any) bool {
 	var what string
 	switch in := in.(type) {
 	case ShowToKakels:
-		what = "Couldn't show " + a.machines.Name(in.Machine) + " to your kakels"
+		what = "Couldn't show " + a.machines.Name(in.Machine) + " to your computers"
 		err = a.showToKakels(in.Machine)
 	case StopShowing:
 		what = "Couldn't stop showing " + a.machines.Name(in.Machine)
@@ -803,14 +803,14 @@ func (a *app) showAsAsked(list string, since time.Time) {
 			a.sayShow(fmt.Sprintf("-show %s: %v", item, err))
 			continue
 		}
-		log.Printf("-show %s: shown to your kakels", item)
+		log.Printf("-show %s: shown to your computers", item)
 	}
 	for _, hostID := range slices.Sorted(mapsKeys(a.netsh.mine)) {
 		if named[hostID] {
 			continue
 		}
 		sm := a.netsh.mine[hostID]
-		log.Printf("-show: %s is not named, so it is no longer shown to your kakels", sm.Body.Name)
+		log.Printf("-show: %s is not named, so it is no longer shown to your computers", sm.Body.Name)
 		a.stopShownRec(sm, nil)
 	}
 }

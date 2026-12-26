@@ -70,6 +70,9 @@ type (
 	}
 	// NetworkWriteKeys writes the keys to the shared machines again now.
 	NetworkWriteKeys struct{}
+	// NetworkKeysSignIn connects to the shared machine Machine, asking what
+	// that needs, so that the keys can be written there.
+	NetworkKeysSignIn struct{ Machine machines.ID }
 )
 
 // NetKeys is Settings › Network's keys: the public keys listed, and
@@ -94,8 +97,8 @@ type NetListedKey struct {
 type NetKeysMachine struct {
 	ID   machines.ID
 	Name string
-	// State is "written", "writing", "waiting" or "failed"; Says says it
-	// in words, and When is when it was last written.
+	// State is "written", "writing", "waiting", "failed", or "asks" where
+	// the user must sign in once; Says says it in words, and When is when it was last written.
 	State, Says string
 	When        time.Time
 	// Servers are the server kakels ticked for it, by device ID.
@@ -161,6 +164,8 @@ type authWrite struct {
 	after       []func()
 	err         string
 	note        string
+	// asks says that err is a sign-in that needs the user.
+	asks bool
 }
 
 // authDelay is how long after a change the keys are written, so a burst
@@ -188,10 +193,59 @@ func (a *app) handleNetworkKeys(in any) bool {
 			w.sum, w.tried = "", ""
 		}
 		a.netAuthWrite()
+	case NetworkKeysSignIn:
+		a.netKeysSignIn(in.Machine)
 	default:
 		return false
 	}
 	return true
+}
+
+// netKeysSignIn connects to the shared machine id as the user would, with
+// its questions. The keys are written as it connects (netAuthConnected), and
+// the connection is closed again when nothing else uses it.
+func (a *app) netKeysSignIn(id machines.ID) {
+	if _, ok := a.netsh.machines[string(id)]; !ok {
+		return
+	}
+	had := a.machines.Get(id).Conn
+	if had != nil {
+		a.netAuthConnected(id)
+		return
+	}
+	if err := a.connectThen(ConnectTo{Server: id, Only: true}, func(err error) {
+		w := a.net.keys.machines[id]
+		c := a.machines.Get(id).Conn
+		if err != nil || c == nil || w == nil {
+			return
+		}
+		closes := func() {
+			if a.machines.Get(id).Conn == c && !a.panesOn(id) {
+				_ = a.disconnect(id)
+			}
+		}
+		if !w.busy {
+			closes()
+			return
+		}
+		w.after = append(w.after, closes)
+	}); err != nil {
+		a.failed("Couldn't sign in to "+a.machines.Name(id), err.Error())
+	}
+}
+
+// netAuthConnected writes the keys to the machine id, just connected to, when
+// they couldn't be written before: the user has answered what that needed.
+func (a *app) netAuthConnected(id machines.ID) {
+	w := a.net.keys.machines[id]
+	sm, ok := a.netsh.machines[string(id)]
+	if !ok || w == nil || w.err == "" || w.busy || a.net.keys.clearing[id] || !a.netAdmin() || a.net.roster == nil {
+		return
+	}
+	lines := a.netAuthLines(sm)
+	w.tried = sumLines(lines)
+	a.netAuthWriteOne(sm, lines, w)
+	a.showNetwork()
 }
 
 // ---- Layer 3: the agent ----
@@ -412,14 +466,14 @@ func (a *app) netAgentServe(srv *serve.Server) {
 	}
 	ln, err := agentsock.Listen(path)
 	if err != nil {
-		log.Printf("network: the SSH agent socket for your kakels' agents: %v", err)
+		log.Printf("network: the SSH agent socket for your computers' agents: %v", err)
 		return
 	}
 	open := a.netAgentOpener(srv, nil, "this kakel")
 	a.net.keys.sock, a.net.keys.srv = agentsock.ServeFor(ln, open, func(what string) {
 		log.Printf("network: the forwarded SSH agent refused %s, asked by a program on this kakel", what)
 	}), srv
-	log.Printf("network: shells held here reach your kakels' SSH agent at %s", path)
+	log.Printf("network: shells held here reach your computers' SSH agent at %s", path)
 	// The sockets of shells opened from each kakel, for shells held
 	// from before this kakel started again.
 	if r := a.net.roster; r != nil {
@@ -556,7 +610,7 @@ func (a *app) netRemoveKey(print string) {
 func (a *app) netTickServer(id machines.ID, device string, on bool) {
 	sm, ok := a.netsh.machines[string(id)]
 	if !ok {
-		a.failed("Couldn't change who signs in to that machine", "It isn't shared with your kakels.")
+		a.failed("Couldn't change who signs in to that machine", "It isn't shared with your computers.")
 		return
 	}
 	body := a.net.keys.auth
@@ -705,6 +759,7 @@ func (a *app) netAuthWriteOne(sm sharedMachine, lines []string, w *authWrite) {
 		}()
 		if err != nil {
 			w.err, w.note = err.Error(), ""
+			w.asks = errors.Is(err, errNoAsking)
 			log.Printf("network: couldn't put your keys on %s: %v", name, err)
 			a.netAuthRetry()
 		} else {
@@ -738,7 +793,7 @@ var (
 
 // netAuthClear takes kakel's block off the machine id, called name,
 // which kakel no longer keeps the network's keys on: a shared machine
-// kept on this kakel only. The user's own lines stay. w is the shared
+// kept on this computer only. The user's own lines stay. w is the shared
 // machine's write, nil for none: a write of it on its way here goes
 // first.
 func (a *app) netAuthClear(id machines.ID, name string, w *authWrite) {
@@ -785,7 +840,7 @@ func (a *app) netAuthClearOn(id machines.ID, name string, w *authWrite, gone *re
 				return
 			}
 			for _, f := range changed {
-				log.Printf("network: took kakel's block out of %s on %s, which your kakels no longer share", f, name)
+				log.Printf("network: took kakel's block out of %s on %s, which your computers no longer share", f, name)
 			}
 			if note != "" {
 				log.Printf("network: %s: %s", name, note)
@@ -864,7 +919,10 @@ func authReach(a *app, id machines.ID, block remote.AuthBlock, done func(changed
 	}
 	err := a.connectThen(ConnectTo{Server: id, Only: true, NoAsk: true, Quiet: true, InPlace: true}, func(err error) {
 		if err != nil {
-			done(nil, "", fmt.Errorf("it can't be reached without asking: %w", err))
+			if !errors.Is(err, errNoAsking) {
+				err = fmt.Errorf("it can't be reached: %w", err)
+			}
+			done(nil, "", err)
 			return
 		}
 		c, ok, err := a.connOf(id)
@@ -910,7 +968,7 @@ func authReachGone(a *app, h remote.Host, block remote.AuthBlock, done func(chan
 			var err error
 			conn, err = remote.Connect(ctx, cfg)
 			if err != nil {
-				a.toLoop(func() { done(nil, "", fmt.Errorf("it can't be reached without asking: %w", err)) })
+				a.toLoop(func() { done(nil, "", fmt.Errorf("it can't be reached: %w", err)) })
 				return
 			}
 			defer func() { _ = conn.Close() }()
@@ -978,7 +1036,11 @@ func (a *app) netKeysState() NetKeys {
 		case w.busy:
 			m.State, m.Says = "writing", "Writing your keys…"
 		case w.err != "":
-			m.State, m.Says, m.When = "failed", "Couldn't write: "+w.err, w.when
+			m.State, m.Says, m.When = "failed", "Couldn't put your keys on it: "+strings.TrimSuffix(w.err, ".")+". kakel tries again by itself.", w.when
+			if w.asks {
+				m.State, m.Says = "asks", "Your keys aren't on it yet. Sign in once, and kakel puts them there."
+				m.When = time.Time{}
+			}
 		default:
 			m.State, m.Says, m.When = "written", "Your keys are on it", w.when
 			if w.note != "" {

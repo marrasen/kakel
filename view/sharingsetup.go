@@ -158,7 +158,7 @@ func (p *sharingPane) back(into string, u *gunim.UI) {
 // is not one.
 const (
 	relaysSay     = "A relay is a web server that runs kakel -relay. Links, shares, and kakels you reach with a code all go through one."
-	relaysHubSays = "Your own kakels and phones in your network meet at its hub, not at a relay."
+	relaysHubSays = "Your own computers and phones in your network meet at its hub, not at a relay."
 )
 
 // relaysPage is the relay list, the proxy, and how to run a relay.
@@ -178,7 +178,7 @@ func (p *sharingPane) relaysPage() spPage {
 	// The network's relays answer your kakels alone: listed, never
 	// offered for links or shares (#360).
 	homeList := widget.NewList()
-	home := widget.NewFold(section("Your network", "Your network's hubs, for your own kakels and phones. Links and shares never use them: they go through the relays above.", homeList),
+	home := widget.NewFold(section("Your network", "Your network's hubs, for your own computers and phones. Links and shares never use them: they go through the relays above.", homeList),
 		len(p.st.Network.Relays) > 0)
 	parts = append(parts, home)
 	url := widget.NewTextField()
@@ -270,7 +270,7 @@ func netRelayRows(n app.NetworkState) []netRelayRow {
 				which = "Hub " + strconv.Itoa(i+1)
 			}
 		}
-		out = append(out, netRelayRow{name: name + " (your kakels only)", addr: addr, sub: which + " · " + shownWhere(rl)})
+		out = append(out, netRelayRow{name: name + " (your computers only)", addr: addr, sub: which + " · " + shownWhere(rl)})
 	}
 	return out
 }

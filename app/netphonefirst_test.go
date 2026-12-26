@@ -125,7 +125,7 @@ func TestAddAPhoneAsksWhatItIsFor(t *testing.T) {
 	if got := add.For.Ports[0]; got.Label != "T3 Code on "+here || got.Where != "127.0.0.1:3773" || got.On {
 		t.Fatalf("the port to pick is %+v", got)
 	}
-	if add.At != 0 || add.Steps[0].Label != "For" || add.Steps[1].Label != "Name" {
+	if add.At != 0 || add.Steps[0].Label != "Programs" || add.Steps[1].Label != "Name" {
 		t.Fatalf("the steps are %+v, at %d", add.Steps, add.At)
 	}
 	me := a.net.info.Device
@@ -195,7 +195,7 @@ func TestAPhoneGetsASecondCodeForHome(t *testing.T) {
 		add := a.st.Network.PhoneAdd
 		return add != nil && add.Why == "" && len(add.Relays) == 1 && add.Relays[0].Here.Tone != ""
 	})
-	if l := a.st.Network.PhoneAdd.Relays[0].Here; !strings.Contains(l.Text, "The phone gets a second code, for the Wi-Fi at home.") {
+	if l := a.st.Network.PhoneAdd.Relays[0].Here; !strings.Contains(l.Text, "The phone gets a second code, for use at home.") {
 		t.Fatalf("the line from here says %+v", l)
 	}
 	a.handle(NetworkPhoneNext{Step: 0, Name: "pixel"})
@@ -206,7 +206,7 @@ func TestAPhoneGetsASecondCodeForHome(t *testing.T) {
 		labels = append(labels, s.Label)
 	}
 	port := strconv.Itoa(a.net.roster.Relays[0].Hub.Port)
-	if want := []string{"For", "Name", "192.0.2.1", "At home", "Start page"}; !slices.Equal(labels, want) {
+	if want := []string{"Programs", "Name", "Code", "At home", "Start page"}; !slices.Equal(labels, want) {
 		t.Fatalf("the steps are %q, not %q", labels, want)
 	}
 	if text := add.Code.Text.Text(); !strings.Contains(text, "Endpoint = 192.0.2.1:"+port+"\n") || add.Code.Home != "" {
@@ -223,7 +223,7 @@ func TestAPhoneGetsASecondCodeForHome(t *testing.T) {
 	if c.Tunnel != phoneHomeTunnel(public, 1) || c.Tunnel == public || len(c.Tunnel) > 15 {
 		t.Fatalf("the tunnel at home is called %q, the other %q", c.Tunnel, public)
 	}
-	if !strings.Contains(c.Home, "At home this phone may not reach 192.0.2.1 by its public name, so it gets a code of its own for home") || !strings.Contains(c.Home, public+" when you are out") {
+	if !strings.Contains(c.Home, "This second code is for when you are at home") || !strings.Contains(c.Home, public+" when you are out") {
 		t.Fatalf("the code at home says %q", c.Home)
 	}
 	ph, err := wgphone.Up(text)
@@ -271,7 +271,7 @@ func TestAHubWithNoPublicNameGivesACodeForHome(t *testing.T) {
 	}
 	port := strconv.Itoa(a.net.roster.Relays[0].Hub.Port)
 	text := add.Code.Text.Text()
-	if !strings.Contains(text, "Endpoint = 127.0.0.1:"+port+"\n") || !strings.Contains(add.Code.Home, "has no public name, so this code works on the Wi-Fi at home alone") {
+	if !strings.Contains(text, "Endpoint = 127.0.0.1:"+port+"\n") || !strings.Contains(add.Code.Home, "has no public name, so this code works on the Wi-Fi at home only") {
 		t.Fatalf("the code is %q, and says %q", text, add.Code.Home)
 	}
 	ph, err := wgphone.Up(text)

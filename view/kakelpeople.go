@@ -30,7 +30,7 @@ func kakelPeople(devices []app.NetDevice) []widget.SideItem {
 	if len(out) == 0 {
 		return nil
 	}
-	return append([]widget.SideItem{{Key: spHeadKakels, Title: "Your kakels", Heading: true}}, out...)
+	return append([]widget.SideItem{{Key: spHeadKakels, Title: "Your computers", Heading: true}}, out...)
 }
 
 // kakelMay says what the kakel d may do here.
@@ -50,7 +50,7 @@ func (p *sharingPane) kakelPage(id string) spPage {
 	role := faintLabel("")
 	may := faintLabel("")
 	col := widget.Column(pageHead(title, nil),
-		faintLabel("One of your kakels. Your network's roster says who it is and lets it in, so there is no key to add or take off here. Change who is in your network in Settings › Network."),
+		faintLabel("One of your computers. Your network's roster says who it is and lets it in, so there is no key to add or take off here. Change who is in your network in Settings › Network."),
 		section("Kind", "", role),
 		section("Device key", "Its key in your network, by its fingerprint.", print),
 		section("Here", "", may))
@@ -69,7 +69,7 @@ func (p *sharingPane) kakelPage(id string) spPage {
 		}
 		may.Text = "It may use " + settings.EverythingShare + " as you, while that is on."
 		if !d.LetIn {
-			may.Text = "It is a server: it can't open windows here, nor on your other kakels. They open windows on it."
+			may.Text = "It is a server: it can't open windows here, nor on your other computers. They open windows on it."
 		}
 		if u != nil {
 			u.Invalidate()

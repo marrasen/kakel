@@ -208,7 +208,7 @@ type PhoneAddr struct {
 
 // SSHGuess guesses whether the entry is SSH, for a relay, which sees only
 // the roster: its port in the tunnel is 22, or it is called SSH and
-// nothing more, as Offer this computer's SSH calls it. It decides only
+// nothing more, as Share this computer's SSH calls it. It decides only
 // how a relay shows the entry and whether it answers a page there. It
 // says nothing of what a relay can read: a web page may be called SSH.
 // A kakel knows the offered port, and goes by that (netmember.Port.SSH).

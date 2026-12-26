@@ -49,13 +49,13 @@ func Main(ctx context.Context, args []string, dir string, out io.Writer) error {
 		"the relay's domain name: HTTPS with a certificate from Let's Encrypt, which needs port 80 and this port reachable")
 	httpAt := fs.String("http", ":80", "with -domain, where Let's Encrypt checks the domain is this machine's")
 	netListen := fs.String("network-listen", "",
-		"also run a hub on this address, as :7443, where your own kakels meet: TLS with its own key, kept in -dir,"+
+		"also run a hub on this address, as :7443, where your own computers meet: TLS with its own key, kept in -dir,"+
 			" answering only the kakels in the network's roster. With no -listen and no -domain it runs alone")
 	wgListen := fs.String("wireguard-listen", "",
 		"with -network-listen, also run WireGuard for phones on this UDP address, as :51820 (0.0.0.0 and :: listen on IPv4 and IPv6 alike; name one address to listen there only): its key is kept in -dir,"+
 			" and its peers are the phones in the network's roster. Runs as a normal user, needing no root")
 	hubQUIC := fs.Bool("network-quic", true,
-		"with -wireguard-listen, also let your kakels in on that UDP port, over QUIC, so they need no TCP port: on by default."+
+		"with -wireguard-listen, also let your computers in on that UDP port, over QUIC, so they need no TCP port: on by default."+
 			" It asks for the door key kept in "+DoorKeyFile+" in -dir, or the network's once the roster names it,"+
 			" before it answers anybody. -network-quic=false turns it off")
 	hubHosts := fs.String("network-host", "",
@@ -301,7 +301,7 @@ func startNetwork(addr, wgAddr string, quic bool, hosts []string, dir string, ou
 		return nil, fmt.Errorf("kakel -relay: listen on %s: %w", addr, err)
 	}
 	port := ln.Addr().(*net.TCPAddr).Port
-	_, _ = fmt.Fprintf(out, "kakel hub: TLS on %s, port %d, for your kakels only\n", ln.Addr(), port)
+	_, _ = fmt.Fprintf(out, "kakel hub: TLS on %s, port %d, for your computers only\n", ln.Addr(), port)
 	_, _ = fmt.Fprintf(out, "kakel hub: its fingerprint is %s\n", Fingerprint(ns.Pin()))
 	var hubBound netip.AddrPort
 	if wgAddr != "" {
@@ -325,12 +325,12 @@ func startNetwork(addr, wgAddr string, quic bool, hosts []string, dir string, ou
 			bound, bound.Port(), base64.StdEncoding.EncodeToString(key[:]))
 		hubBound = bound
 		if quic && !ns.Owned() {
-			_, _ = fmt.Fprintf(out, "kakel hub: QUIC for your kakels on UDP %s, port %d, its door key %s\n",
+			_, _ = fmt.Fprintf(out, "kakel hub: QUIC for your computers on UDP %s, port %d, its door key %s\n",
 				bound, bound.Port(), base64.StdEncoding.EncodeToString(ns.DoorKey()))
 		} else if quic {
 			// Claimed, the key isn't printed into the journal at each
 			// start: the owner finds it in its file.
-			_, _ = fmt.Fprintf(out, "kakel hub: QUIC for your kakels on UDP %s, port %d, its door key kept in %s\n",
+			_, _ = fmt.Fprintf(out, "kakel hub: QUIC for your computers on UDP %s, port %d, its door key kept in %s\n",
 				bound, bound.Port(), filepath.Join(dir, DoorKeyFile))
 		}
 	}

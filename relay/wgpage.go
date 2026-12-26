@@ -422,7 +422,7 @@ const fixScript = `(function () {
     var maybe = to443 ? among.filter(function (s) { return s.web && !s.offered; }) : [];
     if (same.length + maybe.length === 0) {
       say((named.length ? "Nothing at " + host : "No service here") + " uses port " + l.port +
-        ". Check the link, or add the service on a kakel, in Settings › Network › Phone addresses.");
+        ". Check the link, or add the service on a kakel, in Settings › Network › What your phones can open.");
       return;
     }
     var unsure = to443 ? !named.length || maybe.length > 0 : !named.length && same.length === 1 && !same[0].offered;
@@ -531,7 +531,7 @@ var startTemplate = template.Must(template.New("start").Funcs(pageFuncs).Parse(`
 <span class="state">{{text .Words}}</span>
 </li>
 {{end}}</ul>
-{{else}}<p>Nothing is mapped for phones yet. Add a service on a kakel, in Settings › Network › Phone addresses.</p>
+{{else}}<p>Nothing is mapped for phones yet. Add a service on a kakel, in Settings › Network › What your phones can open.</p>
 {{end}}{{if .Names}}<p class="muted">Names ending in .kakel work only while the tunnel is on. If this phone has a Private DNS provider set, in {{text privateDNSAt}}, the names don't work on it. The addresses always do.</p>
 {{end}}
 <h2 id="fix">Open a pairing link</h2>
@@ -878,7 +878,7 @@ func whyPage(r *network.Roster, a network.PhoneAddr, own [32]byte, relayName, wh
 		if t := tunnelsOf(r, a, own); t != "" {
 			d.More = "In the WireGuard app, turn on " + t + "."
 		} else {
-			d.More = "No hub that runs WireGuard carries it. Tick a hub for it on a kakel, in Settings › Network › Phone addresses."
+			d.More = "No hub that runs WireGuard carries it. Tick a hub for it on a kakel, in Settings › Network › What your phones can open."
 		}
 	case wgAway:
 		d.Why = at + "its kakel isn't on this hub now."
@@ -897,8 +897,8 @@ func whyPage(r *network.Roster, a network.PhoneAddr, own [32]byte, relayName, wh
 			d.Why = at + "its kakel has Everything off."
 			d.More = "Turn Everything on in that kakel, in Settings › Network."
 		case RefuseNotOffered:
-			d.Why = at + "its kakel no longer offers " + a.Port + "."
-			d.More = "Offer it again on that kakel, in Settings › Network › Ports this kakel offers."
+			d.Why = at + "its kakel no longer shares " + a.Port + "."
+			d.More = "Share it again on that computer, in Settings › Network › Programs this computer shares."
 		case RefusePhoneNotIn:
 			d.Why = at + "its kakel doesn't know this phone."
 			d.More = "Its kakel may not have the newest list of phones yet: try again in a moment. If this phone was removed from the network, add it again."

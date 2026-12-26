@@ -572,7 +572,7 @@ see As the guest, in kakel below.
 
 The page starts with what a relay is: *A relay is a web server that runs
 kakel -relay. Links, shares, and kakels you reach with a code all go through
-one.* In a network it adds: *Your own kakels and phones in your network meet
+one.* In a network it adds: *Your own computers and phones in your network meet
 at its hub, not at a relay.* A browser can't reach a hub, so a link needs a
 relay even in a network.
 
@@ -755,7 +755,7 @@ The agent can run on another computer of yours, such as a server, and
 work in the panes you have here. Both computers have to be in your
 kakel network (see "Your kakel network").
 
-1. On the share's page, under **Your other kakels**, tick the kakel the
+1. On the share's page, under **Your other computers**, tick the kakel the
    agent runs at. The line under it says how it stands: Connecting…,
    Connected, how many agents work there, Offline, or why the
    connection failed.
@@ -784,7 +784,7 @@ waits. Programs run by your user on the other computer can use the share
 if they have its code, as on this one. **New Code** gives the share
 another, on every kakel.
 
-A server kakel cannot share its own panes this way: your other kakels
+A server kakel cannot share its own panes this way: your other computers
 do not let it in.
 
 ### What the agent typed
@@ -1082,7 +1082,7 @@ always matches the host.
 ## Running a relay
 
 A relay is a web server, over HTTPS, that brings windows to people's
-browsers: share links and the web client. Your own kakels and phones
+browsers: share links and the web client. Your own computers and phones
 meet at your network's hub instead: see [Your kakel
 network](#your-kakel-network). One server can run both.
 
@@ -1151,7 +1151,7 @@ Its URL is then `http://127.0.0.1:8080/k/` and the secret it prints.
 ### An older hub: kakel -relay -network-listen
 
 `-network-listen` runs a hub as well, the older kind: the one your own
-kakels use to find each other and keep their shared config. It answers
+computers use to find each other and keep their shared config. It answers
 only the kakels in your network. A new hub on a server runs with `kakel
 -serve -hub` instead: see [The hub on a server](#the-hub-on-a-server).
 
@@ -1173,7 +1173,7 @@ It speaks TLS 1.3 with a key of its own, kept in `network_tls.pem` in
 `-dir`. Your network's roster pins that key, so keep the file. A
 caller that does not name the hub as kakel does gets the connection
 closed without a byte. One that names it but shows no key of your
-kakels fails the handshake. So a scanner learns only that the port is
+computers fails the handshake. So a scanner learns only that the port is
 open. The name it checks travels in the clear, so anyone watching the
 network between a kakel and the hub can read it: it hides the hub
 from scanners, not from someone who watches the traffic.
@@ -1190,14 +1190,14 @@ the handshake of an empty hub.
 
 It keeps the roster in `roster.json`, the sealed config in
 `records.log`, and the network's data keys in `keys.json`, beside the
-key. Each data key in `keys.json` is wrapped for your kakels and the
+key. Each data key in `keys.json` is wrapped for your computers and the
 recovery code, so the hub cannot open it. It cannot read the config,
 and it holds no key that could add a kakel: each kakel checks every
 roster version itself. Once it has taken a roster it writes
 `network_owner` beside the key: which network it belongs to, the first
 roster version it took, and the network's recovery key. Keep it with the key. A hub
 that lost `roster.json` and `records.log` but kept `network_owner`
-takes back that network's roster from the first of your kakels that
+takes back that network's roster from the first of your computers that
 reaches it, with no token: from the first version it took, or from a
 version the recovery code vouched for. To give the hub to another
 network, remove `network_owner` and start it again for a new token.
@@ -1209,12 +1209,12 @@ cannot help a fresh kakel recover with a code made for an older version.
 together:
 
 - `network_tls.pem`: the hub's key. The roster pins it, so a hub
-  that lost it is a new hub to your kakels.
+  that lost it is a new hub to your computers.
 - `network_owner`: which network the hub belongs to.
 - `roster.json`: the roster.
 - `records.log`: the sealed config.
 - `keys.json`: the data keys. Without it, the keys of older epochs are
-  lost: the hub keeps each one wrapped for your kakels and for the
+  lost: the hub keeps each one wrapped for your computers and for the
   recovery code, so a kakel that joins later, or a recovery with the
   code, can't open records sealed in those epochs and not sealed again
   since. An epoch is the time between two new data keys: removing a
@@ -1226,7 +1226,7 @@ together:
   pose as this hub to your phones.
 - `door_key`, if it takes kakels over UDP: see [Over UDP
   alone](#over-udp-alone). Once the roster names the network's door
-  key, the hub takes it back from your kakels, so a lost `door_key`
+  key, the hub takes it back from your computers, so a lost `door_key`
   costs nothing then.
 - `relay_secret`, if it runs a public relay too.
 
@@ -1267,7 +1267,7 @@ It says one of these:
   second, start the hub again, or run `kakel -relay -network-claim`,
   for a new token.
 - **holds no roster**: your hub belongs to a network but lost its
-  roster. It takes it back from the first of your kakels to reach it.
+  roster. It takes it back from the first of your computers to reach it.
 - **the check could not finish**: your hub answered, but then timed
   out, dropped the connection, or said it was busy. Try again; if it
   goes on, read the hub's log.
@@ -1445,7 +1445,7 @@ hubs](#the-networks-hubs) below.
 
 ### Over UDP alone
 
-A network hub started with `-wireguard-listen` lets your kakels in
+A network hub started with `-wireguard-listen` lets your computers in
 on that same UDP port too, over QUIC. QUIC is a way to run encrypted
 connections over UDP. So the hub needs one port forward, UDP, and no
 TCP port. It is on by default;
@@ -1461,7 +1461,7 @@ and writes it over its own. Back up `door_key` with the other files.
 When it starts, the hub prints its UDP port, and its door key while
 no network has claimed it:
 
-    kakel hub: QUIC for your kakels on UDP [::]:51820, port 51820, its door key …
+    kakel hub: QUIC for your computers on UDP [::]:51820, port 51820, its door key …
 
 Once claimed, it says only where the key is kept, so the key doesn't
 land in the journal at each start: `… its door key kept in
@@ -1471,7 +1471,7 @@ in the claim line.
 `-network-host home.example.net` tells the hub its public name.
 Give several, comma separated, up to 8. An admin kakel copies them into
 the roster, so kakels elsewhere know where to find it. Without it, the
-admin kakel uses the name your kakels reach the hub by over TCP. A
+admin kakel uses the name your computers reach the hub by over TCP. A
 new hub set up on UDP alone needs it, or its public name typed when
 the network is made.
 
@@ -1490,7 +1490,7 @@ When the hub can't be reached, kakel says: *No answer over UDP: the
 hub is off, its port is not forwarded to it, or this network blocks
 UDP. kakel can't tell which from here.* It says so on the hub's row
 in Settings › Network › Every hub, in order, and in the Window Log. The cards of your
-other kakels in Machines then say *Can't reach the hub, last seen 18:40*,
+other computers in Machines then say *Can't reach the hub, last seen 18:40*,
 since nothing tells whether they are on. One you are connected to at home
 still says that it is online. Some networks,
 as at hotels and some offices, let no UDP out. There, a hub that keeps
@@ -1525,7 +1525,7 @@ network hubs](#setting-up-your-network-hubs), with these changes:
    computer of mine**, and paste the whole line into the field for the
    line. Type its name on the internet too if the line has none. kakel
    claims the hub over your home network.
-4. Invite and join your other kakels as in [Add a computer](#add-a-computer).
+4. Invite and join your other computers as in [Add a computer](#add-a-computer).
    A kakel somewhere else joins over UDP.
 
 An invite to a network whose hubs are all on UDP alone starts
@@ -1545,14 +1545,14 @@ step keeps the network working.
 3. Update kakel on a laptop or desktop with the network's admin key.
    Settings › Network › Every hub, in order shows **Let kakels in over UDP** on the
    hub's row. Click it, and say yes. It writes the hub into the
-   roster. Your kakels keep using TCP too.
-4. Update kakel on each of your other kakels. A kakel not yet updated
+   roster. Your computers keep using TCP too.
+4. Update kakel on each of your other computers. A kakel not yet updated
    keeps working over TCP, and passes the hub on in the roster.
 5. Try UDP from outside your home: put a laptop on your phone's
    hotspot, open kakel, and see the hub answer. Until a kakel has,
    **Stop using TCP…** says so and asks you to try first.
 6. When they are all updated, click **Stop using TCP…** on the hub's
-   row. Your kakels then use UDP alone for it, and new invites start
+   row. Your computers then use UDP alone for it, and new invites start
    `kakelnet2.`. Make a new recovery sheet when kakel says that yours is
    old: a recovery over UDP needs the door key that stands on it (see
    [Everything is lost](#everything-is-lost)).
@@ -1590,7 +1590,7 @@ Install kakel there, and start it:
 
 - `-hub` names the hub's one UDP port. Forward it on the router to this
   computer, as UDP, from the same port outside.
-- `-hub-name` is its public name or address, so your kakels elsewhere
+- `-hub-name` is its public name or address, so your computers elsewhere
   find it. Give several, comma separated, up to 8. Leave it out for a
   hub reached at home only. A server with no private address, as a
   rented box, needs it: a line with no address is refused.
@@ -1606,7 +1606,7 @@ it into Settings › Network › **Create a network**, in the step Hub under
 **Another computer of mine**. kakel asks first, and shows the hub's address and the device
 key of the server's kakel. The server printed that key with its line:
 check that they are the same. Then the hub is claimed, and the server's
-kakel is one of your kakels, as a server: it reads the network from its
+kakel is one of your computers, as a server: it reads the network from its
 own hub, and your laptops see its card. The hub refuses a line that
 names another kakel than its own.
 
@@ -1624,7 +1624,7 @@ already soon stops answering to it, so kakel can't always tell a used
 line from a hub that is off, and says both.
 
 The port, the names and TCP go into the network as the hub is claimed,
-and your kakels go by what the network says. Start the hub with another
+and your computers go by what the network says. Start the hub with another
 `-hub`, `-hub-name` or `-hub-tcp` later, and it says in its log what the
 network has instead, and what to do.
 
@@ -1634,7 +1634,7 @@ from there.
 **A second hub.** In a network that has a hub, start the second one the
 same way on another server, and paste its line into Settings › Network ›
 Every hub, in order › **Add a hub…**. The roster names it after the hubs it has, and
-its kakel joins. Your kakels then meet at either. A server already in
+its kakel joins. Your computers then meet at either. A server already in
 the network can run a hub too: start it with `-hub`, and paste the line
 it prints the same way.
 
@@ -1916,7 +1916,7 @@ Where the rest of this guide sends you:
   last one. In a small window, the tabs scroll: drag them sideways, or
   make the window wider.
 - **Machines**: ☰ › View › Machines, or Ctrl+Shift+B. It has a card for
-  each of your computers, under Your kakels.
+  each of your computers, under Your computers.
 - **Secrets**: ☰ › Secrets › Show Secrets.
 - **The launcher**: Ctrl+Alt+K, from any program. Type a computer's
   name, and press Enter to open a window on it. **All Commands…**
@@ -2024,7 +2024,7 @@ At home, install kakel on the laptop, as in step 1.
    in between.
 
 The laptop says **This computer is in Home**. On Windows, it then asks
-**Let your kakels at home reach this one directly?**: click
+**Let your computers at home reach this one directly?**: click
 **Continue**, and then **Allow** or **Allow access** in Windows' own
 question.
 
@@ -2084,12 +2084,12 @@ desktops](#passwords-notes-and-ssh-keys-on-all-your-laptops-and-desktops).
 
 ### 9. See that it works
 
-- Settings › Network lists **Your kakels**, each with a dot. It is green
+- Settings › Network lists **Your computers**, each with a dot. It is green
   while that computer is on and reached. A computer switched off may
   still show green for up to half a minute.
 - **Open Window** opens a window on another of your computers, with
   its terminal. It is the first button on the computer's card in
-  Machines, under Your kakels, and in the ⋯ menu beside it in Settings ›
+  Machines, under Your computers, and in the ⋯ menu beside it in Settings ›
   Network. The launcher (Ctrl+Alt+K) has it too: type the computer's
   name.
 - That window is a window of the other computer's kakel. While no
@@ -2132,7 +2132,7 @@ desktops](#passwords-notes-and-ssh-keys-on-all-your-laptops-and-desktops).
   router to the laptop. See [Another computer as the
   hub](#another-computer-as-the-hub).
 - **A laptop is stolen.** On another computer, choose **Remove from
-  network…** in the stolen one's ⋯ menu, under Your kakels. Then change
+  network…** in the stolen one's ⋯ menu, under Your computers. Then change
   the passwords it had: kakel lists those it could read. If the stolen
   laptop was the hub and is still on, The hub offers **Move the hub
   here…** instead, and so does Remove from network…: move it, then remove
@@ -2152,7 +2152,7 @@ desktops](#passwords-notes-and-ssh-keys-on-all-your-laptops-and-desktops).
 
 ## Your kakel network
 
-Your kakels can form a network of their own: a laptop, a desktop and a
+Your computers can form a network of their own: a laptop, a desktop and a
 `kakel -serve` at home each see the others and open windows on them,
 with no Tailscale and no codes. A signed list, the roster, says which
 kakels are yours. Only a laptop or desktop holding the network's admin
@@ -2341,7 +2341,7 @@ address…**, or **Set up away from home…** when you skipped the router.
 
 On a laptop or desktop in the network, Settings › Network › **Add a
 computer…** makes an invite. It sits at the top of the page, under Your
-kakels. Only a laptop or desktop holding the network's admin key makes
+computers. Only a laptop or desktop holding the network's admin key makes
 invites. Pick **Laptop or desktop** or **Server**: each pick makes a new
 invite. An invite lets one kakel in, within 15 minutes. The page shows
 it as a `kakel://network` link, with **Copy**, and as a QR code of the
@@ -2367,7 +2367,7 @@ Then, on the new computer:
   says so, and goes on to run kakel as a service (see [As a systemd
   service](#as-a-systemd-service)), also if your SSH connection ended meanwhile.
   Without `-install` it waits the same way, and then serves. A server in a
-  network needs no `-relay` and no `-port`: your kakels reach it through the
+  network needs no `-relay` and no `-port`: your computers reach it through the
   network's hubs, and directly at home.
 
 These open the same page with the invite filled in, for you to click **Join**:
@@ -2382,7 +2382,7 @@ came from outside: join only a network of your own.
 The computer that joins shows **four words**, as *anchor lemon quiet stone*. The
 one that made the invite asks **Let robin-laptop in?**, with three sets of words.
 Click the set that the other computer shows: all four words must match. Then it
-is in, and has a card under **Your kakels** in Machines on every kakel. Its dot is
+is in, and has a card under **Your computers** in Machines on every kakel. Its dot is
 green while it is online. It goes grey at once when kakel there quits or the
 computer shuts down, and within 25 seconds when it is cut off, asleep or
 loses power: its next beat to the hub doesn't come. The hub's own line goes
@@ -2434,8 +2434,8 @@ Type this on the server:
 It says what it deletes, and does it when you type *yes*: kakel's copy of the network
 and its keys, and the hub's folder with the hub's keys if the server has one. A
 join that still waits is cancelled, with no question. It works while kakel runs there,
-as a service too: that one closes the windows your other kakels have open on it,
-and goes on without the network. Your other kakels still list the server, so remove it
+as a service too: that one closes the windows your other computers have open on it,
+and goes on without the network. Your other computers still list the server, so remove it
 there too. Your files and the service itself stay.
 
 To go to another network, leave first. `-network-join` with an invite to another
@@ -2497,7 +2497,7 @@ Log says what moved. Not Now leaves it saved, and kakel asks again when
 it next starts.
 
 A portable copy carries the host key of the kakel it was made from.
-When two of your kakels give one host key, the code you saved it with
+When two of your computers give one host key, the code you saved it with
 tells them apart. When nothing does, kakel leaves the saved kakel as it is, and
 says so in the Window Log.
 
@@ -2506,7 +2506,7 @@ says so in the Window Log.
 The roster lists the network's hubs, in order, each with the
 fingerprint of its certificate. The network gives each kakel their
 addresses and fingerprints, so there is nothing to type on the kakels
-that join. Your kakels try the hubs in that order: with the first
+that join. Your computers try the hubs in that order: with the first
 one down, they meet at the next. Through a hub, a file copy runs on a
 connection of its own, so it doesn't queue behind typing.
 
@@ -2525,31 +2525,31 @@ holding the network's admin key changes the list:
   that belonged to this network before takes it back with no token.
 - **Replace certificate…** on a hub's row has that hub make a new
   certificate, and signs its fingerprint into the roster in place of
-  the old. Your kakels follow with no question. The old certificate
+  the old. Your computers follow with no question. The old certificate
   keeps answering until every kakel has moved, or a week has passed.
 - **Remove** on a hub's row takes it off the roster, after asking.
-  Your kakels stop using it. The hub keeps what it holds until you
+  Your computers stop using it. The hub keeps what it holds until you
   wipe it. The network keeps one hub at least, so the last one can't
   be removed.
 
 The Sharing pane lists the network's hubs under Set up › Relays,
-named after the network, as "Home (your kakels only)", with nothing to
-pick or remove there. Only your kakels reach them. Shares and links
+named after the network, as "Home (your computers only)", with nothing to
+pick or remove there. Only your computers reach them. Shares and links
 never use them.
 
 ### Direct at home
 
-On a home network your kakels reach each other without the hub.
-kakel then listens on that network for your kakels alone, while
+On a home network your computers reach each other without the hub.
+kakel then listens on that network for your computers alone, while
 Everything is on. A kakel card's chip says "direct" or the hub's
 name, with the time a round trip takes. Once a network is home, your
-kakels on it reach each other even with the hubs down or the internet
+computers on it reach each other even with the hubs down or the internet
 out. On Windows, kakel explains the firewall question before it comes.
 
 kakel takes a network as home in one of three ways:
 
 - **By itself**, when it reaches the hub there at a private address.
-  The hub tells your kakels its own LAN addresses, so this works when
+  The hub tells your computers its own LAN addresses, so this works when
   the roster names it by a public name, as `home.example.net:7443`,
   too. kakel tries the hub at each of those addresses that lies in a
   network it is on, and checks the hub's fingerprint. A café with
@@ -2567,13 +2567,13 @@ its prefix and its gateway, so a computer with no gateway kakel knows
 can't have a home network.
 
 Direct at home is built on Linux and Windows. On macOS it isn't yet:
-kakel there can't read the gateway, so your kakels reach a Mac through
+kakel there can't read the gateway, so your computers reach a Mac through
 the hub. Settings › Network says so.
 
 ### Shared machines
 
 A machine saved on one kakel stays on that kakel until you share it.
-**Share with your kakels** in its gear shares it with every kakel of
+**Share with your computers** in its gear shares it with every kakel of
 the network:
 
 - its name, address, port, user, its Via, its terminal type, and whether
@@ -2586,7 +2586,7 @@ the network:
 
 Key files, passwords and the shell a new terminal there runs stay on
 each kakel. Only a laptop or desktop changes a shared machine's
-profiles, files default and locations. **Keep on this kakel only**
+profiles, files default and locations. **Keep on this computer only**
 takes it back to this kakel. Creating or joining a network offers to
 share your saved machines, and to merge one the network shares already.
 
@@ -2595,19 +2595,19 @@ and its open connection goes by the old one. kakel says so, and shares it by
 itself once you disconnect it in Machines and close what is open on it, also
 after a restart. The others are shared at once. Its gear says **Don't share it
 once disconnected** until then, to change your mind. If a share fails, choose
-**Share with your kakels** in the gear to try again.
+**Share with your computers** in the gear to try again.
 
 A host key that changes on a shared machine fails everywhere, as it
 would on one kakel.
 
 ### Machines of one kakel
 
-A kakel can show a machine it has saved to your other kakels, as a NAS
-only a server at home reaches. Turn on **Show to your kakels** in the
-machine's gear. Your other kakels list it under that kakel's card, and
+A kakel can show a machine it has saved to your other computers, as a NAS
+only a server at home reaches. Turn on **Show to your computers** in the
+machine's gear. Your other computers list it under that kakel's card, and
 reach it through that kakel, with SSH from end to end: each signs in
 with its own keys. Only a machine the kakel reaches itself can be
-shown: not one behind a Via, a window or a code. On your other kakels
+shown: not one behind a Via, a window or a code. On your other computers
 its gear says *Edit on \<kakel\>*: a click opens a window on the kakel
 that shows it.
 
@@ -2622,13 +2622,13 @@ nothing. Given or not, `-show` is the whole list: a machine it no
 longer names stops being shown, and a server started without `-show`
 shows none.
 
-A machine a removed kakel showed or shared stands grey on your kakels,
+A machine a removed kakel showed or shared stands grey on your computers,
 under Left by a removed kakel. On a laptop or desktop, its ⋯ menu has
 **Take Over** and **Delete**.
 
 ### Your keys on your servers
 
-Your kakels sign in to your shared machines with no key copied by hand.
+Your computers sign in to your shared machines with no key copied by hand.
 A laptop or desktop holding the admin key keeps one marked block in
 `~/.ssh/authorized_keys` on each shared machine. The block sits between
 two marker lines, the first starting `# >>> kakel network`. kakel
@@ -2642,6 +2642,12 @@ The block holds:
   Settings › Network: paste one, as `ssh-ed25519 AAAA… you@laptop`, and
   click **Add key**. A line that isn't a key stays in the field to fix;
 - the device key of each server kakel ticked for that machine.
+
+A machine that asks you something as you sign in, as a password, can't get
+the keys by itself. Its row says *Your keys aren't on it yet*. Click
+**Sign in…** there and answer once: kakel puts the keys there, and signs
+in without asking after that. Opening the machine from Machines does the
+same.
 
 Each shared machine has a row there, saying whether your keys are on
 it, and under it a tick for each server kakel: **Let \<server\> sign in
@@ -2659,7 +2665,7 @@ to `C:\ProgramData\ssh\administrators_authorized_keys` too: Windows
 OpenSSH reads only that file for an administrator. If that file can't
 be written, the machine's row says so: add the keys there by hand.
 
-### Your SSH agent on your kakels
+### Your SSH agent on your computers
 
 A kakel card's ⋯ menu has **Forward agent**. Ticked, a window on that
 kakel carries this kakel's SSH agent there, so `git pull` in a shell
@@ -2714,8 +2720,8 @@ again** looks in the agent and in `~/.ssh` again. A `kakel -serve` has
 nobody to ask, so a key it lends must be lent Without asking. The kakel
 lending must be on.
 
-**Carry keys to your kakels.** On a laptop or desktop holding the admin
-key, this section lists your other kakels, with a tick for each key
+**Carry keys to your computers.** On a laptop or desktop holding the admin
+key, this section lists your other computers, with a tick for each key
 file in `~/.ssh`: **Carry \<key\> to \<kakel\>**. Ticked, the private
 key is opened here, with its passphrase, and sent inside the SSH
 connection between the two kakels, so the hub sees none of it. The
@@ -2924,14 +2930,14 @@ of it. It works with syncing off too.
 - **After a computer is removed**, the list of what to change says that it
   could also read the earlier values.
 - A kakel from before History refuses a vault file that has one, rather than
-  drop it. Update all your kakels.
+  drop it. Update all your computers.
 - Agents never see an earlier value: no tool of kakel's MCP server reads one.
 
-### Ports of your kakels
+### Programs on your other computers
 
-A kakel offers a port to your other kakels, as T3 Code at
+A kakel offers a port to your other computers, as T3 Code at
 `127.0.0.1:3773`. Each other kakel lists it in Settings › Network,
-under Ports of your kakels. Turn it on there: that kakel listens on
+under Programs on your other computers. Turn it on there: that kakel listens on
 `127.0.0.1` at the same port, and carries each connection to the kakel
 offering it. So T3 Code on your desktop links to `localhost:3773`, with
 no Tailscale. Turned on, a port opens each time kakel starts, unless
@@ -2947,9 +2953,9 @@ It opens at each start. Given or not, `-use-port` is the whole list of
 the ports it turned on: one it turned on and no longer names is turned
 off. Ports turned on in Settings are never touched.
 
-Offer a port in Settings › Network, under Ports this kakel offers: a
+Share a program in Settings › Network, under Programs this computer shares: a
 name, as T3 Code, an address, as `127.0.0.1:3773` or `socks`, and
-**Offer**. **Stop offering** takes it back. On a server, give it to
+**Share**. **Stop sharing** takes it back. On a server, give it to
 `kakel -serve`, once for each port:
 
     kakel -serve -offer-port 'T3 Code=127.0.0.1:3773' -offer-port 'LAN=socks'
@@ -2960,14 +2966,14 @@ kakel reaches: its LAN, its own services on `127.0.0.1`, and link-local
 addresses such as `169.254.169.254` too. Offer one only where you want
 that.
 
-**Offer this computer's SSH** looks for an SSH server here and offers it
-as a port called SSH, at `127.0.0.1:22`. Your other kakels then see it
-under Ports of your kakels too. If none runs here, kakel says so and how
+**Share this computer's SSH** looks for an SSH server here and offers it
+as a port called SSH, at `127.0.0.1:22`. Your other computers then see it
+under Programs on your other computers too. If none runs here, kakel says so and how
 to turn one on: on Windows that is the optional feature OpenSSH Server.
 
-Your other kakels reach a port only while Everything is on at the kakel
+Your other computers reach a port only while Everything is on at the kakel
 offering it, as they come in through it. While it is off, Settings ›
-Network says so under Ports this kakel offers, with a button that turns
+Network says so under Programs this computer shares, with a button that turns
 it on. On the kakel using the port, a connection that fails is said
 beside the port, and in the Window Log.
 
@@ -2975,7 +2981,7 @@ The kakel offering a port connects only to the address it offers, and
 only for the kakels of your network, and for your phones once you give
 the port a phone address: see [Phones on your
 network](#phones-on-your-network). A kakel you remove loses its ports
-at once. Your kakels never turn a port on by themselves: you do, on each
+at once. Your computers never turn a port on by themselves: you do, on each
 kakel. If the kakel offering a port changes where it listens on yours,
 or makes it a SOCKS proxy or stops, the port turns off on yours and
 stops opening at start. kakel says so: turn it on again if you want it.
@@ -2988,7 +2994,7 @@ kakel first.
 
 ### Phones on your network
 
-A phone opens T3 Code, or any other port your kakels offer, from mobile
+A phone opens T3 Code, or any other port your computers offer, from mobile
 data or Wi-Fi. It needs no kakel and no Tailscale, just the **WireGuard**
 app from the Play Store or App Store. The phone's tunnel ends at one of
 your network hubs, and the hub carries each connection to the kakel
@@ -3024,24 +3030,22 @@ If the roster names the hub by an address no phone on mobile data can
 reach, as `192.168.1.5:7443`, `nas.local:7443` or a Tailscale `100.…`
 address, kakel asks for a **public name or address** that leads to it, as
 `home.example.net`. Give it without a port. Phones use that name, and
-your kakels go on as before. Add a phone shows it later, to change.
+your computers go on as before. Add a phone shows it later, to change.
 
 #### Give a port a phone address
 
 Phones reach the phone addresses and nothing else. The list starts empty.
 
-1. Offer the port on the kakel that has it, under **Ports this kakel
-   offers**, or with `kakel -serve -offer-port`: see [Ports of your
-   kakels](#ports-of-your-kakels). A SOCKS port can't have a phone
+1. Share the program on the computer that has it, under **Programs this computer shares**, or with `kakel -serve -offer-port`: see [Programs on your other computers](#programs-on-your-other-computers). A SOCKS port can't have a phone
    address.
 2. Turn **Everything** on at that kakel: phones come in through it. While
-   it is off, Ports this kakel offers has a **Turn Everything on** button
+   it is off, Programs this computer shares has a **Turn Everything on** button
    there. A kakel started with `-serve` has it on.
-3. Under **Phone addresses**, on a laptop or desktop, click **Add an
-   address…**.
-4. Pick the kakel and the port. kakel fills in a free address. You can
+3. Under **What your phones can open**, on a laptop or desktop, click **Add a
+   program…**.
+4. Pick the computer and the program. kakel fills in a free address. You can
    change it.
-5. Check the hubs after **Carried by**. A lit one carries the address.
+5. Check the hubs after **Through**. A lit one carries the address.
    A new address starts with your first hub alone.
 6. Click **Add**.
 
@@ -3059,7 +3063,7 @@ has **Copy link**, or **Copy ssh command** for SSH, **Name…** and
 kakel is offline, Everything is off there, or the port is no longer
 offered.
 
-**Carried by: which hubs may carry an address.** Click a hub to have
+**Through: which hubs may carry an address.** Click a hub to have
 it carry the address. kakel says first what that means, with **Allow** and
 **Cancel**. Think before you let a rented server carry T3 Code:
 
@@ -3075,16 +3079,22 @@ it carry the address. kakel says first what that means, with **Allow** and
 So let home carry T3 Code, and let picard carry SSH. Let picard carry T3
 Code only if you trust that server as you trust your own computer. The
 hub refuses an address it may not carry, and the kakel offering the port
-checks it again. **New addresses are carried by home.** says where a new
-one starts, and **Change…** beside it picks other hubs.
+checks it again. **Phones open new programs through home.** says where a new
+one starts, and **Change…** beside it picks other hubs. The line shows
+once you have more than one hub.
 
 #### Add a phone
 
-While no phone address is set up, the page first asks what the phone is for.
-Tick the ports your kakels offer, or type one more of this computer's. A
-port typed there is offered to your kakels, so they can turn it on, and all
-your phones can open it. Every hub carries what you pick here. If the
-phone isn't added after all, kakel takes back what the page offered.
+While your phones can open nothing, the page first asks what the phone
+should be able to open. Tick the programs your computers share. For another
+program on this computer, type its port: the number the program itself
+answers at, often 22 for SSH, and 8080 or 3000 for a web page. It isn't the
+port you opened in your router. Your other computers and all your phones can
+open that program too. For a program on another computer, share it there
+first, under **Programs this computer shares**: it then shows here with a
+tick. You can also go on with nothing picked, and add programs later. Every
+hub carries what you pick here. If the phone isn't added after all, kakel
+takes back what the page shared.
 
 1. Settings › Network › Phones › **Add a phone…**. Type what you call it,
    as pixel. Meanwhile kakel tries each hub's tunnel and says how it
@@ -3092,15 +3102,16 @@ phone isn't added after all, kakel takes back what the page offered.
    - *Home answers on UDP 51820 from outside (picard tried it).* One
      hub tried the other over the internet. The phone will get in on
      mobile data.
-   - *From the internet, home's tunnel can't be reached: check the router
+   - *The phone can't get in to home from the internet: check the router
      forwards UDP 51820 to the hub's box.* Fix the forward or the
      firewall, and click **Try again**.
-   - *There is no other hub to try UDP 51820 from outside.* You have
-     one hub. Try the phone on mobile data.
+   - *kakel can't check from here whether the phone gets in over mobile
+     data.* You have one hub. Try it with the phone's Wi-Fi off once you are
+     done.
    - *Home also answers from this Wi-Fi.* The phone can use home at home
      too.
-   - *From this Wi-Fi, home's tunnel can't be reached: the router doesn't
-     send it back in.* Many routers don't take in what your own network
+   - *From this Wi-Fi, home can't be reached by its public name, as with
+     many routers.* Many routers don't take in what your own network
      sends to your public address. Mobile data still works. On this Wi-Fi
      the phone needs picard.
 2. Click **Show the code**. The first code is for home. On the phone, open
@@ -3129,8 +3140,8 @@ kakel is on this hub now. An address this hub doesn't carry is grey,
 as *Only through home*.
 
 The page doesn't say which kakel a service is on. A hub isn't told your
-kakels' names, so it can't. T3 Code on desktop and T3 Code on nas are both
-*T3 Code*, and only the address tells them apart. **Phone addresses** says
+computers' names, so it can't. T3 Code on desktop and T3 Code on nas are both
+*T3 Code*, and only the address tells them apart. **What your phones can open** says
 which is which. To tell them apart on the phone too, offer the ports under
 names of their own, as *T3 Code nas*, or turn names on: see [Names instead
 of numbers](#names-instead-of-numbers). The hubs are told either one.
@@ -3185,7 +3196,7 @@ phone:
 
 #### SSH from a phone
 
-Click **Offer this computer's SSH** under Ports this kakel offers, or start
+Click **Share this computer's SSH** under Programs this computer shares, or start
 a server with `kakel -serve -offer-port 'SSH=127.0.0.1:22'`. Give the port
 a phone address. It is at port 22, so an SSH app, as Termux, reaches it
 with the user name you have on that computer:
@@ -3193,12 +3204,12 @@ with the user name you have on that computer:
     ssh user@10.98.99.3
 
 That is the computer's own SSH server. It asks for a key or a password as it
-always does: being in your network signs nobody in to it. Your other kakels
-see the port under Ports of your kakels too.
+always does: being in your network signs nobody in to it. Your other computers
+see the port under Programs on your other computers too.
 
 #### Names instead of numbers
 
-**Names for phones**, under Phone addresses, is off at first. Turned on,
+**Names for phones**, under What your phones can open, is off at first. Turned on,
 each address has a name made from the port and the kakel, as
 `t3.desktop.kakel` for T3 Code on desktop. **Name…** changes it. The port
 stays: `http://t3.desktop.kakel:3773`. The start page is at
@@ -3211,7 +3222,7 @@ It has a cost:
   is on, not just yours. The hub sees them all.
 - If the hub is down, the phone can look up nothing until you turn the
   tunnel off.
-- Every hub is told the names, with your kakels' names in them.
+- Every hub is told the names, with your computers' names in them.
 
 A phone added while names were off doesn't know them. Choose **Show the
 codes again…** from its menu, delete its old tunnels in the WireGuard app,
@@ -3257,7 +3268,7 @@ has its code. Choose **Give it a new key…**.
 
 The ⋯ menu has:
 
-- **Rename…**: the name is for your kakels. The phone stays as it is.
+- **Rename…**: the name is for your computers. The phone stays as it is.
 - **Show the codes again…**: for a tunnel you skipped, a hub you added
   since, or a WireGuard app installed anew. If the app has a tunnel of that
   name, delete it first. Only the kakel that keeps the phone's key shows
@@ -3270,7 +3281,7 @@ The ⋯ menu has:
 
 If a hub is out of reach as you remove a phone or give it a new key,
 kakel says so. The old key works on that hub until a kakel of yours
-reaches it again, but your kakels refuse a removed phone once they know.
+reaches it again, but your computers refuse a removed phone once they know.
 
 #### When a key is lost
 
@@ -3307,13 +3318,13 @@ key reads what phones send through it.
   says what the kakel may already have reached, and kept: the network's
   shared settings (the machines, their addresses, users, folders and
   host keys); for a laptop or desktop, windows with Everything on your
-  kakels and the shared machines that know its key; for a server, the
+  computers and the shared machines that know its key; for a server, the
   shared machines it was ticked for, and your SSH agent while a kakel
   connected to it forwarded one, any key lent to it Without asking or
-  allowed anywhere for 10 minutes, and the ports of your kakels it
+  allowed anywhere for 10 minutes, and the ports of your computers it
   turned on. Removing can't take back what it
   copied. If it keeps the keys of phones, the question names them: see
-  [When a key is lost](#when-a-key-is-lost). From then on the hub refuses it, your kakels hang up on it,
+  [When a key is lost](#when-a-key-is-lost). From then on the hub refuses it, your computers hang up on it,
   and what changes after is sealed with a new key it never gets. Its key
   leaves the shared machines, and a forwarded agent no longer answers
   it. Replace any key carried to it, as above. Removing the last laptop
@@ -3327,14 +3338,14 @@ key reads what phones send through it.
   admin key and phone keys in your secrets, and the hub on this computer,
   after asking. No hub needs to answer. Use it when the hub
   refuses this kakel and nobody can remove it. What couldn't be removed is
-  named afterwards, as keys in secrets that are locked. Your other kakels
+  named afterwards, as keys in secrets that are locked. Your other computers
   still list it, so remove it there too. To come back, join with a new
   invite. When the last computer leaves with the only hub, the network ends:
   the question says so, and your recovery sheet can't bring it back.
 - **Replace this kakel's keys…** in Settings › Network › This kakel
   makes new keys for this kakel, and a new admin key, and signs them
   into the roster. The old ones are refused from then on, and the
-  network's data key is replaced too. Your other kakels follow with no
+  network's data key is replaced too. Your other computers follow with no
   question.
 - **Replace certificate…** on a hub's row in Settings › Network ›
   Every hub, in order, as above.
@@ -3476,7 +3487,7 @@ Network says *A recovery waits*, with **Take it anyway**: take it only if those
 hubs are lost for good, since someone may be blocking them.
 
 **What a thief gets.** A backup file opens only with the code. What each
-kakel keeps for a recovery is of no use without the code either. Your kakels
+kakel keeps for a recovery is of no use without the code either. Your computers
 hand a copy only to a computer that proves that it has the sheet. So the sheet
 is the one thing to guard: whoever has it, and reaches one of your computers or
 a backup, has your network.
@@ -3609,7 +3620,7 @@ Guests of a share never see a name you give a window. Both kakels need a
 release that can rename windows. An older one on the server says so.
 
 The palette (`Ctrl+Shift+K`) and the launcher list the windows of all
-your other kakels by name, also of one you are not connected to. kakel
+your other computers by name, also of one you are not connected to. kakel
 remembers what each said it had when it was last connected. Pick a window
 and kakel opens it here at once, connects, finds the window by its name
 and shows it. If the server has no window of that name any more, kakel

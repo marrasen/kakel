@@ -34,7 +34,7 @@ type AuthBlock struct {
 
 // begin and end are the block's marker lines.
 func (b AuthBlock) begin() string {
-	return "# >>> kakel network " + b.Network + ": your kakels' keys for " + oneLineName(b.Name) + ". kakel rewrites this block; add your own lines outside it."
+	return "# >>> kakel network " + b.Network + ": your computers' keys for " + oneLineName(b.Name) + ". kakel rewrites this block; add your own lines outside it."
 }
 func (b AuthBlock) end() string { return "# <<< kakel network " + b.Network }
 

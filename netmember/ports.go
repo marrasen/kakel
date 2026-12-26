@@ -355,7 +355,7 @@ func (m *Member) PortChoices() []PortChoice {
 		err = json.Unmarshal(raw, &out)
 	}
 	if err != nil {
-		log.Printf("network: %s can't be read, so no port of your kakels opens at start: %v", path, err)
+		log.Printf("network: %s can't be read, so no port of your computers opens at start: %v", path, err)
 		return nil
 	}
 	return out

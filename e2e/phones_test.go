@@ -75,7 +75,7 @@ func TestPhones(t *testing.T) {
 		{1, "Home's and picard's relays run WireGuard on 127.0.0.1", p.relaysRunWireGuard},
 		{2, "the laptop's network, with the desktop and nas in it, both relays, and T3 Code and SSH offered", p.network},
 		{3, "no code while Home's address is private; Relays › Add to the network puts both relays' WireGuard keys in the roster, before any address", p.relaysInRoster},
-		{4, "Phone addresses: T3 Code on desktop and SSH on nas ticked for picard, T3 Code on nas Home only, each at its own port", p.addresses},
+		{4, "What your phones can open: T3 Code on desktop and SSH on nas ticked for picard, T3 Code on nas Home only, each at its own port", p.addresses},
 		{5, "Add a phone: code 1 for Home, the tick, code 2 for picard, code 3 the start page", p.addPhone},
 		{6, "the start page through Home lists the three services, green, with only the fix-a-link box's script", p.startPage},
 		{7, "the start page's fix-a-link box opens a pairing link at the service's 10.98.99.x address", p.fixALink},
@@ -285,7 +285,7 @@ func (p *phones) network() {
 	np := p.networkPane(k, p.dw)
 	p.typeInto(k, np, "#358", "the port's name", starting("text field", "Name, as T3 Code"), portName)
 	p.typeInto(k, np, "#358", "the port's address", starting("text field", "Address, as 127.0.0.1"), p.t3Desk.addr)
-	p.click(k, np, "#358", "Offer", named("button", "Offer"))
+	p.click(k, np, "#358", "Share", named("button", "Share"))
 	if k.shows(np, named("button", "Turn Everything on"), 5*time.Second) {
 		k.click(np, "Turn Everything on", named("button", "Turn Everything on"))
 	}
@@ -403,7 +403,7 @@ func (p *phones) addresses() {
 	home, picard := p.relayNames()
 	before := l.state().Network.Roster
 	np := p.networkPane(l, p.lw)
-	p.says(np, "New addresses are carried by "+home+".")
+	p.says(np, "Phones open new programs through "+home+".")
 
 	desk := "10.98.99.2:" + p.t3Desk.port
 	p.pickPort(np, "desktop", portName, desk)
@@ -461,7 +461,7 @@ func (p *phones) addresses() {
 func (p *phones) pickPort(np, kakel, port, at string) {
 	p.t.Helper()
 	l := p.laptop
-	p.click(l, np, "#414", "Add an address…", func(n node) bool { return named("button", "Add an address…")(n) && !n.Disabled })
+	p.click(l, np, "#414", "Add a program…", func(n node) bool { return named("button", "Add a program…")(n) && !n.Disabled })
 	p.choose(np, "Kakel", kakel)
 	p.choose(np, "Port", port+" · ")
 	l.find(np, "the address "+at+" filled in", func(n node) bool { return n.shown() && n.Role == "text field" && n.Value == at })
@@ -604,7 +604,7 @@ func (p *phones) addPhone() {
 		return err == nil && portOf(c.Endpoint) == portOf(p.picardWG)
 	})
 	p.picardConf = p.code(p.picardWG, p.homeConf)
-	p.says(np, "Whoever controls "+picard+" could also open the addresses")
+	p.says(np, "Whoever controls "+picard+" could open the same")
 	p.says(np, sshName+" on server")
 	ph := p.up(p.picardConf)
 	slid(ph, "the start page's link", func(code string) bool { return code+"/" == startPage })
@@ -647,7 +647,7 @@ func (p *phones) openAddPhone() string {
 	np := p.networkPane(l, p.lw)
 	p.click(l, np, "#413", "Add a phone…", named("button", "Add a phone…"))
 	p.vaultIfAsked(l)
-	forPage := func(n node) bool { return n.shown() && n.Name == "What is it for?" }
+	forPage := func(n node) bool { return n.shown() && n.Name == "What should the phone be able to open?" }
 	nameField := func(n node) bool { return n.shown() && n.Role == "text field" && n.Value == "phone" }
 	l.shows(np, func(n node) bool { return forPage(n) || nameField(n) }, longest)
 	if l.shows(np, forPage, 0) {
@@ -1164,7 +1164,7 @@ func (p *phones) noHairpin() {
 	p.hook(l, map[string]string{"op": "probes", "name": homeHost}, nil)
 	np := p.openAddPhone()
 	p.says(np, starts(home)+" answers on UDP "+portOf(p.homeWG)+" from outside ("+picard+" tried it)")
-	p.says(np, "From this Wi-Fi, "+home+"'s tunnel can't be reached: the router doesn't send it back in. On this Wi-Fi the phone will need "+picard)
+	p.says(np, "From this Wi-Fi, "+home+" can't be reached by its public name, as with many routers. On this Wi-Fi the phone will need "+picard)
 	p.closeAddPhone(np, "Cancel")
 	var went []string
 	p.hook(l, map[string]string{"op": "probes"}, &went)
@@ -1189,8 +1189,8 @@ func (p *phones) noOutside() {
 	}
 	defer func() { _ = os.Remove(closed) }()
 	np := p.openAddPhone()
-	p.says(np, "From the internet, "+home+"'s tunnel can't be reached: check the router forwards UDP "+
-		portOf(p.homeWG)+" to the relay's box. Until then the phone won't get in by it on mobile data.")
+	p.says(np, "The phone can't get in to "+home+" from the internet: check the router forwards UDP "+
+		portOf(p.homeWG)+" to the hub's box. Until then it doesn't work on mobile data.")
 	p.closeAddPhone(np, "Cancel")
 }
 

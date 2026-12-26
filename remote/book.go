@@ -243,7 +243,7 @@ func (b *Book) Put(h Host, under string) error {
 	// older kakel reading the file would refuse a route it can't
 	// follow.
 	if IsShared(h.Via) || IsKakelVia(h.Via) {
-		return fmt.Errorf("%q is kept on this kakel only, so it can't be reached through a machine shared with your kakels; share it too", h.Name)
+		return fmt.Errorf("%q is kept on this computer only, so it can't be reached through a machine shared with your computers; share it too", h.Name)
 	}
 
 	// The id is the book's to give, not the caller's: one kept across

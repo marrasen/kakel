@@ -186,10 +186,10 @@ func (c *phoneMapChange) given() {
 }
 
 // errPhoneMapNotAdmin says this kakel only reads the phone addresses.
-var errPhoneMapNotAdmin = errors.New("only a laptop or desktop holding the network's admin key changes the phone addresses")
+var errPhoneMapNotAdmin = errors.New("only a laptop or desktop holding the network's admin key changes what phones can open")
 
 // errPhoneMapBusy says another change of the phone addresses comes first.
-var errPhoneMapBusy = errors.New("another change of the phone addresses is under way: try again once it is made")
+var errPhoneMapBusy = errors.New("another change of what phones can open is under way: try again once it is made")
 
 // handleNetworkAddrs carries out an intent about the phone addresses, and
 // reports whether it was one.
@@ -281,7 +281,7 @@ func (a *app) phoneMapForget() {
 // Window Log.
 func (a *app) phoneMapProblem(form string, err error) {
 	if !slices.ContainsFunc(a.st.Panes, func(p Pane) bool { return p.Kind == KindSettings }) {
-		a.failed("Couldn't change the phone addresses", capital(err.Error())+".")
+		a.failed("Couldn't change what your phones can open", capital(err.Error())+".")
 		return
 	}
 	if key, ok := strings.CutPrefix(form, netFormAddr); ok && a.phoneAddrAt(key) < 0 {
@@ -427,7 +427,7 @@ func (a *app) phoneMapChanges(c *phoneMapChange, do func(ctx context.Context, m 
 		}
 		a.showNetwork()
 	}
-	a.withSecretsOr("Couldn't change the phone addresses", func(v *secrets.Vault) error {
+	a.withSecretsOr("Couldn't change what your phones can open", func(v *secrets.Vault) error {
 		if a.net.m != m || a.net.phoneMap.change != c {
 			c.given()
 			return nil
@@ -597,7 +597,7 @@ func (a *app) phoneAddrNew(in NetworkAddrAdd) (network.PhoneAddr, []network.Rela
 		return none(errors.New("that kakel is no longer in the network: pick another"))
 	}
 	if _, ok := a.phonePort(in.Kakel, in.Port); !ok {
-		return none(fmt.Errorf("%s no longer offers %s: pick another port", a.netPortKakelName(in.Kakel), in.Port))
+		return none(fmt.Errorf("%s no longer shares %s: pick another port", a.netPortKakelName(in.Kakel), in.Port))
 	}
 	at, err := netip.ParseAddrPort(strings.TrimSpace(in.Addr))
 	if err != nil {
@@ -871,11 +871,11 @@ func (a *app) phoneAddrDefault(in NetworkAddrDefault) {
 		}
 	}
 	if len(on) == 0 {
-		a.phoneMapProblem(NetFormAddrDefault, errors.New("a hub must carry new addresses: tick another first"))
+		a.phoneMapProblem(NetFormAddrDefault, errors.New("phones need a hub to open new programs through: pick another first"))
 		return
 	}
 	set := phoneDefaultSet(r, a.net.phoneMap.set, on)
-	a.phoneSettingsSet(&phoneMapChange{form: NetFormAddrDefault, busy: "Saving which hubs carry new addresses…", set: &set},
+	a.phoneSettingsSet(&phoneMapChange{form: NetFormAddrDefault, busy: "Saving which hubs phones open new programs through…", set: &set},
 		func(m *netmember.Member) error { return phoneDefaultKeep(m, on) },
 		func() { log.Printf("network: %s", a.phoneDefaultWords()) })
 }
@@ -915,9 +915,9 @@ func (a *app) phoneDefaultWords() string {
 		}
 	}
 	if len(on) == 0 {
-		return "No hub carries new addresses now: the one that did was removed from the network. Pick one."
+		return "Phones open new programs through no hub now: the one that was picked is out of the network. Pick one."
 	}
-	return "New addresses are carried by " + wordsAnd(on) + "."
+	return "Phones open new programs through " + wordsAnd(on) + "."
 }
 
 // wordsAnd is ws in a sentence: "a", "a and b", "a, b and c".
@@ -945,7 +945,7 @@ func PhoneCarrierWarn(names []string, port string, ssh bool) string {
 		return big + " can't read this: SSH is encrypted all the way to the kakel. Whoever controls " + who +
 			" can reach its sign-in as your phone, but not past it. That is fine on a server you rent too."
 	case port == "":
-		return big + " can read what phones open at new addresses, and whoever controls " + who +
+		return big + " can read what phones open in new programs, and whoever controls " + who +
 			" can open them as your phone. " + rent + ", think twice for anything but SSH."
 	}
 	return big + " can read this, and whoever controls " + who + " can open it as your phone. " + rent + ", think twice for " + port + "."
@@ -1046,7 +1046,7 @@ func (a *app) phoneAddrRows() []NetPhoneAddr {
 			row.Says = "The kakel this led to is no longer in your network, so phones can't open it."
 		case l < 0:
 			row.Gone = true
-			row.Says = "Your kakels and hubs skip this address, so phones can't open it."
+			row.Says = "Your computers and hubs skip this address, so phones can't open it."
 			if err := netmember.CheckPhoneAddr(pa); err != nil {
 				row.Says = capital(err.Error()) + ". Until then phones can't open this: delete it, and add it again."
 			}
@@ -1083,9 +1083,9 @@ func (a *app) phoneAddrStands(pa network.PhoneAddr, d network.Device, live netwo
 	case !here && !a.net.online[d.ID]:
 		return goes, capital(name) + " is offline now, so this doesn't answer."
 	case !offered && (known || a.netSynced1()):
-		return goes, capital(name) + " no longer offers " + pa.Port + ". Offer it there again, or delete this address."
+		return goes, capital(name) + " no longer shares " + pa.Port + ". Share it there again, or delete this address."
 	case away && here:
-		return goes, settings.EverythingName + " is off on this kakel, so this doesn't answer. Turn it on under Ports this kakel offers."
+		return goes, settings.EverythingName + " is off on this kakel, so this doesn't answer. Turn it on under Programs this computer shares."
 	case away:
 		return goes, settings.EverythingName + " is off on " + name + ", so this doesn't answer. Turn it on there."
 	case len(live.Via) == 0:

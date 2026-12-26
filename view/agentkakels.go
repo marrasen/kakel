@@ -31,7 +31,7 @@ type agentKakels struct {
 
 func (p *sharingPane) newAgentKakels(share string, host func() string) *agentKakels {
 	k := &agentKakels{p: p, share: share, host: host, list: widget.NewList()}
-	k.fold = widget.NewFold(section("Your other kakels", "Ticked, an agent there uses the panes with the same code. Set it up once on each.", k.list), false)
+	k.fold = widget.NewFold(section("Your other computers", "Ticked, an agent there uses the panes with the same code. Set it up once on each.", k.list), false)
 	k.node = k.fold
 	return k
 }
@@ -140,5 +140,5 @@ func besideHere(sh app.Share) string {
 	case 1:
 		return " and " + on[0]
 	}
-	return " and " + strconv.Itoa(len(on)) + " other kakels"
+	return " and " + strconv.Itoa(len(on)) + " other computers"
 }

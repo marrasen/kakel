@@ -170,7 +170,7 @@ func TestAddAPhone(t *testing.T) {
 	if got := add.Relays[0].Here; got.Text != "127.0.0.1 answers from this Wi-Fi." || got.Tone != "good" {
 		t.Fatalf("from here: %+v", got)
 	}
-	if got := add.Relays[0].Outside; !strings.Contains(got.Text, "Try it on mobile data after.") {
+	if got := add.Relays[0].Outside; !strings.Contains(got.Text, "Try that with its Wi-Fi off") {
 		t.Fatalf("from outside, with one relay: %+v", got)
 	}
 	waitFor(t, a, "the roster with the relay's WireGuard", func() bool { return a.st.Network.Roster == before+1 })

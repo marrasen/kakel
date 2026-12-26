@@ -442,18 +442,18 @@ func TestPhoneRelayLinesSayWhy(t *testing.T) {
 	}
 	// The relay's name is as it is, in the middle of a sentence.
 	home.outside, home.here = phoneProbe{done: true, tried: true}, phoneProbe{done: true, tried: true}
-	if l := lines().Outside.Text; !strings.HasPrefix(l, "From the internet, home's tunnel can't be reached: ") {
+	if l := lines().Outside.Text; !strings.HasPrefix(l, "The phone can't get in to home from the internet: ") {
 		t.Errorf("no answer from outside: %q", l)
 	}
-	if l := lines().Here.Text; l != "From this Wi-Fi, home's tunnel can't be reached." {
+	if l := lines().Here.Text; l != "From this Wi-Fi, home can't be reached by its public name." {
 		t.Errorf("no answer from this Wi-Fi: %q", l)
 	}
 	home.outside = phoneProbe{done: true, away: "picard"}
-	if l := lines().Outside.Text; !strings.HasPrefix(l, "Picard can't be reached to try it from outside") {
+	if l := lines().Outside.Text; !strings.HasPrefix(l, "Picard can't be reached now, so kakel can't check") {
 		t.Errorf("the other relay away: %q", l)
 	}
 	home.outside = phoneProbe{done: true, alone: true}
-	if l := lines().Outside.Text; !strings.HasPrefix(l, "There is no other hub") {
+	if l := lines().Outside.Text; !strings.HasPrefix(l, "kakel can't check from here") {
 		t.Errorf("no other relay: %q", l)
 	}
 	home.outside, home.here = phoneProbe{done: true, tried: true, ok: true, by: picard.rl.Address}, phoneProbe{done: true, tried: true}

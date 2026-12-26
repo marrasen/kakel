@@ -76,7 +76,7 @@ func leaveNetworkAt(in io.Reader, out io.Writer, root string) error {
 	case isHub:
 		_, _ = fmt.Fprintln(out, "Its hub is removed too. kakel -serve -hub makes a new one the next time it starts.")
 	}
-	_, _ = fmt.Fprintf(out, "Your other kakels still list this one: remove it there too.\n\n"+
+	_, _ = fmt.Fprintf(out, "Your other computers still list this one: remove it there too.\n\n"+
 		"To join another network, make an invite there and type:\n\n  kakel -serve -install -network-join INVITE\n\n"+
 		"If kakel runs here as a service, and this computer is to be in no network, stop it:\n\n  systemctl --user disable --now %s\n",
 		strings.TrimSuffix(ServiceName, ".service"))
@@ -102,7 +102,7 @@ func leaveJoin(out io.Writer, m *netmember.Member, fail func(error) error) error
 // being its ID there.
 func leaveServerWords(name, device string, m *netmember.Member, hub bool) string {
 	parts := []string{"This computer leaves " + name + ". kakel's copy of " + name + " and its keys are deleted from this computer. " +
-		"Windows that your other kakels have open here are closed. To come back, join with a new invite."}
+		"Windows that your other computers have open here are closed. To come back, join with a new invite."}
 	if r, err := m.Roster(); err != nil {
 		log.Printf("network: read who is in %s: %v", name, err)
 	} else if rl, named := hubOf(r, device); named && len(r.Relays) == 1 && rl.Hub != nil {

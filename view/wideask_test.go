@@ -21,7 +21,7 @@ import (
 // hubAsks are the questions about hubs, with texts as long as they get.
 var hubAsks = []app.Ask{
 	{ID: 1, Title: "Take robin-desktop off as a hub?", Yes: "Remove", No: "Keep it", Icon: "server", Wide: true,
-		Text: "Your kakels reach each other through the other hubs then. It doesn't answer, so it can't say yes to this. " +
+		Text: "Your computers reach each other through the other hubs then. It doesn't answer, so it can't say yes to this. " +
 			"With the recovery sheet's code, nobody is asked anything, and you get a new sheet. Without it, each laptop and desktop asks you for a Yes, " +
 			"and on each server you type kakel -network-accept-hub.",
 		Prompts: []string{"Recovery code, if you have it"}, Secret: []bool{true}},

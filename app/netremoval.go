@@ -912,9 +912,9 @@ func (a *app) removalDone(rm *removal, req netmember.RemoveRequest, out netmembe
 		if len(gone) > 1 {
 			is, them = "are", "them"
 		}
-		say("%s %s out of %s: the hub refuses %s, your kakels hang up on %s, and what changes from now on is sealed with a new key.", wordsAnd(gone), is, netw, them, them)
+		say("%s %s out of %s: the hub refuses %s, your computers hang up on %s, and what changes from now on is sealed with a new key.", wordsAnd(gone), is, netw, them, them)
 	} else {
-		say("Your kakels use the other hubs now.")
+		say("Your computers use the other hubs now.")
 	}
 	if rm.d.ID == "" {
 		others = others[1:]
