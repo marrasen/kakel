@@ -403,7 +403,7 @@ func (p *phones) addresses() {
 	home, picard := p.relayNames()
 	before := l.state().Network.Roster
 	np := p.networkPane(l, p.lw)
-	p.says(np, "New addresses are carried by "+home+".")
+	p.says(np, "Phones open new programs through "+home+".")
 
 	desk := "10.98.99.2:" + p.t3Desk.port
 	p.pickPort(np, "desktop", portName, desk)
@@ -1190,7 +1190,7 @@ func (p *phones) noOutside() {
 	defer func() { _ = os.Remove(closed) }()
 	np := p.openAddPhone()
 	p.says(np, "The phone can't get in to "+home+" from the internet: check the router forwards UDP "+
-		portOf(p.homeWG)+" to the relay's box. Until then the phone won't get in by it on mobile data.")
+		portOf(p.homeWG)+" to the hub's box. Until then it doesn't work on mobile data.")
 	p.closeAddPhone(np, "Cancel")
 }
 

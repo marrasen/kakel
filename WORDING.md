@@ -664,7 +664,7 @@ asked for, and the page says it isn't the router's:
 - *From the internet, \<hub\>'s tunnel can't be reached: check the
   router forwards UDP \<number\> to the hub's box.* For every hub but
   the first: *check the server's firewall lets UDP \<number\> in.* Both
-  end *Until then the phone won't get in by it on mobile data.*
+  end *Until then it doesn't work on mobile data.*
 - Of a hub whose tunnel doesn't answer at its public name from here:
   *…can't be reached. The phone gets a second code, for the Wi-Fi at
   home.* With no answer in 10 seconds: *From this Wi-Fi, \<hub\> hasn't
