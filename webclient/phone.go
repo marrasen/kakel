@@ -142,6 +142,9 @@ func says(c phoneconn.Computer, now time.Time) string {
 	case phoneconn.Busy:
 		return "Busy. Trying again…"
 	case phoneconn.AsksPIN:
+		if s.Wrong {
+			return fmt.Sprintf("Wrong PIN. %d tries left.", s.Tries)
+		}
 		return "It asks for the PIN."
 	case phoneconn.Wait:
 		return fmt.Sprintf("Too many wrong PINs. Wait %d seconds.", s.Seconds(now))

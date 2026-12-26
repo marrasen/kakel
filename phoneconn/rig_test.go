@@ -76,8 +76,7 @@ func (h *hub) Reach(ctx context.Context, device string) (net.Conn, error) {
 	case c == nil:
 		return nil, errors.New("no such computer")
 	}
-	var d net.Dialer
-	return d.DialContext(ctx, "tcp", c.addr())
+	return c.bring(ctx)
 }
 
 // set has the hub list the computers ids, each online and new enough
@@ -131,16 +130,19 @@ func (c *refusedConn) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// computer is one of the user's computers: a kakel that serves.
+// computer is one of the user's computers: a kakel that serves, which the
+// phone's browser comes into by its PhoneDoor, as through a hub.
 type computer struct {
 	t    *testing.T
 	id   string
 	host ssh.Signer
+	gate *gate
 	mu   sync.Mutex
 	name string
 	run  string
 	open []serve.Open
 	srv  *serve.Server
+	door *serve.PhoneDoor
 	// sizes has each size a pane is set to, as "pane colsxrows".
 	sizes chan string
 }
@@ -152,9 +154,9 @@ func newComputer(t *testing.T, h *hub, id, name string, key ssh.PublicKey) *comp
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := &computer{t: t, id: id, host: host, name: name, run: "run-1", sizes: make(chan string, 64),
+	c := &computer{t: t, id: id, host: host, name: name, run: "run-1", sizes: make(chan string, 64), gate: newGate(key),
 		open: []serve.Open{{ID: "p1", Host: "Local", Kind: "terminal", Label: "~", Shell: true, State: "opened", Phone: "phone-pixel"}}}
-	c.start(key)
+	c.start()
 	h.mu.Lock()
 	h.comps[id] = c
 	h.mu.Unlock()
@@ -162,9 +164,14 @@ func newComputer(t *testing.T, h *hub, id, name string, key ssh.PublicKey) *comp
 }
 
 // start serves c, as kakel there starts.
-func (c *computer) start(key ssh.PublicKey) {
+func (c *computer) start() {
 	c.t.Helper()
-	allowed, err := serve.ParseAllowed(ssh.MarshalAuthorizedKey(key), "the test")
+	// Only the phones' door is used: Allowed is a key nobody has.
+	other, err := ssh.NewPublicKey(ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize)).Public())
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	allowed, err := serve.ParseAllowed(ssh.MarshalAuthorizedKey(other), "the test")
 	if err != nil {
 		c.t.Fatal(err)
 	}
@@ -179,20 +186,58 @@ func (c *computer) start(key ssh.PublicKey) {
 			default:
 			}
 		},
+		Phones: c.gate,
 	})
 	if err != nil {
 		c.t.Fatal(err)
 	}
+	door := serve.NewPhoneDoor(c.host)
+	if _, err := srv.Serve(door); err != nil {
+		c.t.Fatal(err)
+	}
 	c.mu.Lock()
-	c.srv = srv
+	c.srv, c.door = srv, door
 	c.mu.Unlock()
 	c.t.Cleanup(func() { _ = srv.Close() })
+}
+
+// bring is a stream into c's PhoneDoor, as the hub's from pixel.
+func (c *computer) bring(ctx context.Context) (net.Conn, error) {
+	c.mu.Lock()
+	door := c.door
+	c.mu.Unlock()
+	a, b, err := tcpPair()
+	if err != nil {
+		return nil, err
+	}
+	go func() { _ = door.Bring(ctx, b, "pixel-id", "10.98.100.1") }()
+	return a, nil
+}
+
+// tcpPair is both ends of a connection on 127.0.0.1: SSH's version exchange
+// can't run over net.Pipe, where each write waits for its read.
+func tcpPair() (net.Conn, net.Conn, error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = ln.Close() }()
+	a, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		return nil, nil, err
+	}
+	b, err := ln.Accept()
+	if err != nil {
+		_ = a.Close()
+		return nil, nil, err
+	}
+	return a, b, nil
 }
 
 // restart stops kakel there, and starts it again in a new run, with its
 // terminals as new panes of the same titles, as kakel -serve brings them
 // back.
-func (c *computer) restart(key ssh.PublicKey) {
+func (c *computer) restart() {
 	c.t.Helper()
 	c.stop()
 	c.mu.Lock()
@@ -201,7 +246,7 @@ func (c *computer) restart(key ssh.PublicKey) {
 		c.open[i].ID += "-again"
 	}
 	c.mu.Unlock()
-	c.start(key)
+	c.start()
 }
 
 // stop stops kakel there.
@@ -212,10 +257,79 @@ func (c *computer) stop() {
 	_ = srv.Close()
 }
 
-func (c *computer) addr() string {
+// conns is how many of the phone's browsers are in now.
+func (c *computer) conns() int {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.srv.Addr()
+	srv := c.srv
+	c.mu.Unlock()
+	n := 0
+	for _, cl := range srv.Clients() {
+		if cl.Phone.ID != "" {
+			n++
+		}
+	}
+	return n
+}
+
+// gate is a computer's serve.PhoneGate: the keys it knows, and a PIN it
+// asks for of a key that didn't give it since it last forgot.
+type gate struct {
+	mu   sync.Mutex
+	keys map[string]bool
+	pin  string
+	left int
+	// took are the keys that gave the PIN; pins every PIN tried, "" too.
+	took map[string]bool
+	pins []string
+}
+
+func newGate(key ssh.PublicKey) *gate {
+	return &gate{keys: map[string]bool{string(key.Marshal()): true}, left: 5, took: map[string]bool{}}
+}
+
+// set changes g.
+func (g *gate) set(do func(g *gate)) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	do(g)
+}
+
+// tried is every PIN tried, "" too.
+func (g *gate) tried() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return append([]string(nil), g.pins...)
+}
+
+func (g *gate) Ask(phone, hub string, key []byte) (string, serve.PhoneSays, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	switch {
+	case !g.keys[string(key)]:
+		return "", serve.PhoneSays{}, &serve.PhoneRefusedError{Says: serve.PhoneSays{Word: serve.PhoneUnpaired}}
+	case g.left == 0:
+		return "", serve.PhoneSays{}, &serve.PhoneRefusedError{Says: serve.PhoneSays{Word: serve.PhoneLocked}}
+	case g.pin == "" || g.took[string(key)]:
+		return "pixel", serve.PhoneSays{}, nil
+	}
+	return "pixel", serve.PhoneSays{Word: serve.PhonePIN, N: g.left}, nil
+}
+
+func (g *gate) PIN(phone, hub string, key []byte, pin string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.pins = append(g.pins, pin)
+	switch {
+	case pin == g.pin:
+		g.took[string(key)] = true
+		return nil
+	case pin != "":
+		g.left--
+	}
+	if g.left == 0 {
+		return &serve.PhoneRefusedError{Says: serve.PhoneSays{Word: serve.PhoneLocked}}
+	}
+	return &serve.PhoneRefusedError{Says: serve.PhoneSays{Word: serve.PhonePIN, N: g.left}}
 }
 
 func (c *computer) snapshot() serve.Snapshot {

@@ -56,6 +56,9 @@ type Config struct {
 	// Asleep is how long a connection may be silent as the page comes
 	// back into sight before it is taken for lost, 0 for 3 seconds.
 	Asleep time.Duration
+	// Away is how long the page may be out of sight before its connections
+	// are closed, 0 for a minute. They open again as it is back.
+	Away time.Duration
 }
 
 // Hub is how the hub stands, as the page last asked it for its list.
@@ -120,12 +123,18 @@ type Conns struct {
 	asking, now bool
 	next        time.Time
 	hubTries    int
-	// pin is the PIN the user gave last, and pinAt when it was right on a
-	// computer: it is given to one that asks within pinFor. pair is the
-	// pairing secret.
-	pin   string
-	pinAt time.Time
-	pair  string
+	// pin is the PIN the person typed, while it is tried: at one computer
+	// that asks for it first, and once it is right there, at the others
+	// that asked, pinRest. pinAt is when it was typed. pair is the pairing
+	// secret.
+	pin     string
+	pinAt   time.Time
+	pinRest []string
+	pair    string
+	// hidAt is when the page went out of sight, and hungUp says its
+	// connections were closed since.
+	hidAt  time.Time
+	hungUp bool
 	// want is the computer the page shows now, opened before any other.
 	want string
 	// said keeps what was logged of each computer, so a try that fails as
@@ -147,11 +156,10 @@ type comp struct {
 	tries int
 	// again says a computer that refused is tried once more.
 	again bool
-	// pin is a PIN to give at the next try, once; pinTried says the PIN
-	// that was right elsewhere was given here, and pairTried the pairing
-	// secret.
-	pin                 string
-	pinTried, pairTried bool
+	// pin is a PIN to give at the next try, once; pairTried says the
+	// pairing secret was given.
+	pin       string
+	pairTried bool
 	// showing is what the page shows of it, and wanted when it last
 	// showed it.
 	showing []string
@@ -160,10 +168,9 @@ type comp struct {
 	kept *keptTerm
 }
 
-// pinFor is how long the PIN that was right on one computer is given to
-// another that asks for it, as a computer asks for it again only after 15
-// minutes.
-const pinFor = 15 * time.Minute
+// pinHeld is the longest the page holds a PIN the person typed: past it,
+// a computer that still asks for it asks the person again.
+const pinHeld = time.Minute
 
 // New makes the page's connections. Nothing is asked of the hub until the
 // page says it is in sight, and Run runs.
@@ -194,6 +201,9 @@ func New(cfg Config) (*Conns, error) {
 	}
 	if cfg.Asleep <= 0 {
 		cfg.Asleep = 3 * time.Second
+	}
+	if cfg.Away <= 0 {
+		cfg.Away = time.Minute
 	}
 	c := &Conns{cfg: cfg, key: cfg.Key, kept: cfg.Key != nil, names: loadNames(cfg.Store, cfg.Hub),
 		changed: make(chan struct{}, 1), kick: make(chan struct{}, 1),
@@ -242,7 +252,9 @@ func (c *Conns) View() View {
 // for whether it still works after the phone slept, and each computer not
 // connected is tried again, also one that refused; out of sight, each
 // computer is told the page shows nothing, so its terminals get the
-// computer's size back, and nothing is tried until the page is back.
+// computer's size back, and nothing is tried until the page is back. Out of
+// sight for Away, the connections are closed: a computer counts an open one
+// as the PIN in use, and would never ask for it again.
 func (c *Conns) Sight(shown bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -250,6 +262,12 @@ func (c *Conns) Sight(shown bool) {
 		return
 	}
 	c.shown = shown
+	if !shown {
+		c.hidAt = time.Now()
+		c.kickLocked()
+	} else {
+		c.hungUp = false
+	}
 	for _, id := range c.order {
 		m := c.comps[id]
 		if m.w != nil {
@@ -314,21 +332,56 @@ func held(k Kind) bool {
 	return false
 }
 
-// PIN gives pin to each computer that asks for the PIN, once each. It is
-// given to a computer that asks for it later, within 15 minutes of being
-// right on one, and never again to one that refused it.
+// PIN gives pin, as the person typed it, to the computers that ask for the
+// PIN, once each: first to one, the one the page shows where it asks, and
+// once it is right there, to the others. It is held only for that: it is
+// forgotten once they are signed in to, as it is wrong, or after a minute,
+// and never kept in the browser.
 func (c *Conns) PIN(pin string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.pin, c.pinAt = pin, time.Time{}
+	c.dropPINLocked()
+	if pin == "" {
+		return
+	}
 	now := time.Now()
+	var asking []string
 	for _, id := range c.order {
 		m := c.comps[id]
 		if m.state.Kind == AsksPIN || m.state.Kind == Wait && !m.state.Until.After(now) {
-			m.pin, m.again = pin, true
+			if id == c.want {
+				asking = append([]string{id}, asking...)
+			} else {
+				asking = append(asking, id)
+			}
 		}
 	}
+	if len(asking) == 0 {
+		return
+	}
+	first := c.comps[asking[0]]
+	first.pin, first.again = pin, true
+	c.pin, c.pinAt, c.pinRest = pin, now, asking[1:]
 	c.kickLocked()
+}
+
+// dropPINLocked forgets the PIN the person typed. c.mu is held.
+func (c *Conns) dropPINLocked() {
+	c.pin, c.pinAt, c.pinRest = "", time.Time{}, nil
+	for _, m := range c.comps {
+		m.pin = ""
+	}
+}
+
+// pinRightLocked gives the PIN, right at one computer, to the others that
+// asked for it, and forgets it. c.mu is held.
+func (c *Conns) pinRightLocked() {
+	for _, id := range c.pinRest {
+		if m := c.comps[id]; m != nil && m.state.Kind == AsksPIN {
+			m.pin, m.again = c.pin, true
+		}
+	}
+	c.pin, c.pinAt, c.pinRest = "", time.Time{}, nil
 }
 
 // Pair gives secret, the pairing secret, to each computer that asks for it,
@@ -436,7 +489,17 @@ func (c *Conns) step(ctx context.Context) time.Time {
 	defer c.mu.Unlock()
 	now := time.Now()
 	wake := now.Add(time.Hour)
+	if c.pin != "" && now.Sub(c.pinAt) >= pinHeld {
+		c.dropPINLocked()
+	}
 	if !c.shown {
+		if c.hungUp {
+			return wake
+		}
+		if at := c.hidAt.Add(c.cfg.Away); now.Before(at) {
+			return at
+		}
+		c.hangUpLocked()
 		return wake
 	}
 	if !c.asking && (c.now || !now.Before(c.next)) {
@@ -472,6 +535,36 @@ func (c *Conns) step(ctx context.Context) time.Time {
 		c.dialLocked(ctx, m)
 	}
 	return wake
+}
+
+// hangUpLocked closes every connection, and stops every try, as the page
+// was out of sight for Away. Each is opened again as the page is back.
+// c.mu is held.
+func (c *Conns) hangUpLocked() {
+	c.hungUp = true
+	c.dropPINLocked()
+	n := 0
+	for _, m := range c.comps {
+		if m.w == nil && m.dialing == nil {
+			continue
+		}
+		n++
+		if m.dialing != nil {
+			m.dialing()
+			m.dialing = nil
+			m.gen++
+		}
+		if m.w != nil {
+			w := m.w
+			m.w = nil
+			_ = w.Close()
+		}
+		m.state = State{Kind: Connecting, Seen: m.listed.Seen}
+	}
+	if n > 0 {
+		c.cfg.Logf("kakel's page: out of sight for %v: %d connections closed until it is back", c.cfg.Away, n)
+		c.changedLocked()
+	}
 }
 
 // dueLocked says whether m is to be tried now, and if not, when it is, zero
@@ -673,7 +766,7 @@ func (c *Conns) dial(ctx context.Context, cancel context.CancelFunc, m *comp, ge
 		Patience: c.cfg.Patience,
 		Yield:    c.cfg.Yield,
 	}
-	signIn(&cfg, func(a asked) (string, bool) { return c.secretFor(m, a, &t) })
+	signIn(&cfg, func(a asked) string { return c.secretFor(m, a, &t) })
 	w, err := serve.Dial(ctx, cfg)
 	if err == nil && w.Other().Protocol < serve.Protocol {
 		// Told apart from a connection that failed: it fails at once.
@@ -712,7 +805,7 @@ func (c *Conns) dial(ctx context.Context, cancel context.CancelFunc, m *comp, ge
 			return
 		}
 		if t.pin {
-			c.pinAt = now
+			c.pinRightLocked()
 		}
 		m.w, m.tries = w, 0
 		m.state = State{Kind: Open, Seen: m.listed.Seen}
@@ -745,63 +838,55 @@ func (c *Conns) dial(ctx context.Context, cancel context.CancelFunc, m *comp, ge
 		}
 		c.failedLocked(m, State{Kind: k}, err.Error())
 		return
-	case t.asked != nil && t.gave == "":
-		k := AsksPIN
-		if t.asked.pair {
-			k = Unpaired
-		}
-		c.failedLocked(m, State{Kind: k, Tries: t.asked.tries}, "it asks for "+secretName(t.asked.pair))
-		return
+	}
+	if t.pin {
+		// Given, and not right here: given to no other by itself.
+		c.dropPINLocked()
 	}
 	if r, ok := refusedBy(err); ok {
-		if t.pin {
-			// Wrong here: given to no other by itself.
-			c.pin, c.pinAt = "", time.Time{}
-		}
-		st := State{Kind: r.kind}
+		st := State{Kind: r.kind, Wrong: r.wrong}
+		why := err.Error()
 		switch r.kind {
 		case AsksPIN:
 			st.Tries, st.Wrong = r.tries, t.gave != ""
+			if t.gave == "" {
+				why = "it asks for the PIN"
+			}
 		case Wait:
 			st.Until = now.Add(time.Duration(r.wait) * time.Second)
 		}
-		c.failedLocked(m, st, err.Error())
+		c.failedLocked(m, st, why)
+		return
+	}
+	switch {
+	case t.asked != nil && t.asked.pair && t.gave == "":
+		c.failedLocked(m, State{Kind: Unpaired}, "it asks for the pairing secret, and the page has none for it")
+		return
+	case t.asked == nil && strings.Contains(err.Error(), "unable to authenticate"):
+		// Refused without a word: by a kakel that lets no phone in.
+		c.failedLocked(m, State{Kind: NotAllowed}, err.Error())
 		return
 	}
 	c.failedLocked(m, State{Kind: Lost}, err.Error())
 }
 
-// secretFor is the secret to give m as it asks for a, once, and false for
+// secretFor is the secret to give m as it asks for a, once, and "" for
 // none. t keeps what was asked, and given.
-func (c *Conns) secretFor(m *comp, a asked, t *tried) (string, bool) {
+func (c *Conns) secretFor(m *comp, a asked, t *tried) string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	t.asked = &a
 	switch {
 	case a.pair:
-		if c.pair == "" || m.pairTried {
-			return "", false
+		if c.pair != "" && !m.pairTried {
+			m.pairTried = true
+			t.gave = c.pair
 		}
-		m.pairTried = true
-		t.gave = c.pair
 	case m.pin != "":
 		t.gave, t.pin = m.pin, true
 		m.pin = ""
-	case c.pin != "" && !c.pinAt.IsZero() && time.Since(c.pinAt) < pinFor && !m.pinTried:
-		m.pinTried = true
-		t.gave, t.pin = c.pin, true
-	default:
-		return "", false
 	}
-	return t.gave, true
-}
-
-// secretName names the secret a computer asks for.
-func secretName(pair bool) string {
-	if pair {
-		return "the pairing secret, and the page has none for it"
-	}
-	return "the PIN"
+	return t.gave
 }
 
 // failedLocked sets m's state after a try that failed for why, which the
@@ -877,9 +962,10 @@ func (c *Conns) ended(m *comp, w *serve.Window, err error) {
 		why = "it closed the connection: " + going
 	}
 	if w.Going() == serve.GoingKicked {
-		// The phone may no longer use it: told so, and not tried again by
-		// itself.
+		// The phone may no longer use it as it was: tried once more, to
+		// hear why, as a PIN asked for again, or a lock.
 		c.failedLocked(m, State{Kind: NotAllowed}, why)
+		m.again = true
 	} else {
 		c.failedLocked(m, State{Kind: Lost}, why)
 		// The hub's list says whether it went, or is to be tried again.

@@ -20,7 +20,13 @@
 // after sleep, a lost network or a restart of the hub or of kakel, waiting
 // longer between tries up to a limit. A computer that refused the phone is
 // not tried again by itself, and a PIN or a pairing secret is sent once:
-// each wrong try counts.
+// each wrong try counts. A PIN is held in memory only while it signs in to
+// the computers that ask for it, and never kept.
+//
+// Out of sight for a minute, the page closes its connections, and opens
+// them again as it is back: a computer counts an open connection as its
+// PIN in use, and asks for it again only 15 minutes after the last one
+// ended.
 //
 // Each computer has a State the page draws, and the name it gave itself in
 // its connection, or the last one kept in the browser. A computer that

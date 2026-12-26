@@ -138,7 +138,7 @@ func TestAComputerThatGoesIsReachedAgain(t *testing.T) {
 		t.Errorf("the nas, there all along, was reached %d times", n)
 	}
 
-	laptop.restart(key.PublicKey())
+	laptop.restart()
 	p.awaitKinds(map[string]Kind{"laptop-id": Open})
 	o, ok := p.Kept("laptop-id")
 	if !ok || o.ID != "p1-again" || o.Label != "~" {
@@ -157,8 +157,7 @@ func TestTheConnectionsAreTriedAsThePageComesBack(t *testing.T) {
 	// The laptop's streams go through a relay the test can stop
 	// silently, as a phone's network does in sleep.
 	h.reach["laptop-id"] = func(ctx context.Context) (net.Conn, error) {
-		var d net.Dialer
-		far, err := d.DialContext(ctx, "tcp", h.comps["laptop-id"].addr())
+		far, err := h.comps["laptop-id"].bring(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -427,7 +426,7 @@ func TestTheHubAway(t *testing.T) {
 	})
 	// Long enough for the laptop's tries to wait seconds.
 	time.Sleep(1500 * time.Millisecond)
-	laptop.start(key.PublicKey())
+	laptop.start()
 	h.mu.Lock()
 	h.listErr = nil
 	h.mu.Unlock()

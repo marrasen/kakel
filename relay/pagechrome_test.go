@@ -50,6 +50,7 @@ func TestKakelsPageInChrome(t *testing.T) {
 	// The hub's own web client is the real one, asked for first below.
 	n.zipped = n.signedBundle(t, packed)
 	desk := newPageComputer(t, "desktop")
+	desk.gate.pin = "2468"
 	n.desk.mu.Lock()
 	n.desk.answer = desk.answer
 	n.desk.mu.Unlock()
@@ -161,6 +162,11 @@ func reach(t *testing.T, p *webtest.Page, ids map[string]string, comps ...*pageC
 	}
 	sight(p, false)
 	sight(p, true)
+	// The desktop asks for the PIN too.
+	p.Await("the desktop asking for the PIN", phoneIs(ids["desktop"], "asks for the PIN", "")+" && "+phoneIs(ids["server"], "open", ""), longPage)
+	p.Eval(`kakelPhone.pin("1111"), true`, nil)
+	p.Await("the desktop saying the PIN is wrong", phoneIs(ids["desktop"], "asks for the PIN", "")+` && kakelPhone.view().computers.some(c => c.wrong)`, longPage)
+	p.Eval(`kakelPhone.pin("2468"), true`, nil)
 	p.Await("the computers open", phoneIs(ids["desktop"], "open", "")+" && "+phoneIs(ids["server"], "open", ""), longPage)
 }
 
@@ -186,14 +192,15 @@ func sight(p *webtest.Page, shown bool) {
 }
 
 // pageComputer is a computer's kakel as the page reaches it: a real serve
-// server, which a knock for the page brings the hub's stream to.
+// server, that the page comes into by its PhoneDoor, as kakel's own does.
 type pageComputer struct {
 	t    *testing.T
 	name string
 	host ssh.Signer
+	gate *pageGate
 	mu   sync.Mutex
 	srv  *serve.Server
-	keys []byte
+	door *serve.PhoneDoor
 	// streams counts the streams brought.
 	streams int
 }
@@ -204,12 +211,7 @@ func newPageComputer(t *testing.T, name string) *pageComputer {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A key nobody has, until the page's is known.
-	other, err := serve.HostKey(filepath.Join(t.TempDir(), "nobody"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	c := &pageComputer{t: t, name: name, host: host, keys: ssh.MarshalAuthorizedKey(other.PublicKey())}
+	c := &pageComputer{t: t, name: name, host: host, gate: &pageGate{keys: map[string]bool{}, took: map[string]bool{}}}
 	c.start()
 	return c
 }
@@ -219,7 +221,12 @@ func (c *pageComputer) start() {
 	c.t.Helper()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	allowed, err := serve.ParseAllowed(c.keys, "the test")
+	// Only the phones' door is used: Allowed is a key nobody has.
+	other, err := serve.HostKey(filepath.Join(c.t.TempDir(), "nobody"))
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	allowed, err := serve.ParseAllowed(ssh.MarshalAuthorizedKey(other.PublicKey()), "the test")
 	if err != nil {
 		c.t.Fatal(err)
 	}
@@ -229,11 +236,16 @@ func (c *pageComputer) start() {
 			return serve.Snapshot{Window: c.name, Run: "run-1", Open: []serve.Open{
 				{ID: "p1", Host: "Local", Kind: "terminal", Label: "~", Shell: true, State: "opened"}}}
 		},
+		Phones: c.gate,
 	})
 	if err != nil {
 		c.t.Fatal(err)
 	}
-	c.srv = srv
+	door := serve.NewPhoneDoor(c.host)
+	if _, err := srv.Serve(door); err != nil {
+		c.t.Fatal(err)
+	}
+	c.srv, c.door = srv, door
 	c.t.Cleanup(func() { _ = srv.Close() })
 }
 
@@ -244,23 +256,53 @@ func (c *pageComputer) stop() {
 	_ = c.srv.Close()
 }
 
-// allow lets the page's key in, an authorized_keys line.
+// allow lets the page's key in, an authorized_keys line, as pairing does.
 func (c *pageComputer) allow(key string) {
 	c.t.Helper()
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.keys = append(c.keys, []byte(key+"\n")...)
-	allowed, err := serve.ParseAllowed(c.keys, "the test")
+	pub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(key))
 	if err != nil {
 		c.t.Fatal(err)
 	}
-	c.srv.SetAllowed(allowed)
+	c.gate.mu.Lock()
+	defer c.gate.mu.Unlock()
+	c.gate.keys[string(pub.Marshal())] = true
 }
 
 func (c *pageComputer) count() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.streams
+}
+
+// pageGate is a computer's serve.PhoneGate: the keys it knows, and the PIN
+// it asks for, "" for none.
+type pageGate struct {
+	mu   sync.Mutex
+	keys map[string]bool
+	pin  string
+	took map[string]bool
+}
+
+func (g *pageGate) Ask(phone, hub string, key []byte) (string, serve.PhoneSays, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	switch {
+	case !g.keys[string(key)]:
+		return "", serve.PhoneSays{}, &serve.PhoneRefusedError{Says: serve.PhoneSays{Word: serve.PhoneUnpaired}}
+	case g.pin == "" || g.took[string(key)]:
+		return "pixel", serve.PhoneSays{}, nil
+	}
+	return "pixel", serve.PhoneSays{Word: serve.PhonePIN, N: 5}, nil
+}
+
+func (g *pageGate) PIN(phone, hub string, key []byte, pin string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if pin != "" && pin == g.pin {
+		g.took[string(key)] = true
+		return nil
+	}
+	return &serve.PhoneRefusedError{Says: serve.PhoneSays{Word: serve.PhonePIN, N: 5}}
 }
 
 // answer takes a knock for the page, and brings its stream to the server.
@@ -271,20 +313,14 @@ func (c *pageComputer) answer(nc *NetworkClient, ticket, _, addr string) {
 		return
 	}
 	c.mu.Lock()
-	at := c.srv.Addr()
+	door := c.door
 	c.streams++
 	c.mu.Unlock()
-	to, err := net.Dial("tcp", at)
-	if err != nil {
-		_ = nc.Refuse(ctx, ticket, RefuseEverythingOff)
-		return
-	}
 	stream, err := nc.Accept(ctx, ticket, "phone")
 	if err != nil {
-		_ = to.Close()
 		return
 	}
-	splice(stream, to)
+	_ = door.Bring(ctx, stream, "pixel-id", "the hub")
 }
 
 // splice copies between a and b until either ends, and closes both.

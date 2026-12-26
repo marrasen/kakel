@@ -1,0 +1,210 @@
+//go:build !js
+
+package phoneconn
+
+import (
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/marrasen/kakel/serve"
+)
+
+// typed is the PINs a computer was given, without the "" the page answers
+// with to hear what is asked.
+func typed(c *computer) []string {
+	var out []string
+	for _, pin := range c.gate.tried() {
+		if pin != "" {
+			out = append(out, pin)
+		}
+	}
+	return out
+}
+
+// A computer that asks for the PIN is answered with none first, which
+// tries none: the page doesn't hold a sign-in open while the person types.
+// The PIN typed is tried at one computer, and once it is right there, at the
+// others. A wrong one is never given again by itself, and the PIN is never
+// kept in the browser.
+func TestThePINIsAskedForAndGivenOnce(t *testing.T) {
+	h := newHub(t)
+	key := browserKey(t)
+	laptop := newComputer(t, h, "laptop-id", "laptop", key.PublicKey())
+	nas := newComputer(t, h, "nas-id", "nas", key.PublicKey())
+	for _, c := range []*computer{laptop, nas} {
+		c.gate.set(func(g *gate) { g.pin = "2468" })
+	}
+	h.set(nil, "laptop-id", "nas-id")
+	store := newMemStore()
+	p := openPage(t, h, Config{Key: key, Store: store})
+	v := p.awaitKinds(map[string]Kind{"laptop-id": AsksPIN, "nas-id": AsksPIN})
+	if c, _ := of(v, "laptop-id"); c.State.Tries != 5 || c.State.Wrong {
+		t.Errorf("asked for the PIN, the laptop is %+v", c.State)
+	}
+	if got := laptop.gate.tried(); len(got) == 0 || len(typed(laptop)) != 0 {
+		t.Errorf("before a PIN is typed, the laptop was given %q", got)
+	}
+
+	// Wrong: tried at one computer only, and not again by itself.
+	p.Want("nas-id")
+	p.PIN("1111")
+	p.await(func(v View) string {
+		if c, _ := of(v, "nas-id"); c.State.Kind != AsksPIN || !c.State.Wrong || c.State.Tries != 4 {
+			return "waiting for the nas to say the PIN is wrong"
+		}
+		return ""
+	})
+	p.Retry("laptop-id")
+	time.Sleep(time.Second)
+	if got := typed(nas); !slices.Equal(got, []string{"1111"}) {
+		t.Errorf("the nas was given %q", got)
+	}
+	if got := typed(laptop); len(got) != 0 {
+		t.Errorf("the laptop was given %q, after the nas said it was wrong", got)
+	}
+
+	// Right: at the nas first, and then at the laptop.
+	p.PIN("2468")
+	p.awaitKinds(map[string]Kind{"laptop-id": Open, "nas-id": Open})
+	if got := typed(nas); !slices.Equal(got, []string{"1111", "2468"}) {
+		t.Errorf("the nas was given %q", got)
+	}
+	if got := typed(laptop); !slices.Equal(got, []string{"2468"}) {
+		t.Errorf("the laptop was given %q", got)
+	}
+	store.mu.Lock()
+	for k, v := range store.kept {
+		if strings.Contains(v, "2468") || strings.Contains(v, "1111") {
+			t.Errorf("the browser keeps a PIN in %q", k)
+		}
+	}
+	store.mu.Unlock()
+	if strings.Contains(p.logs.all(), "2468") {
+		t.Errorf("the PIN is in the log:\n%s", p.logs.all())
+	}
+}
+
+// Too many wrong PINs lock the phone out: the computer says so, and is not
+// tried again by itself.
+func TestALockedPhone(t *testing.T) {
+	h := newHub(t)
+	key := browserKey(t)
+	laptop := newComputer(t, h, "laptop-id", "laptop", key.PublicKey())
+	laptop.gate.set(func(g *gate) { g.pin, g.left = "2468", 1 })
+	h.set(nil, "laptop-id")
+	p := openPage(t, h, Config{Key: key})
+	p.awaitKinds(map[string]Kind{"laptop-id": AsksPIN})
+	p.PIN("1111")
+	p.awaitKinds(map[string]Kind{"laptop-id": Locked})
+	_, before := h.counts()
+	time.Sleep(time.Second)
+	if _, after := h.counts(); after["laptop-id"] != before["laptop-id"] {
+		t.Errorf("locked, the laptop was tried %d times more", after["laptop-id"]-before["laptop-id"])
+	}
+	if got := typed(laptop); !slices.Equal(got, []string{"1111"}) {
+		t.Errorf("the laptop was given %q", got)
+	}
+}
+
+// Out of sight for Away, the page closes its connections, so a computer
+// counts the PIN as no longer in use, and asks for it again after its 15
+// minutes. Back in sight, they open again: by the key alone where the
+// computer still remembers the PIN, and asking for it where it forgot.
+func TestOutOfSightTheConnectionsAreClosed(t *testing.T) {
+	h := newHub(t)
+	key := browserKey(t)
+	laptop := newComputer(t, h, "laptop-id", "laptop", key.PublicKey())
+	laptop.gate.set(func(g *gate) { g.pin = "2468" })
+	h.set(nil, "laptop-id")
+	p := openPage(t, h, Config{Key: key, Away: 300 * time.Millisecond})
+	p.awaitKinds(map[string]Kind{"laptop-id": AsksPIN})
+	p.PIN("2468")
+	v := p.awaitKinds(map[string]Kind{"laptop-id": Open})
+	first, _ := of(v, "laptop-id")
+
+	// Out of sight, but not for long: still open.
+	p.Sight(false)
+	p.Sight(true)
+	time.Sleep(500 * time.Millisecond)
+	if laptop.conns() != 1 {
+		t.Fatalf("out of sight for a moment, the laptop has %d of the phone's connections", laptop.conns())
+	}
+
+	p.Sight(false)
+	deadline := time.Now().Add(longest)
+	for laptop.conns() != 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("out of sight, the page still has its connection to the laptop")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !strings.Contains(p.logs.all(), "connections closed until it is back") {
+		t.Errorf("the log doesn't say the connections were closed:\n%s", p.logs.all())
+	}
+	if c, _ := of(p.View(), "laptop-id"); c.Window != nil {
+		t.Error("closed out of sight, the laptop still has a window")
+	}
+
+	p.Sight(true)
+	p.await(func(v View) string {
+		if c, _ := of(v, "laptop-id"); c.State.Kind != Open || c.Window == first.Window {
+			return "waiting for a new connection to the laptop"
+		}
+		return ""
+	})
+
+	// The laptop forgets the PIN, as 15 minutes passed with nothing open.
+	p.Sight(false)
+	for laptop.conns() != 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("out of sight again, the page still has its connection to the laptop")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	laptop.gate.set(func(g *gate) { clear(g.took) })
+	p.Sight(true)
+	p.awaitKinds(map[string]Kind{"laptop-id": AsksPIN})
+	if got := typed(laptop); !slices.Equal(got, []string{"2468"}) {
+		t.Errorf("the page gave the laptop %q: the PIN was given again by itself", got)
+	}
+}
+
+// A computer that sends the phone away, as its gate asks something new of
+// it, is tried once more to hear why.
+func TestSentAwayItIsAskedWhy(t *testing.T) {
+	h := newHub(t)
+	key := browserKey(t)
+	laptop := newComputer(t, h, "laptop-id", "laptop", key.PublicKey())
+	h.set(nil, "laptop-id")
+	p := openPage(t, h, Config{Key: key})
+	p.awaitKinds(map[string]Kind{"laptop-id": Open})
+	laptop.gate.set(func(g *gate) { g.pin = "2468" })
+	laptop.mu.Lock()
+	srv := laptop.srv
+	laptop.mu.Unlock()
+	if ended := srv.RecheckPhones(); len(ended) != 1 {
+		t.Fatalf("the recheck sent %d away", len(ended))
+	}
+	p.awaitKinds(map[string]Kind{"laptop-id": AsksPIN})
+}
+
+// What each word of a refusal is.
+func TestTheRefusalsWords(t *testing.T) {
+	for says, want := range map[serve.PhoneSays]refusal{
+		{Word: serve.PhonePIN, N: 3}:   {kind: AsksPIN, tries: 3},
+		{Word: serve.PhoneWait, N: 60}: {kind: Wait, wait: 60},
+		{Word: serve.PhoneLocked}:      {kind: Locked},
+		{Word: serve.PhoneUnpaired}:    {kind: Unpaired},
+		{Word: serve.PhonePair}:        {kind: Unpaired, wrong: true},
+	} {
+		got, ok := refusedBy(&serve.PhoneRefusedError{Says: says})
+		if !ok || got != want {
+			t.Errorf("%v: %+v", says, got)
+		}
+	}
+	if _, ok := refusedBy(&serve.GoneError{Why: "kicked"}); !ok {
+		t.Error("a GoneError says nothing")
+	}
+}
