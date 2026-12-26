@@ -366,6 +366,10 @@ type Client struct {
 	// At is when they arrived.
 	At time.Time
 
+	// Phone is the phone they came from, signed in from its browser through
+	// the phone's door. It is zero for any other client.
+	Phone Phone
+
 	conn *ssh.ServerConn
 	// key is the key they signed with, as its wire bytes.
 	key string
@@ -383,12 +387,11 @@ type Client struct {
 	// heads are heads of the network going over in parts: see netheads.go.
 	heads headsHere
 
-	// phone is the ID of the phone whose browser this is, and phoneHub the
-	// hub it came through, both "" for any other client: see phone.go.
-	// phoneGen is the Server's phoneGen as the gate was last asked about it,
-	// as it was let in.
-	phone, phoneHub string
-	phoneGen        uint64
+	// phoneHub is the hub a phone's browser came through, "" for any other
+	// client, and phoneGen the Server's phoneGen as the gate was last asked
+	// about it, as it was let in: see phone.go. Phone says which phone.
+	phoneHub string
+	phoneGen uint64
 
 	// way is the Way they came in by, nil for a listener the server
 	// started with.
@@ -414,6 +417,13 @@ type Client struct {
 	// are under Server.mu.
 	listened bool
 	listens  chan struct{}
+}
+
+// Phone is one of the user's phones, as the network's roster names it.
+type Phone struct {
+	// ID is the phone's ID in the roster, which lasts while the phone
+	// is in it. Name is what the user called it there.
+	ID, Name string
 }
 
 // AllowedBy reports whether the key the client signed with is among a.
@@ -444,7 +454,7 @@ func (s *Server) SetAllowed(a *Allowed) []*Client {
 		// A share's client came in by the share, which says who stays,
 		// and a borrower by SetBorrowers.
 		// A phone's browser by the gate (RecheckPhones).
-		if c.seat == nil && !c.borrow && c.phone == "" && !c.AllowedBy(a) {
+		if c.seat == nil && !c.borrow && c.Phone.ID == "" && !c.AllowedBy(a) {
 			// Its reason noted under the lock, so a Close at the same
 			// moment tells it this and not that the server stopped.
 			s.sendingAwayLocked(c, GoingKicked)
@@ -1016,11 +1026,14 @@ func (s *Server) handshake(nc net.Conn, way *Way) {
 	var old *Client
 	ok := false
 	if isPhone {
-		c.phone, c.phoneHub, c.offers, c.borrow = phone.phone, phone.hub, false, false
+		// Which phone is the sign-in's alone: the phone the knock was
+		// for, whose browser's key the gate found, by the name the gate
+		// gave. Nothing the page says goes in it.
+		c.Phone, c.phoneHub, c.offers, c.borrow = Phone{ID: phone.phone, Name: d.name}, phone.hub, false, false
 		var err error
 		if old, ok, err = s.phoneIn(c, d); err != nil {
 			if s.cfg.OnPhoneRefused != nil {
-				s.cfg.OnPhoneRefused(c.phone, c.phoneHub, err)
+				s.cfg.OnPhoneRefused(c.Phone.ID, c.phoneHub, err)
 			}
 			s.onRefused(fmt.Errorf("serve: %s could not connect: %w", nc.RemoteAddr(), err))
 		}
@@ -1193,7 +1206,7 @@ func (s *Server) add(c *Client, d door) (old *Client, ok bool) {
 			// Noted under the lock, as SetAllowed does.
 			s.sendingAwayLocked(old, GoingReplaced)
 		}
-	} else if c.phone != "" {
+	} else if c.Phone.ID != "" {
 		// A phone's browser the gate let in, unless a RecheckPhones began
 		// since it was asked (phoneIn).
 		if c.phoneGen != s.phoneGen {

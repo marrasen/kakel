@@ -505,13 +505,13 @@ func (a *app) startServing(in StartServing) error {
 	page := a.pageGate()
 	cfg.Phones, cfg.OnPhoneRefused = page, page.refused
 	cfg.OnJoin = func(c *serve.Client) {
-		if c.Phone() != "" {
+		if c.Phone.ID != "" {
 			page.joined(c)
 		}
 		post(func() { a.clientCame(c) })
 	}
 	cfg.OnGone = func(c *serve.Client, why error) {
-		if c.Phone() != "" {
+		if c.Phone.ID != "" {
 			page.gone(c)
 		}
 		post(func() { a.clientWent(c, why) })
@@ -598,16 +598,19 @@ func (a *app) serveConfig() serve.Config {
 		// Only remote access lets a kakel in to the whole of this one, which serve checks
 		OpenInWindow: a.openInWindowFor,
 		// Each open knows the kakel it is for, so a shell it starts
-		// reaches that kakel's SSH agent first (#356).
+		// reaches that kakel's SSH agent first (#356). What a phone opens
+		// goes in that phone's own window here.
 		ForClient: func(c *serve.Client) serve.Opens {
-			from := c.Key()
+			from, phone := c.Key(), c.Phone
 			return serve.Opens{
-				Open: func(cols, rows int) (session.Session, serve.Attached, error) { return a.openFrom(from, cols, rows) },
+				Open: func(cols, rows int) (session.Session, serve.Attached, error) {
+					return a.openFrom(from, phone, cols, rows)
+				},
 				OpenOn: func(host, command, dir string, cols, rows int) (session.Session, serve.Attached, error) {
-					return a.openOnHow(from, host, command, dir, false, cols, rows)
+					return a.openOnHow(from, phone, host, command, dir, false, cols, rows)
 				},
 				OpenIn: func(host, command, dir string, cols, rows int) (session.Session, serve.Attached, error) {
-					return a.openInFrom(from, host, command, dir, cols, rows)
+					return a.openInFrom(from, phone, host, command, dir, cols, rows)
 				},
 				OpenInWindow: func(window int, beside string, cols, rows int) (session.Session, serve.Attached, error) {
 					return a.openInWindowFrom(from, window, beside, cols, rows)
@@ -790,11 +793,11 @@ func (a *app) clientCame(c *serve.Client) {
 		a.showServing()
 		return
 	}
-	if c.Phone() != "" {
+	if c.Phone.ID != "" {
 		// A phone's browser comes in each time its page comes into sight:
 		// shown among those connected, and said in the Window Log, a few
 		// times a minute at most, and with no notice each time.
-		pageSay(c.Phone(), "in", "network: %s is in, through the hub at %s; it can use this whole computer, as you",
+		pageSay(c.Phone.ID, "in", "network: %s is in, through the hub at %s; it can use this whole computer, as you",
 			a.clientListed(c), hubWhere(a.net.m, c.PhoneHub()))
 		a.showServing()
 		return
@@ -875,13 +878,13 @@ func (a *app) clientWent(c *serve.Client, why error) {
 	if fl != nil {
 		fl.end()
 	}
-	if c.Phone() != "" {
+	if c.Phone.ID != "" {
 		// A phone that sleeps loses its connection: no problem of this
 		// computer's.
 		if why != nil && !serve.Ended(why) {
-			pageSay(c.Phone(), "out", "network: %s's connection ended: %v", a.clientListed(c), why)
+			pageSay(c.Phone.ID, "out", "network: %s's connection ended: %v", a.clientListed(c), why)
 		} else {
-			pageSay(c.Phone(), "out", "network: %s left", a.clientListed(c))
+			pageSay(c.Phone.ID, "out", "network: %s left", a.clientListed(c))
 		}
 		a.showServing()
 		return
@@ -1010,6 +1013,10 @@ func (a *app) tellServed() {
 			size := t.Size()
 			o.Cols, o.Rows = size.Cols, size.Rows
 		}
+		if !a.serving.older {
+			// Its phone's page finds it by this, and its label
+			o.Phone = a.phoneOfPane(p.ID)
+		}
 		snap.Open = append(snap.Open, o)
 	}
 	// The folders saved for each server connected to, which a client
@@ -1103,12 +1110,12 @@ func (a *app) watchFor(want serve.Attached, cols, rows int) (session.Session, er
 // openFor opens a shell here for a connected window, in a pane of its
 // own that this window shows too.
 func (a *app) openFor(cols, rows int) (session.Session, serve.Attached, error) {
-	return a.openFrom(nil, cols, rows)
+	return a.openFrom(nil, serve.Phone{}, cols, rows)
 }
 
 // openFrom is openFor for the kakel signed in with from, nil for none
-// known.
-func (a *app) openFrom(from ssh.PublicKey, cols, rows int) (session.Session, serve.Attached, error) {
+// known, or for phone: then in that phone's own window.
+func (a *app) openFrom(from ssh.PublicKey, phone serve.Phone, cols, rows int) (session.Session, serve.Attached, error) {
 	type opened struct {
 		sess session.Session
 		id   string
@@ -1116,7 +1123,7 @@ func (a *app) openFrom(from ssh.PublicKey, cols, rows int) (session.Session, ser
 	got, err := onApp(a, func() (opened, error) {
 		defer a.openingFor(from)()
 		var id string
-		if err := a.openThen("", Placement{}, func(pane string, _ error) { id = pane }); err != nil {
+		if err := a.openThen("", a.phonePlace(phone), func(pane string, _ error) { id = pane }); err != nil {
 			return opened{}, err
 		}
 		a.noteOpenedFor(id, from)
@@ -1134,7 +1141,7 @@ func (a *app) openFrom(from ssh.PublicKey, cols, rows int) (session.Session, ser
 // its own here that the other window watches. host is the machine as
 // this window's list names it, "" for this machine.
 func (a *app) openOnFor(host, command, dir string, cols, rows int) (session.Session, serve.Attached, error) {
-	return a.openOnHow(nil, host, command, dir, false, cols, rows)
+	return a.openOnHow(nil, serve.Phone{}, host, command, dir, false, cols, rows)
 }
 
 // openInFor is openOnFor as a layout in a connected window asks for a
@@ -1150,12 +1157,12 @@ func (a *app) openOnFor(host, command, dir string, cols, rows int) (session.Sess
 // that machine starts it: whether it can start elsewhere is not known
 // here.
 func (a *app) openInFor(host, command, dir string, cols, rows int) (session.Session, serve.Attached, error) {
-	return a.openInFrom(nil, host, command, dir, cols, rows)
+	return a.openInFrom(nil, serve.Phone{}, host, command, dir, cols, rows)
 }
 
 // openInFrom is openInFor for the kakel signed in with from, nil for
-// none known.
-func (a *app) openInFrom(from ssh.PublicKey, host, command, dir string, cols, rows int) (session.Session, serve.Attached, error) {
+// none known, or for phone.
+func (a *app) openInFrom(from ssh.PublicKey, phone serve.Phone, host, command, dir string, cols, rows int) (session.Session, serve.Attached, error) {
 	if dir != "" && host == "" {
 		here, err := onApp(a, func() (string, error) { return a.newShellPath(dir, pathSep == `\`), nil })
 		if err != nil {
@@ -1166,7 +1173,7 @@ func (a *app) openInFrom(from ssh.PublicKey, host, command, dir string, cols, ro
 			return nil, serve.Attached{}, serve.ErrNoFolder
 		}
 	}
-	return a.openOnHow(from, host, command, dir, true, cols, rows)
+	return a.openOnHow(from, phone, host, command, dir, true, cols, rows)
 }
 
 // newShellPath is folder dir, as a shell said it, as this computer names
@@ -1196,8 +1203,8 @@ func (a *app) closeOpenedFor(what serve.Attached) error {
 }
 
 // openOnHow is openOnFor, and with in, openInFor, its folder found,
-// for the kakel signed in with from, nil for none known.
-func (a *app) openOnHow(from ssh.PublicKey, host, command, dir string, in bool, cols, rows int) (session.Session, serve.Attached, error) {
+// for the kakel signed in with from, nil for none known, or for phone.
+func (a *app) openOnHow(from ssh.PublicKey, phone serve.Phone, host, command, dir string, in bool, cols, rows int) (session.Session, serve.Attached, error) {
 	type result struct {
 		id  string
 		err error
@@ -1217,16 +1224,17 @@ func (a *app) openOnHow(from ssh.PublicKey, host, command, dir string, in bool, 
 		if err != nil {
 			return struct{}{}, err
 		}
+		at := a.phonePlace(phone)
 		if command == "" && in && dir != "" && machine == machines.Local {
 			// The shell new terminals start, in dir, as a layout's
 			// terminal here starts.
 			a.next++
-			return struct{}{}, a.startLocalIn("p"+strconv.Itoa(a.next), a.slotArgv(settings.SavedPane{}, dir), dir, Placement{}, then)
+			return struct{}{}, a.startLocalIn("p"+strconv.Itoa(a.next), a.slotArgv(settings.SavedPane{}, dir), dir, at, then)
 		}
 		if command == "" {
-			return struct{}{}, a.openThen(machine, Placement{}, then)
+			return struct{}{}, a.openThen(machine, at, then)
 		}
-		return struct{}{}, a.runCommandThen(RunCommand{Machine: machine, Line: command, Dir: dir}, then)
+		return struct{}{}, a.runCommandThen(RunCommand{Machine: machine, Line: command, Dir: dir, phone: at.phone}, then)
 	})
 	if err != nil {
 		return nil, serve.Attached{}, err
@@ -1238,6 +1246,10 @@ func (a *app) openOnHow(from ssh.PublicKey, host, command, dir string, in bool, 
 		return nil, serve.Attached{}, a.ctx.Err()
 	}
 	if got.err != nil {
+		if phone.ID != "" {
+			// Said on the phone, which nothing here shows
+			log.Printf("couldn't open a terminal for the phone %s: %v", oneLine(phone.Name), got.err)
+		}
 		return nil, serve.Attached{}, got.err
 	}
 	sess, err := onApp(a, func() (session.Session, error) {

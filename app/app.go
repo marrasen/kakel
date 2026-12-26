@@ -44,6 +44,7 @@ import (
 	"github.com/marrasen/kakel/keys"
 	"github.com/marrasen/kakel/remote"
 	"github.com/marrasen/kakel/secrets"
+	"github.com/marrasen/kakel/serve"
 	"github.com/marrasen/kakel/settings"
 	shellfind "github.com/marrasen/kakel/shells"
 	"github.com/marrasen/kakel/shellsetup"
@@ -810,6 +811,13 @@ type app struct {
 	// another window was opened for, by the key it signs in with, so a
 	// shell started again reaches that kakel's agent as the first did.
 	openedFrom map[string]ssh.PublicKey
+	// phones are the phones that opened something here, by their IDs, as
+	// they last named themselves; toPhone the panes opened for one that
+	// wait for its window to open, by the phone's ID, and phoneOpening
+	// the phones whose window is opening (phonewindow.go).
+	phones       map[string]serve.Phone
+	toPhone      map[string]string
+	phoneOpening map[string]bool
 	// run is this run's token, which the windows connected to this one
 	// are told, so a pane ID one of them kept is known to be this run's.
 	// Made at random as kakel starts, and never logged.
@@ -2678,6 +2686,9 @@ type Placement struct {
 	// unsaid leaves a terminal of another kakel's that couldn't open for
 	// the one who asked to say.
 	quiet, unsaid bool
+	// phone is the ID of the phone it was opened for, "" for none: it goes
+	// in that phone's own window, and nowhere else (phonewindow.go).
+	phone string
 }
 
 // asked is at, with the window it is asked for in.
@@ -2740,8 +2751,9 @@ func (a *app) hooks(id string) screen.Hooks {
 		Bell: func() {
 			a.events <- func() {
 				w := a.ownerOf(id)
-				if w == nil || w.gone {
-					// A pane waiting for a window: the one in front.
+				if (w == nil || w.gone) && a.toPhone[id] == "" {
+					// A pane waiting for a window: the one in front. One
+					// waiting for its phone's window rings nothing.
 					w = a.cur
 				}
 				if w != nil && !w.hidden {
@@ -2929,6 +2941,11 @@ func (a *app) startFar(machine machines.ID, conn *remote.Conn, run, dir, id stri
 				}
 				return
 			}
+			if err != nil && at.phone != "" {
+				// The phone that asked says so, and the Window Log: nothing here rings or shows
+				then("", err)
+				return
+			}
 			if err != nil {
 				a.failed("Couldn't open a shell on "+a.machines.Name(machine), err.Error())
 				a.problem()
@@ -2992,6 +3009,10 @@ func (a *app) shellKindOf(p Pane) shellsetup.Route {
 func (a *app) addPane(p Pane, sh *screen.Shell, at Placement) {
 	if sh != nil {
 		a.shells.Set(p.ID, sh)
+	}
+	if at.phone != "" {
+		a.addPhonePane(p, at.phone)
+		return
 	}
 	if a.slots[at.Instead] != nil {
 		a.intoSlot(p, at.Instead)
@@ -3249,6 +3270,7 @@ func (a *app) remove(id string) {
 	delete(a.choosers, id)
 	delete(a.openedFor, id)
 	delete(a.openedFrom, id)
+	delete(a.toPhone, id)
 	delete(a.farPanes, id)
 	if _, ok := a.naming[id]; ok {
 		delete(a.naming, id)

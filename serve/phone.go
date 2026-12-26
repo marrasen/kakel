@@ -225,14 +225,6 @@ type phoneConn struct {
 // a hub can't keep the user's other computers out.
 const phoneHandshakesAtOnce = 4
 
-// Phone is the ID of the phone whose browser c is, "" for any other client.
-func (c *Client) Phone() string {
-	if c == nil {
-		return ""
-	}
-	return c.phone
-}
-
 // PhoneHub is the hub the browser c came through, as its PhoneDoor was told,
 // "" for a client that is no phone's.
 func (c *Client) PhoneHub() string {
@@ -323,7 +315,7 @@ func (s *Server) phoneStill(c *Client) error {
 	if s.cfg.Phones == nil {
 		return errors.New("serve: this kakel lets no phone in")
 	}
-	_, ask, err := s.cfg.Phones.Ask(c.phone, c.phoneHub, []byte(c.key))
+	_, ask, err := s.cfg.Phones.Ask(c.Phone.ID, c.phoneHub, []byte(c.key))
 	if err == nil && ask != (PhoneSays{}) {
 		err = &PhoneRefusedError{Says: ask}
 	}
@@ -350,7 +342,7 @@ func (s *Server) RecheckPhones() []PhoneEnded {
 	var phones []*Client
 	for _, c := range s.clients {
 		// One sent away already goes for its own reason.
-		if c.phone != "" && c.going == "" {
+		if c.Phone.ID != "" && c.going == "" {
 			phones = append(phones, c)
 		}
 	}
@@ -401,4 +393,4 @@ const phoneOnly = "a phone's browser doesn't do that here"
 // phoneMayNot reports whether c is a phone's browser, which may not have the
 // network's own: its roster, keys lent or carried, agent shares, and its
 // offered ports.
-func phoneMayNot(c *Client) bool { return c != nil && c.phone != "" }
+func phoneMayNot(c *Client) bool { return c != nil && c.Phone.ID != "" }

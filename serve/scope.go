@@ -249,8 +249,9 @@ func (sc *Scope) filtered(snap Snapshot) Snapshot {
 	for _, o := range snap.Open {
 		if sc.has(o.ID) {
 			// What this window knows the machine by is its own business:
-			// the client has no machines to name it back with.
-			o.HostID = ""
+			// the client has no machines to name it back with. Whose
+			// window it stands in is too.
+			o.HostID, o.Phone = "", ""
 			out.Open = append(out.Open, o)
 		}
 	}

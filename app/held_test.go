@@ -447,3 +447,49 @@ func TestOnlyAWindowKakelDidNotCloseIsTheDrivers(t *testing.T) {
 		t.Fatal("a window of a kakel with no holder is taken for the driver's")
 	}
 }
+
+// kakel -serve started again finds the phone's own window, hidden, with its terminal and called as it was: the same
+// phone's, so what the phone opens next goes in it too, and the window that opened first stays the one in front.
+func TestKakelStartedAgainFindsThePhonesWindow(t *testing.T) {
+	c := holderFor(t)
+	a := heldApp(t, c)
+	countWindows(t, a)
+	if err := a.openThen("", a.phonePlace(pixel), nil); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, a, "the phone's window", func() bool { a.settle(); return a.phoneWin(pixel.ID) != nil })
+	if w := a.phoneWin(pixel.ID); !w.hidden || len(a.panesIn(w)) != 1 {
+		t.Fatalf("the phone's window is hidden %v, with %d panes", w.hidden, len(a.panesIn(w)))
+	}
+	a.publish()
+	want := tabsOf(t, a)
+	if !strings.Contains(want, `"phone":"`+pixel.ID+`"`) {
+		t.Fatalf("the tabs kept are %s", want)
+	}
+	a.closeAll()
+
+	b := unopenedHeldApp(t, c)
+	shown, hidden := countWindows(t, b)
+	front := b.cur
+	b.openHeldOrFirst()
+	waitFor(t, b, "the phone's window back", func() bool { b.settle(); return b.phoneWin(pixel.ID) != nil && len(b.st.Panes) == 2 })
+	w := b.phoneWin(pixel.ID)
+	switch {
+	case !w.hidden || *hidden != 1 || *shown != 0:
+		t.Fatalf("back, the phone's window is hidden %v, after %d opened hidden and %d shown", w.hidden, *hidden, *shown)
+	case w.called != "pixel" || w.phone != pixel:
+		t.Fatalf("back, the phone's window is called %q, for %+v", w.called, w.phone)
+	case b.cur != front || len(b.panesIn(front)) != 1:
+		t.Fatalf("back, the window in front is %d with %d panes", b.cur.id, len(b.panesIn(front)))
+	}
+	if got := tabsOf(t, b); got != want {
+		t.Fatalf("started again, the tabs are\n%s\nnot\n%s", got, want)
+	}
+	if err := b.openThen("", b.phonePlace(pixel), nil); err != nil {
+		t.Fatal(err)
+	}
+	b.settle()
+	if len(b.panesIn(w)) != 2 || *hidden != 1 {
+		t.Fatalf("the phone's next terminal: its window has %d panes, %d opened hidden", len(b.panesIn(w)), *hidden)
+	}
+}

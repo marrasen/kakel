@@ -177,7 +177,7 @@ func (g *pageDoor) remember(b pageBrowser, salt []byte, now time.Time) {
 
 // joined notes that the browser c is in, as serve says it.
 func (g *pageDoor) joined(c *serve.Client) {
-	b := pageBrowser{c.Phone(), string(c.Key().Marshal())}
+	b := pageBrowser{c.Phone.ID, string(c.Key().Marshal())}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if t := g.took[b]; t != nil {
@@ -335,11 +335,11 @@ func (g *pageDoor) follow() {
 	}
 	m := g.member()
 	for _, e := range srv.RecheckPhones() {
-		who := "phone " + network.IDPrefix(e.Client.Phone())
+		who := "phone " + network.IDPrefix(e.Client.Phone.ID)
 		if m != nil {
-			who = phoneCalled(m, e.Client.Phone())
+			who = phoneCalled(m, e.Client.Phone.ID)
 		}
-		pageSay(e.Client.Phone(), "ended "+e.Why.Error(), "network: ended %s's connection through the hub at %s: %v", who, hubWhere(m, e.Client.PhoneHub()), e.Why)
+		pageSay(e.Client.Phone.ID, "ended "+e.Why.Error(), "network: ended %s's connection through the hub at %s: %v", who, hubWhere(m, e.Client.PhoneHub()), e.Why)
 	}
 }
 

@@ -352,7 +352,7 @@ func (pt *pageTest) in(t *testing.T, n int) {
 	waitAll(t, "the phone among those connected", func() bool {
 		got := 0
 		for _, c := range pt.srv.serving.clients {
-			if c.Phone() == pt.phone && pt.srv.clientListed(c) == "pixel" && pt.srv.clientFrom(c) == "your network" {
+			if c.Phone.ID == pt.phone && pt.srv.clientListed(c) == "pixel" && pt.srv.clientFrom(c) == "your network" {
 				got++
 			}
 		}

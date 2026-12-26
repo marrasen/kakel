@@ -2,6 +2,7 @@ package serve
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"path/filepath"
@@ -303,7 +304,7 @@ func (p *phoneDoors) joinedPhone(t *testing.T) *Client {
 	for {
 		select {
 		case c := <-p.joined:
-			if c.Phone() != "" {
+			if c.Phone.ID != "" {
 				return c
 			}
 		case <-time.After(5 * time.Second):
@@ -337,8 +338,8 @@ func TestAPhonesBrowserSignsIn(t *testing.T) {
 		t.Fatalf("with no PIN, asked %v", asked)
 	}
 	c := p.joinedPhone(t)
-	if c.Name != "pixel" || c.Phone() != "pixel-id" || c.PhoneHub() != "home" || c.Scope() != nil || c.Share() != "" {
-		t.Fatalf("in as %q, phone %q through %q, scope %v, share %q", c.Name, c.Phone(), c.PhoneHub(), c.Scope(), c.Share())
+	if c.Name != "pixel" || c.Phone.ID != "pixel-id" || c.PhoneHub() != "home" || c.Scope() != nil || c.Share() != "" {
+		t.Fatalf("in as %q, phone %q through %q, scope %v, share %q", c.Name, c.Phone.ID, c.PhoneHub(), c.Scope(), c.Share())
 	}
 	// The network's own are not a phone's.
 	if ok, _, _ := w.client.SendRequest(reqNetwork, true, ssh.Marshal(netSaid{JSON: `{"network":"n1"}`})); ok {
@@ -485,7 +486,7 @@ func TestRecheckPhonesEndsWhatIsNoLongerLetIn(t *testing.T) {
 	}
 	_ = w2.Wait()
 	waitFor(t, "no phone's browser to be left", func() bool {
-		return !slices.ContainsFunc(p.srv.Clients(), func(c *Client) bool { return c.Phone() != "" })
+		return !slices.ContainsFunc(p.srv.Clients(), func(c *Client) bool { return c.Phone.ID != "" })
 	})
 }
 
@@ -510,8 +511,8 @@ func TestAPhonePairsWithItsSecret(t *testing.T) {
 	if _, _, err := p.dialPhone(t, "pixel-id", "home", browser, "the secret"); err != nil {
 		t.Fatal(err)
 	}
-	if c := p.joinedPhone(t); c.Phone() != "pixel-id" {
-		t.Fatalf("in as %q", c.Phone())
+	if c := p.joinedPhone(t); c.Phone.ID != "pixel-id" {
+		t.Fatalf("in as %q", c.Phone.ID)
 	}
 	if _, tried := p.gate.counts(); tried != 0 {
 		t.Fatalf("a pairing tried %d PINs", tried)
@@ -578,7 +579,7 @@ func TestARecheckAsABrowserSignsIn(t *testing.T) {
 		// The sign-in had passed: it is hung up on at once.
 		time.Sleep(50 * time.Millisecond)
 	}
-	if slices.ContainsFunc(p.srv.Clients(), func(c *Client) bool { return c.Phone() != "" }) {
+	if slices.ContainsFunc(p.srv.Clients(), func(c *Client) bool { return c.Phone.ID != "" }) {
 		t.Fatal("a browser whose key went as it signed in is in")
 	}
 	if asked, _ := p.gate.counts(); asked != 3 {
@@ -618,10 +619,60 @@ func TestEndingThePhonesWay(t *testing.T) {
 	}
 	waitFor(t, "the owner alone to be in", func() bool {
 		cs := p.srv.Clients()
-		return len(cs) == 1 && cs[0].Phone() == ""
+		return len(cs) == 1 && cs[0].Phone.ID == ""
 	})
 	_, end := tcpPair(t)
 	if err := door.Bring(t.Context(), end, "pixel-id", "home"); !errors.Is(err, ErrDoorClosed) {
 		t.Errorf("a door whose way ended took a stream: %v", err)
+	}
+}
+
+// A phone's page that goes out of sight says it shows no pane, and stays connected: the terminal it set the size of
+// gets the served window's size back at once, not once the connection times out. Back in sight, it takes it again.
+func TestAPageOutOfSightGivesTheSizeBackAtOnce(t *testing.T) {
+	v := serveViewed(t, 1, nil, nil)
+	w := v.wins[0]
+	sess := attached(t, w, "p1", 40, 60)
+	v.sizes.waitSized(t, "p1 40x60")
+	if err := w.Shown(nil); err != nil {
+		t.Fatal(err)
+	}
+	v.sizes.waitSized(t, "p1 0x0")
+	if _, err := sess.Write([]byte("x")); err != nil {
+		t.Fatalf("out of sight, the terminal can't be written to: %v", err)
+	}
+	if err := w.Shown([]string{"p1"}); err != nil {
+		t.Fatal(err)
+	}
+	v.sizes.waitSized(t, "p1 40x60")
+}
+
+// Whose phone's window a pane stands in is said to a client that reaches the whole window, and to none held to some
+// of its panes. A client of an older build reads the list as it did.
+func TestOnlyAWholeClientHearsWhosePhonesWindowAPaneIsIn(t *testing.T) {
+	snap := Snapshot{Run: "r1", Open: []Open{
+		{ID: "p1", Host: "Local", Kind: "terminal", Label: "one", Shell: true, Phone: "phone-1"},
+		{ID: "p2", Host: "Local", Kind: "terminal", Label: "two", Shell: true},
+	}}
+	if got := (&Scope{Panes: []string{"p1"}}).filtered(snap); len(got.Open) != 1 || got.Open[0].Phone != "" {
+		t.Fatalf("a scoped client is told %+v", got.Open)
+	}
+	raw, err := json.Marshal(snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back Snapshot
+	if err := json.Unmarshal(raw, &back); err != nil || back.Open[0].Phone != "phone-1" || back.Open[1].Phone != "" {
+		t.Fatalf("read back, the list is %+v: %v", back.Open, err)
+	}
+	// An older build's Open has no Phone, and reads the rest.
+	var older struct {
+		Open []struct {
+			ID    string `json:"id"`
+			Label string `json:"label"`
+		} `json:"open"`
+	}
+	if err := json.Unmarshal(raw, &older); err != nil || len(older.Open) != 2 || older.Open[0].Label != "one" {
+		t.Fatalf("an older build reads %+v: %v", older, err)
 	}
 }
