@@ -181,8 +181,9 @@ type DialConfig struct {
 
 	// Phone signs in as a phone's browser, through a PhoneDoor (phone.go):
 	// Keys are the browser's key, and Phone is asked for the secret the
-	// computer asks for after it, PhonePIN or PhonePair, and answers it. ""
-	// answers nothing, which tries no PIN. A refusal Dial returns as a
+	// computer asks for after it, and answers it: the PIN for PhonePIN, and
+	// a PhonePairing's Encode for PhonePair and PhonePairPIN. "" answers
+	// nothing, which tries nothing. A refusal Dial returns as a
 	// *PhoneRefusedError.
 	Phone func(ask PhoneSays) (string, error)
 

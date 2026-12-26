@@ -102,25 +102,48 @@ func (g *fakeGate) PIN(phone, hub string, key []byte, pin string) error {
 	return &PhoneRefusedError{Says: PhoneSays{Word: PhonePIN, N: g.left}}
 }
 
-// fakePairer pairs while pairing is on, with the secret given.
+// fakePairer pairs while pairing is on, with the secret given, and a PIN
+// chosen with it where choose says so.
 type fakePairer struct {
 	gate    *fakeGate
 	mu      sync.Mutex
 	pairing bool
+	choose  bool
 	secret  string
+	// tries counts the answers taken, and got is the last.
+	tries int
+	got   PhonePairing
 }
 
-func (p *fakePairer) Pairing(phone, hub string) bool {
+// last is how many answers were taken, and the last.
+func (p *fakePairer) last() (int, PhonePairing) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.pairing && phone == "pixel-id"
+	return p.tries, p.got
 }
 
-func (p *fakePairer) Pair(phone, hub string, key []byte, secret string) error {
+func (p *fakePairer) Pairing(phone, hub string) string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if !p.pairing || secret != p.secret {
-		return &PhoneRefusedError{Says: PhoneSays{Word: PhonePair}}
+	switch {
+	case !p.pairing || phone != "pixel-id":
+		return ""
+	case p.choose:
+		return PhonePairPIN
+	}
+	return PhonePair
+}
+
+func (p *fakePairer) Pair(phone, hub string, key []byte, ask string, got PhonePairing) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.tries++
+	p.got = got
+	if !p.pairing || got.Secret != p.secret {
+		return &PhoneRefusedError{Says: PhoneSays{Word: PhoneUnpaired}}
+	}
+	if ask == PhonePairPIN && !PhonePINRight(got.PIN) {
+		return &PhoneRefusedError{Says: PhoneSays{Word: PhonePairPIN}}
 	}
 	pub, err := ssh.ParsePublicKey(key)
 	if err != nil {
@@ -501,21 +524,83 @@ func TestAPhonePairsWithItsSecret(t *testing.T) {
 	p.pairer.mu.Lock()
 	p.pairer.pairing, p.pairer.secret = true, "the secret"
 	p.pairer.mu.Unlock()
-	if _, asked, err := p.dialPhone(t, "pixel-id", "home", browser, "not it"); !refusedWith(err, PhoneSays{Word: PhonePair}) ||
+	if _, asked, err := p.dialPhone(t, "pixel-id", "home", browser, PhonePairing{Secret: "not it"}.Encode()); !refusedWith(err, PhoneSays{Word: PhoneUnpaired}) ||
 		!slices.Equal(asked, []PhoneSays{{Word: PhonePair}}) {
 		t.Fatalf("a wrong secret: %v, asked %v", err, asked)
 	}
-	if _, _, err := p.dialPhone(t, "other-id", "home", browser, "the secret"); !refusedWith(err, PhoneSays{Word: PhoneUnpaired}) {
+	if _, _, err := p.dialPhone(t, "pixel-id", "home", browser, ""); !refusedWith(err, PhoneSays{Word: PhonePair}) {
+		t.Fatalf("no answer: %v", err)
+	}
+	if _, _, err := p.dialPhone(t, "pixel-id", "home", browser, "the secret"); !refusedWith(err, PhoneSays{Word: PhoneUnpaired}) {
+		t.Fatalf("an answer that is no JSON: %v", err)
+	}
+	if _, _, err := p.dialPhone(t, "other-id", "home", browser, PhonePairing{Secret: "the secret"}.Encode()); !refusedWith(err, PhoneSays{Word: PhoneUnpaired}) {
 		t.Fatalf("another phone, not being paired: %v", err)
 	}
-	if _, _, err := p.dialPhone(t, "pixel-id", "home", browser, "the secret"); err != nil {
+	if _, _, err := p.dialPhone(t, "pixel-id", "home", browser, PhonePairing{Secret: "the secret", Browser: "Firefox"}.Encode()); err != nil {
 		t.Fatal(err)
+	}
+	if _, got := p.pairer.last(); got.Browser != "Firefox" {
+		t.Fatalf("the browser's name came as %q", got.Browser)
 	}
 	if c := p.joinedPhone(t); c.Phone.ID != "pixel-id" {
 		t.Fatalf("in as %q", c.Phone.ID)
 	}
 	if _, tried := p.gate.counts(); tried != 0 {
 		t.Fatalf("a pairing tried %d PINs", tried)
+	}
+}
+
+// Where a PIN is to be chosen, the browser is asked for it with the secret.
+// No answer tries nothing, and a right secret without a PIN of six digits is
+// refused so, until one comes with it.
+func TestAPhoneChoosesItsPINAsItPairs(t *testing.T) {
+	p := servePhones(t, "123456")
+	browser, _ := aKey(t, "")
+	p.pairer.mu.Lock()
+	p.pairer.pairing, p.pairer.choose, p.pairer.secret = true, true, "the secret"
+	p.pairer.mu.Unlock()
+	if _, asked, err := p.dialPhone(t, "pixel-id", "home", browser, ""); !refusedWith(err, PhoneSays{Word: PhonePairPIN}) ||
+		!slices.Equal(asked, []PhoneSays{{Word: PhonePairPIN}}) {
+		t.Fatalf("no answer: %v, asked %v", err, asked)
+	}
+	if n, _ := p.pairer.last(); n != 0 {
+		t.Fatalf("no answer was taken %d times", n)
+	}
+	for _, pin := range []string{"", "12345", "1234567", "12345a"} {
+		if _, _, err := p.dialPhone(t, "pixel-id", "home", browser, PhonePairing{Secret: "the secret", PIN: pin}.Encode()); !refusedWith(err, PhoneSays{Word: PhonePairPIN}) {
+			t.Fatalf("PIN %q: %v", pin, err)
+		}
+	}
+	if _, _, err := p.dialPhone(t, "pixel-id", "home", browser, PhonePairing{Secret: "not it", PIN: "654321"}.Encode()); !refusedWith(err, PhoneSays{Word: PhoneUnpaired}) {
+		t.Fatalf("a wrong secret: %v", err)
+	}
+	if _, _, err := p.dialPhone(t, "pixel-id", "home", browser, PhonePairing{Secret: "the secret", PIN: "654321"}.Encode()); err != nil {
+		t.Fatal(err)
+	}
+	if _, got := p.pairer.last(); got.PIN != "654321" {
+		t.Fatalf("the PIN came as %q", got.PIN)
+	}
+	if _, tried := p.gate.counts(); tried != 0 {
+		t.Fatalf("a pairing tried %d PINs", tried)
+	}
+}
+
+// A pairing's answer is JSON of at most MostPhonePairing bytes, with a
+// secret.
+func TestPhonePairingOnTheWire(t *testing.T) {
+	p := PhonePairing{Secret: "c2VjcmV0c2VjcmV0c2VjcmV0", PIN: "123456", Browser: "Firefox"}
+	if got, ok := ParsePhonePairing(p.Encode()); !ok || got != p {
+		t.Fatalf("%+v read as %+v, %v", p, got, ok)
+	}
+	long := PhonePairing{Secret: "c2VjcmV0c2VjcmV0c2VjcmV0", Browser: strings.Repeat("x", 300)}
+	if got, ok := ParsePhonePairing(long.Encode()); !ok || got.Browser != "" || got.Secret != long.Secret {
+		t.Fatalf("a long browser's name: %+v, %v", got, ok)
+	}
+	for _, bad := range []string{"", "secret", `{}`, `{"secret":""}`, `{"secret":"` + strings.Repeat("x", 300) + `"}`} {
+		if got, ok := ParsePhonePairing(bad); ok {
+			t.Errorf("%q read as %+v", bad, got)
+		}
 	}
 }
 
@@ -546,7 +631,7 @@ func TestPhonesSigningInKeepNobodyOut(t *testing.T) {
 
 // ParsePhoneSays reads what String wrote, and nothing else.
 func TestPhoneSaysOnTheWire(t *testing.T) {
-	for _, s := range []PhoneSays{{Word: PhonePIN, N: 3}, {Word: PhoneWait, N: 300}, {Word: PhoneLocked}, {Word: PhoneUnpaired}, {Word: PhonePair}} {
+	for _, s := range []PhoneSays{{Word: PhonePIN, N: 3}, {Word: PhoneWait, N: 300}, {Word: PhoneLocked}, {Word: PhoneUnpaired}, {Word: PhonePair}, {Word: PhonePairPIN}} {
 		if got, ok := ParsePhoneSays(s.String()); !ok || got != s {
 			t.Errorf("%v read as %v, %v", s, got, ok)
 		}
