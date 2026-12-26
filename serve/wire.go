@@ -375,6 +375,13 @@ type Open struct {
 	// Ended says its program has ended, and the pane waits to be started
 	// again or closed. A window of an older build never says it.
 	Ended bool `json:"ended,omitempty"`
+
+	// Phone is the ID of the phone whose window it stands in: a window
+	// that holds what that phone opened. Its page finds its own
+	// terminals by it, and by their labels, also after the served kakel
+	// started again. "" for any other window, from an older build, and
+	// to a client held to some panes.
+	Phone string `json:"phone,omitempty"`
 }
 
 // Key is what the machine it is on goes by when asked for again: its ID

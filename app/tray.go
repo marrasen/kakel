@@ -345,8 +345,14 @@ func (a *app) rehome() {
 		return
 	}
 	var lost, far []string
+	phoned := map[string][]string{}
 	for _, p := range a.st.Panes {
 		if w := a.ownerOf(p.ID); w == nil || w.gone {
+			if phone := a.toPhone[p.ID]; phone != "" {
+				// Opened for a phone: in its own window, and no other
+				phoned[phone] = append(phoned[phone], p.ID)
+				continue
+			}
 			if a.hidesPane(p.ID) {
 				// Opened for another kakel while no window shows here: unseen
 				far = append(far, p.ID)
@@ -357,6 +363,9 @@ func (a *app) rehome() {
 	}
 	if len(far) > 0 {
 		a.hideFar(far)
+	}
+	if len(phoned) > 0 {
+		a.rehomePhones(phoned)
 	}
 	asks := false
 	for _, q := range a.st.Asks {

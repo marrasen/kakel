@@ -35,6 +35,9 @@ type RunCommand struct {
 	// Forget is a saved command picked and then unticked, which is how
 	// the user says to forget it.
 	Forget string
+	// phone is the ID of the phone it runs for, "" for none: its pane
+	// goes in that phone's own window.
+	phone string
 }
 
 // mostSavedCommands is how many commands are kept.
@@ -96,7 +99,7 @@ func (a *app) runCommandWith(in RunCommand, still func() bool, then func(id stri
 		a.argvs[id] = argv
 	}
 	title := joinLine(argv)
-	at := a.asked(Placement{Beside: in.Beside, Vertical: in.Vertical, Instead: in.Instead})
+	at := a.asked(Placement{Beside: in.Beside, Vertical: in.Vertical, Instead: in.Instead, phone: in.phone})
 	if a.machines.Get(through).Window != nil {
 		// The window runs it, in a pane of its own, which this one
 		// watches: its own machine's, or one it reaches.
