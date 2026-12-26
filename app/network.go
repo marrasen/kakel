@@ -85,6 +85,9 @@ type NetworkState struct {
 	// In says this kakel is in a network; Joining that it waits for
 	// the kakel that made its invite to approve it.
 	In, Joining bool
+	// ShareWaits are this kakel's own machines that are shared once nothing
+	// here uses them.
+	ShareWaits []NetStepMachine
 	// Unread says why the network that this computer is in can't be read, "" when
 	// it can, or there is none. UnreadKeyring says that the system keyring
 	// doesn't give its keys, as while it is locked.
@@ -2110,6 +2113,7 @@ func (a *app) showNetwork() {
 		n.Sync, n.SyncTone = a.netSyncWords()
 		n.Away = a.netAway()
 		n.Shares = i.Role == network.RoleAdmin
+		n.ShareWaits = a.waitsShown()
 		n.Shown, n.Showing, n.Left = a.shownState(), a.showingState(), a.leftState()
 		if a.net.forkOK {
 			n.ForkWait = a.relaysWhere(a.net.fork.Relays)

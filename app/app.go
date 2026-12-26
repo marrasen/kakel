@@ -1903,6 +1903,7 @@ func (a *app) publish() {
 	a.keepFocusShown()
 	a.keptMoved()
 	a.reconnectMoved()
+	a.shareWaited()
 	a.tellMirrors()
 	a.nameWindows()
 	a.tellJoinedFocus()

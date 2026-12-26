@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
@@ -716,5 +717,78 @@ func TestAServerKakelKeepsItsOwnKeyFiles(t *testing.T) {
 	moved.Address = "elsewhere.example"
 	if err := a.book.Put(moved, sh.Name); !errors.Is(err, errSharedByAdmin) {
 		t.Errorf("a server kakel moving picard got %v, want %v", err, errSharedByAdmin)
+	}
+}
+
+// A machine in use when it is to be shared doesn't stop the others: it waits,
+// also over a restart, is said to, and is shared once nothing uses it. One
+// that is taken back meanwhile isn't.
+func TestAMachineInUseIsSharedLater(t *testing.T) {
+	l := startNetLaptop(t)
+	dir := testhome.Dir(t)
+	a := sharingApp(t, l.m, dir)
+	a.netsh.read = true
+	ids := map[string]machines.ID{}
+	for _, name := range []string{"picard", "skylake", "web"} {
+		must(t, a.book.Put(remote.Host{Name: name, Address: name + ".example"}, ""))
+		h, _ := a.book.Lookup(name)
+		ids[name] = machines.ID(h.ID)
+	}
+	a.st.Saved = a.book.Hosts()
+	busy := func(a *app, name string, on bool) {
+		var stop context.CancelFunc
+		if on {
+			stop = func() {}
+		}
+		a.machines.At(ids[name]).Dialing = stop
+	}
+	busy(a, "skylake", true)
+	busy(a, "web", true)
+	a.takeShareAnswer(shareAnswer{Share: []machines.ID{ids["skylake"], ids["picard"], ids["web"]}})
+	waitFor(t, a, "picard shared", func() bool { _, ok := sharedNamed(a, "picard"); return ok && a.netsh.writing == 0 })
+	if failedNotice(a, "Couldn't share") {
+		t.Errorf("the share of machines in use is said to fail: %+v", a.st.Notices)
+	}
+	if w := a.st.Network.ShareWaits; len(w) != 2 || w[0].Name != "skylake" || w[1].Name != "web" {
+		t.Fatalf("waiting: %+v", w)
+	}
+	if !slices.ContainsFunc(a.st.Notices, func(n Notice) bool { return n.Title == "skylake and web are shared later" }) {
+		t.Errorf("nothing says that they wait: %+v", a.st.Notices)
+	}
+	a.publish()
+	if a.netsh.writing != 0 || len(a.netsh.here.Waits) != 2 {
+		t.Fatal("a machine is shared while it is used")
+	}
+	if got := readHere(l.m).Waits; len(got) != 2 {
+		t.Errorf("here.json keeps %q", got)
+	}
+
+	// Taken back, web stays, though nothing uses it.
+	a.handle(KeepMachineHere{Machine: ids["web"]})
+	busy(a, "web", false)
+	busy(a, "skylake", false)
+	a.publish()
+	waitFor(t, a, "skylake shared", func() bool { _, ok := sharedNamed(a, "skylake"); return ok && a.netsh.writing == 0 })
+	a.publish()
+	if _, ok := sharedNamed(a, "web"); ok || a.netsh.writing != 0 {
+		t.Error("web is shared, though it was taken back")
+	}
+	if w := a.st.Network.ShareWaits; len(w) != 0 {
+		t.Errorf("still waiting: %+v", w)
+	}
+}
+
+// One of the machines whose name is taken doesn't stop the others.
+func TestAMachineThatCantBeSharedStopsNoOther(t *testing.T) {
+	l := startNetLaptop(t)
+	a := sharingApp(t, l.m, testhome.Dir(t))
+	must(t, a.book.Put(remote.Host{Name: "picard", Address: "picard.example"}, ""))
+	picard, _ := a.book.Lookup("picard")
+	a.st.Saved = a.book.Hosts()
+	a.takeShareAnswer(shareAnswer{Share: []machines.ID{"gone", machines.ID(picard.ID)}})
+	waitFor(t, a, "picard shared", func() bool { _, ok := sharedNamed(a, "picard"); return ok })
+	a.shareOrWait([]machines.ID{"gone"})
+	if !slices.ContainsFunc(a.st.Notices, func(n Notice) bool { return strings.Contains(n.Body, "Share with your kakels in its gear") }) {
+		t.Errorf("a failed share doesn't say how to try again: %+v", a.st.Notices)
 	}
 }

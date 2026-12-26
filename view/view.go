@@ -172,6 +172,8 @@ type Window struct {
 	// netShares says this kakel shares machines with the others in its
 	// network, as an admin: a machine's gear offers to share it.
 	netShares bool
+	// netWaits are the machines that are shared once nothing uses them.
+	netWaits []app.NetStepMachine
 	// netName is the name of the network this kakel is in.
 	netName string
 	// shellChoices are the shells here, chosenShell the one kept, and
@@ -2373,7 +2375,7 @@ func (w *Window) Update(st app.State, u *gunim.UI) {
 		defer func() { w.servers(w.saved) }()
 	}
 	w.netAway = st.Network.Away
-	w.netShares, w.netName = st.Network.Shares, st.Network.Name
+	w.netShares, w.netName, w.netWaits = st.Network.Shares, st.Network.Name, st.Network.ShareWaits
 	w.netIn, w.netShown, w.netShowing, w.netLeft = st.Network.In, st.Network.Shown, st.Network.Showing, st.Network.Left
 	rows = kakelRows(rows, st.Network.Devices)
 	rows = shownRows(rows, st.Network.Shown, st.Network.Left)

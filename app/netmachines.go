@@ -141,6 +141,9 @@ type hereFile struct {
 	// network, by device ID: the name a saved kakel moved to its card
 	// had (#360), and whether it forwards its agent to each (#356).
 	Kakels map[string]hereKakel `json:"kakels,omitempty"`
+	// Waits are this kakel's own machines to share once nothing here uses
+	// them, by ID (shareWaited).
+	Waits []string `json:"waits,omitempty"`
 }
 
 const hereName = "here.json"
@@ -919,9 +922,12 @@ func (a *app) handleShared(in any) bool {
 	var what string
 	switch in := in.(type) {
 	case ShareMachine:
-		what = "Couldn't share " + a.machines.Name(in.Machine)
-		err = a.shareMachines([]machines.ID{in.Machine})
+		a.shareOrWait([]machines.ID{in.Machine})
 	case KeepMachineHere:
+		if a.shareWaits(in.Machine) {
+			a.forgetWaits([]machines.ID{in.Machine})
+			break
+		}
 		what = "Couldn't keep " + a.machines.Name(in.Machine) + " on this kakel only"
 		err = a.keepMachineHere(in.Machine)
 	case ForgetSharedHostKey:
@@ -940,16 +946,22 @@ func (a *app) handleShared(in any) bool {
 	return true
 }
 
+// inUse is why a machine can't take a new ID now, as busyOn says it.
+type inUse struct{ why string }
+
+func (e inUse) Error() string { return e.why }
+
 // busyOn says why machine id can't take a new ID now: it is connected,
-// or something is open on it, all of which goes by the ID it has.
+// or something is open on it, all of which goes by the ID it has. Its
+// error is an inUse.
 func (a *app) busyOn(id machines.ID) error {
 	m := a.machines.Get(id)
 	if m.Conn != nil || m.Window != nil || m.Dialing != nil {
-		return fmt.Errorf("disconnect %s first: its connection goes by the machine as it is saved now", a.machines.Name(id))
+		return inUse{fmt.Sprintf("disconnect %s first: its connection goes by the machine as it is saved now", a.machines.Name(id))}
 	}
 	for _, p := range a.st.Panes {
 		if p.Machine == id && p.Kind != KindMachine {
-			return fmt.Errorf("close what is open on %s first: it goes by the machine as it is saved now", a.machines.Name(id))
+			return inUse{fmt.Sprintf("close what is open on %s first: it goes by the machine as it is saved now", a.machines.Name(id))}
 		}
 	}
 	return nil
@@ -1007,34 +1019,9 @@ func shareGroup(own []remote.Host, ids []machines.ID) []remote.Host {
 // other reference here moves to the new ID, before it leaves
 // servers.json.
 func (a *app) shareMachines(ids []machines.ID) error {
-	if a.book == nil || a.settings == nil {
-		return errNoSettings
-	}
-	if !a.netAdmin() {
-		return errSharedByAdmin
-	}
-	for _, id := range ids {
-		if remote.IsShared(string(id)) {
-			return fmt.Errorf("%s is shared with your kakels already", a.machines.Name(id))
-		}
-		if _, ok := a.book.LookupID(string(id)); !ok {
-			return errors.New("save it first")
-		}
-	}
-	group := shareGroup(a.book.Own(), ids)
-	shared := a.book.Shared()
-	for _, h := range group {
-		if h.Window || h.Code != "" {
-			return remote.CheckShared(h, nil)
-		}
-		if err := a.busyOn(machines.ID(h.ID)); err != nil {
-			return err
-		}
-		for _, o := range shared {
-			if strings.EqualFold(o.Name, h.Name) {
-				return fmt.Errorf("a machine called %s is shared with your kakels already: rename one first", o.Name)
-			}
-		}
+	group, err := a.toShare(ids)
+	if err != nil {
+		return err
 	}
 	// The new IDs first, so each Via names the new ID of what it goes
 	// through.
@@ -1101,7 +1088,11 @@ func (a *app) shareMachines(ids []machines.ID) error {
 				return
 			}
 			shared, err := a.sharedNow(m, group, made)
+			var used inUse
 			switch {
+			case !shared && errors.As(err, &used):
+				// Something opened on one meanwhile. Those not in use go on.
+				a.shareOrWait(ids)
 			case err != nil && !shared:
 				a.failed("Couldn't share "+group[0].Name, err.Error())
 			case err != nil:
@@ -1114,6 +1105,150 @@ func (a *app) shareMachines(ids []machines.ID) error {
 		}
 	}()
 	return nil
+}
+
+// toShare is the machines that are shared as ids are, with those that must
+// go with them, or why they can't be now.
+func (a *app) toShare(ids []machines.ID) ([]remote.Host, error) {
+	if a.book == nil || a.settings == nil {
+		return nil, errNoSettings
+	}
+	if !a.netAdmin() {
+		return nil, errSharedByAdmin
+	}
+	for _, id := range ids {
+		if remote.IsShared(string(id)) {
+			return nil, fmt.Errorf("%s is shared with your kakels already", a.machines.Name(id))
+		}
+		if _, ok := a.book.LookupID(string(id)); !ok {
+			return nil, errors.New("save it first")
+		}
+	}
+	group := shareGroup(a.book.Own(), ids)
+	shared := a.book.Shared()
+	for _, h := range group {
+		if h.Window || h.Code != "" {
+			return nil, remote.CheckShared(h, nil)
+		}
+		for _, o := range shared {
+			if strings.EqualFold(o.Name, h.Name) {
+				return nil, fmt.Errorf("a machine called %s is shared with your kakels already: rename one first", o.Name)
+			}
+		}
+	}
+	// Last, so that one that waits can be shared once nothing uses it.
+	for _, h := range group {
+		if err := a.busyOn(machines.ID(h.ID)); err != nil {
+			return nil, err
+		}
+	}
+	return group, nil
+}
+
+// shareOrWait shares the machines ids: one that can't be doesn't stop the
+// others. One in use now waits, and is shared by itself later (shareWaited).
+func (a *app) shareOrWait(ids []machines.ID) {
+	var now, later []machines.ID
+	for _, id := range ids {
+		var used inUse
+		switch _, err := a.toShare([]machines.ID{id}); {
+		case err == nil:
+			now = append(now, id)
+		case errors.As(err, &used):
+			later = append(later, id)
+		default:
+			a.failed("Couldn't share "+a.machines.Name(id), err.Error()+". To try again, choose Share with your kakels in its gear in Machines.")
+		}
+	}
+	if len(later) > 0 {
+		a.waitToShare(later)
+	}
+	if len(now) == 0 {
+		return
+	}
+	if err := a.shareMachines(now); err != nil {
+		a.failed("Couldn't share your machines", err.Error())
+	}
+}
+
+// waitToShare has the machines ids, in use now, shared once they aren't, also
+// after a restart, and says so.
+func (a *app) waitToShare(ids []machines.ID) {
+	var names []string
+	for _, id := range ids {
+		if !a.shareWaits(id) {
+			a.netsh.here.Waits = append(a.netsh.here.Waits, string(id))
+			names = append(names, a.machines.Name(id))
+		}
+	}
+	if len(names) == 0 {
+		return
+	}
+	a.saveWaits()
+	it, is := "it", " is"
+	if len(names) > 1 {
+		it, is = "each", " are"
+	}
+	a.notice(NoticePlain, wordsAnd(names)+is+" shared later",
+		"You use "+it+" now. kakel shares "+it+" with your other computers by itself, once you disconnect it and close what is open on it.", "")
+}
+
+// shareWaits reports whether the machine id waits to be shared.
+func (a *app) shareWaits(id machines.ID) bool {
+	return slices.Contains(a.netsh.here.Waits, string(id))
+}
+
+// forgetWaits has the machines ids no longer wait to be shared.
+func (a *app) forgetWaits(ids []machines.ID) {
+	a.netsh.here.Waits = slices.DeleteFunc(slices.Clone(a.netsh.here.Waits), func(id string) bool { return slices.Contains(ids, machines.ID(id)) })
+	a.saveWaits()
+}
+
+func (a *app) saveWaits() {
+	if err := a.saveHere(); err != nil {
+		log.Printf("network: keep which machines wait to be shared: %v", err)
+	}
+	a.showNetwork()
+}
+
+// shareWaited shares the machines that waited and that nothing uses any
+// more. It is looked at as anything changes.
+func (a *app) shareWaited() {
+	if len(a.netsh.here.Waits) == 0 || a.book == nil || !a.netAdmin() || !a.netsh.read || a.netsh.writing > 0 {
+		return
+	}
+	var free []machines.ID
+	for _, w := range a.netsh.here.Waits {
+		id := machines.ID(w)
+		if a.rejoins[id] != nil {
+			// Its connection is being made again.
+			continue
+		}
+		var used inUse
+		if _, err := a.toShare([]machines.ID{id}); !errors.As(err, &used) {
+			free = append(free, id)
+		}
+	}
+	if len(free) == 0 {
+		return
+	}
+	a.forgetWaits(free)
+	// One removed since, or shared with another, has nothing to share.
+	free = slices.DeleteFunc(free, func(id machines.ID) bool {
+		_, ok := a.book.LookupID(string(id))
+		return !ok || remote.IsShared(string(id))
+	})
+	if len(free) > 0 {
+		a.shareOrWait(free)
+	}
+}
+
+// waitsShown are the machines that wait to be shared, by name.
+func (a *app) waitsShown() (out []NetStepMachine) {
+	for _, id := range a.netsh.here.Waits {
+		out = append(out, NetStepMachine{ID: id, Name: a.machines.Name(machines.ID(id))})
+	}
+	return out
 }
 
 // sharedNow moves what this kakel keeps for each machine of group to the
@@ -1827,9 +1962,7 @@ func (a *app) takeShareAnswer(in shareAnswer) {
 	if len(share) == 0 {
 		return
 	}
-	if err := a.shareMachines(share); err != nil {
-		a.failed("Couldn't share your machines", err.Error())
-	}
+	a.shareOrWait(share)
 }
 
 // mergeWithShared makes the shared machine shared stand for local, one

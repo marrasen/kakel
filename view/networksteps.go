@@ -735,19 +735,38 @@ func (s *networkSteps) readyPage() stepPage {
 	done := widget.NewButton("Close")
 	done.OnClick = func(*gunim.UI) gunim.Intent { return app.NetworkStepsClose{} }
 	note := newFormNote()
+	waits := newPhoneLineIn(stepBelow)
 	p := stepPage{first: add}
 	note.fold = widget.NewFold(under(note.says, stepBelow), false)
 	p.node = ntColumn(folded(state.node, standing.node), widget.NewLabel("Now add your other computers. You can add your phone too."),
-		folded(note.fold, wrapButtons(add, phone, done)))
+		folded(waits.fold, note.fold, wrapButtons(add, phone, done)))
 	p.show = func(_ *app.NetSteps, n app.NetworkState, u *gunim.UI) {
 		showStanding(state, n)
 		standing.show(n, u)
 		note.show("create", n, u)
+		waits.show(shareWaitsLine(n.ShareWaits), u)
 		for _, b := range []*widget.Button{add, phone, done} {
 			b.Disabled, b.Why = n.Busy != "", n.Busy
 		}
 	}
 	return p
+}
+
+// shareWaitsLine says which machines aren't shared yet, and what they wait for.
+func shareWaitsLine(waits []app.NetStepMachine) app.NetPhoneLine {
+	if len(waits) == 0 {
+		return app.NetPhoneLine{}
+	}
+	var names []string
+	for _, w := range waits {
+		names = append(names, w.Name)
+	}
+	s := names[0] + " isn't shared with your other computers yet, as you use it now. kakel shares it by itself once you disconnect it and close what is open on it."
+	if last := len(names) - 1; last > 0 {
+		s = strings.Join(names[:last], ", ") + " and " + names[last] + " aren't shared with your other computers yet, as you use them now. " +
+			"kakel shares each by itself once you disconnect it and close what is open on it."
+	}
+	return app.NetPhoneLine{Text: s, Tone: "unsure"}
 }
 
 // How the hub this computer runs stands for those outside home.
