@@ -889,7 +889,9 @@ func TestAgo(t *testing.T) {
 
 // phoneProxy is an HTTP proxy on 127.0.0.1 that sends every request
 // through the phone's tunnel, so a browser sees what the phone's
-// browser sees. It keeps every URL it was asked for.
+// browser sees. It keeps every URL it was asked for. It tunnels a
+// CONNECT to port 80, as a browser asks for a WebSocket of plain http,
+// and turns away any other, as for https.
 type phoneProxy struct {
 	addr string
 	mu   sync.Mutex
@@ -920,6 +922,10 @@ func newPhoneProxy(t *testing.T, ph *wgphone.Phone) *phoneProxy {
 		p.mu.Lock()
 		p.seen = append(p.seen, r.URL.String())
 		p.mu.Unlock()
+		if r.Method == http.MethodConnect && strings.HasSuffix(r.Host, ":80") {
+			tunnel(w, r, ph)
+			return
+		}
 		if r.Method == http.MethodConnect || !r.URL.IsAbs() {
 			http.Error(w, "plain http only", http.StatusBadRequest)
 			return

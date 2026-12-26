@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/marrasen/gunim"
+	"github.com/marrasen/gunim/geom"
+	"github.com/marrasen/gunim/paint"
 	"github.com/marrasen/gunim/widget"
 
 	"github.com/marrasen/kakel/look"
@@ -159,36 +161,66 @@ func says(c phoneconn.Computer, now time.Time) string {
 
 // phoneView is the page: the list of computers, in a scroller.
 type phoneView struct {
-	gunim.Node
+	body gunim.Node
 	list *widget.List
+	// laid says the view has been laid out, so its list is in the tree.
+	laid bool
 }
 
 func newPhoneView(th look.Themed) *phoneView {
 	l := widget.NewList()
-	l.SetEmpty(widget.NewLabel("Looking for your computers…"), nil)
-	return &phoneView{Node: widget.NewThemed(widget.NewPad(widget.NewScroll(l)), th.Content), list: l}
+	empty := widget.NewLabel("Looking for your computers…")
+	empty.Fades = true
+	l.SetEmpty(empty, nil)
+	return &phoneView{body: widget.NewThemed(widget.NewPad(widget.NewScroll(l)), th.Content), list: l}
 }
 
 // update shows st: a computer that comes grows in, one that goes shrinks
-// out, and what each says fades to the new words.
+// out, and what each says fades to the new words. Before the view is in
+// the tree, its rows are there at once as it comes.
 func (v *phoneView) update(st phoneState, u *gunim.UI) {
-	widget.Sync(v.list, u, st.Rows,
+	at := u
+	if !v.laid {
+		at = nil
+	}
+	widget.Sync(v.list, at, st.Rows,
 		func(l phoneLine) widget.Key { return widget.Key(l.ID) },
 		newPhoneRow,
 		(*phoneRow).set)
 	u.Invalidate()
 }
 
+// Children implements [gunim.Composite].
+func (v *phoneView) Children() []gunim.Node { return []gunim.Node{v.body} }
+
+// Layout implements [gunim.Node].
+func (v *phoneView) Layout(c gunim.Constraints, _ gunim.Frame, kids gunim.Children) geom.Size {
+	v.laid = true
+	k := kids.At(0)
+	k.Layout(gunim.Tight(c.Max))
+	k.Place(geom.Point{})
+	return c.Max
+}
+
+// Paint implements [gunim.Node].
+func (v *phoneView) Paint(p *paint.Painter, _ gunim.Frame, _ geom.Size, kids gunim.Children) {
+	kids.At(0).Paint(p)
+}
+
 // phoneRow is one computer: its name, and what it says under it.
 type phoneRow struct {
-	gunim.Node
+	body       gunim.Node
 	name, says *widget.Label
 }
 
 func newPhoneRow(l phoneLine) *phoneRow {
 	r := &phoneRow{name: widget.NewLabel(l.Name), says: widget.NewLabel(l.Says)}
-	r.says.Size = widget.CaptionSize
-	r.Node = widget.NewPad(widget.Column(r.name, r.says))
+	r.name.Fades, r.says.Fades = true, true
+	r.name.Face = widget.BoldFont
+	r.says.Size, r.says.Color = widget.CaptionSize, look.Faint
+	col := widget.Column(r.name, r.says)
+	col.Cross = widget.CrossStretch
+	r.body = widget.NewPad(col)
 	return r
 }
 
@@ -197,6 +229,22 @@ func (r *phoneRow) set(l phoneLine, u *gunim.UI) {
 		r.name.Text, r.says.Text = l.Name, l.Says
 		u.Invalidate()
 	}
+}
+
+// Children implements [gunim.Composite].
+func (r *phoneRow) Children() []gunim.Node { return []gunim.Node{r.body} }
+
+// Layout implements [gunim.Node].
+func (r *phoneRow) Layout(c gunim.Constraints, _ gunim.Frame, kids gunim.Children) geom.Size {
+	k := kids.At(0)
+	s := k.Layout(c)
+	k.Place(geom.Point{})
+	return s
+}
+
+// Paint implements [gunim.Node].
+func (r *phoneRow) Paint(p *paint.Painter, _ gunim.Frame, _ geom.Size, kids gunim.Children) {
+	kids.At(0).Paint(p)
 }
 
 // browserStore is the browser's localStorage, which it may refuse.

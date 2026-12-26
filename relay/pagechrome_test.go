@@ -1,0 +1,326 @@
+//go:build !js
+
+package relay
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/marrasen/kakel/e2e/wgphone"
+	"github.com/marrasen/kakel/internal/clientbuild"
+	"github.com/marrasen/kakel/internal/webtest"
+	"github.com/marrasen/kakel/network"
+	"github.com/marrasen/kakel/serve"
+)
+
+// kakel's page on a phone, in Chrome, through a real hub: the web client the
+// hub serves at its own address, reaching two computers by their own
+// connections through the phone's WireGuard tunnel. Chrome goes through a
+// proxy into that tunnel, so the page has the hub's own address.
+//
+// It reaches both, and has their names. A computer whose kakel is too old
+// fails alone. One that goes away is tried again, not while the page is out
+// of sight, and at once as it comes back into sight. A page whose browser
+// keeps nothing works the same.
+func TestKakelsPageInChrome(t *testing.T) {
+	if _, err := webtest.FindChrome(); err != nil {
+		t.Skipf("the page is not tried in a browser here: %v", err)
+	}
+	files, err := clientbuild.Build(clientbuild.Demo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	packed, err := clientbuild.Packed(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := newKakelNet(t)
+	// The hub's own web client is the real one, asked for first below.
+	n.zipped = n.signedBundle(t, packed)
+	desk := newPageComputer(t, "desktop")
+	n.desk.mu.Lock()
+	n.desk.answer = desk.answer
+	n.desk.mu.Unlock()
+	server := newPageComputer(t, "server")
+	serverKakel := n.kakelSaying(n.server, true, "", "&page=1")
+	serverKakel.mu.Lock()
+	serverKakel.answer = server.answer
+	serverKakel.mu.Unlock()
+	// The laptop's kakel is on the hub, too old for the page.
+	n.push(func(r *network.Roster) {
+		r.Phones[0].Kakel.Devices = append(r.Phones[0].Kakel.Devices, n.laptop.dev.ID)
+	})
+
+	b, _ := browser(t, n.ph)
+	ids := map[string]string{"desktop": n.desktop.dev.ID, "server": n.server.dev.ID, "laptop": n.laptop.dev.ID}
+	p := b.Open(t, pageURL("/"), 420, 800, 1, "")
+	reach(t, p, ids, desk, server)
+	pageFrames(t, p, "phone-reached", 8)
+	p.Await("the computers' names", phoneIs(ids["desktop"], "open", "desktop")+" && "+phoneIs(ids["server"], "open", "server"), longPage)
+	p.Await("the laptop too old", phoneIs(ids["laptop"], "too old", ""), longPage)
+	var kept bool
+	p.Eval("kakelPhone.view().kept", &kept)
+	if !kept {
+		t.Error("the browser's key isn't kept, with its storage there")
+	}
+
+	// The server goes away, and comes back while the page is out of sight:
+	// nothing tries it then, and it is reached as the page is back.
+	server.stop()
+	serverKakel.stop()
+	pageFrames(t, p, "phone-gone", 8)
+	p.Await("the server gone", phoneIs(ids["server"], "offline", "server")+" || "+phoneIs(ids["server"], "lost", "server"), longPage)
+	p.Await("the desktop still there", phoneIs(ids["desktop"], "open", "desktop"), longPage)
+	sight(p, false)
+	p.Await("out of sight", "!kakelPhone.view().inSight", longPage)
+	server.start()
+	serverKakel = n.kakelSaying(n.server, true, "", "&page=1")
+	serverKakel.mu.Lock()
+	serverKakel.answer = server.answer
+	serverKakel.mu.Unlock()
+	before := server.count()
+	time.Sleep(3 * time.Second)
+	if got := server.count(); got != before {
+		t.Errorf("out of sight, the page reached the server %d times", got-before)
+	}
+	start := time.Now()
+	sight(p, true)
+	p.Await("the server back", phoneIs(ids["server"], "open", "server"), longPage)
+	pageFrames(t, p, "phone-back", 8)
+	if took := time.Since(start); took > 10*time.Second {
+		t.Errorf("back in sight, the server took %v", took)
+	}
+
+	// A browser that keeps nothing: the page makes a key of its own, which
+	// lasts while it is open, and reaches the computers with it.
+	q := b.Open(t, pageURL("/"), 420, 800, 1, refuseStorage)
+	reach(t, q, ids, desk, server)
+	q.Eval("kakelPhone.view().kept", &kept)
+	if kept {
+		t.Error("with storage refused, the key is said to be kept")
+	}
+	for _, page := range []*webtest.Page{p, q} {
+		scriptErrors(t, page)
+		for _, e := range page.Errors() {
+			// The browser says it ignores what only HTTPS has; nothing
+			// else is an error.
+			if !strings.Contains(e, "Cross-Origin-Opener-Policy header has been ignored") {
+				t.Errorf("the page failed: %s", e)
+			}
+		}
+	}
+}
+
+// pageFrames keeps pictures of the page, n of them 80 ms apart and one
+// more, as it moves, where KAKEL_SHOTS names a folder.
+func pageFrames(t *testing.T, p *webtest.Page, name string, n int) {
+	t.Helper()
+	dir := os.Getenv("KAKEL_SHOTS")
+	if dir == "" {
+		return
+	}
+	for i := range n + 1 {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("%s-%02d.png", name, i)), p.PNG(), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(80 * time.Millisecond)
+	}
+}
+
+// longPage is how long the page in Chrome may take for what is to come.
+const longPage = 60 * time.Second
+
+// refuseStorage has a page's localStorage refused, as a browser with its
+// site data blocked does.
+const refuseStorage = `Object.defineProperty(window, "localStorage", {configurable: true, get() { throw new DOMException("The operation is insecure.", "SecurityError"); }});`
+
+// reach has the page p reach the desktop and the server: they don't know its
+// key, and refuse it, until they are told it, and then the page tries them
+// again as it comes into sight.
+func reach(t *testing.T, p *webtest.Page, ids map[string]string, comps ...*pageComputer) {
+	t.Helper()
+	p.Await("the page's key", "window.kakelPhone && kakelPhone.key() !== ''", longPage)
+	p.Await("the computers refusing a key they don't know",
+		phoneIs(ids["desktop"], "unpaired", "")+" && "+phoneIs(ids["server"], "unpaired", ""), longPage)
+	var key string
+	p.Eval("kakelPhone.key()", &key)
+	for _, c := range comps {
+		c.allow(key)
+	}
+	sight(p, false)
+	sight(p, true)
+	p.Await("the computers open", phoneIs(ids["desktop"], "open", "")+" && "+phoneIs(ids["server"], "open", ""), longPage)
+}
+
+// phoneIs is a script true while the page has the computer id in the state
+// kind, and named name unless name is "".
+func phoneIs(id, kind, name string) string {
+	s := fmt.Sprintf(`kakelPhone.view().computers.some(c => c.id === %q && c.kind === %q`, id, kind)
+	if name != "" {
+		s += fmt.Sprintf(` && c.name === %q`, name)
+	}
+	return "(" + s + "))"
+}
+
+// sight has the page go out of sight, or come back into it, as the browser
+// says it: its visibility, and the event.
+func sight(p *webtest.Page, shown bool) {
+	state := "hidden"
+	if shown {
+		state = "visible"
+	}
+	p.Eval(fmt.Sprintf(`Object.defineProperty(document, "visibilityState", {configurable: true, get() { return %q; }});
+		document.dispatchEvent(new Event("visibilitychange")); true`, state), nil)
+}
+
+// pageComputer is a computer's kakel as the page reaches it: a real serve
+// server, which a knock for the page brings the hub's stream to.
+type pageComputer struct {
+	t    *testing.T
+	name string
+	host ssh.Signer
+	mu   sync.Mutex
+	srv  *serve.Server
+	keys []byte
+	// streams counts the streams brought.
+	streams int
+}
+
+func newPageComputer(t *testing.T, name string) *pageComputer {
+	t.Helper()
+	host, err := serve.HostKey(filepath.Join(t.TempDir(), "host_key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A key nobody has, until the page's is known.
+	other, err := serve.HostKey(filepath.Join(t.TempDir(), "nobody"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &pageComputer{t: t, name: name, host: host, keys: ssh.MarshalAuthorizedKey(other.PublicKey())}
+	c.start()
+	return c
+}
+
+// start serves c, as kakel there starts.
+func (c *pageComputer) start() {
+	c.t.Helper()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	allowed, err := serve.ParseAllowed(c.keys, "the test")
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	srv, err := serve.Listen(serve.Config{
+		Addr: "127.0.0.1:0", HostKey: c.host, Allowed: allowed, OnError: func(error) {},
+		Opens: func() serve.Snapshot {
+			return serve.Snapshot{Window: c.name, Run: "run-1", Open: []serve.Open{
+				{ID: "p1", Host: "Local", Kind: "terminal", Label: "~", Shell: true, State: "opened"}}}
+		},
+	})
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	c.srv = srv
+	c.t.Cleanup(func() { _ = srv.Close() })
+}
+
+// stop stops kakel there.
+func (c *pageComputer) stop() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_ = c.srv.Close()
+}
+
+// allow lets the page's key in, an authorized_keys line.
+func (c *pageComputer) allow(key string) {
+	c.t.Helper()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.keys = append(c.keys, []byte(key+"\n")...)
+	allowed, err := serve.ParseAllowed(c.keys, "the test")
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	c.srv.SetAllowed(allowed)
+}
+
+func (c *pageComputer) count() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.streams
+}
+
+// answer takes a knock for the page, and brings its stream to the server.
+func (c *pageComputer) answer(nc *NetworkClient, ticket, _, addr string) {
+	ctx := context.Background()
+	if addr != PageAddr {
+		_ = nc.Refuse(ctx, ticket, "not a page's knock")
+		return
+	}
+	c.mu.Lock()
+	at := c.srv.Addr()
+	c.streams++
+	c.mu.Unlock()
+	to, err := net.Dial("tcp", at)
+	if err != nil {
+		_ = nc.Refuse(ctx, ticket, RefuseEverythingOff)
+		return
+	}
+	stream, err := nc.Accept(ctx, ticket, "phone")
+	if err != nil {
+		_ = to.Close()
+		return
+	}
+	splice(stream, to)
+}
+
+// splice copies between a and b until either ends, and closes both.
+func splice(a, b io.ReadWriteCloser) {
+	done := make(chan struct{}, 2)
+	go func() { _, _ = io.Copy(a, b); done <- struct{}{} }()
+	go func() { _, _ = io.Copy(b, a); done <- struct{}{} }()
+	<-done
+	_ = a.Close()
+	_ = b.Close()
+}
+
+// tunnel carries the CONNECT r through the phone ph's tunnel.
+func tunnel(w http.ResponseWriter, r *http.Request, ph *wgphone.Phone) {
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	far, err := ph.DialContext(ctx, "tcp", r.Host)
+	cancel()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	near, rw, err := http.NewResponseController(w).Hijack()
+	if err != nil {
+		_ = far.Close()
+		return
+	}
+	_, _ = rw.WriteString("HTTP/1.1 200 Connection established\r\n\r\n")
+	_ = rw.Flush()
+	splice(bufferedConn{Conn: near, r: rw.Reader}, far)
+}
+
+// bufferedConn is a hijacked connection, read through what was buffered of
+// it first.
+type bufferedConn struct {
+	net.Conn
+	r *bufio.Reader
+}
+
+func (c bufferedConn) Read(p []byte) (int, error) { return c.r.Read(p) }
