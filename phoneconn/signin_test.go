@@ -172,7 +172,9 @@ func TestOutOfSightTheConnectionsAreClosed(t *testing.T) {
 }
 
 // A computer that sends the phone away, as its gate asks something new of
-// it, is tried once more to hear why.
+// it, is tried once more to hear why: as the PIN is asked for again after
+// 15 minutes out of sight. On the way, the page shows it connecting, never
+// a refusal.
 func TestSentAwayItIsAskedWhy(t *testing.T) {
 	h := newHub(t)
 	key := browserKey(t)
@@ -184,9 +186,59 @@ func TestSentAwayItIsAskedWhy(t *testing.T) {
 	laptop.mu.Lock()
 	srv := laptop.srv
 	laptop.mu.Unlock()
+	// Every state the page is told of, from here.
+	seen := make(chan Kind, 64)
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		for {
+			if c, ok := of(p.View(), "laptop-id"); ok {
+				select {
+				case seen <- c.State.Kind:
+				default:
+				}
+			}
+			select {
+			case <-stop:
+				return
+			case <-time.After(time.Millisecond):
+			}
+		}
+	}()
 	if ended := srv.RecheckPhones(); len(ended) != 1 {
 		t.Fatalf("the recheck sent %d away", len(ended))
 	}
+	p.awaitKinds(map[string]Kind{"laptop-id": AsksPIN})
+	for {
+		select {
+		case k := <-seen:
+			if k != Open && k != Connecting && k != AsksPIN {
+				t.Errorf("on the way to asking for the PIN, the page showed %v", k)
+			}
+			continue
+		default:
+		}
+		break
+	}
+	if strings.Contains(p.logs.all(), NotAllowed.String()) {
+		t.Errorf("the log says %q:\n%s", NotAllowed, p.logs.all())
+	}
+
+	// Sent away out of sight, it waits connecting, and asks as the page
+	// is back.
+	laptop.gate.set(func(g *gate) { clear(g.took); g.pin = "" })
+	p.Retry("laptop-id")
+	p.awaitKinds(map[string]Kind{"laptop-id": Open})
+	p.Sight(false)
+	laptop.gate.set(func(g *gate) { g.pin = "2468" })
+	srv.RecheckPhones()
+	p.await(func(v View) string {
+		if c, _ := of(v, "laptop-id"); c.State.Kind != Connecting {
+			return "waiting for the laptop to be connecting, out of sight"
+		}
+		return ""
+	})
+	p.Sight(true)
 	p.awaitKinds(map[string]Kind{"laptop-id": AsksPIN})
 }
 
@@ -206,5 +258,27 @@ func TestTheRefusalsWords(t *testing.T) {
 	}
 	if _, ok := refusedBy(&serve.GoneError{Why: "kicked"}); !ok {
 		t.Error("a GoneError says nothing")
+	}
+}
+
+// A computer refuses a phone's ping, as it isn't on what a phone may ask:
+// refused, it still answered, and the connection is taken for alive.
+func TestARefusedPingIsAnAnswer(t *testing.T) {
+	h := newHub(t)
+	key := browserKey(t)
+	newComputer(t, h, "laptop-id", "laptop", key.PublicKey())
+	h.set(nil, "laptop-id")
+	p := openPage(t, h, Config{Key: key})
+	v := p.awaitKinds(map[string]Kind{"laptop-id": Open})
+	c, _ := of(v, "laptop-id")
+	if err := c.Window.Ping(time.Second); err != nil {
+		t.Fatalf("the ping: %v", err)
+	}
+	// Into sight again, each connection is pinged: still the same one.
+	p.Sight(false)
+	p.Sight(true)
+	time.Sleep(500 * time.Millisecond)
+	if now, _ := of(p.View(), "laptop-id"); now.Window != c.Window || now.State.Kind != Open {
+		t.Errorf("pinged, the laptop is %v, on a new connection: %v", now.State.Kind, now.Window != c.Window)
 	}
 }

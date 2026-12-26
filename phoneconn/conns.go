@@ -962,10 +962,11 @@ func (c *Conns) ended(m *comp, w *serve.Window, err error) {
 		why = "it closed the connection: " + going
 	}
 	if w.Going() == serve.GoingKicked {
-		// The phone may no longer use it as it was: tried once more, to
-		// hear why, as a PIN asked for again, or a lock.
-		c.failedLocked(m, State{Kind: NotAllowed}, why)
-		m.again = true
+		// The phone may no longer use it as it was: signed in to again at
+		// once, in sight, to hear why, as the PIN asked for after 15
+		// minutes out of sight, or a lock. Connecting meanwhile, so the
+		// page doesn't show a refusal on the way to what it is.
+		c.failedLocked(m, State{Kind: Connecting}, why)
 	} else {
 		c.failedLocked(m, State{Kind: Lost}, why)
 		// The hub's list says whether it went, or is to be tried again.

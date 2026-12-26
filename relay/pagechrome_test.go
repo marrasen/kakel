@@ -23,6 +23,9 @@ import (
 	"github.com/marrasen/kakel/internal/webtest"
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/serve"
+	"github.com/marrasen/kakel/session"
+	"github.com/marrasen/kakel/ui"
+	uiterm "github.com/marrasen/kakel/ui/term"
 )
 
 // kakel's page on a phone, in Chrome, through a real hub: the web client the
@@ -71,6 +74,33 @@ func TestKakelsPageInChrome(t *testing.T) {
 	pageFrames(t, p, "phone-reached", 8)
 	p.Await("the computers' names", phoneIs(ids["desktop"], "open", "desktop")+" && "+phoneIs(ids["server"], "open", "server"), longPage)
 	p.Await("the laptop too old", phoneIs(ids["laptop"], "too old", ""), longPage)
+	// With a pane attached and a big screen read, flooded both, the page
+	// still gives the sign of life each computer asks for every 300 ms.
+	streamed := func() (got struct {
+		Read, Screens int
+		Failed        string
+	}) {
+		p.Eval("kakelPhone.streamed()", &got)
+		return got
+	}
+	goneBefore := len(desk.gone())
+	p.Eval(fmt.Sprintf("kakelPhone.stream(%q), true", ids["desktop"]), nil)
+	p.Await("the pane read", "kakelPhone.streamed().screens > 0 || kakelPhone.streamed().failed !== ''", longPage)
+	first := streamed()
+	time.Sleep(4 * time.Second)
+	last := streamed()
+	if last.Failed != "" {
+		t.Fatalf("the pane couldn't be read: %s", last.Failed)
+	}
+	if last.Read <= first.Read || last.Screens <= first.Screens {
+		t.Errorf("the pane stopped coming: %+v, then %+v", first, last)
+	}
+	if gone := desk.gone(); len(gone) != goneBefore {
+		t.Errorf("reading the pane, the desktop sent the page away: %q", gone[goneBefore:])
+	}
+	p.Await("the desktop still open", phoneIs(ids["desktop"], "open", "desktop"), longPage)
+	t.Logf("read %d bytes and %d screens in 4 seconds", last.Read-first.Read, last.Screens-first.Screens)
+
 	var kept bool
 	p.Eval("kakelPhone.view().kept", &kept)
 	if !kept {
@@ -201,9 +231,51 @@ type pageComputer struct {
 	mu   sync.Mutex
 	srv  *serve.Server
 	door *serve.PhoneDoor
-	// streams counts the streams brought.
+	// streams counts the streams brought, and left says how each
+	// connection that ended went.
 	streams int
+	left    []string
 }
+
+// flood is a pane whose program writes as fast as it may.
+func (c *pageComputer) flood(serve.Attached, int, int) (session.Session, error) {
+	return newFlood(), nil
+}
+
+// gone is how each connection that ended went.
+func (c *pageComputer) gone() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]string(nil), c.left...)
+}
+
+// floodSession is a program that writes coloured lines without end, and
+// reads what it is sent.
+type floodSession struct {
+	once sync.Once
+	done chan struct{}
+	n    int
+}
+
+func newFlood() *floodSession { return &floodSession{done: make(chan struct{})} }
+
+func (f *floodSession) Read(p []byte) (int, error) {
+	select {
+	case <-f.done:
+		return 0, io.EOF
+	default:
+	}
+	n := 0
+	for n < len(p)-200 {
+		f.n++
+		n += copy(p[n:], fmt.Sprintf("\x1b[3%dm%08d the quick brown fox jumps over the lazy dog, again and again and again\x1b[0m\r\n", f.n%8, f.n))
+	}
+	return n, nil
+}
+func (f *floodSession) Write(p []byte) (int, error) { return len(p), nil }
+func (f *floodSession) Resize(int, int) error       { return nil }
+func (f *floodSession) Wait() error                 { <-f.done; return nil }
+func (f *floodSession) Close() error                { f.once.Do(func() { close(f.done) }); return nil }
 
 func newPageComputer(t *testing.T, name string) *pageComputer {
 	t.Helper()
@@ -237,6 +309,23 @@ func (c *pageComputer) start() {
 				{ID: "p1", Host: "Local", Kind: "terminal", Label: "~", Shell: true, State: "opened"}}}
 		},
 		Phones: c.gate,
+		// A sign of life is asked for often, so a page that doesn't give
+		// one in time is sent away within the test.
+		PhoneAliveEvery: 300 * time.Millisecond, PhoneAliveWithin: 700 * time.Millisecond,
+		Attach: c.flood, Watch: c.flood,
+		Screens: func(*serve.Client, string) (serve.PaneSource, error) {
+			term, err := uiterm.New(uiterm.Config{Session: newFlood(), Size: ui.Size{Cols: 200, Rows: 60}})
+			if err != nil {
+				return nil, err
+			}
+			term.Layout(ui.Size{Cols: 200, Rows: 60})
+			return term, nil
+		},
+		OnGone: func(_ *serve.Client, why error) {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			c.left = append(c.left, fmt.Sprint(why))
+		},
 	})
 	if err != nil {
 		c.t.Fatal(err)
