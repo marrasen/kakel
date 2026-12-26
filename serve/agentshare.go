@@ -179,7 +179,7 @@ func (s *Server) takeAgentShares(c *Client, payload []byte) (AgentPlace, error) 
 	var want agentSharesSaid
 	switch {
 	case c.seat != nil || c.borrow || c.scopeOf() != nil:
-		return AgentPlace{}, errors.New("only your own kakels offer agent shares here")
+		return AgentPlace{}, errors.New("only your own computers offer agent shares here")
 	case s.cfg.AgentShares == nil:
 		// Refused as by a kakel that doesn't know the request.
 		return AgentPlace{}, errNoWords

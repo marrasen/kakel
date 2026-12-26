@@ -561,7 +561,7 @@ func (a *app) netLANSee(m *netmember.Member, nets []lanNet, routes []*lanRoute) 
 	for _, route := range routes {
 		if n, ok := lanSeesRelay(nets, route); ok && a.net.lan.kept.why(n.Key) == "" {
 			a.net.lan.kept.mark(n.Key, lanWhyRelay, time.Now())
-			log.Printf("network: a hub is on this computer's LAN, at %s: kakel listens for your kakels on %s", route.remote, n.Prefix)
+			log.Printf("network: a hub is on this computer's LAN, at %s: kakel listens for your computers on %s", route.remote, n.Prefix)
 			a.netLANKeep(m)
 			changed = true
 		}
@@ -573,7 +573,7 @@ func (a *app) netLANSee(m *netmember.Member, nets []lanNet, routes []*lanRoute) 
 		// undoes "not home" said in Settings.
 		for _, n := range nets {
 			if n.Known && a.net.lan.kept.why(n.Key) == "" && a.net.lan.kept.mark(n.Key, lanWhyFlag, time.Now()) {
-				log.Printf("network: %s marked as home by -home: your kakels on it reach this one directly", n.Prefix)
+				log.Printf("network: %s marked as home by -home: your computers on it reach this one directly", n.Prefix)
 				a.netLANKeep(m)
 				changed = true
 			}
@@ -613,7 +613,7 @@ func (a *app) netLANHome(on bool) {
 		}
 		if a.net.lan.kept.mark(n.Key, why, time.Now()) {
 			if on {
-				log.Printf("network: %s marked as home: your kakels on it reach this one directly", n.Prefix)
+				log.Printf("network: %s marked as home: your computers on it reach this one directly", n.Prefix)
 			} else {
 				log.Printf("network: %s marked as not home: kakel doesn't listen on it", n.Prefix)
 			}
@@ -644,7 +644,7 @@ func (a *app) netLANApply() bool {
 	if len(want) > 0 && lanExplains && !a.net.lan.kept.Explained {
 		if a.opts.serve.on {
 			// kakel -serve has nobody to ask: it says so where it prints.
-			a.sayServedNetwork("kakel listens for your kakels on this computer's LAN. Windows may ask whether to let it: allow it on private networks.\n")
+			a.sayServedNetwork("kakel listens for your computers on this computer's LAN. Windows may ask whether to let it: allow it on private networks.\n")
 		} else {
 			a.netLANExplain(m)
 			return true
@@ -669,11 +669,11 @@ func (a *app) netLANExplain(m *netmember.Member) {
 	a.net.lan.asking = true
 	go func() {
 		_, err := a.ask(a.ctx, Ask{
-			Title: "Let your kakels at home reach this one directly?",
-			Text: "On this network, your other kakels can connect to this one straight over the LAN, " +
+			Title: "Let your computers at home reach this one directly?",
+			Text: "On this network, your other computers can connect to this one straight over the LAN, " +
 				"without the hub. Copies then stay in the house, and work with the internet down.\n\n" +
 				"Windows will ask next whether to let kakel take connections. Allow it on private networks. " +
-				"Only your own kakels get in: the network's roster decides.",
+				"Only your own computers get in: the network's roster decides.",
 			Yes: "Continue", No: "Not now",
 		})
 		a.events <- func() {
@@ -701,7 +701,7 @@ func (a *app) netLANStart(m *netmember.Member, want []netip.Addr) {
 	failed := func(why string) {
 		// Tried again each time the networks are looked at: said once.
 		if why != a.net.lan.problem {
-			log.Printf("network: listening for your kakels on the LAN: %s", why)
+			log.Printf("network: listening for your computers on the LAN: %s", why)
 		}
 		a.net.lan.problem = why
 	}
@@ -727,7 +727,7 @@ func (a *app) netLANStart(m *netmember.Member, want []netip.Addr) {
 		a.net.lan.kept.Port = p
 		a.netLANKeep(m)
 	}
-	log.Printf("network: listening for your kakels on the LAN at %v", a.net.lan.addrs)
+	log.Printf("network: listening for your computers on the LAN at %v", a.net.lan.addrs)
 }
 
 // netLANStop stops listening on the LAN. Whoever came in by it stays in:
@@ -735,7 +735,7 @@ func (a *app) netLANStart(m *netmember.Member, want []netip.Addr) {
 func (a *app) netLANStop() {
 	if a.net.lan.way != nil {
 		_ = a.net.lan.way.Stop()
-		log.Printf("network: no longer listening for your kakels on the LAN")
+		log.Printf("network: no longer listening for your computers on the LAN")
 	}
 	a.net.lan.way, a.net.lan.addrs, a.net.lan.listened = nil, nil, nil
 }
@@ -766,7 +766,7 @@ func (a *app) netLANPush(m *netmember.Member) {
 		defer cancel()
 		err := a.net.mu.Do(ctx, func(ctx context.Context) error { return m.SetLAN(ctx, addrs) })
 		if err != nil {
-			log.Printf("network: telling your kakels where this one listens on the LAN: %v", err)
+			log.Printf("network: telling your computers where this one listens on the LAN: %v", err)
 		}
 	}()
 }

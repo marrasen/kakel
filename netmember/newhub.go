@@ -354,7 +354,7 @@ func (m *Member) phoneHubMoved(old, rl network.Relay) {
 		return
 	}
 	if err := m.SetPhoneSettings(set); err != nil {
-		log.Printf("network: new phone addresses still start with the old hub: %v; pick the hubs they start with again, in Phone addresses", err)
+		log.Printf("network: new phone addresses still start with the old hub: %v; pick the hubs they start with again, in What your phones can open", err)
 	}
 }
 

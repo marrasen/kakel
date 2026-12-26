@@ -15,7 +15,7 @@ import (
 	"github.com/marrasen/kakel/netmember"
 )
 
-// Offer this computer's SSH, in Ports this kakel offers: one click offers
+// Share this computer's SSH, in Ports this kakel offers: one click offers
 // 127.0.0.1:22 under the name SSH, once an SSH server is heard there. With
 // none, it says how to turn one on for this system.
 
@@ -25,7 +25,7 @@ type NetworkOfferSSH struct{}
 // NetFormOfferSSH is its form, as NetworkState.Form names it.
 const NetFormOfferSSH = "offerssh"
 
-// NetOfferSSH is how Offer this computer's SSH stands: Done once it is
+// NetOfferSSH is how Share this computer's SSH stands: Done once it is
 // offered, and Trying while an SSH server is looked for.
 type NetOfferSSH struct{ Done, Trying bool }
 

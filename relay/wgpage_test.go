@@ -597,7 +597,7 @@ func TestWGFixALink443(t *testing.T) {
 	set(t3)
 	openStart(p, 1)
 	pasteLink(t, p, link)
-	boxSays(t, p, "No service here uses port 443. Check the link, or add the service on a kakel, in Settings › Network › Phone addresses.")
+	boxSays(t, p, "No service here uses port 443. Check the link, or add the service on a kakel, in Settings › Network › What your phones can open.")
 
 	// A link that names the address of the map: with a service there whose
 	// port isn't known, the box asks; else it opens at once.
@@ -623,7 +623,7 @@ func TestWGFixALink443(t *testing.T) {
 // kakel hasn't said is only offered, never opened by itself.
 func TestWGFixALinkOfferedPort(t *testing.T) {
 	n, _, stays := httpsNet(t)
-	const none8443 = "No service here uses port 8443. Check the link, or add the service on a kakel, in Settings › Network › Phone addresses."
+	const none8443 = "No service here uses port 8443. Check the link, or add the service on a kakel, in Settings › Network › What your phones can open."
 	drop := func(at ...string) {
 		n.push(func(r *network.Roster) {
 			r.PhoneAddrs = slices.DeleteFunc(r.PhoneAddrs, func(a network.PhoneAddr) bool { return slices.Contains(at, a.Addr.String()) })
@@ -1079,7 +1079,7 @@ func TestWGFixALink(t *testing.T) {
 	boxSays(t, p, "Builds · 10.98.99.5:3773 can’t be opened here: only through picard.")
 	// One that names a mapped address but no service there goes nowhere.
 	pasteLink(t, p, "http://10.98.99.3:3773/pair#token=abc")
-	boxSays(t, p, "Nothing at 10.98.99.3 uses port 3773. Check the link, or add the service on a kakel, in Settings › Network › Phone addresses.")
+	boxSays(t, p, "Nothing at 10.98.99.3 uses port 3773. Check the link, or add the service on a kakel, in Settings › Network › What your phones can open.")
 	// One that names T3 Code's opens it, whoever else has the port.
 	pasteLink(t, p, opened)
 	p.Await("the link that names T3 Code's address opened", `location.href === `+jsString(opened), 10*time.Second)
@@ -1108,7 +1108,7 @@ func TestWGFixALink(t *testing.T) {
 
 	// None: the box says so. SSH is no web page.
 	for _, c := range []struct{ link, says string }{
-		{"http://192.168.50.104:9999/x", "No service here uses port 9999. Check the link, or add the service on a kakel, in Settings › Network › Phone addresses."},
+		{"http://192.168.50.104:9999/x", "No service here uses port 9999. Check the link, or add the service on a kakel, in Settings › Network › What your phones can open."},
 		{"https://nas.lan/pair", boxNone},
 		{"http://10.98.99.2:22/", "SSH · 10.98.99.2:22 can’t be opened here: it’s SSH, not a web page."},
 		{"not a link at all", "That doesn’t look like a link. Paste the whole link, starting with http://."},

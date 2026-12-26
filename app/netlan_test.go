@@ -349,7 +349,7 @@ func TestDirectOnlyAtHome(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		// Before the first listen, kakel explains the firewall's
 		// question.
-		answer(t, srv, "Let your kakels at home reach this one directly?", true)
+		answer(t, srv, "Let your computers at home reach this one directly?", true)
 	}
 	waitAll(t, "the server to listen at home", func() bool { return len(srv.st.Network.LAN.Listening) == 1 }, srv, desk)
 	at := srv.st.Network.LAN.Listening[0]

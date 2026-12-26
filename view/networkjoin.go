@@ -120,7 +120,8 @@ func newSharePart(saved []app.NetStepMachine, use *bool, unshared *[]string, cha
 	p.node = ntColumn(stepAsk("What does this computer share?"), folded(p.use, p.already.fold))
 	if len(ticks) > 0 {
 		p.machines = widget.NewFold(under(stepPart("Share these machines",
-			"Your other computers get their names, addresses and folders. Passwords and key files stay here.", stepCard(ntColumn(ticks...))), stepOver), true)
+			"Your other computers get their names, addresses and folders. Passwords and key files stay here. "+
+				"kakel also signs in to each machine and puts your laptops' and desktops' keys on it, so that they sign in there with no password.", stepCard(ntColumn(ticks...))), stepOver), true)
 		p.node = folded(p.node, p.machines)
 	}
 	return p

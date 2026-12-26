@@ -36,7 +36,7 @@ func newNetLend() *netLend {
 	n.again.OnClick = func(*gunim.UI) gunim.Intent { return app.NetworkLookForKeys{} }
 	body := widget.Column(n.noOne, n.kakels)
 	body.Cross, body.Gap = widget.CrossStretch, widget.DialogGap
-	n.carry = widget.NewFold(section("Carry keys to your kakels",
+	n.carry = widget.NewFold(section("Carry keys to your computers",
 		"A copy of the key is sealed into that kakel's own vault. It then signs in with the key with everything else off, "+
 			"but a stolen kakel holds your key, so carry one only where you must. "+
 			"While the key is carried, anything run on that kakel can use it, even a shell that a share guest with Type types into.", body), false)
@@ -47,7 +47,7 @@ func newNetLend() *netLend {
 func (n *netLend) sections() []gunim.Node {
 	return []gunim.Node{
 		section("Lend your keys",
-			"Your other kakels may ask this one to sign in with these keys while your laptops are closed. "+
+			"Your other computers may ask this one to sign in with these keys while your laptops are closed. "+
 				"The keys stay here, and this kakel must be on.",
 			n.none, n.keys, buttons(n.again)),
 		n.carry,
@@ -192,7 +192,7 @@ func (t *carryTick) show(k app.NetCarryKey, u *gunim.UI) {
 	case k.Busy:
 		t.box.Detail = "Carrying it…"
 	case k.Carried && k.File == "":
-		t.box.Detail = k.Fingerprint + " · carried from another of your kakels"
+		t.box.Detail = k.Fingerprint + " · carried from another of your computers"
 	case k.Carried:
 		t.box.Detail = k.Fingerprint + " · carried, sealed in its vault"
 	default:

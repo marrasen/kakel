@@ -24,7 +24,7 @@ type SharedHostKeys interface {
 
 // ErrSharedKeyChanged says a shared machine presents another key than
 // the one the user's kakels know for it.
-var ErrSharedKeyChanged = errors.New("the host key is not the one your kakels know")
+var ErrSharedKeyChanged = errors.New("the host key is not the one your computers know")
 
 // SharedKeyChanged is a shared machine presenting a key the user's
 // kakels don't know, when they know one for it. Key is nil when it had
@@ -51,7 +51,7 @@ func (c *SharedKeyChanged) Error() string {
 	if fix == "" {
 		fix = "If the server was rebuilt, pick Forget Host Key on All Kakels in its gear menu, and connect again"
 	}
-	return fmt.Sprintf("the host key for %s has changed: your kakels know it as %s, and %s. "+
+	return fmt.Sprintf("the host key for %s has changed: your computers know it as %s, and %s. "+
 		"Every kakel of yours refuses it. %s",
 		c.Host, strings.Join(was, " or "), now, fix)
 }

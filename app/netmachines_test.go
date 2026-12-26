@@ -75,7 +75,7 @@ func sharedNamed(a *app, name string) (remote.Host, bool) {
 // into its record and every other reference to the new ID, and takes it
 // out of servers.json. Another kakel reading the store has it in the
 // same folder, with its profile; an older kakel still reads both files;
-// and kept on this kakel only, it comes back to servers.json with all
+// and kept on this computer only, it comes back to servers.json with all
 // of it.
 func TestASharedMachineGoesWithItsFolderAndProfiles(t *testing.T) {
 	l := startNetLaptop(t)
@@ -220,7 +220,7 @@ func TestASharedMachineGoesWithItsFolderAndProfiles(t *testing.T) {
 	}, a, b)
 	waitAll(t, "the last sync", func() bool { return !syncing.Load() }, a, b)
 
-	// Kept on this kakel only: back in servers.json under a new ID,
+	// Kept on this computer only: back in servers.json under a new ID,
 	// with its profile, folder and tunnel, and gone from the store.
 	a.handle(KeepMachineHere{Machine: machines.ID(sh.ID)})
 	waitFor(t, a, "picard kept here", func() bool {
@@ -467,7 +467,7 @@ func TestJoiningOffersToShareAndMerge(t *testing.T) {
 	b.netReadShared()
 	waitFor(t, b, "the offer", func() bool { return len(b.st.Asks) > 0 })
 	q := b.st.Asks[0]
-	if q.Title != "Share these with your kakels?" || len(q.Ticks) != 2 || !strings.HasPrefix(q.Ticks[0], "Merge pic with the shared picard") ||
+	if q.Title != "Share these with your computers?" || len(q.Ticks) != 2 || !strings.HasPrefix(q.Ticks[0], "Merge pic with the shared picard") ||
 		!strings.HasPrefix(q.Ticks[1], "Share web") || !q.Ticked[0] || !q.Ticked[1] {
 		t.Fatalf("the offer is %+v", q)
 	}
@@ -518,7 +518,7 @@ func failedNotice(a *app, title string) bool {
 }
 
 // A share whose settings won't save stops before the machine leaves
-// servers.json: it stays on this kakel only, with every reference to
+// servers.json: it stays on this computer only, with every reference to
 // it, the records written for it are deleted, and the user is told.
 func TestAShareThatCantSaveStaysHere(t *testing.T) {
 	needLockedFolders(t)
@@ -551,7 +551,7 @@ func TestAShareThatCantSaveStaysHere(t *testing.T) {
 	}
 }
 
-// Keep on this kakel only, when settings won't save, deletes nothing: the
+// Keep on this computer only, when settings won't save, deletes nothing: the
 // machine stays shared, its record and profiles where they were, and no
 // copy is left in servers.json.
 func TestAKeepThatCantSaveStaysShared(t *testing.T) {
@@ -568,7 +568,7 @@ func TestAKeepThatCantSaveStaysShared(t *testing.T) {
 	settingsWontSave(t, a)
 
 	a.handle(KeepMachineHere{Machine: machines.ID(sh.ID)})
-	if !failedNotice(a, "Couldn't keep picard on this kakel only") {
+	if !failedNotice(a, "Couldn't keep picard on this computer only") {
 		t.Fatalf("the notices are %+v", a.st.Notices)
 	}
 	if _, shared := sharedNamed(a, "picard"); !shared {
@@ -788,7 +788,7 @@ func TestAMachineThatCantBeSharedStopsNoOther(t *testing.T) {
 	a.takeShareAnswer(shareAnswer{Share: []machines.ID{"gone", machines.ID(picard.ID)}})
 	waitFor(t, a, "picard shared", func() bool { _, ok := sharedNamed(a, "picard"); return ok })
 	a.shareOrWait([]machines.ID{"gone"})
-	if !slices.ContainsFunc(a.st.Notices, func(n Notice) bool { return strings.Contains(n.Body, "Share with your kakels in its gear") }) {
+	if !slices.ContainsFunc(a.st.Notices, func(n Notice) bool { return strings.Contains(n.Body, "Share with your computers in its gear") }) {
 		t.Errorf("a failed share doesn't say how to try again: %+v", a.st.Notices)
 	}
 }

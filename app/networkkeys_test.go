@@ -16,6 +16,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/marrasen/kakel/agentsock"
+	"github.com/marrasen/kakel/internal/sshtest"
 	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/network"
@@ -214,7 +215,7 @@ func mustSSH(t *testing.T, pub ed25519.PublicKey) ssh.PublicKey {
 }
 
 // A kakel removed from the roster leaves the block of every shared
-// machine at the next write, and a machine kept on this kakel only has
+// machine at the next write, and a machine kept on this computer only has
 // kakel's block taken off it.
 func TestKeysLeaveWhatKakelNoLongerKeeps(t *testing.T) {
 	written := recordAuth(t)
@@ -496,4 +497,58 @@ func TestRemovingATwinKeepsTheKeys(t *testing.T) {
 	if _, ok := sharedNamed(a, "picard"); !ok {
 		t.Fatal("picard is no longer shared")
 	}
+}
+
+// A shared machine whose sign-in needs the user says so. Sign in asks what it
+// needs, the keys are written as it connects, and the connection made for that
+// alone is closed again. authReach is stood in for, so nothing is written to
+// any authorized_keys.
+func TestKeysWaitForOneSignIn(t *testing.T) {
+	quickAuth(t)
+	t.Setenv("SSH_AUTH_SOCK", "")
+	l := startNetLaptop(t)
+	a := sharingApp(t, l.m, testhome.Dir(t))
+	written := 0
+	authReachTest = func(a *app, id machines.ID, _ remote.AuthBlock, done func([]string, string, error)) {
+		if a.machines.Get(id).Conn == nil {
+			done(nil, "", errNoAsking)
+			return
+		}
+		written++
+		go func() { a.toLoop(func() { done([]string{"authorized_keys"}, "", nil) }) }()
+	}
+	t.Cleanup(func() { authReachTest = nil })
+	s := sshtest.New(t)
+	host, port := s.Host()
+	must(t, a.book.Put(remote.Host{Name: "picard", Address: host, Port: port, User: "tester"}, ""))
+	h, _ := a.book.Lookup("picard")
+	a.st.Saved = a.book.Hosts()
+	t.Cleanup(a.hangUp)
+	a.handle(ShareMachine{Machine: machines.ID(h.ID)})
+	row := func() NetKeysMachine {
+		if k := a.netKeysState().Machines; len(k) == 1 {
+			return k[0]
+		}
+		return NetKeysMachine{}
+	}
+	waitFor(t, a, "the row to ask for a sign-in", func() bool { return row().State == "asks" && a.netsh.writing == 0 })
+	if says := row().Says; !strings.Contains(says, "Sign in once") || strings.Contains(says, "asking") {
+		t.Errorf("the row says %q", says)
+	}
+
+	a.handle(NetworkKeysSignIn{Machine: row().ID})
+	waitFor(t, a, "the keys written", func() bool {
+		for _, q := range a.st.Asks {
+			ans := AskAnswered{ID: q.ID, Yes: true}
+			if len(q.Prompts) > 0 {
+				ans.Answers = []string{sshtest.Password}
+			}
+			a.handle(ans)
+		}
+		return row().State == "written"
+	})
+	if written != 1 {
+		t.Errorf("the keys were written %d times", written)
+	}
+	waitFor(t, a, "the connection closed again", func() bool { return a.machines.Get(row().ID).Conn == nil })
 }

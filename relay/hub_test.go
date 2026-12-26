@@ -1679,7 +1679,7 @@ func TestRelayCommandServesQUIC(t *testing.T) {
 	}
 	var at string
 	for _, line := range strings.Split(out.String(), "\n") {
-		if _, rest, ok := strings.Cut(line, "QUIC for your kakels on UDP "); ok {
+		if _, rest, ok := strings.Cut(line, "QUIC for your computers on UDP "); ok {
 			at, _, _ = strings.Cut(rest, ",")
 			if !strings.Contains(line, base64.StdEncoding.EncodeToString(door)) {
 				t.Errorf("it prints another door key: %s", line)
@@ -1716,7 +1716,7 @@ func TestRelayCommandServesQUIC(t *testing.T) {
 			out2.logf("%s", b)
 		}))
 	}()
-	awaitHub(t, 10*time.Second, "its QUIC line", func() bool { return strings.Contains(out2.String(), "QUIC for your kakels") })
+	awaitHub(t, 10*time.Second, "its QUIC line", func() bool { return strings.Contains(out2.String(), "QUIC for your computers") })
 	kept, err := keptDoorKey(dir)
 	if err != nil {
 		t.Fatal(err)

@@ -211,7 +211,7 @@ func TestSavedKakelsMatchByKeyAndCode(t *testing.T) {
 	if _, ok := to[byAddr]; ok {
 		t.Fatalf("attic lan, by address, matched %s", to[byAddr])
 	}
-	if s := loggedNow(&logged); !strings.Contains(s, "attic lan has the host key of 2 of your kakels") {
+	if s := loggedNow(&logged); !strings.Contains(s, "attic lan has the host key of 2 of your computers") {
 		t.Errorf("the Window Log says:\n%s", s)
 	}
 

@@ -31,7 +31,7 @@ func addrsState() app.State {
 	n.Phones = []app.NetPhone{{ID: "f1", Name: "pixel", Here: true, Known: true}}
 	n.Serving = true
 	n.Offers = []netmember.Port{{Name: "Notes", Addr: "127.0.0.1:8080"}}
-	n.PhoneMap = app.NetPhoneMap{Default: "New addresses are carried by home.", Carriers: testCarriers("", false, true, false),
+	n.PhoneMap = app.NetPhoneMap{Default: "Phones open new programs through home.", Carriers: testCarriers("", false, true, false),
 		Kakels: []app.NetPhoneKakel{
 			{ID: "d1", Name: "laptop", Ports: []app.NetPhonePort{{Name: "Notes", Where: "127.0.0.1:8080", Addr: "10.98.99.2:8080", DNS: ""}}},
 			{ID: "d2", Name: "desktop", Ports: []app.NetPhonePort{{Name: "T3 Code", Where: "127.0.0.1:3773", Addr: "10.98.99.2:3773"},

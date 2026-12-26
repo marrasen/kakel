@@ -1031,7 +1031,7 @@ func TestTheAgentPageTicksOtherKakels(t *testing.T) {
 		walkNodes(page, func(n gunim.Node) {
 			switch n := n.(type) {
 			case *widget.Fold:
-				if strings.Contains(strings.Join(texts(n), "\n"), "Your other kakels") && part == nil {
+				if strings.Contains(strings.Join(texts(n), "\n"), "Your other computers") && part == nil {
 					part = n
 				}
 			case *agentKakelRow:

@@ -701,7 +701,7 @@ func (a *app) netSaveSeen() {
 		a.net.seenErr = ""
 	case err.Error() != a.net.seenErr:
 		a.net.seenErr = err.Error()
-		log.Printf("network: couldn't keep when your kakels were last seen, so after a restart they may say an older time: %v", err)
+		log.Printf("network: couldn't keep when your computers were last seen, so after a restart they may say an older time: %v", err)
 	}
 }
 
@@ -714,7 +714,7 @@ func netLoadSeen(m *netmember.Member) map[string]time.Time {
 		err = json.Unmarshal(raw, &out)
 	}
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		log.Printf("network: %s can't be read, so when your kakels were last seen is forgotten: %v", path, err)
+		log.Printf("network: %s can't be read, so when your computers were last seen is forgotten: %v", path, err)
 		return map[string]time.Time{}
 	}
 	return out

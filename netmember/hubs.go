@@ -193,7 +193,7 @@ func (m *Member) PutHubRight(ctx context.Context, admin ed25519.PrivateKey, pin 
 func TryHubAt(ctx context.Context, m *Member, rl network.Relay, at string) error {
 	rl = m.current(rl)
 	if rl.Hub == nil {
-		return fmt.Errorf("the hub at %s takes your kakels over TCP alone", rl.Where())
+		return fmt.Errorf("the hub at %s takes your computers over TCP alone", rl.Where())
 	}
 	only := rl
 	h := *rl.Hub

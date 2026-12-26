@@ -221,7 +221,7 @@ func (w *Window) cardFor(m machines.ID, name string) cardInfo {
 			c.sub += " · " + profiles[0].Name
 		}
 		if w.showing(m) {
-			c.sub += " · shown to your kakels"
+			c.sub += " · shown to your computers"
 		}
 	}
 	switch {

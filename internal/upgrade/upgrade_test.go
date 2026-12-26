@@ -185,7 +185,7 @@ func startRelay(t *testing.T, dir, tcp, udp string, more ...string) *aRelay {
 	go func() {
 		done <- relay.Main(run, args, dir, out)
 	}()
-	port := regexp.MustCompile(`QUIC for your kakels on UDP \S+, port (\d+)`)
+	port := regexp.MustCompile(`QUIC for your computers on UDP \S+, port (\d+)`)
 	for end := time.Now().Add(10 * time.Second); !port.MatchString(out.String()); time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(end) {
 			stop()

@@ -208,8 +208,13 @@ func TestShotsNetworkKeys(t *testing.T) {
 	moving("server")
 	picard.Servers = []string{"d2"}
 	nyli := app.NetKeysMachine{ID: "net-m2", Name: "nyli", State: "failed", When: time.Now(),
-		Says: "Couldn't write: it can't be reached without asking: dial tcp: lookup nyli: no such host"}
+		Says: "Couldn't put your keys on it: it can't be reached: dial tcp: lookup nyli: no such host. kakel tries again by itself."}
 	st.Network.Keys.Machines = []app.NetKeysMachine{nyli, picard}
 	publish(st)
 	moving("failed")
+	nyli.State, nyli.When = "asks", time.Time{}
+	nyli.Says = "Your keys aren't on it yet. Sign in once, and kakel puts them there."
+	st.Network.Keys.Machines = []app.NetKeysMachine{nyli, picard}
+	publish(st)
+	moving("sign-in")
 }

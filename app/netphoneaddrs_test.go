@@ -168,7 +168,7 @@ func TestAddAPhoneAddress(t *testing.T) {
 	}
 	a.handle(NetworkAddrDefault{Relay: picard, On: true})
 	p.settled(t)
-	if m = a.st.Network.PhoneMap; m.Default != "New addresses are carried by "+m.Carriers[0].Name+"." {
+	if m = a.st.Network.PhoneMap; m.Default != "Phones open new programs through "+m.Carriers[0].Name+"." {
 		t.Fatalf("picard picked for new addresses: %q", m.Default)
 	}
 
@@ -353,7 +353,7 @@ func TestTheNextFreePhoneAddress(t *testing.T) {
 	}
 }
 
-// Offer this computer's SSH offers it once it answers as SSH, one time for
+// Share this computer's SSH offers it once it answers as SSH, one time for
 // two clicks, and says how to turn it on when nothing does.
 func TestOfferThisComputersSSH(t *testing.T) {
 	wasAt, wasOS, wasWithin := sshHere, sshHereOS, sshHereWithin
@@ -417,7 +417,7 @@ func TestOfferThisComputersSSH(t *testing.T) {
 	}
 }
 
-// Offer this computer's SSH goes only once this computer's SSH is offered:
+// Share this computer's SSH goes only once this computer's SSH is offered:
 // not for another computer's, whatever it is called.
 func TestSSHOfferedIsThisComputers(t *testing.T) {
 	a := netApp(t)

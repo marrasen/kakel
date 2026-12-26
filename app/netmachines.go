@@ -51,7 +51,7 @@ import (
 // every reference here moved to the new ID in one step.
 type ShareMachine struct{ Machine machines.ID }
 
-// KeepMachineHere keeps the shared machine Machine on this kakel only:
+// KeepMachineHere keeps the shared machine Machine on this computer only:
 // a new ID in servers.json, every reference moved, and its record
 // deleted, so the other kakels no longer list it.
 type KeepMachineHere struct{ Machine machines.ID }
@@ -244,7 +244,7 @@ func (a *app) netAdmin() bool {
 }
 
 // errSharedByAdmin says this kakel may not change shared machines.
-var errSharedByAdmin = errors.New("only a laptop or desktop in your network changes the machines shared with your kakels")
+var errSharedByAdmin = errors.New("only a laptop or desktop in your network changes the machines shared with your computers")
 
 // readShared reads the shared machines and host keys from m's copy.
 // The caller holds the network's lock.
@@ -465,7 +465,7 @@ func (a *app) netTakeShared(m *netmember.Member, snap sharedSnap) {
 // with its name, user, address and port, by ID, and the shared one each
 // duplicates. One is left by a share that stopped between writing its
 // record and moving what this kakel keeps, or a record that came back
-// after Keep on this kakel only, when another kakel's later edit won.
+// after Keep on this computer only, when another kakel's later edit won.
 func (a *app) sharedTwins() (twins map[machines.ID]machines.ID, order []machines.ID) {
 	if a.book == nil {
 		return nil, nil
@@ -511,9 +511,9 @@ func (a *app) offerToMergeTwins() {
 	for i := range ticked {
 		ticked[i] = true
 	}
-	text := "These machines are both shared with your kakels and kept on this kakel only, under one name. " +
+	text := "These machines are both shared with your computers and kept on this computer only, under one name. " +
 		"Each one ticked is merged into the shared one: what this kakel keeps for it moves there, and the copy kept here goes. " +
-		"To keep one on this kakel only after that, pick Keep on This Kakel Only in its gear menu."
+		"To keep one on this computer only after that, pick Keep on This Kakel Only in its gear menu."
 	q := Ask{Title: "Merge these into the shared ones?", Text: text, Ticks: ticks, Ticked: ticked, Yes: "Merge Ticked", No: "Not Now", Icon: "git-merge"}
 	ctx := a.ctx
 	go func() {
@@ -578,7 +578,7 @@ func (w sharedWriter) PutShared(h remote.Host) error {
 	a.netshReady()
 	sm, ok := a.netsh.machines[h.ID]
 	if !ok {
-		return fmt.Errorf("%q is no longer shared with your kakels", h.Name)
+		return fmt.Errorf("%q is no longer shared with your computers", h.Name)
 	}
 	next := sm
 	next.Body.Name, next.Body.Address, next.Body.Port, next.Body.User = h.Name, h.Address, h.Port, h.User
@@ -618,7 +618,7 @@ func (w sharedWriter) PutShared(h remote.Host) error {
 func (w sharedWriter) RemoveShared(h remote.Host) error {
 	a := w.a
 	if _, ok := a.netsh.machines[h.ID]; !ok {
-		return fmt.Errorf("%q is no longer shared with your kakels", h.Name)
+		return fmt.Errorf("%q is no longer shared with your computers", h.Name)
 	}
 	if !a.netAdmin() {
 		return errSharedByAdmin
@@ -798,7 +798,7 @@ func (a *app) netShareHostKeys(group []remote.Host) {
 		host := hostKeyName(h)
 		keys, err := a.knownHostKeys(host)
 		if err != nil {
-			log.Printf("network: read the host keys of %s to keep them for your kakels: %v", h.Name, err)
+			log.Printf("network: read the host keys of %s to keep them for your computers: %v", h.Name, err)
 			continue
 		}
 		if len(keys) > 0 {
@@ -826,7 +826,7 @@ func (a *app) netLearnKeys(host string, keys []ssh.PublicKey) {
 		return
 	}
 	if !a.netAdmin() {
-		log.Printf("network: learned the host key of %s; only a laptop or desktop in your network keeps it for your other kakels", host)
+		log.Printf("network: learned the host key of %s; only a laptop or desktop in your network keeps it for your other computers", host)
 		return
 	}
 	if want := hostKeyRec(a.net.info.Network, host); have.Rec != want {
@@ -858,9 +858,9 @@ func (a *app) netLearnKeys(host string, keys []ssh.PublicKey) {
 		return
 	}
 	for _, key := range add {
-		log.Printf("network: kept the %s host key of %s for your kakels", key.Type(), host)
+		log.Printf("network: kept the %s host key of %s for your computers", key.Type(), host)
 	}
-	a.netWrite("keep the host key of "+host+" for your kakels", func(m *netmember.Member) error {
+	a.netWrite("keep the host key of "+host+" for your computers", func(m *netmember.Member) error {
 		return m.WriteShared(have.Rec, network.KindHostKey, body)
 	})
 }
@@ -879,7 +879,7 @@ func hostKeyName(h remote.Host) string {
 func (a *app) forgetSharedHostKey(id machines.ID) error {
 	sm, ok := a.netsh.machines[string(id)]
 	if !ok {
-		return errors.New("that machine is not shared with your kakels")
+		return errors.New("that machine is not shared with your computers")
 	}
 	if !a.netAdmin() {
 		return errSharedByAdmin
@@ -887,11 +887,11 @@ func (a *app) forgetSharedHostKey(id machines.ID) error {
 	host := hostKeyName(a.sharedHost(sm))
 	keys := a.netsh.keys.Load()
 	if keys == nil {
-		return fmt.Errorf("your kakels keep no host key for %s", sm.Body.Name)
+		return fmt.Errorf("your computers keep no host key for %s", sm.Body.Name)
 	}
 	have, ok := (*keys)[host]
 	if !ok {
-		return fmt.Errorf("your kakels keep no host key for %s", sm.Body.Name)
+		return fmt.Errorf("your computers keep no host key for %s", sm.Body.Name)
 	}
 	next := map[string]sharedKey{}
 	for h, k := range *keys {
@@ -900,7 +900,7 @@ func (a *app) forgetSharedHostKey(id machines.ID) error {
 		}
 	}
 	a.netsh.keys.Store(&next)
-	log.Printf("network: forgot the host key your kakels keep for %s (%s), as asked", sm.Body.Name, host)
+	log.Printf("network: forgot the host key your computers keep for %s (%s), as asked", sm.Body.Name, host)
 	recs := slices.Compact(slices.Sorted(slices.Values(append(slices.Clone(have.Recs), have.Rec))))
 	a.netWrite("forget the host key of "+sm.Body.Name, func(m *netmember.Member) error {
 		var problems []error
@@ -911,7 +911,7 @@ func (a *app) forgetSharedHostKey(id machines.ID) error {
 		}
 		return errors.Join(problems...)
 	})
-	a.worked("Forgot the host key of "+sm.Body.Name, "The next connection learns it again, on any of your kakels.", "")
+	a.worked("Forgot the host key of "+sm.Body.Name, "The next connection learns it again, on any of your computers.", "")
 	return nil
 }
 
@@ -928,7 +928,7 @@ func (a *app) handleShared(in any) bool {
 			a.forgetWaits([]machines.ID{in.Machine})
 			break
 		}
-		what = "Couldn't keep " + a.machines.Name(in.Machine) + " on this kakel only"
+		what = "Couldn't keep " + a.machines.Name(in.Machine) + " on this computer only"
 		err = a.keepMachineHere(in.Machine)
 	case ForgetSharedHostKey:
 		what = "Couldn't forget the host key of " + a.machines.Name(in.Machine)
@@ -1118,7 +1118,7 @@ func (a *app) toShare(ids []machines.ID) ([]remote.Host, error) {
 	}
 	for _, id := range ids {
 		if remote.IsShared(string(id)) {
-			return nil, fmt.Errorf("%s is shared with your kakels already", a.machines.Name(id))
+			return nil, fmt.Errorf("%s is shared with your computers already", a.machines.Name(id))
 		}
 		if _, ok := a.book.LookupID(string(id)); !ok {
 			return nil, errors.New("save it first")
@@ -1132,7 +1132,7 @@ func (a *app) toShare(ids []machines.ID) ([]remote.Host, error) {
 		}
 		for _, o := range shared {
 			if strings.EqualFold(o.Name, h.Name) {
-				return nil, fmt.Errorf("a machine called %s is shared with your kakels already: rename one first", o.Name)
+				return nil, fmt.Errorf("a machine called %s is shared with your computers already: rename one first", o.Name)
 			}
 		}
 	}
@@ -1157,7 +1157,7 @@ func (a *app) shareOrWait(ids []machines.ID) {
 		case errors.As(err, &used):
 			later = append(later, id)
 		default:
-			a.failed("Couldn't share "+a.machines.Name(id), err.Error()+". To try again, choose Share with your kakels in its gear in Machines.")
+			a.failed("Couldn't share "+a.machines.Name(id), err.Error()+". To try again, choose Share with your computers in its gear in Machines.")
 		}
 	}
 	if len(later) > 0 {
@@ -1255,7 +1255,7 @@ func (a *app) waitsShown() (out []NetStepMachine) {
 // shared machine made for it, its record written: every reference to
 // the new ID, its profiles and folder into the record, and the machine
 // out of servers.json. It reports whether they are shared now: when
-// they can't take their new IDs, they stay on this kakel only, and the
+// they can't take their new IDs, they stay on this computer only, and the
 // records written for them are deleted.
 func (a *app) sharedNow(m *netmember.Member, group []remote.Host, made []sharedMachine) (bool, error) {
 	if a.net.cur.Load() != m {
@@ -1267,7 +1267,7 @@ func (a *app) sharedNow(m *netmember.Member, group []remote.Host, made []sharedM
 	for _, h := range group {
 		if err := a.busyOn(machines.ID(h.ID)); err != nil {
 			a.unshare(made)
-			return false, fmt.Errorf("%w. It stays on this kakel only", err)
+			return false, fmt.Errorf("%w. It stays on this computer only", err)
 		}
 	}
 	// The shell each runs goes to here.json, never to settings.json under
@@ -1303,8 +1303,8 @@ func (a *app) sharedNow(m *netmember.Member, group []remote.Host, made []sharedM
 		a.unshare(made)
 		a.reloadAfterMove()
 		err := errors.Join(problems...)
-		log.Printf("network: couldn't share %s, so it stays on this kakel only: %v", group[0].Name, err)
-		return false, fmt.Errorf("%w. Nothing was shared: it stays on this kakel only", err)
+		log.Printf("network: couldn't share %s, so it stays on this computer only: %v", group[0].Name, err)
+		return false, fmt.Errorf("%w. Nothing was shared: it stays on this computer only", err)
 	}
 	if anyHere {
 		if err := a.saveHere(); err != nil {
@@ -1395,12 +1395,12 @@ func (a *app) sharedNow(m *netmember.Member, group []remote.Host, made []sharedM
 		log.Printf("network: shared %s, but: %v", strings.Join(names, ", "), err)
 		return true, err
 	}
-	log.Printf("network: shared %s with your kakels", strings.Join(names, ", "))
+	log.Printf("network: shared %s with your computers", strings.Join(names, ", "))
 	more := ""
 	if len(names) > 1 {
 		more = "With it: " + strings.Join(names[1:], ", ") + ", which it goes through or which go through it."
 	}
-	a.worked("Shared "+names[0]+" with your kakels", more, "")
+	a.worked("Shared "+names[0]+" with your computers", more, "")
 	return true, nil
 }
 
@@ -1418,7 +1418,7 @@ func (a *app) unshare(made []sharedMachine) {
 	})
 }
 
-// keepMachineHere keeps the shared machine id on this kakel only: saved
+// keepMachineHere keeps the shared machine id on this computer only: saved
 // in servers.json under a new ID, with its folder, profiles and every
 // reference moved there, and its record deleted, so the other kakels no
 // longer list it.
@@ -1426,7 +1426,7 @@ func (a *app) unshare(made []sharedMachine) {
 // machine is about to take the shell it runs out of settings.json.
 var shellLeavesSettings func()
 
-// keepFailsLate, when a test sets it, fails a Keep on this kakel only
+// keepFailsLate, when a test sets it, fails a Keep on this computer only
 // after its shell and files are in settings.json.
 var keepFailsLate func() error
 
@@ -1440,18 +1440,18 @@ func (a *app) keepMachineHere(id machines.ID) error {
 	a.netshReady()
 	sm, ok := a.netsh.machines[string(id)]
 	if !ok {
-		return errors.New("that machine is not shared with your kakels")
+		return errors.New("that machine is not shared with your computers")
 	}
 	if err := a.busyOn(id); err != nil {
 		return err
 	}
 	h := a.sharedHost(sm)
 	if h.Via != "" {
-		return fmt.Errorf("%s is reached through %s, which your kakels share: change how it is reached first", h.Name, a.machines.Name(machines.ID(h.Via)))
+		return fmt.Errorf("%s is reached through %s, which your computers share: change how it is reached first", h.Name, a.machines.Name(machines.ID(h.Via)))
 	}
 	for _, o := range a.book.Hosts() {
 		if o.Via == h.ID {
-			return fmt.Errorf("%s is reached through %s: keep %s on this kakel only first, or change how it is reached", o.Name, h.Name, o.Name)
+			return fmt.Errorf("%s is reached through %s: keep %s on this computer only first, or change how it is reached", o.Name, h.Name, o.Name)
 		}
 	}
 	// Out of the shared ones here first, so its name is free to save.
@@ -1553,8 +1553,8 @@ func (a *app) keepMachineHere(id machines.ID) error {
 		a.putSharedInBook()
 		a.reloadAfterMove()
 		err := errors.Join(problems...)
-		log.Printf("network: couldn't keep %s on this kakel only, so it stays shared: %v", h.Name, err)
-		return fmt.Errorf("%w. It stays shared with your kakels", err)
+		log.Printf("network: couldn't keep %s on this computer only, so it stays shared: %v", h.Name, err)
+		return fmt.Errorf("%w. It stays shared with your computers", err)
 	}
 	delete(a.netsh.machines, sm.ID)
 	delete(a.netsh.applied, sm.ID)
@@ -1577,7 +1577,7 @@ func (a *app) keepMachineHere(id machines.ID) error {
 		a.netAuthClear(machines.ID(saved.ID), h.Name, w)
 	}
 	a.reloadAfterMove()
-	a.worked("Kept "+h.Name+" on this kakel only", "Your other kakels no longer list it, and kakel takes your network's keys off it.", "")
+	a.worked("Kept "+h.Name+" on this computer only", "Your other computers no longer list it, and kakel takes your network's keys off it.", "")
 	return nil
 }
 
@@ -1799,7 +1799,7 @@ func (a *app) sharedProfilesChanged() {
 func (a *app) saveSharedProfile(p settings.Profile) error {
 	sm, ok := a.netsh.machines[p.HostID]
 	if !ok {
-		return errors.New("that machine is no longer shared with your kakels")
+		return errors.New("that machine is no longer shared with your computers")
 	}
 	if !a.netAdmin() {
 		return errSharedByAdmin
@@ -1915,12 +1915,12 @@ func (a *app) offerToShare(join bool) {
 	for i := range ticked {
 		ticked[i] = true
 	}
-	text := "These machines are kept on this kakel only. Each one ticked is shared with every kakel in " + netName(a.net.info) +
+	text := "These machines are kept on this computer only. Each one ticked is shared with every kakel in " + netName(a.net.info) +
 		", with its folder and profiles. Key files and passwords stay on this kakel."
 	if len(mergeOrder) > 0 {
 		text += " A machine merged takes the shared one's place here, with what this kakel keeps for it."
 	}
-	q := Ask{Title: "Share these with your kakels?", Text: text, Ticks: ticks, Ticked: ticked, Yes: "Share Ticked", No: "Not Now", Icon: "share-2"}
+	q := Ask{Title: "Share these with your computers?", Text: text, Ticks: ticks, Ticked: ticked, Yes: "Share Ticked", No: "Not Now", Icon: "share-2"}
 	ctx := a.ctx
 	go func() {
 		ans, err := a.ask(ctx, q)
@@ -1976,7 +1976,7 @@ func (a *app) mergeWithShared(local, shared machines.ID) error {
 	a.netshReady()
 	sm, ok := a.netsh.machines[string(shared)]
 	if !ok {
-		return errors.New("that machine is no longer shared with your kakels")
+		return errors.New("that machine is no longer shared with your computers")
 	}
 	h, ok := a.book.LookupID(string(local))
 	if !ok {

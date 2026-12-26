@@ -71,7 +71,7 @@ first time rather than being rewritten later.
 | Size for | Size set by |
 | Not a port, Not a proxy | Invalid port, Invalid proxy |
 | Not a relay's URL | Invalid relay URL |
-| network relay, the network's relays (where your kakels meet) | hub, hubs |
+| network relay, the network's relays (where your computers meet) | hub, hubs |
 | the hub or the relay, relays and hubs | the hub, hubs |
 | A share needs a name | Enter a name |
 | Take it off the list / favourites | Remove, Remove from favourites |
@@ -92,7 +92,7 @@ means the machine the page is about.
 
 Two servers, two words, never mixed.
 
-- The **hub** is where your kakels and phones meet. It takes one UDP port:
+- The **hub** is where your computers and phones meet. It takes one UDP port:
   kakels come in over QUIC, phones over WireGuard, and an older hub takes
   TCP too. It runs inside kakel (*This computer is the hub*), or on a
   server as `kakel -serve -hub`. The older `kakel -relay -network-listen`
@@ -111,9 +111,9 @@ Two servers, two words, never mixed.
 One server can be both, *a hub and a relay*. The Sharing pane's
 Relays page says what a relay is: *A relay is a web server that runs
 kakel -relay. Links, shares, and kakels you reach with a code all go
-through one.* In a network, and only there, it adds: *Your own kakels and
+through one.* In a network, and only there, it adds: *Your own computers and
 phones in your network meet at its hub, not at a relay.* A link picked with no relay, in a
-network, says *A link needs a relay: your hub is for your own kakels and
+network, says *A link needs a relay: your hub is for your own computers and
 phones, and a browser can't reach it.*
 
 Code keeps its names (`network.Relay`, `NetRelay`, `-network-listen`):
@@ -139,7 +139,7 @@ the **Sharing pane** (Share › Sharing). Its list says **Shares**,
   they may do in terminals: *Watch* or *Type*. Then *Size set by*, *Them*
   or *Me*, and *Keep while away*.
 - **Share with Agent** is a share an AI agent reaches, on this computer
-  or on one of *Your other kakels*, ticked on its page: the command,
+  or on one of *Your other computers*, ticked on its page: the command,
   the chip, the first agent share's row and the Pane menu line of a
   joined share's pane all say it, from `settings.AgentName`. Each agent
   share is named after its panes, as other shares are: Agent: "make test" and 1 more, or Agent before a
@@ -253,13 +253,13 @@ shared folder that kakel can be on another.
 
 ### Your network
 
-Your kakels together are **your network**, named by the user, as
+Your computers together are **your network**, named by the user, as
 *Home*. Each is **a kakel of your network**, with a card under **Your
-kakels**. A kakel *joins* with an **invite** and is *let in*; it is
+computers**. A kakel *joins* with an **invite** and is *let in*; it is
 *removed* with *Remove from network…*. The network meets at its **hub**,
-listed in the Sharing pane as *\<network name\> (your kakels only)*,
+listed in the Sharing pane as *\<network name\> (your computers only)*,
 never offered for links. A machine is *shared with your
-kakels* or *kept on this kakel only*, or *shown to your kakels* by the
+computers* or *kept on this computer only*, or *shown to your computers* by the
 one kakel that reaches it. A kakel saved before the network **moves to
 its card**: the question is *Move these kakels into your network?*, a
 line says *Move \<name\> to its card*, and its buttons are *Move
@@ -291,7 +291,7 @@ The keys sections are named for what they give: *Your keys on your
 servers*, with *Add key* and *Write again*, and a tick *Let \<server\>
 sign in with its own key* per shared machine; *Lend your keys*, with
 *Off*, *Ask each time* and *Without asking*; *Carry keys to your
-kakels*, with a tick *Carry \<key\> to \<kakel\>*. The lend question is
+computers*, with a tick *Carry \<key\> to \<kakel\>*. The lend question is
 *Lend your key to \<kakel\>?*, with *Allow*, *Allow anywhere for 10
 minutes* and *Refuse*. A kakel card's ⋯ menu has the tick *Forward
 agent*. A port is *offered* (*Offer*, *Stop offering*) and *turned on*
@@ -303,7 +303,7 @@ recipe of each pane. It is never a "saved window", nor a "workspace" or
 and opens at start; a name another layout has *replaces* it. What it
 does not keep is *left out*.
 
-Every place your kakels meet is a **hub**, whether it takes them over
+Every place your computers meet is a **hub**, whether it takes them over
 UDP, TCP or both (see *Hub and relay*). Its row has *Let kakels in over UDP*, *Stop using TCP…* and *Use TCP
 again…* on its row, *The hub's new address* with *Connect* when it
 can't be reached. When no answer comes over UDP, kakel can't tell why,
@@ -311,8 +311,8 @@ so it says so: *No answer over UDP: the hub is off, its port is not
 forwarded to it, or this network blocks UDP. kakel can't tell which
 from here.* A hub with no TCP is named by where it is: *\<host\>, UDP
 port \<port\>*, or *UDP port \<port\> at home*. Its row says *can take
-your kakels over UDP port \<port\> · not in the network yet*, then
-*your kakels come in over UDP port \<port\>*, with *, and TCP* while it
+your computers over UDP port \<port\> · not in the network yet*, then
+*your computers come in over UDP port \<port\>*, with *, and TCP* while it
 has TCP too. A kakel reached through a hub says *via
 the hub* on its card, and one through a hub with a public name *via
 \<host\>*. Every sentence that names a hub, on screen, in a
@@ -538,9 +538,9 @@ as it is. Only at the start of a sentence does it get a capital, as
 **Settings › Network › Phones**:
 
 - *No phone is in your network yet.* *Phones reach chosen services on your
-  kakels through the WireGuard app, with no kakel on the phone.*
+  computers through the WireGuard app, with no kakel on the phone.*
 - *Each phone has a key of its own, and you can remove it here. Every
-  phone reaches the same addresses: those under Phone addresses below.*
+  phone reaches the same addresses: those under What your phones can open below.*
 - On a server: *A laptop or desktop in the network adds phones. This kakel
   only lists them.*
 - A phone's line: *through \<hub\> · handshake 40 s ago* while
@@ -576,18 +576,18 @@ set up, as the step *For*:
   \<kakel\>*, with where it answers under it, for SSH *SSH, at
   \<address\>: the phone opens it with an SSH app*. With nothing picked:
   *The phone opens nothing until you add an address.* With no port: *None of
-  your kakels offers a port yet. Type one of this computer's below, or
-  add addresses later under Phone addresses.*
+  your computers offers a port yet. Type one of this computer's below, or
+  add addresses later under What your phones can open.*
 - *One more, on this computer*, field *Port, as 8080*, and under it *Your
-  other kakels can turn this port on, and all your phones can open it.* It
-  is offered to your kakels as *Port \<number\>*, with *Offering port
-  \<number\> to your kakels…* The port of this computer's SSH is offered
+  other computers can turn this port on, and all your phones can open it.* It
+  is offered to your computers as *Port \<number\>*, with *Offering port
+  \<number\> to your computers…* The port of this computer's SSH is offered
   as *SSH*, once it answers: *Looking for this computer's SSH server…*,
-  with the trouble *Offer this computer's SSH* has. Trouble: *"\<typed\>"
+  with the trouble *Share this computer's SSH* has. Trouble: *"\<typed\>"
   is not a port: type its number, as 8080*; *"\<typed\>" is not on this
   computer: type the number of a port here, as 8080. A port of another
   computer is offered by the kakel there*; *Couldn't offer Port \<number\>
-  to your kakels*.
+  to your computers*.
 - Buttons: *Next* and *Cancel*. The name's step then has *Back*.
 - As the phone is added: *Asking every hub…*, *Giving the phone its
   addresses…* Trouble: *\<Kakel\> no longer offers \<port\>: pick
@@ -599,7 +599,7 @@ set up, as the step *For*:
   back once your hubs answer and your secrets are unlocked*, naming only
   ports still offered, and without *so your phones can still open…* where
   none is; *Couldn't stop offering \<port\>*, with *Take it away under
-  Ports this kakel offers.*; *Another change of the phone addresses is
+  Programs this computer shares.*; *Another change of the phone addresses is
   under way: try again once it is made*; *Couldn't note what the phone is
   to open: \<why\>*.
 - What somebody uses or changed meanwhile stays, with a line in the Window
@@ -608,8 +608,8 @@ set up, as the step *For*:
   changed since*.
 - When kakel can't read its note of what to take back: *Check your phone
   addresses*, with *The note is damaged. kakel can't take back by itself
-  what it offered for a phone that wasn't added. Look under Phone addresses
-  and Ports this kakel offers, and take away what you don't want phones to
+  what it offered for a phone that wasn't added. Look under What your phones can open
+  and Programs this computer shares, and take away what you don't want phones to
   open.*
 
 **Add a phone**, first step:
@@ -716,7 +716,7 @@ names and *Start page*:
 - *Waiting for \<phone\> to reach \<hub\>…*, then *\<phone\> reached
   \<hub\>*, which a screen reader says as it comes, also for a hub
   whose step was left.
-- *Only your kakels' addresses, 10.98.99.0/24, go through the tunnel. The
+- *Only your computers' addresses, 10.98.99.0/24, go through the tunnel. The
   rest of the phone's traffic goes out as before.*
 - *This code is \<phone\>'s key: show it to nobody else. The tunnel ends
   at \<hub\>, which can read what the phone sends through it. If
@@ -762,7 +762,7 @@ something to say:
   until they have them: choose Show the codes again… from each one's menu
   in Settings › Network › Phones.*
 
-**Rename…**: *Rename \<phone\>*, *The name is for your kakels. The phone
+**Rename…**: *Rename \<phone\>*, *The name is for your computers. The phone
 itself, and its tunnels, stay as they are.* Button: *Rename*. *Renaming
 \<phone\>…* Trouble: *Couldn't rename \<phone\>* or *Couldn't rename the
 phone*.
@@ -801,7 +801,7 @@ phone*.
   under Phones once every hub answers, remove it again.*
 - *Removed \<phone\>, with trouble*
 - *\<phone\>'s key still works on a hub*: as for a new key, then *Until
-  it does, \<phone\> can connect there, but your kakels refuse it once they
+  it does, \<phone\> can connect there, but your computers refuse it once they
   know it was removed.*
 
 Why a phone can't be changed now: *Only a laptop or desktop holding the
@@ -827,12 +827,12 @@ desktop: nobody can show the codes once \<kakel\> is gone.* For several,
   keys*): *kakel keeps the new key* (or *the new keys*) *in your secrets
   until every hub says. Then choose Show the codes again… under Phones.*
 
-**Settings › Network › Phone addresses**:
+**Settings › Network › What your phones can open**:
 
 - *Each address a phone can open, and the port of a kakel it leads to.
   Phones reach these and nothing else.*
-- *Phones can open nothing on your kakels yet.* *None of your kakels
-  offers a port yet. Offer one under Ports this kakel offers.*
+- *Phones can open nothing on your computers yet.* *None of your computers
+  offers a port yet. Offer one under Programs this computer shares.*
 - On a server: *Only a laptop or desktop holding the network's admin key
   changes the phone addresses.*
 - *Carried by*, before the hubs as buttons: *\<Hub\> carries \<port\>:
@@ -850,7 +850,7 @@ desktop: nobody can show the codes once \<kakel\> is gone.* For several,
   server you rent, think twice for anything but SSH.*
 - *\<Hub\> starts carrying \<port\>…* and *\<Hub\> stops carrying
   \<port\>…*
-- *New addresses are carried by \<hubs\>.* *Pick the hubs that carry
+- *Phones open new programs through \<hubs\>.* *Pick the hubs that carry
   new addresses.* *Saving which hubs carry new addresses…* *No hub
   carries new addresses now: the one that did was removed from the
   network. Pick one.*
@@ -865,14 +865,14 @@ What keeps phones from opening an address, under it:
 - *\<Kakel\> no longer offers \<port\>. Offer it there again, or delete
   this address.*
 - *Everything is off on this kakel, so this doesn't answer. Turn it on
-  under Ports this kakel offers.* or *Everything is off on \<kakel\>, so
+  under Programs this computer shares.* or *Everything is off on \<kakel\>, so
   this doesn't answer. Turn it on there.*
 - *No hub carries this, so phones can't open it. Tick one.*
 - *Another address is called \<name\> too, so the name works for neither.
   Change one of them.*
 - *The kakel this led to is no longer in your network, so phones can't
   open it.*
-- *Your kakels and hubs skip this address, so phones can't open it.* Or
+- *Your computers and hubs skip this address, so phones can't open it.* Or
   what is wrong with it, and *Until then phones can't open this: delete
   it, and add it again.* One with none is *No address*.
 
@@ -886,7 +886,7 @@ What keeps phones from opening an address, under it:
 - *Port 443 is kept for HTTPS, so this is at port 8443.* *Port 53 is the
   tunnel's name server, so this is at port 5353.*
 - A port gone meanwhile is *\<port\> · no longer offered*: *\<Kakel\> no
-  longer offers \<port\>. Pick another port.* or *None of your kakels
+  longer offers \<port\>. Pick another port.* or *None of your computers
   offers a port now.*
 
 **Names for phones**:
@@ -923,14 +923,14 @@ What keeps phones from opening an address, under it:
   *Names are off now: phones look this up, and your hubs are told it, once
   they are on.* Button: *Save*. *Saving the name…*
 
-**Ports this kakel offers**:
+**Programs this computer shares**:
 
-- *Your other kakels can turn these on. Phones reach one only once it has
-  an address under Phone addresses.*
-- *Offer this computer's SSH*: *It lets your other kakels, and phones you
+- *Your other computers can turn these on. Phones reach one only once it has
+  an address under What your phones can open.*
+- *Share this computer's SSH*: *It lets your other computers, and phones you
   give an address for it, reach the SSH server here, at port 22. They
   still sign in to it.*
-- With Everything off: *Your other kakels and your phones can't reach
+- With Everything off: *Your other computers and your phones can't reach
   these ports until Everything is on here: they come in through it.*
 - *Couldn't offer this computer's SSH*: *something answers at \<address\>,
   but it isn't an SSH server* or *nothing answers at \<address\>, where
@@ -1020,7 +1020,7 @@ and end in a full stop where they stand alone:
   network: say its key changed instead*; *the hub at \<address\> has no
   WireGuard key in the network yet: add it to the network first*;
   *\<number\> is no UDP port: give one from 1 to 65535*; *pick the hubs
-  new addresses start with again, in Phone addresses*; *the hub's new
+  new addresses start with again, in What your phones can open*; *the hub's new
   key is in the network, but the hubs new addresses start with still
   name its old one*; *the hubs new addresses start with name a hub key
   the network no longer has*
@@ -1032,7 +1032,7 @@ and end in a full stop where they stand alone:
 - **Services**, each with *Ready*, *Only through \<hub\>*, *No hub
   carries it now*, *Its kakel isn't on this hub now* or *Its kakel is
   too old for phones*. With none: *Nothing is mapped for phones yet. Add a
-  service on a kakel, in Settings › Network › Phone addresses.*
+  service on a kakel, in Settings › Network › What your phones can open.*
 - With names on: *Names ending in .kakel work only while the tunnel is on.
   If this phone has a Private DNS provider set, in Android's Settings ›
   Network & internet › Private DNS, the names don't work on it. The
@@ -1050,7 +1050,7 @@ and end in a full stop where they stand alone:
   http and https links only.*; *No service here is at \<host\> now. Check
   the link, or make a new one.*; *Nothing at \<host\>* or *No service
   here*, then *uses port \<number\>. Check the link, or add the service on
-  a kakel, in Settings › Network › Phone addresses.*; *Opening
+  a kakel, in Settings › Network › What your phones can open.*; *Opening
   \<service\>…*; *\<service\> can’t be opened here: \<why\>.*; *More than
   one service uses port \<number\>. Which one is it?*; *None of the
   services on port \<number\> can be opened here:*. One \<why\> is *it’s
@@ -1070,7 +1070,7 @@ and end in a full stop where they stand alone:
 
 - *this hub, \<hub\>, doesn't carry it.* *In the WireGuard app, turn
   on \<tunnel\>.* or *No hub that runs WireGuard carries it. Tick a
-  hub for it on a kakel, in Settings › Network › Phone addresses.*
+  hub for it on a kakel, in Settings › Network › What your phones can open.*
 - *its kakel isn't on this hub now.* *Last seen 12 minutes ago.* or *It
   hasn't been on this hub since the hub started.* Then *Check that the
   computer is on and kakel is running there.*
@@ -1078,7 +1078,7 @@ and end in a full stop where they stand alone:
 - *its kakel has Everything off.* *Turn Everything on in that kakel, in
   Settings › Network.*
 - *its kakel no longer offers \<port\>.* *Offer it again on that kakel, in
-  Settings › Network › Ports this kakel offers.*
+  Settings › Network › Programs this computer shares.*
 - *its kakel doesn't know this phone.* *Its kakel may not have the newest
   list of phones yet: try again in a moment. If this phone was removed
   from the network, add it again.*

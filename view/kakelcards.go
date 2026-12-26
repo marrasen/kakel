@@ -24,7 +24,7 @@ import (
 )
 
 // The Machines pane shows the user's other kakels, the kakels of their
-// network, under YOUR KAKELS, above the folders: each a card with its
+// network, under YOUR COMPUTERS, above the folders: each a card with its
 // name and badge, a dot on the badge's corner that is green while the
 // kakel is online and fades to grey as it goes away, "last seen 3 h
 // ago" once it has, or that the hub can't be reached while nobody can say,

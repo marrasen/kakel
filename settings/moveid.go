@@ -13,7 +13,7 @@ import (
 // locations, layouts, the relays and links reached through it, the
 // kakels to reconnect, and the question not asked before disconnecting
 // it. A machine shared with the user's kakels takes a new ID, and kept
-// on this kakel only takes another, and nothing that named it is lost
+// on this computer only takes another, and nothing that named it is lost
 // on the way.
 //
 // It changes values and map keys only, never a field, so an older

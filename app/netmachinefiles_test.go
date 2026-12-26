@@ -216,7 +216,7 @@ func readSettled(t *testing.T, a *app) {
 
 // A profile removed on another kakel while this one was closed takes
 // the shell this kakel ran with it, though this kakel never read the
-// record that held it. Keep on this kakel only then works (review round
+// record that held it. Keep on this computer only then works (review round
 // of #401, 1).
 func TestAShellOfAProfileRemovedWhileClosedIsForgotten(t *testing.T) {
 	l := startNetLaptop(t)
@@ -252,7 +252,7 @@ func TestAShellOfAProfileRemovedWhileClosedIsForgotten(t *testing.T) {
 // A shell a kakel before this left in settings.json for a shared machine
 // whose record no longer holds that profile is dropped, not moved to
 // here.json. And a shell here.json keeps for a profile its record lost
-// is left behind by Keep on this kakel only, which still works (review
+// is left behind by Keep on this computer only, which still works (review
 // round of #401, 1).
 func TestADanglingShellDoesntStopKeepingAMachineHere(t *testing.T) {
 	l := startNetLaptop(t)
@@ -336,7 +336,7 @@ func TestAFailedMoveOfFoldersIsTriedOnce(t *testing.T) {
 	}
 }
 
-// A Keep on this kakel only that fails late takes what it put under the
+// A Keep on this computer only that fails late takes what it put under the
 // new ID out first, then moves the rest back: nothing lands in
 // settings.json under the shared ID, and an older kakel still reads it
 // (review round of #401, 4).
@@ -607,7 +607,7 @@ func TestAMergeWhoseRecordWontWriteKeepsTheShell(t *testing.T) {
 }
 
 // A record whose folder is only blank names puts the machine at the top
-// when it is kept on this kakel only: Keep works (re-check of #401, 3).
+// when it is kept on this computer only: Keep works (re-check of #401, 3).
 func TestABlankFolderDoesntStopKeep(t *testing.T) {
 	l := startNetLaptop(t)
 	dir := testhome.Dir(t)

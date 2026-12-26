@@ -50,7 +50,7 @@ func TestSeenIsKeptWhileAKakelStaysOnline(t *testing.T) {
 	a.net.online = map[string]bool{"desk": true}
 	a.netSeenNow()
 	a.netSeenNow()
-	if n := strings.Count(loggedNow(&logged), "couldn't keep when your kakels were last seen"); n != 1 {
+	if n := strings.Count(loggedNow(&logged), "couldn't keep when your computers were last seen"); n != 1 {
 		t.Errorf("a failed write is logged %d times, want once:\n%s", n, loggedNow(&logged))
 	}
 }

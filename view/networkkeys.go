@@ -39,8 +39,8 @@ type netKeys struct {
 
 func newNetKeys() *netKeys {
 	n := &netKeys{keys: widget.NewList(), machines: widget.NewList(),
-		none:   widget.NewFold(faintLabel("No keys of your own listed: your laptops and desktops sign in with theirs."), true),
-		noMach: widget.NewFold(faintLabel("No machine is shared with your kakels yet. Share one from its menu in Machines."), true),
+		none:   widget.NewFold(faintLabel("No other keys. Your laptops and desktops have keys of their own."), true),
+		noMach: widget.NewFold(faintLabel("No machine is shared with your computers yet. Share one from its menu in Machines."), true),
 		line:   ntField("Paste a public key, as ssh-ed25519 AAAA… you@laptop")}
 	n.add = widget.NewButton("Add key")
 	n.add.Icon = icon.Plus
@@ -56,7 +56,7 @@ func newNetKeys() *netKeys {
 	}
 	n.again = widget.NewButton("Write again")
 	n.again.Icon = icon.RefreshCw
-	n.again.Tooltip = "Write your keys to every shared machine now"
+	n.again.Tooltip = "Put your keys on every shared machine again now"
 	n.again.OnClick = func(*gunim.UI) gunim.Intent { return app.NetworkWriteKeys{} }
 	form := widget.Row(n.line, n.add).Grow(n.line, 1)
 	form.Cross, form.Gap = widget.CrossCenter, settingsButtons
@@ -67,9 +67,9 @@ func newNetKeys() *netKeys {
 // sections are the two sections, for the member page.
 func (n *netKeys) sections() []gunim.Node {
 	return []gunim.Node{
-		section("Your keys on your servers", "kakel keeps these in authorized_keys on each machine you share with your kakels, beside your own lines. Your laptops and desktops sign in with their own keys there.",
+		section("Your keys on your servers", "kakel puts your laptops' and desktops' keys on each machine you share, so any of them signs in there with no password. Keys that you list here go there too.",
 			n.none, n.keys, n.form),
-		section("Shared machines", "Whether your keys are on each. A server kakel signs in to one only when ticked for it.",
+		section("Shared machines", "Whether your keys are on each. A server of yours signs in to one only where you tick it.",
 			n.noMach, n.machines, buttons(n.again)),
 	}
 }
@@ -136,9 +136,12 @@ type keysMachineRow struct {
 	held
 	n          *netKeys
 	name, says *widget.Label
-	ticks      *widget.List
-	ticksFold  *widget.Fold
-	machine    app.NetKeysMachine
+	// signIn asks what putting the keys there needs, in signInIn.
+	signIn    *widget.Button
+	signInIn  *widget.Fold
+	ticks     *widget.List
+	ticksFold *widget.Fold
+	machine   app.NetKeysMachine
 }
 
 func (n *netKeys) newMachineRow() *keysMachineRow {
@@ -147,7 +150,11 @@ func (n *netKeys) newMachineRow() *keysMachineRow {
 	r.name.Face = widget.BoldFont
 	r.says.Size = widget.CaptionSize
 	r.ticksFold = widget.NewFold(r.ticks, false)
-	col := widget.Column(r.name, r.says, r.ticksFold)
+	r.signIn = widget.NewButton("Sign in…")
+	r.signIn.Icon, r.signIn.Small = icon.LogIn, true
+	r.signIn.OnClick = func(*gunim.UI) gunim.Intent { return app.NetworkKeysSignIn{Machine: r.machine.ID} }
+	r.signInIn = widget.NewFold(under(buttons(r.signIn), stepUnder), false)
+	col := widget.Column(r.name, r.says, r.signInIn, r.ticksFold)
 	col.Cross, col.Gap = widget.CrossStretch, settingsDetail
 	r.node = col
 	return r
@@ -166,9 +173,13 @@ func (r *keysMachineRow) show(m app.NetKeysMachine, u *gunim.UI) {
 		r.says.Color = widget.ToastSuccessInk
 	case "failed":
 		r.says.Color = widget.FieldErrorInk
+	case "asks":
+		r.says.Color = widget.ToastWarningInk
 	default:
 		r.says.Color = look.Faint
 	}
+	r.signIn.Tooltip = "Connect to " + m.Name + ", which asks what it needs"
+	r.signInIn.SetOpen(m.State == "asks", u)
 	widget.Sync(r.ticks, u, r.n.servers, func(d app.NetDevice) widget.Key { return widget.Key(d.ID) },
 		func(d app.NetDevice) *tickRow { t := r.newTick(d.ID); t.show(d, nil); return t },
 		func(t *tickRow, d app.NetDevice, u *gunim.UI) { t.show(d, u) })

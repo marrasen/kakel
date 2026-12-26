@@ -700,3 +700,31 @@ func TestTheRoutersStepWithANamedHubElsewhere(t *testing.T) {
 		t.Errorf("with no name, the page says %s", says)
 	}
 }
+
+// A machine whose keys wait for a sign-in has the button for it, which folds
+// away once they are there.
+func TestSignInForTheKeys(t *testing.T) {
+	win, st, publish := networkStage(t, geom.Sz(1000, 1400))
+	st.Network = app.NetworkState{In: true, Name: "Home", Role: "admin", Admin: true}
+	st.Network.Keys.Machines = []app.NetKeysMachine{{ID: "net/m1", Name: "web", State: "asks", Says: "Sign in once"}}
+	publish(st)
+	settle()
+	var row *keysMachineRow
+	walkNodes(win.settings.network.pages, func(n gunim.Node) {
+		if r, ok := n.(*keysMachineRow); ok {
+			row = r
+		}
+	})
+	if row == nil || !row.signInIn.Open() {
+		t.Fatal("there is no Sign in…")
+	}
+	if in, ok := row.signIn.OnClick(lastUI).(app.NetworkKeysSignIn); !ok || in.Machine != "net/m1" {
+		t.Errorf("Sign in… sends %+v", in)
+	}
+	st.Network.Keys.Machines = []app.NetKeysMachine{{ID: "net/m1", Name: "web", State: "written", Says: "Your keys are on it"}}
+	publish(st)
+	settle()
+	if row.signInIn.Open() {
+		t.Error("Sign in… stays once the keys are there")
+	}
+}

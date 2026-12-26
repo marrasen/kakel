@@ -94,7 +94,7 @@ func (a *app) servedNow() (host ssh.Signer, code string) {
 			if s, err := serve.HostKey(at); err == nil {
 				host = s
 			} else {
-				log.Printf("network: read this kakel's host key, to tell your kakels: %v", err)
+				log.Printf("network: read this kakel's host key, to tell your computers: %v", err)
 			}
 		}
 	}
@@ -127,7 +127,7 @@ func (a *app) netTellServed() {
 	a.netStep(func(ctx context.Context) error { return m.SetServed(ctx, host, code) }, func(err error) {
 		if err != nil {
 			a.moving.told = ""
-			log.Printf("network: telling your kakels how this one was reached before: %v", err)
+			log.Printf("network: telling your computers how this one was reached before: %v", err)
 		}
 	})
 }
@@ -208,7 +208,7 @@ func (a *app) movesIn(served map[string]netmember.Served) (order []machines.ID, 
 			}
 			if !a.moving.unsure[h.ID] {
 				a.moving.unsure[h.ID] = true
-				log.Printf("network: the saved kakel %s has the host key of %d of your kakels, and nothing tells which it is, so it stays saved here",
+				log.Printf("network: the saved kakel %s has the host key of %d of your computers, and nothing tells which it is, so it stays saved here",
 					oneLine(h.Name), len(match))
 			}
 		}
@@ -249,7 +249,7 @@ func (a *app) offerToMoveIn(served map[string]netmember.Served) {
 	for i := range ticked {
 		ticked[i] = true
 	}
-	text := "These kakels you saved have joined " + netName(a.net.info) + ". Each one ticked moves to its card under Your kakels, " +
+	text := "These kakels you saved have joined " + netName(a.net.info) + ". Each one ticked moves to its card under Your computers, " +
 		"keeping its name, its folder and its kept tunnels, and is reached through the network from then on: no code, no fingerprint. " +
 		"A kakel connected now is connected again through the network."
 	q := Ask{Title: "Move these kakels into your network?", Text: text, Ticks: ticks, Ticked: ticked, Yes: "Move Ticked", No: "Not Now",

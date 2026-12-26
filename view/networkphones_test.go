@@ -1,6 +1,7 @@
 package view
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -311,17 +312,17 @@ func TestPhoneMenu(t *testing.T) {
 // of whose the relay is, which kakel can't know.
 func TestPhoneCodeWords(t *testing.T) {
 	c := app.NetPhoneCode{Relay: "picard", Carries: []string{"SSH on nas"}, SSH: true}
-	want := "Whoever controls picard could also open the addresses picard carries as if they were pixel. Today picard carries: SSH on nas. SSH stays safe: it signs in end to end."
+	want := "Through picard, pixel opens SSH on nas. Whoever controls picard could open the same. SSH stays safe, as it asks for a sign-in of its own."
 	if got := phoneCarriesWords("pixel", c); got != want {
 		t.Errorf("%q\nnot\n%q", got, want)
 	}
 	c.Carries, c.SSH = nil, false
-	if got := phoneCarriesWords("pixel", c); !strings.HasSuffix(got, "Today picard carries nothing.") {
+	if got := phoneCarriesWords("pixel", c); got != "The phone has no program to open through picard yet." {
 		t.Errorf("%q", got)
 	}
 	for _, relay := range []string{"home", "picard"} {
 		got := phoneKeepWords("pixel", app.NetPhoneCode{Relay: relay})
-		if !strings.Contains(got, "If "+relay+" is a server you rent") || strings.Contains(got, "your own box") {
+		if !strings.Contains(got, capitalWord(relay)+" is the computer that lets the phone in") || strings.Contains(got, "your own box") {
 			t.Errorf("%s: %q", relay, got)
 		}
 	}
@@ -333,7 +334,7 @@ func TestPhoneCodeWords(t *testing.T) {
 func TestAddAPhoneAsksWhatItIsFor(t *testing.T) {
 	win, _, publish := windowStageOf(t, geom.Sz(1000, 900))
 	st := phonesState()
-	steps := []app.NetPhoneStep{{Label: "For"}, {Label: "Name"}, {Label: "home", Code: true}, {Label: "Start page"}}
+	steps := []app.NetPhoneStep{{Label: "Programs"}, {Label: "Name"}, {Label: "home", Code: true}, {Label: "Start page"}}
 	st.Network.PhoneAdd = &app.NetPhoneAdd{Seq: 1, Title: "Add a phone", Steps: steps, For: &app.NetPhoneFor{Ports: []app.NetPhoneForPort{
 		{Kakel: "d1", Port: "T3 Code", Label: "T3 Code on laptop", Where: "127.0.0.1:3773"},
 		{Kakel: "d2", Port: "SSH", Label: "SSH on cabin", Where: "127.0.0.1:22", SSH: true}}}}
@@ -359,7 +360,7 @@ func TestAddAPhoneAsksWhatItIsFor(t *testing.T) {
 		})
 	}
 	look()
-	if len(boxes) != 2 || boxes[0].Label != "T3 Code on laptop" || boxes[1].Detail != "SSH, at 127.0.0.1:22: the phone opens it with an SSH app" {
+	if len(boxes) != 2 || boxes[0].Label != "T3 Code on laptop" || boxes[1].Detail != "At 127.0.0.1:22 there. The phone needs an SSH app for it." {
 		t.Fatalf("the ticks are %d", len(boxes))
 	}
 	if boxes[0].Checked() || boxes[1].Checked() {
@@ -376,13 +377,15 @@ func TestAddAPhoneAsksWhatItIsFor(t *testing.T) {
 			labels[w.Text] = true
 		case *widget.Fold:
 			walkNodes(w, func(n gunim.Node) {
-				if l, ok := n.(*widget.Label); ok && l.Text == "The phone opens nothing until you add an address." {
+				if l, ok := n.(*widget.Label); ok && strings.HasPrefix(l.Text, "With nothing picked, the phone still gets into your network.") {
 					nothing = w
 				}
 			})
 		}
 	})
-	if !labels["Your other kakels can turn this port on, and all your phones can open it."] {
+	if !slices.ContainsFunc(slices.Collect(maps.Keys(labels)), func(l string) bool {
+		return strings.Contains(l, "Your other computers and all your phones can open the program too.")
+	}) {
 		t.Fatal("it doesn't say who gets the port typed")
 	}
 	if nothing == nil || !nothing.Open() {

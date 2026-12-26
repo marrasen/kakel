@@ -161,7 +161,7 @@ func (a *app) keepWindowNames(name machines.ID, names []string) {
 	}
 	if err := a.settings.EditMachineWindows(func(m map[string][]string) { m[string(name)] = names }); err != nil {
 		a.kept.unsaved = true
-		log.Printf("couldn't keep what the windows of your other kakels are called, so they can be opened only while connected: %v", err)
+		log.Printf("couldn't keep what the windows of your other computers are called, so they can be opened only while connected: %v", err)
 	}
 }
 

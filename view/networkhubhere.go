@@ -120,11 +120,11 @@ func (h *hubHereSection) show(n app.NetworkState, u *gunim.UI) {
 	}
 	h.tcp.SetChecked(hub.TCP, u)
 	h.tcp.Disabled = !hub.Named || n.Busy != "" || !n.Admin
-	h.tcp.Why = "Give the hub a public name first: your kakels reach it over TCP at that name."
+	h.tcp.Why = "Give the hub a public name first: your computers reach it over TCP at that name."
 	if !n.Admin {
 		h.tcp.Why = "Only a laptop or desktop holding the network's admin key changes how kakels reach the hub."
 	}
-	h.tcpSays.Text = "For networks that block UDP: your kakels then also try TCP port " + port +
+	h.tcpSays.Text = "For networks that block UDP: your computers then also try TCP port " + port +
 		", half a second after UDP. Forward TCP port " + port + " on your router to this computer too. " +
 		"A TCP port shows as open to anybody who scans for it."
 	if u != nil {

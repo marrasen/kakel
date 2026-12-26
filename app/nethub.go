@@ -102,9 +102,9 @@ func (a *app) relayHub(addr string) {
 	rl, name := r.Relays[i], a.phoneRelayName(addr)
 	go func() {
 		port := h.wireGuard.Port
-		q := Ask{Title: "Let your kakels in over UDP?", Icon: "network",
-			Text: capital(name) + " takes your kakels over UDP port " + strconv.Itoa(port) + " too, the port phones use. " +
-				"Your kakels then try it first, and TCP after. Kakels older than this one go on over TCP. " +
+		q := Ask{Title: "Let your computers in over UDP?", Icon: "network",
+			Text: capital(name) + " takes your computers over UDP port " + strconv.Itoa(port) + " too, the port phones use. " +
+				"Your computers then try it first, and TCP after. Kakels older than this one go on over TCP. " +
 				"Once every kakel is updated, you can close the TCP port on your router.",
 			Yes: "Let them in over UDP"}
 		ans, err := a.ask(a.ctx, q)
@@ -148,8 +148,8 @@ func (a *app) relayHub(addr string) {
 						return
 					}
 					log.Printf("network: kakels reach the hub at %s over UDP port %d now, at %s", a.relayWhere(addr), port, strings.Join(hosts, ", "))
-					a.worked(capital(name)+" takes your kakels over UDP",
-						"Your kakels try UDP port "+strconv.Itoa(port)+" first now, and TCP after.", "")
+					a.worked(capital(name)+" takes your computers over UDP",
+						"Your computers try UDP port "+strconv.Itoa(port)+" first now, and TCP after.", "")
 				})
 			a.showNetwork()
 		}
@@ -180,7 +180,7 @@ func (a *app) relayHubTCP(addr string, on bool) {
 			Yes:  "Stop using TCP"}
 		if on {
 			q = Ask{Title: "Use TCP for " + name + " again?", Icon: "network",
-				Text: "Your kakels try TCP port " + tcpPort + " again, half a second after UDP, and older kakels use it. " +
+				Text: "Your computers try TCP port " + tcpPort + " again, half a second after UDP, and older kakels use it. " +
 					"Forward the TCP port on your router to the hub again first.",
 				Yes: "Use TCP again"}
 		}
@@ -205,11 +205,11 @@ func (a *app) relayHubTCP(addr string, on bool) {
 					}
 					if on {
 						log.Printf("network: kakels reach the hub at %s over TCP again", rl.Where())
-						a.worked("Your kakels use TCP for "+name+" again", "", "")
+						a.worked("Your computers use TCP for "+name+" again", "", "")
 						return
 					}
 					log.Printf("network: kakels reach the hub at %s over UDP alone now", rl.Where())
-					a.worked("Your kakels use UDP alone for "+name, "You can close TCP port "+tcpPort+" on your router now.", "")
+					a.worked("Your computers use UDP alone for "+name, "You can close TCP port "+tcpPort+" on your router now.", "")
 				})
 			a.showNetwork()
 		}
@@ -260,7 +260,7 @@ func (a *app) relaysWhere(addrs []string) []string {
 // each crosses the router its own way, so one says nothing of the other,
 // and most networks away from home have IPv4 alone.
 func stopTCPWords(name, tcpPort string, udpPort int, tried4, tried6 bool) string {
-	s := "Your kakels stop trying TCP port " + tcpPort + " and use UDP port " + strconv.Itoa(udpPort) + " alone. "
+	s := "Your computers stop trying TCP port " + tcpPort + " and use UDP port " + strconv.Itoa(udpPort) + " alone. "
 	try := "Try it first: put a laptop on your phone's hotspot, open kakel, and see " + name + " answer. "
 	switch {
 	case tried4 && tried6:
@@ -386,7 +386,7 @@ func (a *app) hubAt(addr, at string) {
 						return
 					}
 					m.SetHubAt(addr, nil)
-					a.worked("The hub's new address is in the network", "Your other kakels try "+host+" from now on.", "")
+					a.worked("The hub's new address is in the network", "Your other computers try "+host+" from now on.", "")
 				})
 			a.showNetwork()
 		}

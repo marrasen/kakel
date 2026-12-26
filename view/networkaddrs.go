@@ -59,7 +59,7 @@ func newPhoneAddrs(n app.NetworkState) *phoneAddrs {
 		carried: widget.NewLabel(""), means: widget.NewLabel("")}
 	p.noneSays.Fades, p.carried.Fades, p.means.Fades = true, true, true
 	p.none = widget.NewFold(p.noneSays, false)
-	p.add = widget.NewButton("Add an address…")
+	p.add = widget.NewButton("Add a program…")
 	p.add.Icon = icon.Plus
 	p.form = newAddrForm(n.PhoneMap)
 	p.add.OnClick = func(u *gunim.UI) gunim.Intent {
@@ -74,7 +74,7 @@ func newPhoneAddrs(n app.NetworkState) *phoneAddrs {
 
 	p.change = widget.NewButton("Change…")
 	p.change.Small = true
-	p.change.Tooltip = "Pick the hubs that carry new addresses"
+	p.change.Tooltip = "Pick the hubs that phones open new programs through"
 	p.picks = newCarrierPicks(n.PhoneMap.Carriers, func(relay string, on bool, _ *gunim.UI) gunim.Intent {
 		return app.NetworkAddrDefault{Relay: relay, On: on}
 	})
@@ -91,17 +91,18 @@ func newPhoneAddrs(n app.NetworkState) *phoneAddrs {
 	carried.Cross, carried.PartGaps = widget.CrossStretch, true
 
 	p.names = widget.NewSwitch("Names for phones")
-	p.names.Tooltip = "Let phones open a service by a name, as t3.desktop.kakel"
+	p.names.Tooltip = "Let phones open a program by a name, as t3.desktop.kakel"
 	p.names.OnChange = func(on bool, _ *gunim.UI) gunim.Intent { return app.NetworkAddrNames{On: on} }
 	p.meansIn = widget.NewFold(marked(phoneMark("unsure"), p.means), false)
 	names := widget.Column(p.names,
-		faintLabel("With names on, every hub is told each address's name, with the kakel's name in it, as t3.desktop.kakel. Turned off, the names leave the network's list, though a hub may remember them. They come back when you turn names on again."),
-		faintLabel("The hub also sees every name the phone looks up while the tunnel is on, and if the hub is down the phone can't look up anything until you turn the tunnel off."),
-		faintLabel("Names don't work on a phone with a Private DNS provider set, in "+network.PrivateDNSAt+". The addresses always do."),
+		faintLabel("Then a phone can open t3.desktop.kakel, and not only an address in numbers."),
+		widget.NewSection("What to know before you turn it on", ntColumn(faintLabel("With names on, every hub is told each address's name, with the kakel's name in it, as t3.desktop.kakel. Turned off, the names leave the network's list, though a hub may remember them. They come back when you turn names on again."),
+			faintLabel("The hub also sees every name the phone looks up while the tunnel is on, and if the hub is down the phone can't look up anything until you turn the tunnel off."),
+			faintLabel("Names don't work on a phone with a Private DNS provider set, in "+network.PrivateDNSAt+". The addresses always do.")), false),
 		p.namesNote.fold, p.meansIn)
 	names.Cross, names.Gap, names.PartGaps = widget.CrossStretch, settingsDetail, true
 
-	p.node = section("Phone addresses", "Each address a phone can open, and the port of a kakel it leads to. Phones reach these and nothing else.",
+	p.node = section("What your phones can open", "The programs on your computers that your phones can open, each at an address of its own. Phones can open nothing else.",
 		foldColumn(p.none, p.list, p.adds, p.note.fold, p.form.fold, carried, names))
 	return p
 }
@@ -132,7 +133,7 @@ func busyOn(n app.NetworkState, form string) app.NetworkState {
 }
 
 // onlyAdmins says why a server kakel changes no address.
-const onlyAdmins = "Only a laptop or desktop holding the network's admin key changes the phone addresses."
+const onlyAdmins = "Only a laptop or desktop holding the network's admin key changes what phones can open."
 
 // addrsWait says why the addresses can't be changed now, "" when they
 // can.
@@ -146,10 +147,10 @@ func addrsWait(n app.NetworkState) string {
 // show shows the addresses in n.
 func (p *phoneAddrs) show(n app.NetworkState, u *gunim.UI) {
 	m, wait := n.PhoneMap, addrsWait(n)
-	p.noneSays.Text = "Phones can open nothing on your kakels yet."
+	p.noneSays.Text = "Your phones can't open anything yet."
 	p.add.Disabled, p.add.Why = wait != "", wait
 	if len(m.Kakels) == 0 {
-		const offer = "None of your kakels offers a port yet. Offer one under Ports this kakel offers."
+		const offer = "None of your computers shares a program yet. Share one under Programs this computer shares, and then pick it here."
 		p.noneSays.Text = offer
 		if wait == "" {
 			p.add.Disabled, p.add.Why = true, offer
@@ -382,7 +383,7 @@ type carrierPick struct {
 
 func newCarrierPicks(cs []app.NetPhoneCarrier, pick func(relay string, on bool, u *gunim.UI) gunim.Intent) *carrierPicks {
 	p := &carrierPicks{each: map[string]*carrierPick{}, says: widget.NewLabel(""), pick: pick, about: "new addresses"}
-	lead := faintLabel("Carried by")
+	lead := faintLabel("Through")
 	lead.Size = widget.CaptionSize
 	kids := []gunim.Node{lead}
 	for _, c := range cs {
@@ -612,10 +613,10 @@ func newAddrForm(m app.NetPhoneMap) *addrForm {
 	f.cancel.OnClick = func(u *gunim.UI) gunim.Intent { f.close(u); return nil }
 	picks := widget.NewWrap(f.kakel, f.port)
 	picks.Gap = settingsButtons
-	title := widget.NewLabel("Which port do phones reach?")
+	title := widget.NewLabel("Which program should your phones open?")
 	title.Face = widget.BoldFont
 	f.fold = widget.NewFold(foldColumn(title, picks, f.stopsIn, f.addr, f.nameIn, f.whyIn,
-		faintLabel("kakel picked a free address. You can change it, and the port in it."),
+		faintLabel("The phone opens it at this address. kakel picked a free one, and you can change it."),
 		f.picks.node, f.riskIn, f.note.fold, formButtons(f.commit, f.cancel)), false)
 	return f
 }
@@ -848,7 +849,7 @@ func (f *addrForm) gate(u *gunim.UI) {
 // goneWords says that the port picked is no longer offered.
 func (f *addrForm) goneWords() string {
 	if f.of == "" {
-		return "None of your kakels offers a port now."
+		return "None of your computers shares a program now."
 	}
 	return capitalWord(f.onName) + " no longer offers " + f.of + ". Pick another port."
 }

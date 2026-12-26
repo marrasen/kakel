@@ -73,7 +73,7 @@ func newPhoneList() *phoneList {
 	l.none = widget.NewFold(faintLabel("No phone is in your network yet."), false)
 	l.who = faintLabel("")
 	l.who.Fades = true
-	l.node = section("Phones", "Phones reach chosen services on your kakels through the WireGuard app, with no kakel on the phone.",
+	l.node = section("Phones", "A phone gets into your network with the WireGuard app, and opens the programs you picked. It needs no kakel.",
 		l.adds, l.list, l.none, l.who)
 	return l
 }
@@ -85,9 +85,9 @@ func (l *phoneList) show(n app.NetworkState, u *gunim.UI) {
 	l.add.Disabled, l.add.Why = n.Busy != "", n.Busy
 	l.none.SetOpen(len(n.Phones) == 0, u)
 	l.who.Text = "Each phone has a key of its own, and you can remove it here. " +
-		"Every phone reaches the same addresses: those under Phone addresses below."
+		"All your phones can open the same programs: those under What your phones can open below."
 	if !n.Admin {
-		l.who.Text = "A laptop or desktop in the network adds phones. This kakel only lists them."
+		l.who.Text = "A laptop or desktop in the network adds phones. This computer only lists them."
 	}
 	widget.Sync(l.list, u, n.Phones, func(p app.NetPhone) widget.Key { return widget.Key(p.ID) },
 		func(p app.NetPhone) *phoneRow { r := newPhoneRow(); r.show(p, n, nil); return r },
@@ -323,7 +323,7 @@ func (t *networkTab) phonePage() gunim.Node {
 func sayReached(was []app.NetPhoneStep, add *app.NetPhoneAdd, u *gunim.UI) {
 	for i := range min(len(was), len(add.Steps)) {
 		if s := add.Steps[i]; s.Code && s.Done && !was[i].Done && s.Label == was[i].Label {
-			u.Announce(phoneReachedWords(add.Name, s.Label))
+			u.Announce(phoneReachedWords(add.Name, s.Reaches))
 		}
 	}
 }
@@ -358,7 +358,7 @@ func (t *networkTab) phoneNamePage(n app.NetworkState) phoneStepPage {
 	})
 	again := widget.NewButton("Try again")
 	again.Icon = icon.RefreshCw
-	again.Tooltip = "Try every hub's tunnel again"
+	again.Tooltip = "Check again that the phone will get in"
 	again.OnClick = func(u *gunim.UI) gunim.Intent { return app.NetworkPhoneTry{} }
 	cancel := widget.NewButton("Cancel")
 	cancel.OnClick = func(u *gunim.UI) gunim.Intent { return app.NetworkPhoneDone{} }
@@ -374,13 +374,13 @@ func (t *networkTab) phoneNamePage(n app.NetworkState) phoneStepPage {
 		row = []gunim.Node{back, next, again, cancel}
 	}
 	col := ntColumn(label, name,
-		faintLabel("Meanwhile kakel tries each hub's tunnel, as the phone will use it."),
+		faintLabel("Meanwhile kakel checks that the phone will get in."),
 		list, note.fold, buttons(row...))
 	return phoneStepPage{node: col, first: name, show: func(n app.NetworkState, u *gunim.UI) {
 		add := n.PhoneAdd
 		syncPhoneRelays(list, n, u)
 		next.Disabled, next.Why = add.Why != "" || n.Busy != "", add.Why
-		again.Disabled, again.Why = !add.Again || n.Busy != "", "Every hub is fine, or still being tried"
+		again.Disabled, again.Why = !add.Again || n.Busy != "", "Everything is fine, or still being checked"
 		if n.Busy != "" {
 			next.Why, again.Why = n.Busy, n.Busy
 		}
@@ -396,10 +396,10 @@ func (t *networkTab) phoneNamePage(n app.NetworkState) phoneStepPage {
 // one more port of this computer.
 func (t *networkTab) phoneForPage(n app.NetworkState) phoneStepPage {
 	list := widget.NewList()
-	none := widget.NewFold(faintLabel("None of your kakels offers a port yet. Type one of this computer's below, or add addresses later under Phone addresses."), false)
-	other := ntField("Port, as 8080")
+	none := widget.NewFold(faintLabel("None of your computers shares a program yet. Add one from this computer below, or go on without: you can add programs later."), false)
+	other := ntField("The program's port number, as 8080")
 	other.SetText(n.PhoneAdd.For.Other, nil)
-	otherLabel := widget.NewLabel("One more, on this computer")
+	otherLabel := widget.NewLabel("Another program on this computer")
 	next := widget.NewButton("Next")
 	next.Kind, next.Icon = widget.ButtonPrimary, icon.ArrowRight
 	var rows []*phoneForRow
@@ -421,18 +421,20 @@ func (t *networkTab) phoneForPage(n app.NetworkState) phoneStepPage {
 	cancel := widget.NewButton("Cancel")
 	cancel.OnClick = func(u *gunim.UI) gunim.Intent { return app.NetworkPhoneDone{} }
 	// nothing folds open while nothing is picked: that is allowed too.
-	nothing := widget.NewFold(faintLabel("The phone opens nothing until you add an address."), true)
+	nothing := widget.NewFold(faintLabel("With nothing picked, the phone still gets into your network. It has nothing to open there until you add a program, in Settings › Network under What your phones can open."), true)
 	picked := func(u *gunim.UI) {
 		nothing.SetOpen(strings.TrimSpace(other.Text()) == "" && !slices.ContainsFunc(rows, func(r *phoneForRow) bool { return r.box.Checked() }), u)
 	}
 	other.OnChange = func(_ string, u *gunim.UI) gunim.Intent { picked(u); return nil }
 	note := newFormNote()
-	label := widget.NewLabel("What is it for?")
+	label := widget.NewLabel("What should the phone be able to open?")
 	label.Face = widget.BoldFont
 	col := ntColumn(label,
-		faintLabel("A phone opens web pages and SSH on your computers. Pick what:"),
+		faintLabel("The phone gets into your network by itself. It can then open the programs that you pick here: web pages that run on your computers, and SSH with an SSH app."),
 		list, none, otherLabel, other,
-		faintLabel("Your other kakels can turn this port on, and all your phones can open it."),
+		faintLabel("Each program that others can reach has a port, a number: often 22 for SSH, and 8080 or 3000 for a web page. This isn't the port you opened in your router. Your other computers and all your phones can open the program too."),
+		widget.NewSection("The program is on another computer", faintLabel("Share it on that computer first: in Settings › Network there, under Programs this computer shares, "+
+			"or on a server with kakel -serve -offer-port. It then shows here, with a tick."), false),
 		nothing, note.fold, buttons(next, cancel))
 	page := phoneStepPage{node: col, show: func(n app.NetworkState, u *gunim.UI) {
 		f := n.PhoneAdd.For
@@ -487,9 +489,9 @@ func newPhoneForRow(p app.NetPhoneForPort) *phoneForRow {
 func (r *phoneForRow) show(p app.NetPhoneForPort, u *gunim.UI) {
 	r.port = p
 	r.box.Label = p.Label
-	r.box.Detail = p.Where
+	r.box.Detail = "At " + p.Where + " there"
 	if p.SSH {
-		r.box.Detail = "SSH, at " + p.Where + ": the phone opens it with an SSH app"
+		r.box.Detail = "At " + p.Where + " there. The phone needs an SSH app for it."
 	}
 	if u != nil {
 		u.Invalidate()
@@ -539,6 +541,9 @@ func syncPhoneRelays(list *widget.List, n app.NetworkState, u *gunim.UI) {
 		func(row *phoneRelayRow, r app.NetPhoneRelay, u *gunim.UI) { row.show(r, n.Busy, u) })
 }
 
+// hubCalled heads what is said of the hub called name.
+func hubCalled(name string) string { return "The hub " + name }
+
 // phoneRelayRow is a relay in the first step: what it is called, and its
 // lines, each fading from trying to its answer with its icon.
 type phoneRelayRow struct {
@@ -559,7 +564,7 @@ type phoneRelayRow struct {
 }
 
 func newPhoneRelayRow(rl app.NetPhoneRelay) *phoneRelayRow {
-	r := &phoneRelayRow{name: widget.NewLabel(rl.Name), says: newPhoneLine(), outside: newPhoneLine(), here: newPhoneLine(),
+	r := &phoneRelayRow{name: widget.NewLabel(hubCalled(rl.Name)), says: newPhoneLine(), outside: newPhoneLine(), here: newPhoneLine(),
 		host: ntField("Public name or address, as home.example.net"), use: widget.NewButton("Use it"), wrong: newFormNote(), addr: rl.Address}
 	r.name.Face, r.name.Fades = widget.BoldFont, true
 	commit := func(u *gunim.UI) gunim.Intent { return app.NetworkPhoneHost{Relay: r.addr, Host: r.host.Text()} }
@@ -584,7 +589,7 @@ func newPhoneRelayRow(rl app.NetPhoneRelay) *phoneRelayRow {
 }
 
 func (r *phoneRelayRow) show(rl app.NetPhoneRelay, busy string, u *gunim.UI) {
-	r.name.Text = rl.Name
+	r.name.Text = hubCalled(rl.Name)
 	r.says.show(rl.Says, u)
 	r.outside.show(rl.Outside, u)
 	r.here.show(rl.Here, u)
@@ -761,7 +766,7 @@ func (t *networkTab) phoneCodePage(step int) phoneStepPage {
 		beside = append(beside, home)
 	}
 	beside = append(beside, does, wait.fold,
-		faintLabel("Only your kakels' addresses, 10.98.99.0/24, go through the tunnel. The rest of the phone's traffic goes out as before."))
+		faintLabel("Only what you open on your own computers goes this way. The rest of the phone's traffic goes out as before."))
 	parts := []gunim.Node{qrBeside(code, beside...), keeps}
 	codes := 0
 	for _, s := range add.Steps {
@@ -770,7 +775,7 @@ func (t *networkTab) phoneCodePage(step int) phoneStepPage {
 		}
 	}
 	if codes > 1 {
-		parts = append(parts, faintLabel("Android runs one VPN at a time: turn one tunnel on, and the other goes off. Both tunnels give the phone the same addresses."))
+		parts = append(parts, faintLabel("Have one of the tunnels on at a time. The phone opens the same programs through each."))
 	}
 	parts = append(parts, buttons(next, stop))
 	return phoneStepPage{node: ntColumn(parts...), first: next, show: func(n app.NetworkState, u *gunim.UI) {
@@ -792,20 +797,19 @@ func (t *networkTab) phoneCodePage(step int) phoneStepPage {
 // phoneKeepWords says who must not see a code, and that the relay reads
 // what the phone sends. kakel can't know whose a relay is.
 func phoneKeepWords(name string, c app.NetPhoneCode) string {
-	return "This code is " + name + "'s key: show it to nobody else. The tunnel ends at " + c.Relay + ", which can read what the phone sends through it. " +
-		"If " + c.Relay + " is a server you rent, think of who else can get into it."
+	return "This code is " + name + "'s key: show it to nobody else. " + capitalWord(c.Relay) + " is the computer that lets the phone in, and it can read what the phone sends to web pages. " +
+		"If it is a server you rent, think of who else can get into it."
 }
 
 // phoneCarriesWords is the warning under a relay's code: what someone
 // with control of it could open, from the addresses it carries now.
 func phoneCarriesWords(name string, c app.NetPhoneCode) string {
-	says := "Whoever controls " + c.Relay + " could also open the addresses " + c.Relay + " carries as if they were " + name + ". Today " + c.Relay + " carries "
 	if len(c.Carries) == 0 {
-		return says + "nothing."
+		return "The phone has no program to open through " + c.Relay + " yet."
 	}
-	says = strings.TrimSuffix(says, " ") + ": " + wordList(c.Carries) + "."
+	says := "Through " + c.Relay + ", " + name + " opens " + wordList(c.Carries) + ". Whoever controls " + c.Relay + " could open the same."
 	if c.SSH {
-		says += " SSH stays safe: it signs in end to end."
+		says += " SSH stays safe, as it asks for a sign-in of its own."
 	}
 	return says
 }
@@ -842,8 +846,7 @@ func (t *networkTab) phoneStartPage() phoneStepPage {
 				rich("Scan this with the phone's ", "camera", ", and open the link."),
 				rich("Add the page to the phone's ", "home screen", ", to find it again.")),
 			link,
-			faintLabel("The start page lists what the phone can open. Chrome says \"Not secure\" beside its address, as it is plain http: "+
-				"the tunnel under it is encrypted as far as the hub.")),
+			faintLabel("This page lists what the phone can open. Chrome says \"Not secure\" beside its address. That is expected here: WireGuard encrypts the way to the hub.")),
 		buttons(done))
 	return phoneStepPage{node: node, first: done, show: func(n app.NetworkState, u *gunim.UI) {
 		text := n.PhoneAdd.Code.Text.Text()

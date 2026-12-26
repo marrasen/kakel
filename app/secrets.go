@@ -1253,7 +1253,7 @@ const sshKeyNoPassphrase = "This key has no passphrase: anybody who has its file
 
 // adminKeyKept says why a network admin key is neither typed nor
 // edited: kakel made it, and the roster names it.
-const adminKeyKept = "kakel made it, and uses it to add kakels to your network. Changed, it would no longer match the key your kakels know."
+const adminKeyKept = "kakel made it, and uses it to add kakels to your network. Changed, it would no longer match the key your computers know."
 
 // phoneKeyKept says why a phone's key is neither shown, copied,
 // typed nor edited.

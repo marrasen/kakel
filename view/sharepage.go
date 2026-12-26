@@ -801,7 +801,7 @@ func boolIndex(b bool) int {
 
 // hubNoLink says that a network's hub makes no links, for one who has a
 // hub and no relay (WORDING.md, "Hub and relay").
-const hubNoLink = "A link needs a relay: your hub is for your own kakels and phones, and a browser can't reach it."
+const hubNoLink = "A link needs a relay: your hub is for your own computers and phones, and a browser can't reach it."
 
 // noRelaysSays is the line under A relay while the relay list is empty:
 // in a network, first that the hub can't stand in for a relay.

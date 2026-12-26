@@ -491,7 +491,7 @@ var commandAlso = map[string][]string{
 	"conn.files":            {"new file manager", "file manager", "files here", "file browser", "browse", "explorer", "sftp", "folder", "directory"},
 	"conn.disconnect":       {"close the connection", "machine", "server", "log out"},
 	"help.shortcuts":        {"keys", "keyboard", "help"},
-	"app.network":           {"your kakels", "join", "invite", "add a kakel", "recovery code", "roster", "tailscale"},
+	"app.network":           {"your computers", "join", "invite", "add a kakel", "recovery code", "roster", "tailscale"},
 	"help.files":            {"where kakel keeps its files", "settings", "config"},
 	"view.log":              {"show what the window has logged", "debug", "errors"},
 	"shortcuts.write":       {"write", "starting", "keyboard", "create"},

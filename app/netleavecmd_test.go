@@ -43,7 +43,7 @@ func TestAServerLeavesItsNetwork(t *testing.T) {
 	if !strings.Contains(ask, "its keys are deleted") || !strings.Contains(ask, "The folder of the hub on this computer, with the hub's keys, is deleted too") {
 		t.Errorf("it asks:\n%s", ask)
 	}
-	if !strings.Contains(after, "Left Home.") || !strings.Contains(after, "Your other kakels still list this one") {
+	if !strings.Contains(after, "Left Home.") || !strings.Contains(after, "Your other computers still list this one") {
 		t.Errorf("it says:\n%s", after)
 	}
 	left, err := os.ReadDir(root)

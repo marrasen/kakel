@@ -391,7 +391,7 @@ func TestAnotherAddressChangeIsGivenAsTheReason(t *testing.T) {
 	c := startCutFirst(t, false)
 	a := c.a
 	a.handle(NetworkPhoneNext{Step: 0, Name: "pixel"})
-	waitFor(t, a, "the port being offered", func() bool { return a.net.busy == "Offering port 8080 to your kakels…" })
+	waitFor(t, a, "the port being offered", func() bool { return a.net.busy == "Offering port 8080 to your computers…" })
 	a.net.phoneMap.change = &phoneMapChange{form: NetFormAddrs, busy: "Adding the address…"}
 	waitFor(t, a, "the undo to end", func() bool { return a.net.busy == "" && a.net.phoneFor.note == nil })
 	const why = "nother change of the phone addresses is under way"
@@ -447,7 +447,7 @@ func (c cutPhone) stoppedOnceOffered(t *testing.T) {
 	t.Cleanup(stop)
 	a.ctx = ctx
 	a.handle(NetworkPhoneNext{Step: 0, Name: "pixel"})
-	waitFor(t, a, "the port being offered", func() bool { return a.net.busy == "Offering port 8080 to your kakels…" })
+	waitFor(t, a, "the port being offered", func() bool { return a.net.busy == "Offering port 8080 to your computers…" })
 	// The kakel's own loop stands still meanwhile, so it goes no further.
 	for end := time.Now().Add(20 * time.Second); !offers8080(t, a); time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(end) {
@@ -541,7 +541,7 @@ func TestASecondKakelLeavesThePhoneBeingAddedAlone(t *testing.T) {
 	c := startCutFirst(t, false)
 	a := c.a
 	a.handle(NetworkPhoneNext{Step: 0, Name: "pixel"})
-	waitFor(t, a, "the port being offered", func() bool { return a.net.busy == "Offering port 8080 to your kakels…" })
+	waitFor(t, a, "the port being offered", func() bool { return a.net.busy == "Offering port 8080 to your computers…" })
 	b := beside(t, a)
 	if b.net.phoneFor.note == nil {
 		t.Fatal("the second kakel read no note")
@@ -601,7 +601,7 @@ func TestASecondKakelTakesBackWhatTheNoteSaysByNow(t *testing.T) {
 	t.Cleanup(stop)
 	a.ctx = ctx
 	a.handle(NetworkPhoneNext{Step: 0, Name: "pixel"})
-	waitFor(t, a, "the port being offered", func() bool { return a.net.busy == "Offering port 8080 to your kakels…" })
+	waitFor(t, a, "the port being offered", func() bool { return a.net.busy == "Offering port 8080 to your computers…" })
 	b := beside(t, a)
 	if n := b.net.phoneFor.note; n == nil || len(n.Addrs) != 0 {
 		t.Fatalf("the second kakel read %+v", n)

@@ -546,7 +546,7 @@ func (a *app) hubOpening() error {
 		}
 	}
 	a.hub.srv, a.hub.lock, a.hub.port, a.hub.bound = srv, lock, port, bound
-	log.Printf("hub: runs on UDP port %d, for your kakels and phones; its fingerprint is %s", port, relay.Fingerprint(srv.Pin()))
+	log.Printf("hub: runs on UDP port %d, for your computers and phones; its fingerprint is %s", port, relay.Fingerprint(srv.Pin()))
 	k := loadHubKept(dir)
 	a.hub.kept, a.hub.keptRead = k, true
 	if k.TCP {
@@ -1321,7 +1321,7 @@ func (a *app) hubTCPSwitch(on bool) {
 		}
 		a.hubKeep(func(k *hubKept) { k.TCP = true })
 	}
-	a.netWithAdmin(what, "Writing how your kakels reach the hub…",
+	a.netWithAdmin(what, "Writing how your computers reach the hub…",
 		func(ctx context.Context, m *netmember.Member, admin ed25519.PrivateKey) error {
 			if err := m.SetRelayHubTCP(ctx, admin, rl.Address, on); err != nil {
 				return err

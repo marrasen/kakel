@@ -915,9 +915,9 @@ func (a *app) phoneDefaultWords() string {
 		}
 	}
 	if len(on) == 0 {
-		return "No hub carries new addresses now: the one that did was removed from the network. Pick one."
+		return "Phones open new programs through no hub now: the one that was picked is out of the network. Pick one."
 	}
-	return "New addresses are carried by " + wordsAnd(on) + "."
+	return "Phones open new programs through " + wordsAnd(on) + "."
 }
 
 // wordsAnd is ws in a sentence: "a", "a and b", "a, b and c".
@@ -1046,7 +1046,7 @@ func (a *app) phoneAddrRows() []NetPhoneAddr {
 			row.Says = "The kakel this led to is no longer in your network, so phones can't open it."
 		case l < 0:
 			row.Gone = true
-			row.Says = "Your kakels and hubs skip this address, so phones can't open it."
+			row.Says = "Your computers and hubs skip this address, so phones can't open it."
 			if err := netmember.CheckPhoneAddr(pa); err != nil {
 				row.Says = capital(err.Error()) + ". Until then phones can't open this: delete it, and add it again."
 			}
@@ -1085,7 +1085,7 @@ func (a *app) phoneAddrStands(pa network.PhoneAddr, d network.Device, live netwo
 	case !offered && (known || a.netSynced1()):
 		return goes, capital(name) + " no longer offers " + pa.Port + ". Offer it there again, or delete this address."
 	case away && here:
-		return goes, settings.EverythingName + " is off on this kakel, so this doesn't answer. Turn it on under Ports this kakel offers."
+		return goes, settings.EverythingName + " is off on this kakel, so this doesn't answer. Turn it on under Programs this computer shares."
 	case away:
 		return goes, settings.EverythingName + " is off on " + name + ", so this doesn't answer. Turn it on there."
 	case len(live.Via) == 0:

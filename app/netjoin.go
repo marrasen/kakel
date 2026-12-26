@@ -1060,7 +1060,7 @@ func (a *app) netApprove(m *netmember.Member, e netmember.Asking, name string, e
 				a.failed(what, err.Error())
 				return
 			case back:
-				a.failed(name+" was cancelled as it was let in", "It is in "+netName(a.net.info)+" all the same. Remove it under Your kakels, and make a new invite.")
+				a.failed(name+" was cancelled as it was let in", "It is in "+netName(a.net.info)+" all the same. Remove it under Your computers, and make a new invite.")
 			default:
 				a.worked(name+" is in", "It is in "+netName(a.net.info)+" now.", "")
 			}

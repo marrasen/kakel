@@ -54,7 +54,7 @@ func (a *app) serveHub() error {
 	if o.hub == 0 {
 		if rl, named := a.hubNamed(a.net.roster); named {
 			log.Printf("hub: the network names this kakel the hub at %s, but kakel -serve was started without -hub: "+
-				"your kakels can't reach it", rl.Where())
+				"your computers can't reach it", rl.Where())
 		}
 		return nil
 	}
@@ -214,7 +214,7 @@ func hubDiffers(rl network.Relay, o serveOptions) []string {
 	}
 	var out []string
 	if rl.Hub.Port != o.hub {
-		out = append(out, fmt.Sprintf("-hub is %d, but the network has UDP port %d for this hub: your kakels and phones look for it there, and can't reach it. "+
+		out = append(out, fmt.Sprintf("-hub is %d, but the network has UDP port %d for this hub: your computers and phones look for it there, and can't reach it. "+
 			"Start it with -hub %d", o.hub, rl.Hub.Port, rl.Hub.Port))
 	}
 	var fresh []string
@@ -228,16 +228,16 @@ func hubDiffers(rl network.Relay, o serveOptions) []string {
 		if len(rl.Hub.Hosts) > 0 {
 			has = strings.Join(rl.Hub.Hosts, ", ")
 		}
-		out = append(out, fmt.Sprintf("-hub-name gives %s, but the network has %s for this hub: your kakels don't try the new name. "+
+		out = append(out, fmt.Sprintf("-hub-name gives %s, but the network has %s for this hub: your computers don't try the new name. "+
 			"-hub-name counts only until the hub is claimed. Once they can't reach the hub, type the new name on a laptop or desktop, "+
 			"in Settings › Network, under the hub", strings.Join(fresh, ", "), has))
 	}
 	switch {
 	case rl.Hub.TCP && !o.hubTCP:
 		out = append(out, "the network says this hub also listens on TCP, but it was started without -hub-tcp: "+
-			"your kakels can't reach it from networks that block UDP. Start it with -hub-tcp")
+			"your computers can't reach it from networks that block UDP. Start it with -hub-tcp")
 	case !rl.Hub.TCP && o.hubTCP:
-		out = append(out, "-hub-tcp is given, but the network doesn't say this hub listens on TCP, so your kakels don't try it: "+
+		out = append(out, "-hub-tcp is given, but the network doesn't say this hub listens on TCP, so your computers don't try it: "+
 			"-hub-tcp counts only until the hub is claimed. Leave it out")
 	}
 	return out

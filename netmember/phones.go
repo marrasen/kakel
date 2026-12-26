@@ -939,7 +939,7 @@ func (m *Member) ChangeRelayWireGuard(ctx context.Context, admin ed25519.Private
 		return err
 	}
 	// The relays new addresses start with name the relay by its key too.
-	const again = "pick the hubs new addresses start with again, in Phone addresses"
+	const again = "pick the hubs new addresses start with again, in What your phones can open"
 	set, ok := m.PhoneSettings()
 	if !ok {
 		return nil

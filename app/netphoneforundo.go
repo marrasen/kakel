@@ -53,7 +53,7 @@ func (a *app) phoneForRead(m *netmember.Member) {
 	note, err := m.PhoneFor()
 	if err != nil {
 		why := capital(err.Error()) + ". kakel can't take back by itself what it offered for a phone that wasn't added. " +
-			"Look under Phone addresses and Ports this kakel offers, and take away what you don't want phones to open."
+			"Look under What your phones can open and Programs this computer shares, and take away what you don't want phones to open."
 		a.failed("Check your phone addresses", why)
 		return
 	}
@@ -159,7 +159,7 @@ func (a *app) phoneForUndo(add *phoneAdding) {
 			return
 		}
 		if portErr != nil {
-			a.failed("Couldn't stop offering "+offer.Name, capital(portErr.Error())+". Take it away under Ports this kakel offers.")
+			a.failed("Couldn't stop offering "+offer.Name, capital(portErr.Error())+". Take it away under Programs this computer shares.")
 		}
 		if err == nil || here.note == nil {
 			return

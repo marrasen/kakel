@@ -472,7 +472,7 @@ func (t *networkTab) memberPage() gunim.Node {
 	lanSays := widget.NewLabel("")
 	lanSays.Fades = true
 	home := widget.NewSwitch("This network is home")
-	home.Tooltip = "Your kakels on it reach this one directly. Only for a network you trust, never a café's."
+	home.Tooltip = "Your computers on it reach this one directly. Only for a network you trust, never a café's."
 	home.OnChange = func(on bool, _ *gunim.UI) gunim.Intent { return app.NetworkHome{On: on} }
 	ports := newNetPorts()
 	t.ports = ports
@@ -532,16 +532,16 @@ func (t *networkTab) memberPage() gunim.Node {
 	// the ports, used each day, and the switch for home. What is set up
 	// once follows: keys, lending, the relays, and this kakel's keys.
 	parts := []gunim.Node{pageHead(title, nil), folded(state.node, hubElse.top, standing.node), foldsAt(fork.fold, split.fold, moved.fold), asks.node,
-		section("Your kakels", "Each kakel in the network, by the name it gave.", buttons(add), note.fold, list),
+		section("Your computers", "Each computer in the network, by the name it gave.", buttons(add), note.fold, list),
 		secretsSync.fold, phones.node, foldsAt(hub.node, hubElse.fold, paper.fold)}
 	parts = append(parts, ports.sections()...)
 	parts = append(parts, addrs.node,
-		section("Direct at home", "On a home network, your kakels reach each other without the hub.", lanSays, home))
+		section("Direct at home", "At home, your computers reach each other without the hub.", lanSays, home))
 	parts = append(parts, keys.sections()...)
 	parts = append(parts, lend.sections()...)
 	parts = append(parts,
-		section("Every hub, in order", "Your kakels try them from the top down. Each one shows the fingerprint of its certificate.", relays.node),
-		section("This kakel", "", role, devPrint, kept, buttons(newKeys, t.leave)))
+		section("Every hub, in order", "The hub is where your computers meet. With several, they try them from the top down.", relays.node),
+		section("This computer", "", role, devPrint, kept, buttons(newKeys, t.leave)))
 	return ntColumn(parts...)
 }
 
@@ -567,7 +567,7 @@ func relaysWords(rs []app.NetRelay) (string, bool) {
 	}
 	switch {
 	case len(rs) == 0:
-		return "The roster lists no hub", false
+		return "The network has no hub yet", false
 	case len(off) == 0 && len(rs) == 1:
 		return "The hub at " + shownWhere(rs[0]) + " is reached", true
 	case len(off) == 0:
@@ -631,7 +631,7 @@ func newRelayList() *relayList {
 	}
 	form := ntColumn(
 		faintLabel("On the server, start the hub first: kakel -serve -hub 24873 -hub-name home.example.net -install. "+
-			"Paste the one line it prints. Your kakels try it after the hubs above."),
+			"Paste the one line it prints. Your computers try it after the hubs above."),
 		faintLabel("An older hub on a server, kakel -relay -network-listen :7443, takes its address, fingerprint and claim token instead."),
 		l.addr, l.apart, l.note.fold, formButtons(l.commit, cancel))
 	l.form = widget.NewFold(form, false)
@@ -742,15 +742,15 @@ func newRelayRow() *relayRow {
 	r.hub = widget.NewFold(under(r.hubSays, relaySays), false)
 	r.letIn = widget.NewButton("Let kakels in over UDP")
 	r.letIn.Icon = icon.Network
-	r.letIn.Tooltip = "Your kakels reach this hub over UDP, on the port phones use, and need no TCP port"
+	r.letIn.Tooltip = "Your computers reach this hub over UDP, on the port phones use, and need no TCP port"
 	r.hubJoin = widget.NewFold(under(buttons(r.letIn), linkUnder), false)
 	r.tcpOff = widget.NewButton("Stop using TCP…")
 	r.tcpOff.Icon = icon.Unplug
-	r.tcpOff.Tooltip = "Your kakels use UDP alone, so you can close the TCP port on your router"
+	r.tcpOff.Tooltip = "Your computers use UDP alone, so you can close the TCP port on your router"
 	r.hubTCP = widget.NewFold(under(buttons(r.tcpOff), linkUnder), false)
 	r.tcpOn = widget.NewButton("Use TCP again…")
 	r.tcpOn.Icon = icon.Plug
-	r.tcpOn.Tooltip = "Your kakels try the TCP port again, after UDP, and older kakels use it"
+	r.tcpOn.Tooltip = "Your computers try the TCP port again, after UDP, and older kakels use it"
 	r.hubTCPOn = widget.NewFold(under(buttons(r.tcpOn), linkUnder), false)
 	r.lostSays = widget.NewLabel("")
 	r.lostSays.Fades, r.lostSays.Size, r.lostSays.Color = true, widget.CaptionSize, widget.ToastWarningInk
@@ -872,9 +872,9 @@ func (r *relayRow) showHub(rl app.NetRelay, can relayCan, u *gunim.UI) {
 	addr := rl.Address
 	switch rl.Hub {
 	case app.NetHubWaits:
-		r.hubSays.Text = "can take your kakels over UDP port " + strconv.Itoa(rl.HubUDP) + " · not in the network yet"
+		r.hubSays.Text = "can take your computers over UDP port " + strconv.Itoa(rl.HubUDP) + " · not in the network yet"
 	case app.NetHubIn:
-		r.hubSays.Text = "your kakels come in over UDP port " + strconv.Itoa(rl.HubUDP)
+		r.hubSays.Text = "your computers come in over UDP port " + strconv.Itoa(rl.HubUDP)
 		if rl.HubTCP {
 			r.hubSays.Text += ", and TCP"
 		}
@@ -1011,7 +1011,7 @@ func (r *kakelRow) show(d app.NetDevice, n app.NetworkState, u *gunim.UI) {
 	}
 	r.name.Text = d.Name
 	if d.This {
-		r.name.Text += " · this kakel"
+		r.name.Text += " · this computer"
 	}
 	r.about.Text = roleTitle(d.Role) + " · " + d.Fingerprint
 	r.dot.Ink, r.dot.Halo = look.Faint, false
@@ -1022,7 +1022,7 @@ func (r *kakelRow) show(d app.NetDevice, n app.NetworkState, u *gunim.UI) {
 	items, does := kakelMenu(d, n)
 	r.does = does
 	r.more.Tooltip = "More for " + d.Name
-	r.more.Disabled, r.more.Why = len(items) == 0, "This kakel: Leave… is under This kakel."
+	r.more.Disabled, r.more.Why = len(items) == 0, "To take this computer out, choose Leave… under This computer"
 	if !slices.EqualFunc(items, r.more.Items(), func(x, y widget.MenuItem) bool {
 		return x.Label == y.Label && x.Disabled == y.Disabled && x.Break == y.Break && x.Checked == y.Checked
 	}) {
@@ -1125,17 +1125,17 @@ func (t *networkTab) invitePage() gunim.Node {
 func lanWords(l app.NetLAN) string {
 	switch {
 	case l.Unsupported:
-		return "Direct at home isn't on this system yet: your kakels reach this one through the hub."
+		return "Direct at home isn't on this system yet: your computers reach this one through the hub."
 	case !l.Private:
-		return "This computer has no private LAN address now, so your kakels reach it through the hub."
+		return "This computer has no private LAN address now, so your computers reach it through the hub."
 	case l.Unknown:
-		return "kakel can't tell this network apart from others, as it has no gateway it knows, so it can't be home: your kakels reach this one through the hub."
+		return "kakel can't tell this network apart from others, as it has no gateway it knows, so it can't be home: your computers reach this one through the hub."
 	case !l.Home:
-		return "This network isn't home, so kakel doesn't listen on it: your kakels reach this one through the hub. Mark it as home only if you trust it."
+		return "This network isn't home, so kakel doesn't listen on it: your computers reach this one through the hub. Mark it as home only if you trust it."
 	case l.Problem != "":
 		return "kakel couldn't listen on this network: " + l.Problem
 	case !l.Serving:
-		return "This network is home. Your kakels on it reach this one directly while Everything is on."
+		return "This network is home. Your computers on it reach this one directly while Everything is on."
 	case l.Declined && len(l.Listening) == 0:
 		return "This network is home, but kakel doesn't listen on it: you said Not now about the Windows firewall. Turn the switch off and on to be asked again."
 	case l.Waiting && len(l.Listening) == 0:
@@ -1147,5 +1147,5 @@ func lanWords(l app.NetLAN) string {
 	if l.Why == "relay" {
 		how = "kakel found the hub on it"
 	}
-	return "Your kakels on this network reach this one directly, at " + strings.Join(l.Listening, ", ") + " (" + how + ")."
+	return "Your computers on this network reach this one directly, at " + strings.Join(l.Listening, ", ") + " (" + how + ")."
 }

@@ -1157,7 +1157,7 @@ func (d *newcomer) machine() {
 	if !d.holdsMachine(k) {
 		k.command(d.dw, "Go to Machines")
 		d.click(k, d.dw, "#353", sharedMachine+"'s gear menu", starting("button", "Settings for "+sharedMachine))
-		d.click(k, d.dw, "#353", "Share with your kakels", named("menu item", "Share with your kakels"))
+		d.click(k, d.dw, "#353", "Share with your computers", named("menu item", "Share with your computers"))
 	}
 	for _, k := range []*kakel{k, d.laptop, d.office, d.server} {
 		d.awaitNet(k, "#462", sharedMachine+" shared", longest, func() string {

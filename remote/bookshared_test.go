@@ -94,7 +94,7 @@ func TestSharedMachinesStandBesideTheFile(t *testing.T) {
 
 	// A shared machine is reached only through a shared one or a kakel.
 	if err := b.Put(Host{Name: "picard2", Address: "picard.example", Via: b.Own()[0].ID}, "picard2"); err == nil {
-		t.Error("a shared machine was saved going through one kept on this kakel only")
+		t.Error("a shared machine was saved going through one kept on this computer only")
 	}
 	// One of this kakel's own never goes through a shared one.
 	if err := b.Put(Host{Name: "db", Address: "db.example", Via: SharedPrefix + "j"}, ""); err == nil {

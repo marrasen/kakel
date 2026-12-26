@@ -56,18 +56,18 @@ func TestShotsNetworkLeave(t *testing.T) {
 		settle()
 		shot("button")
 		leave := app.Ask{ID: 1, Title: "Leave Home?", Yes: "Leave", No: "Cancel", Danger: true, Wide: true, Stays: true,
-			Text: "Removes this kakel's copy of Home and its keys from this computer. Windows open on your other kakels are closed. To come back, join with a new invite.\n\n" +
-				"2 changes made here were never sent, and are lost.\n\nYour other kakels still list this one: remove it there too."}
+			Text: "Removes this kakel's copy of Home and its keys from this computer. Windows open on your other computers are closed. To come back, join with a new invite.\n\n" +
+				"2 changes made here were never sent, and are lost.\n\nYour other computers still list this one: remove it there too."}
 		st.Asks = []app.Ask{leave}
 		publish(st)
 		moving("question")
 		for _, q := range []struct{ name, text string }{
 			{"ends", "Home ends: this is its last computer and its only hub. Its copy, its keys and its hub are removed from this computer. " +
 				"Your recovery sheet can't bring it back, and your phones can't connect any more."},
-			{"only-hub", "Removes this kakel's copy of Home and its keys from this computer. Windows open on your other kakels are closed. To come back, join with a new invite.\n\n" +
+			{"only-hub", "Removes this kakel's copy of Home and its keys from this computer. Windows open on your other computers are closed. To come back, join with a new invite.\n\n" +
 				"This computer is the only hub of Home, and the hub is removed too. Click Move the hub here… on another laptop or desktop first. " +
 				"Without that, one of them has to become the hub with your recovery sheet, and your phones need new codes.\n\n" +
-				"Your other kakels still list this one: remove it there too.\n\nYour secrets are locked: unlock them first, or the keys of Home stay in them."},
+				"Your other computers still list this one: remove it there too.\n\nYour secrets are locked: unlock them first, or the keys of Home stay in them."},
 		} {
 			leave.ID++
 			leave.Text = q.text

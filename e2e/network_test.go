@@ -62,7 +62,7 @@ func TestYourNetwork(t *testing.T) {
 	d.step(2, "the laptop creates the network", d.createOnLaptop)
 	d.step(3, "the desktop joins, and the laptop approves it", d.enrolDesktop)
 	d.step(4, "the server joins with kakel -serve -network-join, and the laptop approves it", d.enrolServer)
-	d.step(5, "all three show in Your kakels on all three, online, and the desktop opens a window on the server", d.allThreeOnAllThree)
+	d.step(5, "all three show in Your computers on all three, online, and the desktop opens a window on the server", d.allThreeOnAllThree)
 	d.step(13, "the laptop adds a second relay, picard, and all three keep a control socket on it", d.addPicard)
 	d.step(6, "the laptop shares a machine, and the desktop sees it; the server shows one, and the laptop opens a terminal on it", d.shareMachine)
 	d.step(7, "a shell on the server from the laptop, forwarding on: ssh-add -l shows the laptop's key", d.agentFollows)
@@ -1209,7 +1209,7 @@ func (d *day) sharesTheMachine(others ...*kakel) {
 	l := d.laptop
 	l.command(d.lw, "Go to Machines")
 	d.click(l, d.lw, "#353", sharedMachine+"'s gear menu", starting("button", "Settings for "+sharedMachine))
-	d.click(l, d.lw, "#353", "Share with your kakels", named("menu item", "Share with your kakels"))
+	d.click(l, d.lw, "#353", "Share with your computers", named("menu item", "Share with your computers"))
 	for _, k := range append([]*kakel{l}, others...) {
 		d.awaitNet(k, "#353", sharedMachine+" shared", longest, func() string {
 			for _, m := range k.state().Network.Machines {
@@ -1326,7 +1326,7 @@ func stillCard(k *kakel, win, name string) node {
 func (d *day) openShellOn(k *kakel, win string, dev netDevice, forward bool) string {
 	d.t.Helper()
 	k.command(win, "Go to Machines")
-	d.needs(k, win, "#350", "Your kakels", named("heading", "YOUR KAKELS"))
+	d.needs(k, win, "#350", "Your computers", named("heading", "YOUR COMPUTERS"))
 	d.needs(k, win, "#350", dev.Name+"'s card", named("group", dev.Name))
 	// In sight first, below the others as it may be, and standing still.
 	k.reveal(win, dev.Name+"'s card", named("group", dev.Name))
@@ -1720,7 +1720,7 @@ func (d *day) shareLink() {
 	sp := l.sharing(d.lw)
 	l.addRelay(sp)
 	// The network relay is listed, but only for your kakels
-	home := networkName + " (your kakels only)"
+	home := networkName + " (your computers only)"
 	d.needs(l, sp, "#360", "the network relay listed as "+home, func(n node) bool { return n.shown() && strings.Contains(n.Name, home) })
 	id := l.newShareOf(sp, "alpha")
 	// and the share's page offers it nowhere
