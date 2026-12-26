@@ -18,10 +18,12 @@ import (
 func JoinShare(ctx context.Context, link ShareLink, _ Dialer) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, joinWithin)
 	defer cancel()
-	c, err := newPageConn(link)
+	// http becomes ws, and https wss.
+	c, err := newPageConn("ws"+strings.TrimPrefix(link.join(), "http"), link.Shown(), true, func(code int, _ string) error { return refusal(code) })
 	if err != nil {
 		return nil, err
 	}
+	c.notRelay = unjoined(link)
 	select {
 	case <-c.joined:
 		return c, nil
@@ -52,8 +54,13 @@ const mostUnsent = 4 << 20
 // browser does not say what code a stream was closed with, and that is
 // how a relay says why.
 type pageConn struct {
-	ws   js.Value
-	link ShareLink
+	ws js.Value
+	// shown is what the far end is called, as RemoteAddr says.
+	shown string
+	// word says the relay says joinedWord before anything of the far end's,
+	// and notRelay is the error of a stream that begins with anything else.
+	word     bool
+	notRelay error
 	// funcs are what the WebSocket calls, released once it has closed.
 	funcs map[string]js.Func
 	// joined is closed once the relay says the page is joined, and over
@@ -74,9 +81,12 @@ type pageConn struct {
 	timer *time.Timer
 }
 
-// newPageConn opens the WebSocket to link's join door. The URL is built
-// of the page's own and has no secret.
-func newPageConn(link ShareLink) (_ *pageConn, err error) {
+// newPageConn opens the WebSocket at u, whose far end is called shown,
+// and closed is the error a close of the code and reason is, nil for one
+// that is no refusal. With word, the relay says joinedWord before anything
+// of the far end's; without it the stream is the far end's from the start.
+// The URL has no secret.
+func newPageConn(u, shown string, word bool, closed func(code int, reason string) error) (_ *pageConn, err error) {
 	defer func() {
 		// The browser throws on a URL it will not open.
 		if r := recover(); r != nil {
@@ -87,16 +97,18 @@ func newPageConn(link ShareLink) (_ *pageConn, err error) {
 			err = jsErr
 		}
 	}()
-	// http becomes ws, and https wss.
-	ws := js.Global().Get("WebSocket").New("ws" + strings.TrimPrefix(link.join(), "http"))
+	ws := js.Global().Get("WebSocket").New(u)
 	ws.Set("binaryType", "arraybuffer")
-	c := &pageConn{ws: ws, link: link, funcs: map[string]js.Func{},
+	c := &pageConn{ws: ws, shown: shown, word: word, funcs: map[string]js.Func{},
 		joined: make(chan struct{}), over: make(chan struct{}),
 		changed: make(chan struct{}), late: make(chan struct{})}
+	if !word {
+		c.on("open", func(js.Value) { c.joinedNow() })
+	}
 	c.on("message", func(e js.Value) { c.message(e.Get("data")) })
 	c.on("close", func(e js.Value) {
 		code := e.Get("code").Int()
-		err := refusal(code)
+		err := closed(code, e.Get("reason").String())
 		switch {
 		case err != nil:
 		case code == 1000 || code == 1001:
@@ -134,7 +146,7 @@ func (c *pageConn) message(data js.Value) {
 		if text && data.String() == joinedWord {
 			close(c.joined)
 		} else {
-			c.endLocked(unjoined(c.link))
+			c.endLocked(c.notRelay)
 			c.ws.Call("close")
 		}
 		return
@@ -156,6 +168,18 @@ func (c *pageConn) message(data js.Value) {
 		c.held = append(c.held, b)
 		c.bytes += len(b)
 		c.wakeLocked()
+	}
+}
+
+// joinedNow says the stream is the far end's from now, as a WebSocket
+// with no word from the relay is once it opens.
+func (c *pageConn) joinedNow() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	select {
+	case <-c.joined:
+	default:
+		close(c.joined)
 	}
 }
 
@@ -288,4 +312,4 @@ func (c *pageConn) SetDeadline(at time.Time) error { return c.SetReadDeadline(at
 func (c *pageConn) LocalAddr() net.Addr { return linkAddr("page") }
 
 // RemoteAddr is the host, as its link is shown.
-func (c *pageConn) RemoteAddr() net.Addr { return linkAddr(c.link.Shown()) }
+func (c *pageConn) RemoteAddr() net.Addr { return linkAddr(c.shown) }
