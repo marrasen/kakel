@@ -294,23 +294,37 @@ var errNoPIN = errors.New("the phone has no PIN to lock")
 // network writes it, a server too, and it stays until a laptop or desktop
 // unlocks the phone (UnlockPhone) or gives it a new PIN.
 func (m *Member) LockPhone(id string) error {
+	_, err := m.lockPhone(id)
+	return err
+}
+
+// lockPhone is LockPhone, and says which lock holds the phone here: the one
+// it wrote, or the one there already.
+func (m *Member) lockPhone(id string) (string, error) {
 	if !m.Joined() {
-		return errors.New("this kakel is in no network")
+		return "", errors.New("this kakel is in no network")
 	}
 	k, ok := m.PhoneKakel(id)
 	if !ok || k.PIN == nil {
-		return errNoPIN
+		return "", errNoPIN
 	}
-	if own, ok := m.ownLock(id); ok && own.Locks(k, m.phoneUnlocked(id)) {
-		// Locked here already.
-		return nil
+	// One that can't be told to be locked here is locked again: a lock
+	// too many does no harm.
+	if own, ok := m.ownLock(id); ok {
+		if cleared, err := m.phoneUnlocked(id); err == nil && own.Locks(k, cleared) {
+			// Locked here already.
+			return own.Lock, nil
+		}
 	}
-	body, err := json.Marshal(network.PhoneLockBody{Phone: id, Lock: network.NewLockID(), Salt: k.PIN.Salt, At: time.Now().UnixMilli()})
+	lock := network.NewLockID()
+	body, err := json.Marshal(network.PhoneLockBody{Phone: id, Lock: lock, Salt: k.PIN.Salt, At: time.Now().UnixMilli()})
 	if err != nil {
-		return err
+		return "", err
 	}
-	_, err = m.Write(network.PhoneLockID(m.Info.Device, id), network.KindPhoneLock, m.Info.Device, body, false)
-	return err
+	if _, err := m.Write(network.PhoneLockID(m.Info.Device, id), network.KindPhoneLock, m.Info.Device, body, false); err != nil {
+		return "", err
+	}
+	return lock, nil
 }
 
 // ownLock is this computer's lock of the phone id, and false for none.
@@ -348,35 +362,45 @@ func (m *Member) phoneLocks(id string) ([]network.PhoneLockBody, error) {
 }
 
 // phoneUnlocked are the locks of the phone id that a laptop or desktop
-// cleared.
-func (m *Member) phoneUnlocked(id string) []string {
+// cleared, or why they can't be read.
+func (m *Member) phoneUnlocked(id string) ([]string, error) {
 	recs, _, err := m.Opened(network.KindPhoneUnlock)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	want := network.PhoneUnlockID(m.Info.Network, id)
 	for _, rec := range recs {
 		var b network.PhoneUnlockBody
 		if rec.ID == want && json.Unmarshal(rec.Body, &b) == nil && b.Phone == id {
-			return b.Locks
+			return b.Locks, nil
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 // PhoneLocked reports whether a computer of the network locked the phone id,
-// and no laptop or desktop unlocked it since, nor gave it a new PIN.
-func (m *Member) PhoneLocked(id string) bool {
-	k, ok := m.PhoneKakel(id)
+// and no laptop or desktop unlocked it since, nor gave it a new PIN. A phone
+// with no settings for kakel, or no PIN, is not locked. When the roster or the
+// records can't be read it says why, and whoever asks takes the phone for
+// locked.
+func (m *Member) PhoneLocked(id string) (bool, error) {
+	r, err := m.Roster()
+	if err != nil {
+		return false, err
+	}
+	k, ok := r.PhoneKakelOf(id)
 	if !ok {
-		return false
+		return false, nil
 	}
 	locks, err := m.phoneLocks(id)
 	if err != nil {
-		return false
+		return false, fmt.Errorf("read the phones' locks: %w", err)
 	}
-	cleared := m.phoneUnlocked(id)
-	return slices.ContainsFunc(locks, func(l network.PhoneLockBody) bool { return l.Locks(k, cleared) })
+	cleared, err := m.phoneUnlocked(id)
+	if err != nil {
+		return false, fmt.Errorf("read the phones' unlocks: %w", err)
+	}
+	return slices.ContainsFunc(locks, func(l network.PhoneLockBody) bool { return l.Locks(k, cleared) }), nil
 }
 
 // UnlockPhone clears every lock of the phone id, in the network's unlock
@@ -390,7 +414,10 @@ func (m *Member) UnlockPhone(id string) error {
 	if err != nil {
 		return err
 	}
-	was := m.phoneUnlocked(id)
+	was, err := m.phoneUnlocked(id)
+	if err != nil {
+		return err
+	}
 	var cleared []string
 	for _, l := range locks {
 		// Only locks still held: one gone needs no clearing.

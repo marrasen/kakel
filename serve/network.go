@@ -75,6 +75,9 @@ func (s *Server) hostKeyFor(nc net.Conn) ssh.Signer {
 	if kc, ok := nc.(*keyedConn); ok && kc.key != nil {
 		return kc.key
 	}
+	if pc, ok := nc.(*phoneConn); ok && pc.key != nil {
+		return pc.key
+	}
 	return s.cfg.HostKey
 }
 

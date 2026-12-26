@@ -397,7 +397,12 @@ type netHere struct {
 	// phones are the phones' streams this kakel carries, and whether
 	// Everything takes them: on while way is.
 	phones phoneStreams
-	seen   map[string]time.Time
+	// page is the door of the phones' page (netpage.go), made once by
+	// pageGate, and pageWay its way in to Everything while way is.
+	page     pageDoor
+	pageOnce sync.Once
+	pageWay  *serve.Way
+	seen     map[string]time.Time
 	// seenErr is the last failure to write seen.json, logged once.
 	seenErr string
 	// serveWhenIn says kakel -serve waits to be approved, to serve its
@@ -848,6 +853,7 @@ func (a *app) netTakes(m *netmember.Member) {
 		// to new keys, and its addresses with it.
 		if _, in := m.Device(); in && a.net.cur.Load() == m {
 			a.net.phones.follow(m.Told().Device, m.Roster)
+			a.pageGate().follow()
 		}
 	})
 	a.netPortsTake(m)

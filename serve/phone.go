@@ -1,0 +1,396 @@
+package serve
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"strconv"
+	"strings"
+	"sync"
+
+	"golang.org/x/crypto/ssh"
+)
+
+// kakel on the phone (review/phone-kakel-plan.md, "Reaching a computer"). A
+// phone's browser reaches this kakel through a hub, whose stream carries one
+// serve connection. It comes in by a door of its own, a PhoneDoor, which lets
+// in only the keys Config.Phones says are that phone's browsers' for that hub.
+// No other door reads those keys, and this door reads no other list: not
+// Allowed, a share's people, a link, a code, the one-time claim, the
+// borrowers, nor the network's kakels.
+//
+// Signing in is the browser's key, and then, where the computer wants it, one
+// secret, asked for by keyboard-interactive: the PIN, or the pairing secret.
+// Nothing opens, lists or answers before it is right. What is asked for, and
+// why a sign-in was refused, is said in words a program reads (PhoneSays):
+// the challenge's name is phoneChallenge and its instruction what it asks,
+// and a refusal is a banner, phoneBanner and the word.
+
+// The words of a phone's sign-in, for both ends.
+const (
+	// PhonePIN asks for the PIN, or refuses a wrong one: N is how many
+	// wrong ones may still be tried before a wait.
+	PhonePIN = "pin"
+	// PhonePair asks for the pairing secret.
+	PhonePair = "pair"
+	// PhoneWait refuses for now: N is the seconds until a PIN may be tried.
+	PhoneWait = "wait"
+	// PhoneLocked refuses until a laptop or desktop unlocks the phone, or
+	// gives it a new PIN.
+	PhoneLocked = "locked"
+	// PhoneUnpaired refuses a browser this computer doesn't know, or a phone
+	// with no PIN chosen where one is asked for: it pairs again.
+	PhoneUnpaired = "unpaired"
+)
+
+// phoneChallenge names the keyboard-interactive challenge of a phone's
+// sign-in, and phoneBanner begins the banner of a refusal.
+const (
+	phoneChallenge = "kakel-phone"
+	phoneBanner    = "kakel-phone: "
+)
+
+// mostPhoneSecret is the longest secret a phone's sign-in reads: past it the
+// answer is wrong without being looked at.
+const mostPhoneSecret = 256
+
+// PhoneSays is what a computer says to a phone's browser as it signs in: a
+// word of those above, and its number, for PhonePIN and PhoneWait. The zero
+// PhoneSays asks for nothing more.
+type PhoneSays struct {
+	Word string
+	N    int
+}
+
+// String is s as it goes on the wire: the word, and its number where it has
+// one.
+func (s PhoneSays) String() string {
+	if s.Word == PhonePIN || s.Word == PhoneWait {
+		return s.Word + " " + strconv.Itoa(s.N)
+	}
+	return s.Word
+}
+
+// ParsePhoneSays reads what String wrote, and false for anything else.
+func ParsePhoneSays(line string) (PhoneSays, bool) {
+	word, num, has := strings.Cut(line, " ")
+	switch word {
+	case PhonePIN, PhoneWait:
+		n, err := strconv.Atoi(num)
+		if !has || err != nil || n < 0 || strconv.Itoa(n) != num {
+			return PhoneSays{}, false
+		}
+		return PhoneSays{Word: word, N: n}, true
+	case PhonePair, PhoneLocked, PhoneUnpaired:
+		if has {
+			return PhoneSays{}, false
+		}
+		return PhoneSays{Word: word}, true
+	}
+	return PhoneSays{}, false
+}
+
+// PhoneRefusedError is a phone's sign-in refused, and what the computer said
+// of it. A PhoneGate refuses with one, and Dial returns one.
+type PhoneRefusedError struct{ Says PhoneSays }
+
+func (e *PhoneRefusedError) Error() string {
+	switch e.Says.Word {
+	case PhonePIN:
+		return fmt.Sprintf("serve: wrong PIN, %d tries left before a wait", e.Says.N)
+	case PhoneWait:
+		return fmt.Sprintf("serve: too many wrong PINs: wait %d seconds", e.Says.N)
+	case PhoneLocked:
+		return "serve: too many wrong PINs: the phone is locked until a laptop or desktop unlocks it"
+	case PhoneUnpaired:
+		return "serve: this browser isn't paired with this computer"
+	case PhonePair:
+		return "serve: that is not the pairing secret"
+	}
+	return "serve: the phone's sign-in was refused"
+}
+
+// phoneRefused is the error a refusal of a phone's sign-in is, sending the
+// banner a program reads first.
+func phoneRefused(err error) error {
+	if r, ok := errors.AsType[*PhoneRefusedError](err); ok {
+		return &ssh.BannerError{Err: err, Message: phoneBanner + r.Says.String()}
+	}
+	return err
+}
+
+// PhoneGate decides who of the phones' browsers that come by a PhoneDoor is
+// let in. serve asks it and keeps nothing of its own. Its calls come from the
+// server's goroutines, and must not call back into the server.
+type PhoneGate interface {
+	// Ask is what the browser whose key is key, as its wire bytes, of the
+	// phone phone, come through the hub hub, must give after its key to sign
+	// in now, and what the phone is called: the zero PhoneSays for nothing
+	// more, PhonePIN with the tries left for the PIN. A *PhoneRefusedError
+	// refuses with its word, as PhoneUnpaired for a key the phone doesn't
+	// have for that hub; any other error refuses, and its words go to the
+	// log alone. The server asks again as it lets the browser in, and
+	// whenever RecheckPhones asks: a browser in is sent away as soon as Ask
+	// asks it for anything.
+	Ask(phone, hub string, key []byte) (name string, ask PhoneSays, err error)
+	// PIN tries pin for that browser, as Ask asked for it. Right, it is nil,
+	// and Ask asks nothing more of the browser after. Wrong, or not tried,
+	// a *PhoneRefusedError says what now.
+	PIN(phone, hub string, key []byte, pin string) error
+}
+
+// PhonePairer is the pairing secret's end of a phone's sign-in, as a one-time
+// claim's is spendClaim (claim.go). Its calls come from the server's
+// goroutines.
+type PhonePairer interface {
+	// Pairing reports whether the phone phone is being paired through the
+	// hub hub now: a key it doesn't have may then sign in with the secret.
+	Pairing(phone, hub string) bool
+	// Pair takes secret from the browser whose key is key. Right, it keeps
+	// key as a browser of that phone for that hub, so that Ask knows it and
+	// asks nothing more, before it returns nil. Wrong, it is an error, a
+	// *PhoneRefusedError to say a word.
+	Pair(phone, hub string, key []byte, secret string) error
+}
+
+// PhoneDoor is the way in for the browsers of phones: a listener, for Serve,
+// of the streams Bring hands it.
+type PhoneDoor struct {
+	key   ssh.Signer
+	conns chan net.Conn
+	done  chan struct{}
+	once  sync.Once
+}
+
+// NewPhoneDoor is a door whose connections are shown key as this kakel's
+// host key.
+func NewPhoneDoor(key ssh.Signer) *PhoneDoor {
+	return &PhoneDoor{key: key, conns: make(chan net.Conn), done: make(chan struct{})}
+}
+
+// ErrDoorClosed says a PhoneDoor took no more connections.
+var ErrDoorClosed = errors.New("serve: that door is closed")
+
+// Bring hands nc, the stream of a browser of the phone phone, that came
+// through the hub hub, to the server that accepts on d, and waits until it
+// does, ctx ends, or d closes. It closes nc unless it was taken.
+func (d *PhoneDoor) Bring(ctx context.Context, nc net.Conn, phone, hub string) error {
+	pc := &phoneConn{Conn: nc, key: d.key, phone: phone, hub: hub}
+	select {
+	case d.conns <- pc:
+		return nil
+	case <-d.done:
+		_ = nc.Close()
+		return ErrDoorClosed
+	case <-ctx.Done():
+		_ = nc.Close()
+		return ctx.Err()
+	}
+}
+
+// Accept takes the next stream brought.
+func (d *PhoneDoor) Accept() (net.Conn, error) {
+	select {
+	case c := <-d.conns:
+		return c, nil
+	case <-d.done:
+		return nil, net.ErrClosed
+	}
+}
+
+// Close closes the door: Bring takes nothing more.
+func (d *PhoneDoor) Close() error {
+	d.once.Do(func() { close(d.done) })
+	return nil
+}
+
+// Addr names the door.
+func (d *PhoneDoor) Addr() net.Addr { return phoneAddr("the phones' door") }
+
+type phoneAddr string
+
+func (phoneAddr) Network() string  { return "kakel" }
+func (a phoneAddr) String() string { return string(a) }
+
+// phoneConn is a browser's stream that came by a PhoneDoor.
+type phoneConn struct {
+	net.Conn
+	key        ssh.Signer
+	phone, hub string
+}
+
+// phoneHandshakesAtOnce is how many of the phones' browsers may be part way
+// through signing in at once, apart from everybody else's handshakesAtOnce:
+// a hub can't keep the user's other computers out.
+const phoneHandshakesAtOnce = 4
+
+// PhoneHub is the hub the browser c came through, as its PhoneDoor was told,
+// "" for a client that is no phone's.
+func (c *Client) PhoneHub() string {
+	if c == nil {
+		return ""
+	}
+	return c.phoneHub
+}
+
+// phoneAuth fills cfg in for the browser's stream pc: its key, and then the
+// secret Ask asks for. A key is taken only once it is proved, and the gate is
+// asked then: offering a key says nothing of whether it is known.
+func (s *Server) phoneAuth(pc *phoneConn, cfg *ssh.ServerConfig) {
+	gate, pairs := s.cfg.Phones, s.cfg.PhonePairs
+	refuse := func(err error) error {
+		if s.cfg.OnPhoneRefused != nil {
+			s.cfg.OnPhoneRefused(pc.phone, pc.hub, err)
+		}
+		return phoneRefused(err)
+	}
+	cfg.PublicKeyCallback = func(meta ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+		if _, ok := key.(*ssh.Certificate); ok {
+			return nil, errors.New("serve: a certificate is not a key this kakel knows")
+		}
+		if meta.User() != WindowUser {
+			return nil, errors.New("serve: a phone's browser signs in as kakel's own")
+		}
+		if gate == nil {
+			return nil, errors.New("serve: this kakel lets no phone in")
+		}
+		return &ssh.Permissions{Extensions: map[string]string{keyExt: string(key.Marshal())}}, nil
+	}
+	cfg.VerifiedPublicKeyCallback = func(meta ssh.ConnMetadata, key ssh.PublicKey, perms *ssh.Permissions, _ string) (*ssh.Permissions, error) {
+		wire := key.Marshal()
+		if perms == nil || perms.Extensions[keyExt] != string(wire) {
+			return nil, errors.New("serve: the key that signed was never approved")
+		}
+		name, ask, err := gate.Ask(pc.phone, pc.hub, wire)
+		if r, ok := errors.AsType[*PhoneRefusedError](err); ok && r.Says.Word == PhoneUnpaired && pairs != nil && pairs.Pairing(pc.phone, pc.hub) {
+			name, ask, err = "", PhoneSays{Word: PhonePair}, nil
+		}
+		if err != nil {
+			return nil, refuse(err)
+		}
+		if ask == (PhoneSays{}) {
+			return door{name: name}.perms(key), nil
+		}
+		if ask.Word != PhonePIN && ask.Word != PhonePair {
+			return nil, fmt.Errorf("serve: the phone's sign-in asks for %q, which this kakel doesn't know", ask.Word)
+		}
+		// The key is proved: the secret follows it.
+		return nil, &ssh.PartialSuccessError{Next: ssh.ServerAuthCallbacks{
+			KeyboardInteractiveCallback: func(_ ssh.ConnMetadata, challenge ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
+				answers, err := challenge(phoneChallenge, ask.String(), []string{ask.Word}, []bool{false})
+				if err != nil {
+					return nil, err
+				}
+				secret := ""
+				if len(answers) == 1 && len(answers[0]) <= mostPhoneSecret {
+					secret = answers[0]
+				}
+				if ask.Word == PhonePair {
+					err = pairs.Pair(pc.phone, pc.hub, wire, secret)
+				} else {
+					err = gate.PIN(pc.phone, pc.hub, wire, secret)
+				}
+				if err != nil {
+					return nil, refuse(err)
+				}
+				// Right: nothing more is asked now, or the browser isn't
+				// let in.
+				name, now, err := gate.Ask(pc.phone, pc.hub, wire)
+				if err == nil && now != (PhoneSays{}) {
+					err = &PhoneRefusedError{Says: now}
+				}
+				if err != nil {
+					return nil, refuse(err)
+				}
+				return door{name: name}.perms(key), nil
+			},
+		}}
+	}
+}
+
+// phoneStill is why the browser c may not be in now, nil while it may: the
+// gate asks nothing more of it.
+func (s *Server) phoneStill(c *Client) error {
+	if s.cfg.Phones == nil {
+		return errors.New("serve: this kakel lets no phone in")
+	}
+	_, ask, err := s.cfg.Phones.Ask(c.Phone.ID, c.phoneHub, []byte(c.key))
+	if err == nil && ask != (PhoneSays{}) {
+		err = &PhoneRefusedError{Says: ask}
+	}
+	return err
+}
+
+// PhoneEnded is a phone's browser RecheckPhones sent away, and why.
+type PhoneEnded struct {
+	Client *Client
+	Why    error
+}
+
+// RecheckPhones asks the gate again about every phone's browser that is in,
+// and sends away, told GoingKicked, each it no longer lets in as it is, as a
+// new roster or a lock may. It returns those, with the gate's reason. They are
+// told and hung up on off the caller's goroutine, within a moment, as Way.End
+// does: one that stopped reading must not hold the caller up.
+//
+// A browser signing in while it runs is asked again after it, before it is
+// let in.
+func (s *Server) RecheckPhones() []PhoneEnded {
+	s.mu.Lock()
+	s.phoneGen++
+	var phones []*Client
+	for _, c := range s.clients {
+		// One sent away already goes for its own reason.
+		if c.Phone.ID != "" && c.going == "" {
+			phones = append(phones, c)
+		}
+	}
+	s.mu.Unlock()
+	var out []PhoneEnded
+	var away []goingAway
+	for _, c := range phones {
+		if err := s.phoneStill(c); err != nil {
+			out = append(out, PhoneEnded{Client: c, Why: err})
+			s.mu.Lock()
+			away = append(away, s.sendingAwayLocked(c, GoingKicked))
+			s.mu.Unlock()
+		}
+	}
+	s.sendAllAway(away)
+	return out
+}
+
+// phoneIn asks the gate about c one last time and lets it in, as add does,
+// unless a RecheckPhones began since: then it asks again. It reports what add
+// does, or false with why the gate refused.
+func (s *Server) phoneIn(c *Client, d door) (old *Client, ok bool, err error) {
+	for range 4 {
+		s.mu.Lock()
+		gen := s.phoneGen
+		s.mu.Unlock()
+		if err := s.phoneStill(c); err != nil {
+			return nil, false, err
+		}
+		c.phoneGen = gen
+		if old, ok = s.add(c, d); ok {
+			return old, true, nil
+		}
+		s.mu.Lock()
+		moved := s.phoneGen != gen
+		s.mu.Unlock()
+		if !moved {
+			return nil, false, nil
+		}
+	}
+	return nil, false, errors.New("serve: the phone's settings kept changing as it signed in")
+}
+
+// phoneOnly is the answer a phone's browser gets for what only the network's
+// kakels ask.
+const phoneOnly = "a phone's browser doesn't do that here"
+
+// phoneMayNot reports whether c is a phone's browser, which may not have the
+// network's own: its roster, keys lent or carried, agent shares, and its
+// offered ports.
+func phoneMayNot(c *Client) bool { return c != nil && c.Phone.ID != "" }

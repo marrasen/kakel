@@ -179,6 +179,13 @@ type DialConfig struct {
 	// to hand the work to whatever does.
 	Saying func(what string)
 
+	// Phone signs in as a phone's browser, through a PhoneDoor (phone.go):
+	// Keys are the browser's key, and Phone is asked for the secret the
+	// computer asks for after it, PhonePIN or PhonePair, and answers it. ""
+	// answers nothing, which tries no PIN. A refusal Dial returns as a
+	// *PhoneRefusedError.
+	Phone func(ask PhoneSays) (string, error)
+
 	// Yield is called now and then while a pane shown as screens is
 	// read, as Screens gives one, and lets whatever else runs on the
 	// thread run: a web page gives Go one thread, which a pane that
@@ -314,12 +321,34 @@ func Dial(ctx context.Context, cfg DialConfig) (*Window, error) {
 		})}
 	}
 
+	if cfg.Phone != nil {
+		client.Auth = append(client.Auth, ssh.KeyboardInteractive(func(name, instruction string, questions []string, _ []bool) ([]string, error) {
+			ask, ok := ParsePhoneSays(instruction)
+			if name != phoneChallenge || !ok || len(questions) != 1 {
+				return nil, fmt.Errorf("serve: %s asks for something no phone gives", shown)
+			}
+			cfg.say("asked for the " + ask.Word)
+			answer, err := cfg.Phone(ask)
+			if err != nil {
+				return nil, err
+			}
+			return []string{answer}, nil
+		}))
+	}
+
 	var gone string
+	var phoneSaid *PhoneSays
 	client.BannerCallback = func(message string) error {
 		// The first: a guest offers the key it comes back with before
 		// the link's, and why its place ended is the news.
 		if why, ok := strings.CutPrefix(message, goneBanner); ok && len(why) <= mostID && gone == "" {
 			gone = why
+		}
+		// The last: it is said as the sign-in is refused.
+		if said, ok := strings.CutPrefix(message, phoneBanner); ok && cfg.Phone != nil {
+			if says, ok := ParsePhoneSays(said); ok {
+				phoneSaid = &says
+			}
 		}
 		return nil
 	}
@@ -328,6 +357,11 @@ func Dial(ctx context.Context, cfg DialConfig) (*Window, error) {
 		_ = nc.Close()
 		stop()
 		return nil, &GoneError{Why: gone}
+	}
+	if err != nil && phoneSaid != nil {
+		_ = nc.Close()
+		stop()
+		return nil, &PhoneRefusedError{Says: *phoneSaid}
 	}
 	if err != nil {
 		if !stop() {
