@@ -116,6 +116,26 @@ type Server struct {
 // New starts a server on a loopback port and stops it when the test ends.
 func New(t testing.TB) *Server {
 	t.Helper()
+	return NewWithKeys(t)
+}
+
+// NewWithKeys is New with more host keys beside its own Ed25519 one, as a
+// real sshd holds one of each type. They are added before it serves.
+func NewWithKeys(t testing.TB, more ...ssh.Signer) *Server {
+	t.Helper()
+	return newServer(t, 0, more...)
+}
+
+// NewWithTries is New hanging up on a client after tries keys or passwords
+// it refused, as an sshd with MaxAuthTries does. OpenSSH's own is 6.
+func NewWithTries(t testing.TB, tries int) *Server {
+	t.Helper()
+	return newServer(t, tries)
+}
+
+// newServer starts one, with tries as its MaxAuthTries: 0 for x/crypto's 6.
+func newServer(t testing.TB, tries int, more ...ssh.Signer) *Server {
+	t.Helper()
 
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -133,6 +153,7 @@ func New(t testing.TB) *Server {
 		answer:  make(chan struct{}),
 	}
 	s.cfg = &ssh.ServerConfig{
+		MaxAuthTries: tries,
 		// What a server says on the way in, which is how one that signs
 		// people in through a browser sends the link. Empty unless a
 		// test asks for one.
@@ -162,6 +183,9 @@ func New(t testing.TB) *Server {
 		},
 	}
 	s.cfg.AddHostKey(signer)
+	for _, k := range more {
+		s.cfg.AddHostKey(k)
+	}
 
 	s.ln, err = net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

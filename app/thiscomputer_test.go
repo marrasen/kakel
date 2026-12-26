@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+
+	"github.com/marrasen/kakel/internal/testhome"
 )
 
 // A shell started from a folder nobody starts kakel in to work there,
@@ -16,12 +18,12 @@ func TestAShellStartsInTheStartFolder(t *testing.T) {
 		t.Skip("the installed folder is the user's own here")
 	}
 	a := updatesApp(t)
-	home := t.TempDir()
+	home := testhome.Dir(t)
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_DATA_HOME", "")
 	bin := filepath.Join(home, ".local", "bin")
 	installed := filepath.Join(home, ".local", "share", "kakel")
-	work, elsewhere := t.TempDir(), t.TempDir()
+	work, elsewhere := testhome.Dir(t), testhome.Dir(t)
 	if err := os.MkdirAll(bin, 0o755); err != nil {
 		t.Fatal(err)
 	}

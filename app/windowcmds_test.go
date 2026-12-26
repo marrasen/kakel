@@ -142,7 +142,7 @@ func TestMakePortableCopiesTheFilesBesideTheProgram(t *testing.T) {
 // Saving a server keeps the key files it names, to offer again.
 func TestSavingAServerKeepsItsKeyFiles(t *testing.T) {
 	a := fontApp(t)
-	book, err := remote.LoadBook(filepath.Join(t.TempDir(), "servers.json"))
+	book, err := remote.LoadBook(filepath.Join(testhome.Dir(t), "servers.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +183,7 @@ func TestTheShortcutsFileMovesAKey(t *testing.T) {
 // is not moved to the front of the list for nothing. A new key is.
 func TestSavingAServerWithItsKeyUntouchedKeepsNothing(t *testing.T) {
 	a := fontApp(t)
-	book, err := remote.LoadBook(filepath.Join(t.TempDir(), "servers.json"))
+	book, err := remote.LoadBook(filepath.Join(testhome.Dir(t), "servers.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/pkg/sftp"
+	"golang.org/x/crypto/ssh"
 
 	"github.com/marrasen/kakel/internal/winattrs"
 	"github.com/marrasen/kakel/machines"
@@ -146,20 +147,20 @@ type RelayPick struct {
 // file's, and the .pub file it is in.
 type LocalKey struct{ Name, Path string }
 
-// ServedClient is a kakel connected to this one.
+// ServedClient is a kakel connected to this one, by its ID here.
 //
 // As is the machine a plain ssh client's tunnels go out from, by the
 // user name it logged in as; empty for another kakel.
-type ServedClient struct{ Name, From, As string }
+type ServedClient struct{ ID, Name, From, As string }
 
 // ServedTunnel is a tunnel a window connected to this one holds through
 // it: whose, Client from From, what it forwards, and the machine here
 // its streams go out from, by name.
-type ServedTunnel struct{ Client, From, Label, On string }
+type ServedTunnel struct{ ClientID, Client, From, Label, On string }
 
 // DisconnectClient hangs up on one window this one is served to, by
-// its name and where it came from.
-type DisconnectClient struct{ Name, From string }
+// its ID in Serving.Clients, or by its name and where it came from.
+type DisconnectClient struct{ ID, Name, From string }
 
 // Intents for serving.
 type (
@@ -405,12 +406,13 @@ func (a *app) applyAllowed() int {
 	if srv == nil {
 		return 0
 	}
-	allowed, _, err := a.servingAllowed()
+	allowed, _, err := a.servingLetIn()
 	if err != nil {
 		// Unreadable as just written: nobody may connect, and everyone
 		// connected is hung up on, until the dialog's reason is fixed.
 		allowed = &serve.Allowed{}
 	}
+	a.netBorrowers()
 	return len(srv.SetAllowed(allowed))
 }
 
@@ -422,7 +424,9 @@ func (a *app) startServing(in StartServing) error {
 	if a.serving.server != nil {
 		return fmt.Errorf("%s is already on, at %s", settings.EverythingShare, a.servedWhere())
 	}
-	if in.NoPort && !in.Relay {
+	// In a network, its kakels reach this one through the network
+	// relay: no other way in is needed.
+	if in.NoPort && !in.Relay && !a.netServes() {
 		return errors.New("choose a port, a relay, or both")
 	}
 	port := 0
@@ -455,7 +459,13 @@ func (a *app) startServing(in StartServing) error {
 	if err != nil {
 		return err
 	}
-	if allowed.Len() == 0 && claim == "" {
+	// The kakels of the network are let in by the roster: none to add
+	// first.
+	allowed = allowed.Plus(a.netAllowed())
+	// Served to the network alone, it waits for the first of them: the roster
+	// lets each in as it joins.
+	toNet := in.NoPort && !in.Relay
+	if allowed.Len() == 0 && claim == "" && !toNet {
 		return fmt.Errorf("no key may connect yet. Put the public key of the machine you will connect from in %s", allowedAt)
 	}
 	host := "127.0.0.1"
@@ -483,6 +493,8 @@ func (a *app) startServing(in StartServing) error {
 	}
 	cfg := a.serveConfig()
 	cfg.Addr, cfg.Listeners, cfg.Allowed, cfg.HostKey = addr, lns, allowed, hostKey
+	// The network's way in comes after, by netServe.
+	cfg.Later = a.netServes()
 	if claim != "" {
 		cfg.Claim, cfg.Claimed, cfg.ClaimWasted = claim, a.claimedBy(allowedAt), a.claimWasted
 	}
@@ -494,6 +506,12 @@ func (a *app) startServing(in StartServing) error {
 		post(func() {
 			a.serving.server, a.serving.clients, a.serving.carried, a.serving.scoped, a.serving.ids = nil, nil, nil, nil, nil
 			a.serving.relay, a.serving.links, a.serving.view = nil, sharePlace{}, nil
+			a.net.way = nil
+			a.net.phones.setOn(false, settings.EverythingName+" stopped")
+			a.netPortsShut(true)
+			a.netLANGone()
+			// Keys lent go on being lent, by the network alone.
+			a.netLendServe(a.net.lend.borrowers.Load().Len() > 0)
 			a.failed("Couldn't keep "+settings.EverythingShare+" on", err.Error())
 			a.problem()
 			a.showServing()
@@ -513,6 +531,7 @@ func (a *app) startServing(in StartServing) error {
 	}
 	a.serving.server, a.serving.relay = srv, rl
 	a.serving.relayWoe = relayWoe{}
+	a.netServe()
 	log.Printf("%s is shared, at %s", settings.EverythingName, a.servedWhere())
 	if a.settings != nil {
 		reach := settings.ReachHere
@@ -537,6 +556,7 @@ func (a *app) startServing(in StartServing) error {
 		}
 	}
 	a.tellServed()
+	a.netTellServed()
 	a.showServing()
 	return nil
 }
@@ -551,6 +571,7 @@ func (a *app) serveConfig() serve.Config {
 		openIn, closeOpened = nil, nil
 	}
 	return serve.Config{
+		Net:         a.netPeer(),
 		Opens:       a.opens,
 		ScopeFor:    a.scopeFor,
 		Attach:      a.attachFor,
@@ -561,10 +582,32 @@ func (a *app) serveConfig() serve.Config {
 		CloseOpened: closeOpened,
 		// Only remote access lets a kakel in to the whole of this one, which serve checks
 		OpenInWindow: a.openInWindowFor,
+		// Each open knows the kakel it is for, so a shell it starts
+		// reaches that kakel's SSH agent first (#356).
+		ForClient: func(c *serve.Client) serve.Opens {
+			from := c.Key()
+			return serve.Opens{
+				Open: func(cols, rows int) (session.Session, serve.Attached, error) { return a.openFrom(from, cols, rows) },
+				OpenOn: func(host, command, dir string, cols, rows int) (session.Session, serve.Attached, error) {
+					return a.openOnHow(from, host, command, dir, false, cols, rows)
+				},
+				OpenIn: func(host, command, dir string, cols, rows int) (session.Session, serve.Attached, error) {
+					return a.openInFrom(from, host, command, dir, cols, rows)
+				},
+				OpenInWindow: func(window int, beside string, cols, rows int) (session.Session, serve.Attached, error) {
+					return a.openInWindowFrom(from, window, beside, cols, rows)
+				},
+			}
+		},
 		Arrange:      a.arrangeFor,
+		RenameWindow: a.renameWindowFor,
 		EndPane:      a.endPaneFor,
 		Dial:         a.dialFor,
 		DialAs:       a.dialAs,
+		Port:         a.portFor,
+		AgentShares:  a.agentShares,
+		Lend:         a.lendFor,
+		Carry:        a.carryFor,
 		Log:          a.logFor,
 		Disconnect:   a.disconnectFor,
 		StartAgain:   a.startAgainFor,
@@ -622,6 +665,14 @@ func (a *app) stopServing() error {
 	// The place for its links closes with the server; the relay keeps
 	// its id for the next time.
 	a.serving.relay, a.serving.links, a.serving.view = nil, sharePlace{}, nil
+	a.net.way = nil
+	a.net.phones.setOn(false, settings.EverythingName+" is off")
+	a.netPortsShut(true)
+	a.netAgentStop()
+	a.netLANGone()
+	a.net.door.Close()
+	// Keys lent go on being lent, by the network alone.
+	a.netLendServe(a.net.lend.borrowers.Load().Len() > 0)
 	log.Printf("%s is no longer shared", settings.EverythingName)
 	if a.settings != nil {
 		a.keep("that "+settings.EverythingName+" is off", a.settings.PutServeOn(false))
@@ -651,7 +702,7 @@ func (a *app) disconnectClients() error {
 func (a *app) disconnectClient(in DisconnectClient) error {
 	found := false
 	for _, c := range a.serving.clients {
-		if c.Name != in.Name || c.Addr != in.From {
+		if in.ID != "" && a.serving.ids[c] != in.ID || in.ID == "" && (a.clientListed(c) != in.Name || a.clientFrom(c) != in.From && c.Addr != in.From) {
 			continue
 		}
 		found = true
@@ -674,14 +725,27 @@ func (a *app) disconnectClient(in DisconnectClient) error {
 	// that did nothing. One that came back is named, as its row reads
 	// the same.
 	for _, c := range a.serving.clients {
-		if c.Name == in.Name {
-			return fmt.Errorf("%s had already gone and has connected again since, from %s, so nothing was disconnected. Disconnect it again to hang up on the one connected now", in.Name, c.Addr)
+		if a.clientListed(c) == in.Name {
+			return fmt.Errorf("%s had already gone and has connected again since, from %s, so nothing was disconnected. Disconnect it again to hang up on the one connected now", in.Name, a.clientFrom(c))
 		}
 	}
 	return fmt.Errorf("%s had already gone, so there was nothing to disconnect", in.Name)
 }
 
 func (a *app) clientCame(c *serve.Client) {
+	if c.OffersOnly() {
+		// A kakel of the network that offers the agents here its agent
+		// shares, and reaches nothing: kept up for as long as both run, and
+		// made again whenever it drops.
+		log.Printf("%s connected from %s, to offer agent shares, and nothing else", a.clientCalled(c), a.clientFrom(c))
+		return
+	}
+	// A kakel of the network connected already, opening a connection of
+	// its own for its files, is no news.
+	again := c.Share() == "" && slices.ContainsFunc(a.serving.clients, func(o *serve.Client) bool {
+		return o.Share() == "" && o.Key() != nil && c.Key() != nil && string(o.Key().Marshal()) == string(c.Key().Marshal()) &&
+			netKey(a.netAllowed(), c.Key())
+	})
 	a.serving.clients = append(a.serving.clients, c)
 	if a.serving.ids == nil {
 		a.serving.ids = map[*serve.Client]string{}
@@ -698,8 +762,12 @@ func (a *app) clientCame(c *serve.Client) {
 			what = "It can type in the panes shared with it."
 		}
 	}
-	if said := sayVersionOf(c.Name, c.Other()); said != "" {
-		what += " " + said
+	if c.Borrows() {
+		// A server kakel come to borrow a key lent: the question, if
+		// one is asked, is the news.
+		log.Printf("%s connected from %s, to borrow the SSH keys this kakel lends, and nothing else", a.clientCalled(c), a.clientFrom(c))
+		a.showServing()
+		return
 	}
 	if c.Waiting() {
 		// By a link, and asked about: not in yet.
@@ -708,11 +776,27 @@ func (a *app) clientCame(c *serve.Client) {
 	}
 	// A guest of a share, as one let in by a link coming back to their
 	// seat, goes by the name they gave, not their key's.
-	who := c.Name
-	if c.Share() != "" {
-		who = visitorName(c)
+	who := func() string {
+		if c.Share() != "" {
+			return visitorName(c)
+		}
+		return a.clientListed(c)
 	}
-	a.notify(who+" connected", "From "+c.Addr+". "+what, "")
+	if again {
+		log.Printf("%s opened another connection, for its files", who())
+	} else {
+		a.onceNamed([]string{a.clientKakel(c)}, func() {
+			if said := sayVersionOf(who(), c.Other()); said != "" {
+				what += " " + said
+			}
+			title, body := who()+" connected", "From "+a.clientFrom(c)+". "+what
+			if !slices.Contains(a.serving.clients, c) {
+				// It was here all the same, and giving no name must not hide that
+				body += " It has disconnected again."
+			}
+			a.notify(title, body, "")
+		})
+	}
 	a.showServing()
 }
 
@@ -751,6 +835,10 @@ func oneLine(s string) string {
 }
 
 func (a *app) clientWent(c *serve.Client, why error) {
+	if c.OffersOnly() {
+		log.Printf("%s no longer offers agent shares", a.clientCalled(c))
+		return
+	}
 	a.serving.clients = slices.DeleteFunc(a.serving.clients, func(have *serve.Client) bool { return have == c })
 	delete(a.serving.ids, c)
 	delete(a.serving.carried, c)
@@ -763,10 +851,10 @@ func (a *app) clientWent(c *serve.Client, why error) {
 		fl.end()
 	}
 	if why != nil && !serve.Ended(why) {
-		a.failed("Connection to "+c.Name+" lost", why.Error())
+		a.onceNamed([]string{a.clientKakel(c)}, func() { a.failed("Connection to "+a.clientCalled(c)+" lost", why.Error()) })
 		a.problem()
 	} else {
-		log.Printf("%s disconnected", oneLine(c.Name))
+		log.Printf("%s disconnected", a.clientCalled(c))
 	}
 	a.showServing()
 }
@@ -828,7 +916,7 @@ func (a *app) showServing() {
 	if srv := a.serving.server; srv != nil {
 		s.On, s.Addr, s.Fingerprint = true, srv.Addr(), serve.Fingerprint(srv.HostKey())
 		for _, c := range a.serving.clients {
-			sc := ServedClient{Name: c.Name, From: c.Addr}
+			sc := ServedClient{ID: a.serving.ids[c], Name: a.clientListed(c), From: a.clientFrom(c)}
 			if c.User != serve.WindowUser {
 				sc.As = c.User
 			}
@@ -841,12 +929,17 @@ func (a *app) showServing() {
 						on = a.machines.Name(id)
 					}
 				}
-				s.Tunnels = append(s.Tunnels, ServedTunnel{Client: c.Name, From: c.Addr, Label: n.Label, On: on})
+				s.Tunnels = append(s.Tunnels, ServedTunnel{ClientID: sc.ID, Client: sc.Name, From: sc.From, Label: n.Label, On: on})
 			}
 		}
 	}
 	a.st.Serving = s
 	a.showSharing()
+	if a.st.Network.In && a.st.Network.Serving != s.On || a.st.Network.Steps != nil && a.st.Network.Steps.Everything != s.On {
+		// The ports this kakel offers are reached only while it serves, and the
+		// step Share says whether it does.
+		a.showNetwork()
+	}
 }
 
 // tellServed tells the windows connected what this one has open, when
@@ -974,16 +1067,23 @@ func (a *app) watchFor(want serve.Attached, cols, rows int) (session.Session, er
 // openFor opens a shell here for a connected window, in a pane of its
 // own that this window shows too.
 func (a *app) openFor(cols, rows int) (session.Session, serve.Attached, error) {
+	return a.openFrom(nil, cols, rows)
+}
+
+// openFrom is openFor for the kakel signed in with from, nil for none
+// known.
+func (a *app) openFrom(from ssh.PublicKey, cols, rows int) (session.Session, serve.Attached, error) {
 	type opened struct {
 		sess session.Session
 		id   string
 	}
 	got, err := onApp(a, func() (opened, error) {
+		defer a.openingFor(from)()
 		var id string
 		if err := a.openThen("", Placement{}, func(pane string, _ error) { id = pane }); err != nil {
 			return opened{}, err
 		}
-		a.openedFor[id] = true
+		a.noteOpenedFor(id, from)
 		sess, err := a.watchPane(a.terminal(id), cols, rows, true)
 		return opened{sess, id}, err
 	})
@@ -998,7 +1098,7 @@ func (a *app) openFor(cols, rows int) (session.Session, serve.Attached, error) {
 // its own here that the other window watches. host is the machine as
 // this window's list names it, "" for this machine.
 func (a *app) openOnFor(host, command, dir string, cols, rows int) (session.Session, serve.Attached, error) {
-	return a.openOnHow(host, command, dir, false, cols, rows)
+	return a.openOnHow(nil, host, command, dir, false, cols, rows)
 }
 
 // openInFor is openOnFor as a layout in a connected window asks for a
@@ -1014,6 +1114,12 @@ func (a *app) openOnFor(host, command, dir string, cols, rows int) (session.Sess
 // that machine starts it: whether it can start elsewhere is not known
 // here.
 func (a *app) openInFor(host, command, dir string, cols, rows int) (session.Session, serve.Attached, error) {
+	return a.openInFrom(nil, host, command, dir, cols, rows)
+}
+
+// openInFrom is openInFor for the kakel signed in with from, nil for
+// none known.
+func (a *app) openInFrom(from ssh.PublicKey, host, command, dir string, cols, rows int) (session.Session, serve.Attached, error) {
 	if dir != "" && host == "" {
 		here, err := onApp(a, func() (string, error) { return a.newShellPath(dir, pathSep == `\`), nil })
 		if err != nil {
@@ -1024,7 +1130,7 @@ func (a *app) openInFor(host, command, dir string, cols, rows int) (session.Sess
 			return nil, serve.Attached{}, serve.ErrNoFolder
 		}
 	}
-	return a.openOnHow(host, command, dir, true, cols, rows)
+	return a.openOnHow(from, host, command, dir, true, cols, rows)
 }
 
 // newShellPath is folder dir, as a shell said it, as this computer names
@@ -1053,15 +1159,24 @@ func (a *app) closeOpenedFor(what serve.Attached) error {
 	return err
 }
 
-// openOnHow is openOnFor, and with in, openInFor, its folder found.
-func (a *app) openOnHow(host, command, dir string, in bool, cols, rows int) (session.Session, serve.Attached, error) {
+// openOnHow is openOnFor, and with in, openInFor, its folder found,
+// for the kakel signed in with from, nil for none known.
+func (a *app) openOnHow(from ssh.PublicKey, host, command, dir string, in bool, cols, rows int) (session.Session, serve.Attached, error) {
 	type result struct {
 		id  string
 		err error
 	}
 	done := make(chan result, 1)
-	then := func(id string, err error) { done <- result{id, err} }
+	// Noted as opened for the other kakel as it is placed, on the program's goroutine, before anything settles
+	// where it goes: one opened while no window shows here stays off this screen (#577)
+	then := func(id string, err error) {
+		if err == nil && id != "" {
+			a.noteOpenedFor(id, from)
+		}
+		done <- result{id, err}
+	}
 	_, err := onApp(a, func() (struct{}, error) {
+		defer a.openingFor(from)()
 		machine, err := a.servedMachine(host)
 		if err != nil {
 			return struct{}{}, err
@@ -1094,7 +1209,7 @@ func (a *app) openOnHow(host, command, dir string, in bool, cols, rows int) (ses
 		if t == nil {
 			return nil, errors.New("it closed here before it could be shown")
 		}
-		a.openedFor[got.id] = true
+		a.noteOpenedFor(got.id, from)
 		return a.watchPane(t, cols, rows, true)
 	})
 	if err != nil {
@@ -1107,6 +1222,11 @@ func (a *app) openOnHow(host, command, dir string, in bool, cols, rows int) (ses
 // for a tunnel a connected window holds: from this machine for host "",
 // or over the connection to a server connected here.
 func (a *app) dialFor(ctx context.Context, host, addr string) (net.Conn, error) {
+	if rec, ok := strings.CutPrefix(host, shownDialPrefix); ok {
+		// A machine this kakel shows its network: the address it saved,
+		// whatever the asker names.
+		return a.dialShown(ctx, rec)
+	}
 	conn, err := onApp(a, func() (*remote.Conn, error) {
 		machine, err := a.servedMachine(host)
 		if err != nil || machine == machines.Local {
@@ -1159,7 +1279,10 @@ func (a *app) disconnectFor(c *serve.Client, host string) error {
 		if err := a.disconnect(machine); err != nil {
 			return struct{}{}, err
 		}
-		a.notify(c.Name+" disconnected "+a.machines.Name(machine), "Asked from the kakel connected from "+c.Addr+".", "")
+		called := a.machines.Name(machine)
+		a.onceNamed([]string{a.clientKakel(c)}, func() {
+			a.notify(a.clientListed(c)+" disconnected "+called, "Asked from the kakel connected from "+a.clientFrom(c)+".", "")
+		})
 		return struct{}{}, nil
 	})
 	return err
@@ -1418,6 +1541,8 @@ func (a *app) offerToServeAgain() {
 	}
 	said := port + ", listening on " + where
 	switch {
+	case s.NoPort && !s.RelayOn:
+		said = "for your network's computers"
 	case s.RelayOn && s.NoPort:
 		said = "through the relay " + s.RelayHost + ", as " + s.Code
 	case s.RelayOn:
@@ -1461,6 +1586,9 @@ func (a *app) servedWhere() string {
 	}
 	if rl := a.serving.relay; rl != nil {
 		where = append(where, rl.Addr().String())
+	}
+	if a.net.way != nil {
+		where = append(where, "your network")
 	}
 	return strings.Join(where, " and ")
 }
@@ -1520,6 +1648,8 @@ func (a *app) keepRelayCode(code, token string) (string, string, error) {
 		return "", "", fmt.Errorf("keep the code on the relay: %w", err)
 	}
 	a.serving.code, a.serving.token = code, token
+	// Your kakels find a kakel saved by its code by the code's hash.
+	a.netTellServed()
 	return code, token, nil
 }
 
@@ -1691,3 +1821,27 @@ func (id notOpenHere) Error() string {
 }
 
 func (notOpenHere) Is(target error) bool { return target == serve.ErrNotOpen }
+
+// serveAgain turns Everything on as it was when kakel last closed: at once as
+// the user said to, or after asking. Where only the network's own computers come
+// in, as its user chose, there is nothing to ask.
+func (a *app) serveAgain() {
+	last := a.servedLast()
+	if a.net.unread != "" && last.NoPort && !last.Relay {
+		// Its network is on its way (networkOpenAgain).
+		return
+	}
+	switch a.settings.ServeAtStart() {
+	case settings.ServeNever:
+		return
+	case settings.ServeAlways:
+	default:
+		if !last.NoPort || last.Relay || !a.netServes() {
+			go a.offerToServeAgain()
+			return
+		}
+	}
+	if err := a.startServing(last); err != nil {
+		a.failed("Couldn't turn on "+settings.EverythingShare, err.Error())
+	}
+}

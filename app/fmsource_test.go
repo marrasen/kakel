@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/marrasen/gunim/filemanager"
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/jobs"
 	"github.com/marrasen/kakel/vfs"
 )
@@ -23,7 +24,7 @@ func runOp(t *testing.T, op jobs.Op) error {
 // A copy job reads a transfer's items through the file manager's files,
 // as it does those of an archive, folders and all.
 func TestACopyReadsThroughTheFileManager(t *testing.T) {
-	from, into := t.TempDir(), t.TempDir()
+	from, into := testhome.Dir(t), testhome.Dir(t)
 	if err := os.MkdirAll(filepath.Join(from, "sub"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +44,7 @@ func TestACopyReadsThroughTheFileManager(t *testing.T) {
 // Nothing is taken from where the items come from: a move fails, and
 // leaves them there.
 func TestNothingIsTakenFromTheFileManagersFiles(t *testing.T) {
-	from, into := t.TempDir(), t.TempDir()
+	from, into := testhome.Dir(t), testhome.Dir(t)
 	if err := os.WriteFile(filepath.Join(from, "a.txt"), []byte("a"), 0o644); err != nil {
 		t.Fatal(err)
 	}

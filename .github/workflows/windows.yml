@@ -1,11 +1,15 @@
 # The suite on Windows, on demand.
 #
-# Checks runs on Linux alone, and the release runs the suite on Windows
-# too, which is late to learn of a difference there: the tag is pushed.
+# Checks runs on Linux alone, and the release and Nightly run the suite on
+# Windows too, which is late to learn of a difference there.
 # This runs it on Windows when asked, before a release or after a
 # change that may behave otherwise there:
 #
 #   gh workflow run windows.yml --ref main
+#
+# Once for a branch, when it is done and Checks is green, and again only for
+# a fix of what it found. It takes longer than Checks, so running it at
+# every push has every push wait for it.
 name: Windows
 
 on:
@@ -13,17 +17,29 @@ on:
 
 permissions:
   contents: read
+  # For the tests' part from-nothing, which asks GitHub about issues.
+  issues: read
 
 jobs:
   test:
-    name: Test on windows-latest
+    name: Test
+    uses: ./.github/workflows/tests.yml
+    with:
+      os: windows-latest
+
+  # How fast QUIC to a hub is on Windows, whose sockets are others than
+  # Linux's. It fails on no number: read them in its log.
+  hub-speed:
+    name: Hub speed
     runs-on: windows-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-
-      - uses: actions/setup-go@v5
+      - uses: ./.github/actions/go
         with:
-          go-version-file: go.mod
-
-      - name: Test
-        run: go test ./...
+          name: network
+      - name: Measure
+        shell: bash
+        env:
+          KAKEL_HUB_SPEED: 1
+        run: go test ./relay -count=1 -v -timeout 15m -run 'TestHubSpeed$'

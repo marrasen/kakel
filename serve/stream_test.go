@@ -116,15 +116,29 @@ func TestWhatIsTakenMakesRoom(t *testing.T) {
 	var out recording
 	go func() { _ = s.run(&out) }()
 	defer s.stop()
-	within(t, "the first", time.Second, func() bool { return out.n() > 0 })
+	within(t, "the first", 20*time.Second, func() bool { return out.n() > 0 })
+	// most is the highest that how much may be on its way has been. A trip
+	// shorter than any before lowers it, at times below what is on its way:
+	// what went before then is not called back.
+	most := 0
+	look := func() (onWay, room int) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		most = max(most, s.mostLocked())
+		return s.onWay, s.roomLocked()
+	}
 	for range 20 {
 		was := out.n()
+		look()
 		s.taken(tookEvery)
-		within(t, "more being sent", time.Second, func() bool { return out.n() > was })
-		s.mu.Lock()
-		onWay, most := s.onWay, s.mostLocked()
-		s.mu.Unlock()
-		if onWay > most {
+		within(t, "more being sent", 20*time.Second, func() bool {
+			// With no room yet, the client goes on taking, as it does.
+			if _, room := look(); room == 0 {
+				s.taken(tookEvery)
+			}
+			return out.n() > was
+		})
+		if onWay, _ := look(); onWay > most {
 			t.Fatalf("%d bytes on their way, over the %d that may be", onWay, most)
 		}
 	}
@@ -222,15 +236,23 @@ func TestTheScreenLeftIsSentOnce(t *testing.T) {
 		return s.stale
 	})
 	flood.ended.Store(true)
-	s.taken(out.n())
-	select {
-	case err := <-ran:
-		if err != nil {
-			t.Fatal(err)
+	// The client goes on saying what it took: some may be on its way yet.
+	took := 0
+	within(t, "the stream to end", 5*time.Second, func() bool {
+		if n := out.n(); n > took {
+			s.taken(n - took)
+			took = n
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the stream never ended")
-	}
+		select {
+		case err := <-ran:
+			if err != nil {
+				t.Fatal(err)
+			}
+			return true
+		default:
+			return false
+		}
+	})
 	out.mu.Lock()
 	defer out.mu.Unlock()
 	if n := bytes.Count(out.got, []byte(endingScreen)); n != 1 {

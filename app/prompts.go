@@ -35,7 +35,7 @@ type promptState struct {
 // can open, and otherwise in the window in front.
 func (a *app) pose(q Ask) {
 	q.win = a.frontID()
-	q.alone = a.openPrompt != nil
+	q.alone = a.openPrompt != nil && !q.Stays
 	a.st.Asks = append(a.st.Asks, q)
 }
 

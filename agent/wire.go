@@ -5,6 +5,10 @@ package agent
 // One JSON object per line, each way. A line is a whole request or a
 // whole answer, so neither end has to frame anything: this carries a few
 // short messages about a screen, not a stream of a program's output.
+//
+// A kakel between an agent and the kakel with its panes reads each and
+// writes it again (far.go), so a field only the two at the ends know is
+// lost on the way: nothing may depend on one getting through.
 type ask struct {
 	// Do is what is wanted: "hello", "use", "panes", "read", "output",
 	// "send", "wait", "restart" or "open".

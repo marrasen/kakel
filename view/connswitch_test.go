@@ -21,6 +21,8 @@ func chipStage(t *testing.T, st app.State) (*Window, func(m machines.ID)) {
 	publish(st)
 	settle()
 	drain()
+	// The cards came in, moving their switches
+	waitOutHold()
 	click := func(m machines.ID) {
 		t.Helper()
 		c, ok := win.cards.cards[m]
@@ -175,13 +177,17 @@ func TestTheMachinesPaneGoesAtOnceWithItsTab(t *testing.T) {
 	st := shotsState()
 	publish(st)
 	settle()
+	here := win.cards.heads[groupHere]
+	if here == nil {
+		t.Fatal("no THIS COMPUTER heading")
+	}
 	next := st
 	next.Panes = append(slices.Clone(st.Panes), app.Pane{ID: "mp", Title: "web", Kind: app.KindMachine, Machine: "s1"})
 	next.Layout, next.Focus = boxLayout(&app.Box{Pane: "mp"}), "mp"
 	publish(next)
 	for i := range 20 {
 		frames(1)
-		if b, ok := lastUI.Bounds(win.cards.grid.titles[0]); ok && b.Size().W > 0 && b.Size().H > 0 {
+		if b, ok := lastUI.Bounds(here); ok && b.Size().W > 0 && b.Size().H > 0 {
 			t.Fatalf("frame %d after the switch, THIS COMPUTER still stands at %v", i, b)
 		}
 	}

@@ -684,6 +684,16 @@ func fastClock(t *testing.T) (ahead func(time.Duration)) {
 	return func(d time.Duration) { by.Add(int64(d)) }
 }
 
+// stoppedClock has the page's clock stand still from now, but for as much as
+// the function it returns moves it on.
+func stoppedClock(t *testing.T) (on func(time.Duration)) {
+	var by atomic.Int64
+	at, was := time.Now(), clock
+	clock = func() time.Time { return at.Add(time.Duration(by.Load())) }
+	t.Cleanup(func() { clock = was })
+	return func(d time.Duration) { by.Add(int64(d)) }
+}
+
 // kept is a window whose host keeps the share for a guest away as long
 // as keep.
 func kept(keep time.Duration) guestconn.View {
@@ -847,9 +857,11 @@ func TestUseHere(t *testing.T) {
 }
 
 // A wake has a dial that has had its time give way to another, and lets a
-// new one be.
+// new one be. The page's clock stands still, so that a wake at once is one
+// however long the test takes to send it.
 func TestAWakeLetsGoOfADeadDial(t *testing.T) {
 	quick(t)
+	on := stoppedClock(t)
 	s := newFake(in("p1"))
 	var hung atomic.Int32
 	c := newCourse(t, true, func(cfg *Config) {
@@ -875,7 +887,7 @@ func TestAWakeLetsGoOfADeadDial(t *testing.T) {
 		t.Errorf("a wake at once dialled %d times", n)
 	}
 	c.then(newFake(in("p1")))
-	time.Sleep(paces.stuck)
+	on(paces.stuck)
 	c.wake <- struct{}{}
 	c.until("back", func() bool { return !c.state().Lost })
 	n := c.dials()

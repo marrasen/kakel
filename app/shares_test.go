@@ -4,7 +4,6 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"io"
-	"net"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -16,6 +15,8 @@ import (
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/marrasen/kakel/internal/testhome"
+	"github.com/marrasen/kakel/internal/testport"
 	"github.com/marrasen/kakel/relay"
 	"github.com/marrasen/kakel/serve"
 	"github.com/marrasen/kakel/settings"
@@ -26,12 +27,12 @@ import (
 func shareApp(t *testing.T) (*app, ssh.Signer) {
 	t.Helper()
 	a, _ := agentApp(t)
-	set, err := settings.Load(t.TempDir() + "/settings.json")
+	set, err := settings.Load(testhome.Dir(t) + "/settings.json")
 	if err != nil {
 		t.Fatal(err)
 	}
 	a.settings = set
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	a.serving.hostKey, a.serving.allowed = filepath.Join(dir, "host_key"), filepath.Join(dir, "authorized_keys")
 	_, priv, _ := ed25519.GenerateKey(rand.Reader)
 	signer, err := ssh.NewSignerFromKey(priv)
@@ -155,7 +156,7 @@ func TestAddingAKeyToRemoteAccessLetsItIn(t *testing.T) {
 	if _, err := serve.Allow(a.serving.allowed, authorizedLine(owner.PublicKey(), "owner")); err != nil {
 		t.Fatal(err)
 	}
-	a.handle(StartServing{Port: "0"})
+	a.handle(StartServing{Port: strconv.Itoa(testport.TCP(t))})
 	if a.serving.server == nil {
 		t.Fatalf("remote access did not start: %+v", a.st.Notices)
 	}
@@ -368,7 +369,7 @@ func TestAtStartEveryShareIsOnAgain(t *testing.T) {
 	picked := portShare(t, a, "Pairing", bob)
 	folders := portShare(t, a, "Folders", newSigner(t))
 	a.handle(EditShare{ID: folders, Edit: func(sh *settings.Share) {
-		sh.What.Items = []settings.ShareItem{{Kind: settings.ItemFolder, Path: t.TempDir()}}
+		sh.What.Items = []settings.ShareItem{{Kind: settings.ItemFolder, Path: testhome.Dir(t)}}
 	}})
 	// As the last run closed: the shares on, then kakel gone.
 	a.stopSharesServer()
@@ -396,7 +397,7 @@ func TestAtStartEveryShareIsOnAgain(t *testing.T) {
 func TestASharesFolderReachesItsPeopleThroughItsPort(t *testing.T) {
 	a, bob := shareApp(t)
 	id := portShare(t, a, "Folders", bob)
-	dir := filepath.Join(t.TempDir(), "Shared")
+	dir := filepath.Join(testhome.Dir(t), "Shared")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -519,12 +520,9 @@ func TestOffIsAPauseForASavedShare(t *testing.T) {
 	shares := a.settings.Shares()
 	id := shares[len(shares)-1].ID
 	a.handle(AddPerson{Text: authorizedLine(bob.PublicKey(), "bob"), Share: id})
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := l.Addr().(*net.TCPAddr).Port
-	_ = l.Close()
+	// The share listens on it, stops and listens on it again: a port the
+	// system hands out to nobody by itself meanwhile.
+	port := testport.TCP(t)
 	win, _ := a.paneWin(a.st.Panes[0].ID)
 	a.handle(EditShare{ID: id, Edit: func(sh *settings.Share) {
 		sh.Where = settings.ShareWhere{OnPort: true, Port: &port, Reach: settings.ReachHere}

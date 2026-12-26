@@ -87,6 +87,11 @@ func (v *Vault) AddPassphrase(pass string) error {
 	if strings.TrimSpace(pass) == "" {
 		return errors.New("secrets: a passphrase needs something in it")
 	}
+	done, err := v.lockFiles()
+	if err != nil {
+		return err
+	}
+	defer done()
 	v.refresh()
 	v.touch()
 	if slices.ContainsFunc(v.file.Slots, func(s slot) bool {
@@ -186,14 +191,9 @@ func (v *Vault) UnlockWith(pass string) error {
 			// being asked which.
 			continue
 		}
-		if err := v.readContents(data); err != nil {
-			wipe(data)
-			// The contents are one sealed blob every slot shares, so
-			// another slot will not read them either.
-			return err
-		}
-		v.data = data
-		return nil
+		// The contents are one sealed blob every slot shares, so
+		// another will not read them either: this is the answer.
+		return v.openWith(data)
 	}
 	if !took {
 		return ErrNoPassphrase

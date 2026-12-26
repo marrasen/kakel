@@ -23,6 +23,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/marrasen/kakel/internal/unhurried"
 )
 
 // link is os.Link, a variable so a test can be a filesystem without hard
@@ -35,12 +37,28 @@ var link = os.Link
 // so an empty file there is only ever a claim.
 var StaleClaim = 10 * time.Second
 
+// Step is asked before each change of a file here, with its name, and does
+// nothing. A test sets it as it starts, to have a process stop between two
+// writes: whatever it says goes back to the caller, and the file stays.
+var Step = func(path string) error { return nil }
+
+// Remove is os.Remove, with Step.
+func Remove(path string) error {
+	if err := Step(path); err != nil {
+		return err
+	}
+	return os.Remove(path)
+}
+
 // Write puts body at path with the mode given, when nothing is at path.
 // When something is, it writes nothing and returns an error that is
 // fs.ErrExist.
 //
 // The directory must exist already.
 func Write(path string, body []byte, perm fs.FileMode) error {
+	if err := Step(path); err != nil {
+		return err
+	}
 	clearStaleClaim(path)
 	tmp, err := writeBeside(path, body, perm)
 	if err != nil {
@@ -82,6 +100,17 @@ func Write(path string, body []byte, perm fs.FileMode) error {
 			errors.Join(err, os.Remove(tmp), os.Remove(path)))
 	}
 	return nil
+}
+
+// Replace puts body at path in place of what is there, whole: the one or
+// the other is there after a crash. What is there may be open elsewhere for
+// a moment (Rename).
+func Replace(path string, body []byte, perm fs.FileMode) error {
+	r, err := Prepare(path, body, perm)
+	if err != nil {
+		return err
+	}
+	return r.Put()
 }
 
 // IsClaim reports whether the file at path is an empty one, which Write
@@ -138,7 +167,7 @@ func writeBeside(path string, body []byte, perm fs.FileMode) (string, error) {
 	}
 	// Flushed before it takes the name, or a machine that stopped here
 	// would leave the name holding an empty file.
-	if err := f.Sync(); err != nil {
+	if err := unhurried.Sync(f); err != nil {
 		return fail(err)
 	}
 	if err := f.Chmod(perm); err != nil {
@@ -149,3 +178,34 @@ func writeBeside(path string, body []byte, perm fs.FileMode) (string, error) {
 	}
 	return tmp, nil
 }
+
+// Ready is a file written beside the one it is to replace, and flushed:
+// Put puts it in place, and Drop takes it away instead. Replace is the two
+// at once; Prepare and Put apart let a caller hold its readers off only as
+// long as the rename takes, and not while the disk writes.
+type Ready struct {
+	tmp, path string
+}
+
+// Prepare writes body beside path, as Replace does before its rename.
+func Prepare(path string, body []byte, perm fs.FileMode) (*Ready, error) {
+	if err := Step(path); err != nil {
+		return nil, err
+	}
+	tmp, err := writeBeside(path, body, perm)
+	if err != nil {
+		return nil, err
+	}
+	return &Ready{tmp: tmp, path: path}, nil
+}
+
+// Put puts the file in place of what is at its path (Rename).
+func (r *Ready) Put() error {
+	if err := Rename(r.tmp, r.path); err != nil {
+		return fmt.Errorf("write %s: %w", r.path, errors.Join(err, os.Remove(r.tmp)))
+	}
+	return nil
+}
+
+// Drop takes the file away, unput.
+func (r *Ready) Drop() { _ = os.Remove(r.tmp) }

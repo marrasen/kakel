@@ -3,6 +3,7 @@ package app
 import (
 	"testing"
 
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/settings"
 )
 
@@ -10,7 +11,7 @@ import (
 // windows, and tells the sounds; a kakel that never chose has the
 // defaults.
 func TestSavedSettingsAreKeptShownAndHeard(t *testing.T) {
-	set, err := settings.Load(t.TempDir() + "/settings.json")
+	set, err := settings.Load(testhome.Dir(t) + "/settings.json")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,8 +1,6 @@
 package app
 
 import (
-	"errors"
-
 	"github.com/marrasen/kakel/machines"
 )
 
@@ -39,7 +37,14 @@ func (a *app) dialInPlace(machine machines.ID, then func(error)) error {
 // errNotListed refuses to connect to name, a server no longer on the
 // list.
 func errNotListed(name string) error {
-	return errors.New(name + " is not in the server list any more, so there is nothing to connect to")
+	return notListedError(name)
+}
+
+// notListedError is the error errNotListed gives, for the server it names.
+type notListedError string
+
+func (e notListedError) Error() string {
+	return string(e) + " is not in the server list any more, so there is nothing to connect to"
 }
 
 // dialAgainHow is dialAgain, quiet for a file manager window.

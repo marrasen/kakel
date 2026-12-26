@@ -19,9 +19,20 @@ Releases are driven by a tag. Everything else is done by CI.
    git push origin v0.1.0
    ```
 
-4. CI runs the suite on Windows and on Linux. Only if both pass does it
-   build the binaries, and put them on a GitHub release with the notes
-   from the changelog.
+4. CI runs the suite on Windows and on Linux, on amd64 and arm64. It
+   installs the Linux programs with `install.sh` in a clean container on
+   each processor, and starts `kakel -serve` there
+   (`.github/try-release.sh`). Only if all of it passes does it build the
+   binaries, and put them on a GitHub release with the notes from the
+   changelog.
+
+To try all of that with nothing published, run the workflow by hand. It
+builds and signs a `v0.0.0-rc.1`, makes no tag or release, and throws
+what it signed away:
+
+```
+gh workflow run release.yml --ref <branch>
+```
 
 ## Betas
 
@@ -48,10 +59,13 @@ true.
 
 - `kakel_vX.Y.Z_windows_amd64.zip`
 - `kakel_vX.Y.Z_linux_amd64.tar.gz`
+- `kakel_vX.Y.Z_linux_arm64.tar.gz`, from the first release after
+  v0.12.2-beta.31
 - `SHA256SUMS`
 - `SHA256SUMS.sig`, the signature of `SHA256SUMS`
 
-Keep those names. `install.ps1`, `install.sh` and kakel's own updates
+Keep those names. Every kakel looks for the one whole name of its own
+system and processor, so a file for another one changes nothing for it. `install.ps1`, `install.sh` and kakel's own updates
 find the archive by them, and check it against `SHA256SUMS`. An
 installed kakel runs an update only when `SHA256SUMS.sig` matches the
 public key in `internal/build/build.go`. An
@@ -87,7 +101,7 @@ Then replace the secret with `gh secret set GUNIM_SIGN_KEY < new.key`.
 
 ### The web client's signature
 
-Both programs hold the web client that the guests of a shared window
+Every program holds the web client that the guests of a shared window
 open. A relay takes it only with a
 signature by the release key. CI makes that signature as it builds, from
 the same secret. By hand, give both commands the key:
@@ -135,7 +149,7 @@ client alone, whenever it is set. Tell whoever runs a relay to update it.
 ## What is not automated
 
 - **macOS.** There is no build and no runner.
-- **arm64.** Both releases are amd64.
-- **Code signing.** Neither binary carries an Authenticode signature,
+- **Windows on arm64.** It has no release of its own.
+- **Code signing.** No binary carries an Authenticode signature,
   so Windows will warn about an unknown publisher. The signature above
   is only for kakel's own updates.

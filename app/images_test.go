@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/marrasen/kakel/internal/sessiontest"
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/screen"
 
 	"github.com/marrasen/gunim/geom"
@@ -33,7 +34,7 @@ func onClipboard(t *testing.T, img image.Image) {
 // which prints out and whose typing is recorded.
 func localPane(t *testing.T, out string, argv ...string) (*app, *sessiontest.Printed) {
 	t.Helper()
-	t.Setenv("TMPDIR", t.TempDir())
+	t.Setenv("TMPDIR", testhome.Dir(t))
 	w := gunimtest.New(t, geom.Sz(400, 300), nil)
 	a := newApp(w.Client(), screen.NewShells())
 	a.ctx = t.Context()
@@ -105,7 +106,7 @@ func TestAnEmptyClipboardPastesNothing(t *testing.T) {
 func connectedWindows(t *testing.T) (a, b *app) {
 	t.Helper()
 	a, _ = agentApp(t)
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	a.serving.hostKey, a.serving.allowed = filepath.Join(dir, "host_key"), filepath.Join(dir, "authorized_keys")
 	b, keyFile := clientOf(t, a)
 	b.handle(ConnectWindow{Addr: a.st.Serving.Addr, KeyFile: keyFile})
@@ -147,8 +148,8 @@ func TestAnImageGoesOnTheClipboardOfTheWindowItIsPastedInto(t *testing.T) {
 		if len(b.st.Notices) > 0 {
 			t.Fatalf("pasting as a file said %+v", b.st.Notices)
 		}
-		// The path wraps at the screen's edge, so its end is looked for.
-		return strings.Contains(a.terminal(there).Text(), ".png")
+		// The folders before it differ from run to run: its end is looked for.
+		return strings.Contains(unwrapped(a.terminal(there)), ".png")
 	})
 }
 
@@ -157,7 +158,7 @@ func TestAnImageGoesOnTheClipboardOfTheWindowItIsPastedInto(t *testing.T) {
 // and its files are that server's.
 func TestAPaneOnAServerAWindowReachedWorksOnThatServer(t *testing.T) {
 	// The test server's files start in the folder the test runs in.
-	far := t.TempDir()
+	far := testhome.Dir(t)
 	t.Chdir(far)
 	_, conn, _ := tunnelApp(t)
 	a, b := connectedWindows(t)
@@ -191,7 +192,7 @@ func TestAPaneOnAServerAWindowReachedWorksOnThatServer(t *testing.T) {
 		if len(b.st.Notices) > 0 {
 			t.Fatalf("pasting said %+v", b.st.Notices)
 		}
-		return strings.Contains(a.terminal(onSrv).Text(), ".png")
+		return strings.Contains(unwrapped(a.terminal(onSrv)), ".png")
 	})
 	ents, err := os.ReadDir(filepath.Join(far, pasted.DirName))
 	if err != nil || len(ents) != 1 {
@@ -256,4 +257,10 @@ func TestAnImageOnItsWayIsSaid(t *testing.T) {
 	}
 	close(landed)
 	pumpBoth(t, a, b, "the status to clear", func() bool { return b.st.Status == "" })
+}
+
+// unwrapped is the text on a screen with its lines joined, as a path
+// may wrap at the screen's edge in the middle of what is looked for.
+func unwrapped(term interface{ Text() string }) string {
+	return strings.ReplaceAll(term.Text(), "\n", "")
 }

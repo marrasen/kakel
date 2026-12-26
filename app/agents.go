@@ -8,18 +8,21 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/marrasen/kakel/agent"
 	"github.com/marrasen/kakel/agenthost"
 	"github.com/marrasen/kakel/agentterm"
 	"github.com/marrasen/kakel/machines"
+	"github.com/marrasen/kakel/serve"
 	"github.com/marrasen/kakel/settings"
 	"github.com/marrasen/kakel/ui"
 	uiterm "github.com/marrasen/kakel/ui/term"
 )
 
-// Share with Agent: panes shared with an AI agent on this computer.
+// Share with Agent: panes shared with an AI agent on this computer, or
+// on another of your kakels the user ticks (agentoffer.go).
 // There may be as many agent shares as the user likes, each a saved
 // share (settings.Share.ForAgent) with its own panes, what each pane
 // allows, and its own code. Share with Agent… makes a new one each time.
@@ -58,6 +61,9 @@ type Share struct {
 	Panes   []SharedPane
 	// Host is the agent program the prompt is written for.
 	Host string
+	// Kakels are the other kakels of the network, with whether an agent
+	// there may use the share.
+	Kakels []ShareKakel
 }
 
 // AgentShare is the agent share with id, or with id "" the first; and
@@ -145,14 +151,27 @@ type (
 	}
 	// CopyAgentPrompt puts the prompt that hands the share to an agent
 	// program on the clipboard, and CopyAgentSetup the line that adds
-	// the MCP server to it.
-	CopyAgentPrompt struct{ Share, Host string }
-	CopyAgentSetup  struct{ Share, Host string }
+	// the MCP server to it. Kakel is where the agent runs, by device ID,
+	// "" for this computer.
+	CopyAgentPrompt struct{ Share, Host, Kakel string }
+	CopyAgentSetup  struct{ Share, Host, Kakel string }
 )
 
 // agents is the program's side of the agent shares.
 type agents struct {
 	server *agent.Server
+	// live is server, for other goroutines to read.
+	live atomic.Pointer[agent.Server]
+	// proof is the key server proves itself with, in the port file.
+	proof []byte
+	// hosts says another kakel offered its agent shares to the agents
+	// here, so this one listens for them until it leaves the network.
+	hosts bool
+	// offers are the kakels this one offers its agent shares to, by
+	// device ID, and places where an agent on each runs, kept for the
+	// setup once it was offered a share in this run.
+	offers map[string]*agentReach
+	places map[string]serve.AgentPlace
 	// shares are the agent shares this run has used, by saved id.
 	shares map[string]*share
 	// opening counts the opens on their way, by the pane the user
@@ -177,8 +196,10 @@ type share struct {
 	panes map[string]*handover
 	// made orders the shares made without settings.
 	made uint64
-	// working counts the agents connected to it.
-	working int
+	// working counts the agents connected to it, and workingOn those on
+	// another kakel, by its device ID.
+	working   int
+	workingOn map[string]int
 }
 
 // handover is one pane in a share, and what the agent has done there.
@@ -199,6 +220,10 @@ type handover struct {
 	may   settings.AgentMay
 	// from is the pane this one was opened from, by the agent.
 	from *handover
+	// ask is the last thing an agent asked the user for here, and askFrom
+	// the kakel it ran at, "" for this computer.
+	ask     *uiterm.SecretAsk
+	askFrom string
 }
 
 func (h *handover) name() string {
@@ -376,6 +401,12 @@ func (a *app) newAgentShare(pane string) error {
 	key := a.unusedAgentShare()
 	switch {
 	case key != "":
+		// A new share, as the user sees it: ticked for no kakel.
+		if saved, _ := a.settings.Share(key); len(saved.Kakels) > 0 {
+			if err := a.settings.EditShare(key, func(sh *settings.Share) { sh.Kakels, sh.KakelsFor = nil, "" }); err != nil {
+				return err
+			}
+		}
 	case a.settings != nil:
 		saved, err := a.settings.AddAgentShare()
 		if err != nil {
@@ -427,9 +458,21 @@ func (a *app) unusedAgentShare() string {
 	return ""
 }
 
-// listenForAgents starts listening, once.
+// listenForAgents starts listening, once. Listening already, it puts the
+// port file back where another kakel with the same settings replaced it
+// or took it away.
 func (a *app) listenForAgents() error {
-	if a.agents.server != nil {
+	if s := a.agents.server; s != nil {
+		if agentsFind(s) {
+			return nil
+		}
+		dir, err := settings.Dir()
+		if err == nil {
+			err = agent.KeepPort(dir, s.Port(), a.agents.proof)
+		}
+		if err != nil {
+			return fmt.Errorf("agents could not be told where kakel is: %w", err)
+		}
 		return nil
 	}
 	// New each run, so a port file left by a kakel that crashed proves
@@ -440,18 +483,19 @@ func (a *app) listenForAgents() error {
 	}
 	s, err := agent.Listen(agent.Config{
 		Key:     key,
-		Window:  agentWindow{a},
+		Window:  agentWindow{a: a},
+		Far:     a.farAgent,
 		OnError: func(err error) { a.events <- func() { a.failed("Couldn't share with the agent", err.Error()) } },
-		OnUse:   func(id uint64) { a.events <- func() { a.markAgent(id, 1) } },
-		OnGone: func(id uint64) {
-			a.events <- func() {
+		OnUse:   func(id uint64, from string) { a.events <- func() { a.markAgent(id, from, 1) } },
+		OnGone: func(id uint64, from string) {
+			a.postAside(func() {
 				// Said only for a share still on: turning a share off
 				// hangs up on its agents too, and they did not leave.
 				if sh := a.agents.byID(id); sh != nil && sh.on {
-					log.Printf("Agent disconnected from %s", a.agentName(sh))
+					log.Printf("%s disconnected from %s", a.agentOn(from), a.agentName(sh))
 				}
-				a.markAgent(id, -1)
-			}
+				a.markAgent(id, from, -1)
+			})
 		},
 	})
 	if err != nil {
@@ -465,8 +509,30 @@ func (a *app) listenForAgents() error {
 	if err != nil {
 		return errors.Join(fmt.Errorf("agents could not be told where kakel is: %w", err), s.Close())
 	}
-	a.agents.server = s
+	a.agents.server, a.agents.proof = s, key
+	a.agents.live.Store(s)
 	return nil
+}
+
+// agentsFind reports whether the port file leads agents to s.
+func agentsFind(s *agent.Server) bool {
+	dir, err := settings.Dir()
+	if err != nil {
+		return false
+	}
+	port, err := agent.PortIn(dir)
+	return err == nil && port == s.Port()
+}
+
+// postAside runs f on the program's goroutine, after what is asked of it
+// already, and never waits: it may be called on that goroutine, which
+// would wait on itself for room once the queue is full.
+func (a *app) postAside(f func()) {
+	select {
+	case a.events <- f:
+	default:
+		go a.toLoop(f)
+	}
 }
 
 // stopListening stops listening for agents, and takes the port file
@@ -477,6 +543,7 @@ func (a *app) stopListening() error {
 		return nil
 	}
 	a.agents.server = nil
+	a.agents.live.Store(nil)
 	err := s.Close()
 	if dir, derr := settings.Dir(); derr == nil {
 		err = errors.Join(err, agent.DropPort(dir, s.Port()))
@@ -487,6 +554,7 @@ func (a *app) stopListening() error {
 // leaveAgents stops listening as kakel closes, and leaves the agent
 // shares as they are saved: on as kakel closes, on as it starts.
 func (a *app) leaveAgents() {
+	a.dropOffers()
 	if err := a.stopListening(); err != nil {
 		log.Printf("agents: %v", err)
 	}
@@ -501,10 +569,14 @@ func (a *app) newAgentCode(sh *share) error {
 		return err
 	}
 	a.newAgentID(sh)
+	kakels := a.ticked(sh)
 	sh.code = code
 	if a.settings != nil {
 		if _, ok := a.settings.Share(sh.key); ok {
 			a.keep("the agent share's code", a.keepShareCode(sh.key, shareCode{Code: code}))
+			if len(kakels) > 0 {
+				a.keep("the kakels of the agent share", a.settings.EditShare(sh.key, func(saved *settings.Share) { saved.KakelsFor = kakelsFor(code) }))
+			}
 		}
 	}
 	return nil
@@ -517,7 +589,7 @@ func (a *app) newAgentID(sh *share) {
 		a.agents.server.HangUp(sh.id)
 	}
 	a.agents.next++
-	sh.id, sh.working = a.agents.next, 0
+	sh.id, sh.working, sh.workingOn = a.agents.next, 0, nil
 }
 
 // turnAgentOn turns agent share sh on: by the code it had, or a new one
@@ -539,6 +611,7 @@ func (a *app) turnAgentOn(sh *share) error {
 	}
 	sh.on = true
 	a.keepAgentOn(sh)
+	a.agentsOffer()
 	log.Printf("%s is on", a.agentName(sh))
 	return nil
 }
@@ -588,11 +661,12 @@ func (a *app) turnAgentOff(sh *share) {
 	if a.agents.server != nil {
 		a.agents.server.HangUp(sh.id)
 	}
-	sh.working = 0
+	sh.working, sh.workingOn = 0, nil
 	for id := range sh.panes {
 		a.endAskIfLast(id)
 	}
 	a.keepAgentOn(sh)
+	a.agentsOffer()
 	log.Printf("%s is off", a.agentName(sh))
 }
 
@@ -623,6 +697,7 @@ func (a *app) newAgentShareCode(key string) error {
 	if err := a.newAgentCode(sh); err != nil {
 		return err
 	}
+	a.agentsOffer()
 	log.Printf("%s has a new code", a.agentName(sh))
 	a.showShare()
 	return nil
@@ -743,9 +818,10 @@ func (a *app) stopSharing() error {
 	return a.stopListeningIfDone()
 }
 
-// stopListeningIfDone stops listening once no agent share is on.
+// stopListeningIfDone stops listening once no agent share is on, here
+// or offered by another kakel.
 func (a *app) stopListeningIfDone() error {
-	if a.agentsOn() {
+	if a.agentsOn() || a.agents.hosts {
 		return nil
 	}
 	return a.stopListening()
@@ -761,13 +837,29 @@ func (a *app) agentsOn() bool {
 	return false
 }
 
-func (a *app) markAgent(id uint64, by int) {
+// agentOn is an agent on the kakel from, "" for this computer, in words.
+func (a *app) agentOn(from string) string {
+	if from == "" {
+		return "Agent"
+	}
+	return "Agent on " + a.netDeviceName(from)
+}
+
+func (a *app) markAgent(id uint64, from string, by int) {
 	if sh := a.agents.byID(id); sh != nil && sh.on {
 		if by > 0 {
 			// From the agent's first call, the share keeps its name.
 			a.freezeShareName(sh.key)
 		}
-		sh.working = max(sh.working+by, 0)
+		// One that leaves as it comes may be heard to leave first, so it
+		// is below none for a moment.
+		sh.working += by
+		if from != "" {
+			if sh.workingOn == nil {
+				sh.workingOn = map[string]int{}
+			}
+			sh.workingOn[from] += by
+		}
 		a.showShare()
 	}
 }
@@ -855,7 +947,8 @@ func cannotTick(kind string, watchOnly bool) string {
 // order of the windows, for the agent's page.
 func (a *app) agentOffer() []AgentWindow {
 	var out []AgentWindow
-	for _, w := range a.liveWins() {
+	// Not a window opened from afar: nobody here sees it, nor hands what is in it to an agent
+	for _, w := range a.shownWins() {
 		aw := AgentWindow{N: w.id, Title: "Window " + strconv.Itoa(w.id)}
 		if f := a.focusIn(w); f != "" {
 			if t := a.titleOf(f); t != "" {
@@ -892,9 +985,9 @@ func (a *app) showShare() {
 				name = saved.Name
 			}
 		}
-		s := Share{ID: key, Name: name, Host: host}
+		s := Share{ID: key, Name: name, Host: host, Kakels: a.shareKakels(key)}
 		if sh != nil {
-			s.On, s.Code, s.Working = sh.on, sh.code, sh.working
+			s.On, s.Code, s.Working = sh.on, sh.code, max(sh.working, 0)
 			hs := make([]*handover, 0, len(sh.panes))
 			for _, h := range sh.panes {
 				hs = append(hs, h)
@@ -905,7 +998,7 @@ func (a *app) showShare() {
 				switch {
 				case !sh.on:
 					note = "kept while the share is off"
-				case !h.given || sh.working == 0:
+				case !h.given || sh.working <= 0:
 				case sh.working == 1:
 					note = "an agent is working here"
 				default:
@@ -926,8 +1019,8 @@ func (a *app) showShare() {
 }
 
 // copyAgentPrompt puts on the clipboard the prompt that gives an agent
-// program the agent share with saved id key.
-func (a *app) copyAgentPrompt(key, name string) {
+// program on kakel the agent share with saved id key.
+func (a *app) copyAgentPrompt(key, name, kakel string) {
 	sh, err := a.agentShare(key)
 	if err != nil || sh.code == "" {
 		return
@@ -936,17 +1029,18 @@ func (a *app) copyAgentPrompt(key, name string) {
 	if a.settings != nil {
 		a.keep("the agent picked", a.settings.PutAgentHost(sh.key, host.Name))
 	}
-	a.worked("Prompt copied", "Paste it into "+host.Called+". It carries the share's code.", host.Prompt(sh.code, exePath()))
-	if _, ok := exeKnown(); !ok {
+	at := a.agentPlace(kakel)
+	a.worked("Prompt copied", "Paste it into "+host.Called+onPlace(at)+". It carries the share's code.", host.Prompt(sh.code, at))
+	if _, ok := exeKnown(); at.Name == "" && !ok || at.Name != "" && at.Exe == "kakel" {
 		// Said: the user may never read the prompt.
-		a.notify("kakel path not found", `The prompt uses "kakel" as the command. It works when kakel is on the PATH.`, "")
+		a.notify("kakel path not found", `The prompt uses "kakel" as the command. It works when kakel is on the PATH`+onPlace(at)+".", "")
 	}
 	a.showShare()
 }
 
 // copyAgentSetup puts on the clipboard what adds the MCP server to an
-// agent program.
-func (a *app) copyAgentSetup(key, name string) {
+// agent program on kakel.
+func (a *app) copyAgentSetup(key, name, kakel string) {
 	host := agenthost.Named(name)
 	if a.settings != nil {
 		if sh, err := a.agentShare(key); err == nil {
@@ -957,8 +1051,17 @@ func (a *app) copyAgentSetup(key, name string) {
 	if host.Cmd == "" {
 		what = "the config"
 	}
-	a.worked("Setup copied", "Add "+what+" to "+host.Called+", then start it again.", host.SetupToCopy(exePath()))
+	at := a.agentPlace(kakel)
+	a.worked("Setup copied", "Add "+what+" to "+host.Called+onPlace(at)+", then start it again.", host.SetupToCopy(at))
 	a.showShare()
+}
+
+// onPlace is " on" the kakel at is on, "" for this computer.
+func onPlace(at agenthost.Place) string {
+	if at.Name == "" {
+		return ""
+	}
+	return " on " + at.Name
 }
 
 // onApp runs f on the program's goroutine and waits for what it says.
@@ -990,7 +1093,25 @@ func onApp[T any](a *app, f func() (T, error)) (T, error) {
 
 // agentWindow is what an agent reaches: the panes of the share its
 // code names, and nothing else.
-type agentWindow struct{ a *app }
+type agentWindow struct {
+	a *app
+	// from is the kakel the agent runs at, by device ID, "" for this
+	// computer. One taken off the share's ticks reaches nothing more.
+	from string
+}
+
+// handedPane is [app.handedPane] for this agent.
+func (w agentWindow) handedPane(id string) (*handover, *uiterm.Terminal, error) {
+	h, t, err := w.a.handedPane(id)
+	if err == nil && !w.a.agentMayFrom(h.in.key, w.from) {
+		return nil, nil, notHanded(id)
+	}
+	return h, t, err
+}
+
+func notHanded(id string) error {
+	return fmt.Errorf("%q is not a pane you have been handed any more", id)
+}
 
 // handedPane is the pane agents know by name id, in an agent share
 // that is on, and its terminal.
@@ -1006,7 +1127,7 @@ func (a *app) handedPane(id string) (*handover, *uiterm.Terminal, error) {
 			}
 		}
 	}
-	return nil, nil, fmt.Errorf("%q is not a pane you have been handed any more", id)
+	return nil, nil, notHanded(id)
 }
 
 // gave notes that the agent has seen a pane, which the sidebar shows.
@@ -1017,8 +1138,8 @@ func (a *app) gave(h *handover) {
 	}
 }
 
-// toldAbout is a pane as the agent is told of it.
-func (a *app) toldAbout(h *handover) (agent.Pane, error) {
+// toldAbout is a pane as an agent on the kakel from is told of it.
+func (a *app) toldAbout(h *handover, from string) (agent.Pane, error) {
 	t := a.terminal(h.pane)
 	if t == nil {
 		return agent.Pane{}, errors.New("that pane is no longer open")
@@ -1027,15 +1148,19 @@ func (a *app) toldAbout(h *handover) (agent.Pane, error) {
 	size := t.Size()
 	may := a.agents.allowed(h)
 	return agent.Pane{
-		ID: h.name(), Label: a.agentLabel(h.pane), Cols: size.Cols, Rows: size.Rows, Ended: t.Exited(),
+		ID: h.name(), Label: a.agentLabel(h.pane, from), Cols: size.Cols, Rows: size.Rows, Ended: t.Exited(),
 		May: agent.May{Restart: may.Restart, OpenMore: may.OpenMore, ReadOnly: may.ReadOnly, ReadBack: may.ReadBack},
 	}, nil
 }
 
 // agentLabel is what the agent calls a pane: its title and where it
-// runs, beyond a window for one on a machine a window reaches.
-func (a *app) agentLabel(id string) string {
+// runs, beyond a window for one on a machine a window reaches. An agent
+// on another kakel, from, is told this computer's name.
+func (a *app) agentLabel(id, from string) string {
 	where := "this computer"
+	if from != "" {
+		where = "the user's computer " + a.net.info.DeviceName
+	}
 	if m := a.filesKey(id); m != "" {
 		where = a.machines.Name(m)
 	}
@@ -1046,7 +1171,7 @@ func (a *app) agentLabel(id string) string {
 	return a.titleOf(id) + " on " + where
 }
 
-func (a *app) told(sh *share) []agent.Pane {
+func (a *app) told(sh *share, from string) []agent.Pane {
 	var hs []*handover
 	for _, h := range sh.panes {
 		hs = append(hs, h)
@@ -1054,7 +1179,7 @@ func (a *app) told(sh *share) []agent.Pane {
 	slices.SortFunc(hs, func(x, y *handover) int { return int(x.n) - int(y.n) })
 	var out []agent.Pane
 	for _, h := range hs {
-		if p, err := a.toldAbout(h); err == nil {
+		if p, err := a.toldAbout(h, from); err == nil {
 			out = append(out, p)
 		}
 	}
@@ -1066,11 +1191,11 @@ func (w agentWindow) Use(code string) (agent.Share, error) {
 	return onApp(w.a, func() (agent.Share, error) {
 		// A code reaches its own share only, and only while it is on.
 		for _, sh := range w.a.agents.shares {
-			if sh.on && sh.code != "" && subtle.ConstantTimeCompare([]byte(sh.code), []byte(code)) == 1 {
-				return agent.Share{ID: sh.id, Panes: w.a.told(sh)}, nil
+			if sh.on && sh.code != "" && subtle.ConstantTimeCompare([]byte(sh.code), []byte(code)) == 1 && w.a.agentMayFrom(sh.key, w.from) {
+				return agent.Share{ID: sh.id, Panes: w.a.told(sh, w.from)}, nil
 			}
 		}
-		return agent.Share{}, errors.New("that code does not name a share this window is offering")
+		return agent.Share{}, agent.ErrNoShare
 	})
 }
 
@@ -1078,17 +1203,17 @@ func (w agentWindow) Use(code string) (agent.Share, error) {
 func (w agentWindow) Shared(id uint64) ([]agent.Pane, error) {
 	return onApp(w.a, func() ([]agent.Pane, error) {
 		sh := w.a.agents.byID(id)
-		if sh == nil || !sh.on {
+		if sh == nil || !sh.on || !w.a.agentMayFrom(sh.key, w.from) {
 			return nil, agent.ErrShareOver
 		}
-		return w.a.told(sh), nil
+		return w.a.told(sh, w.from), nil
 	})
 }
 
 // Look implements [agent.Window].
 func (w agentWindow) Look(id string, lines int) (agent.Look, error) {
 	return onApp(w.a, func() (agent.Look, error) {
-		h, t, err := w.a.handedPane(id)
+		h, t, err := w.handedPane(id)
 		if err != nil {
 			return agent.Look{}, err
 		}
@@ -1125,7 +1250,7 @@ func (w agentWindow) Look(id string, lines int) (agent.Look, error) {
 // Output implements [agent.Window].
 func (w agentWindow) Output(id string, most int) (agent.Look, error) {
 	return onApp(w.a, func() (agent.Look, error) {
-		h, t, err := w.a.handedPane(id)
+		h, t, err := w.handedPane(id)
 		if err != nil {
 			return agent.Look{}, err
 		}
@@ -1175,7 +1300,7 @@ func (w agentWindow) Output(id string, most int) (agent.Look, error) {
 // Send implements [agent.Window].
 func (w agentWindow) Send(id, text string, keys []string) error {
 	_, err := onApp(w.a, func() (struct{}, error) {
-		h, t, err := w.a.handedPane(id)
+		h, t, err := w.handedPane(id)
 		if err != nil {
 			return struct{}{}, err
 		}
@@ -1201,7 +1326,7 @@ func (w agentWindow) Send(id, text string, keys []string) error {
 func (w agentWindow) Restart(id string) (agent.Pane, error) {
 	var h0 string
 	_, err := onApp(w.a, func() (struct{}, error) {
-		h, t, err := w.a.handedPane(id)
+		h, t, err := w.handedPane(id)
 		if err != nil {
 			return struct{}{}, err
 		}
@@ -1243,11 +1368,11 @@ func (w agentWindow) Restart(id string) (agent.Pane, error) {
 	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		p, err := onApp(w.a, func() (agent.Pane, error) {
-			h, _, err := w.a.handedPane(id)
+			h, _, err := w.handedPane(id)
 			if err != nil {
 				return agent.Pane{}, err
 			}
-			return w.a.toldAbout(h)
+			return w.a.toldAbout(h, w.from)
 		})
 		if err != nil || !p.Ended {
 			return p, err
@@ -1283,7 +1408,7 @@ func (w agentWindow) Open(id string) (agent.Pane, error) {
 		}
 	}
 	_, err := onApp(w.a, func() (struct{}, error) {
-		h, _, err := w.a.handedPane(id)
+		h, _, err := w.handedPane(id)
 		if err != nil {
 			return struct{}{}, err
 		}
@@ -1354,7 +1479,7 @@ func (w agentWindow) Open(id string) (agent.Pane, error) {
 	case pane := <-opened:
 		return onApp(w.a, func() (agent.Pane, error) {
 			landed()
-			if sh := from.in; !sh.on || w.a.agents.shares[sh.key] != sh {
+			if sh := from.in; !sh.on || w.a.agents.shares[sh.key] != sh || !w.a.agentMayFrom(sh.key, w.from) {
 				return agent.Pane{}, agent.ErrShareOver
 			}
 			// The user took back the pane it was opened from while it
@@ -1365,12 +1490,12 @@ func (w agentWindow) Open(id string) (agent.Pane, error) {
 			// The user ticked it while it opened: their tick wins, and
 			// it goes by what they set, not by the pane it came from.
 			if have := from.in.panes[pane]; have != nil {
-				return w.a.toldAbout(have)
+				return w.a.toldAbout(have, w.from)
 			}
 			next := w.a.handInto(from.in, pane)
 			next.from = from
 			w.a.showShare()
-			return w.a.toldAbout(next)
+			return w.a.toldAbout(next, w.from)
 		})
 	case err := <-failed:
 		return agent.Pane{}, err
@@ -1391,7 +1516,7 @@ func (w agentWindow) Secret(id, what string, wait time.Duration) (bool, error) {
 		ask *uiterm.SecretAsk
 	}
 	got, err := onApp(w.a, func() (asked, error) {
-		h, t, err := w.a.handedPane(id)
+		h, t, err := w.handedPane(id)
 		if err != nil {
 			return asked{}, err
 		}
@@ -1406,7 +1531,13 @@ func (w agentWindow) Secret(id, what string, wait time.Duration) (bool, error) {
 			return asked{}, errors.New("the program in that pane has finished, so nothing is waiting to be told anything")
 		}
 		ask := t.WaitForSecret(agentterm.AskedFor(what), agent.LongestSecretWait)
-		if !w.a.asksWatched[ask] && !askEnded(ask) {
+		// One asked for here already stays with an agent on this computer
+		// that waits for it too.
+		if h.ask != ask || h.askFrom != "" {
+			h.ask, h.askFrom = ask, w.from
+		}
+		// In a window opened from afar, the user there answers it, as they type into the pane: nothing rings here
+		if !w.a.asksWatched[ask] && !askEnded(ask) && !w.a.paneHidden(h.pane) {
 			w.a.askRang(h.pane, ask)
 		}
 		w.a.untilAskEnds(ask)

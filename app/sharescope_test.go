@@ -10,6 +10,7 @@ import (
 	"github.com/marrasen/gunim/geom"
 	"github.com/marrasen/gunim/gunimtest"
 
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/jail"
 	"github.com/marrasen/kakel/serve"
 	"github.com/marrasen/kakel/settings"
@@ -152,7 +153,7 @@ func TestRemoteAccessHoldsNobody(t *testing.T) {
 // elsewhere, with nothing to do, or with a path that is not whole stay
 // out. The Everything share holds nobody.
 func TestASavedSharesFoldersReachItsScope(t *testing.T) {
-	top := t.TempDir()
+	top := testhome.Dir(t)
 	photos, work, other := filepath.Join(top, "a", "Photos"), filepath.Join(top, "b", "Photos"), filepath.Join(top, "Work")
 	change := &settings.ShareMay{Files: settings.FilesChange}
 	none := &settings.ShareMay{Type: true}

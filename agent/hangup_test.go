@@ -41,7 +41,7 @@ func TestHangUpPutsOutOfOneShareOnly(t *testing.T) {
 	w := &twoShares{fakeWindow: fakeWindow{screen: "$ "}}
 	var mu sync.Mutex
 	gone := map[uint64]int{}
-	s, err := Listen(Config{Window: w, OnError: func(error) {}, OnGone: func(id uint64) {
+	s, err := Listen(Config{Window: w, OnError: func(error) {}, OnGone: func(id uint64, _ string) {
 		mu.Lock()
 		gone[id]++
 		mu.Unlock()
@@ -105,7 +105,7 @@ func TestOnGoneOnceWhenHangUpMeetsAnEnd(t *testing.T) {
 	w := &twoShares{fakeWindow: fakeWindow{screen: "$ "}}
 	var mu sync.Mutex
 	gone := 0
-	s, err := Listen(Config{Window: w, OnError: func(error) {}, OnGone: func(uint64) {
+	s, err := Listen(Config{Window: w, OnError: func(error) {}, OnGone: func(uint64, string) {
 		mu.Lock()
 		gone++
 		mu.Unlock()

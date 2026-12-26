@@ -184,6 +184,26 @@ func TestATunnelThroughThisWindowHasARow(t *testing.T) {
 	}
 }
 
+// A kakel connected to this one whose name comes a moment after it keeps its row, which takes the name in its place.
+func TestAClientsRowTakesANameThatComesLater(t *testing.T) {
+	win, _, publish := windowStage(t)
+	shown := func(name string) *sideRow {
+		publish(withServers(app.State{Serving: app.Serving{On: true, Clients: []app.ServedClient{{ID: "r1", Name: name, From: "your network"}}}}))
+		row, ok := win.cards.row(widget.Key("client:r1"))
+		if !ok || row.title.Text != name || row.note.Text != "from your network" {
+			t.Fatalf("%s has no row of its own", name)
+		}
+		return row
+	}
+	was := shown("Kakel 5a3ff085")
+	if !was.title.Fades {
+		t.Error("its name doesn't fade to the one that comes")
+	}
+	if shown("robin-desktop") != was {
+		t.Error("named, it has another row")
+	}
+}
+
 // A reader's row says how its file stands.
 func TestAReadersRowSaysHowItsFileStands(t *testing.T) {
 	for _, c := range []struct {

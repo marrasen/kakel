@@ -388,15 +388,19 @@ func TestWakingIsNoticedAsTheNetworkChanges(t *testing.T) {
 	}
 	t.Cleanup(func() { netAddrs = wasAddrs })
 	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	nudged := make(chan struct{}, 1)
+	nudged, ended := make(chan struct{}, 1), make(chan struct{})
 	// Nothing changes: nothing is said
-	go watchWake(ctx, func() {
-		select {
-		case nudged <- struct{}{}:
-		default:
-		}
-	})
+	go func() {
+		defer close(ended)
+		watchWake(ctx, func() {
+			select {
+			case nudged <- struct{}{}:
+			default:
+			}
+		})
+	}()
+	// Before wakeEvery and netAddrs are put back, as it reads them
+	defer func() { cancel(); <-ended }()
 	select {
 	case <-nudged:
 		t.Fatal("nudged with nothing changed")

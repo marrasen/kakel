@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf16"
+
+	"github.com/marrasen/kakel/internal/testhome"
 )
 
 // shortcut is a Windows shortcut to target, with an item list ahead of
@@ -75,7 +77,7 @@ func TestAShortcutSaysWhereItPoints(t *testing.T) {
 }
 
 func TestAFolderOpensOnItsNewestRecentFile(t *testing.T) {
-	recent, dir, other := t.TempDir(), t.TempDir(), t.TempDir()
+	recent, dir, other := testhome.Dir(t), testhome.Dir(t), testhome.Dir(t)
 	write := func(path string) {
 		t.Helper()
 		if err := os.WriteFile(path, nil, 0o644); err != nil {
@@ -121,7 +123,7 @@ func TestAFolderOpensOnItsNewestRecentFile(t *testing.T) {
 		t.Fatalf("opens %q, want %q", got, want)
 	}
 
-	empty := t.TempDir()
+	empty := testhome.Dir(t)
 	if got := shellPick(recent, empty); got != empty {
 		t.Fatalf("a folder with nothing recent opens %q, want the folder %q", got, empty)
 	}

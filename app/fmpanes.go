@@ -212,9 +212,11 @@ func (a *app) retitleFilePane(id string) {
 			p.Title = folder
 		}
 		if m := machineOfFS(fs); m != a.filesKey(id) && !strings.HasPrefix(fs, sharedFolderFS) {
+			was := a.filesKey(id)
 			delete(a.farHost, id)
 			p.On = ""
 			*p = a.paneOn(m, *p)
+			a.stopIdleRejoin(was)
 		}
 	}
 }
@@ -260,6 +262,7 @@ func (a *app) dropFilePane(id string) {
 		fp.w.Stop()
 	}
 	delete(a.fmPanes, id)
+	a.stopIdleRejoin(a.filesKey(id))
 	a.fmTitleMu.Lock()
 	delete(a.fmTitles, id)
 	delete(a.fmFolders, id)
@@ -304,6 +307,9 @@ func (a *app) toFilePane(env gunim.Envelope) bool {
 	}
 	for _, fw := range *list {
 		if fw.Deliver(env) {
+			if asksRefresh(env) {
+				a.later(func() { a.refreshAsked(fw) })
+			}
 			return true
 		}
 	}

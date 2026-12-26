@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/marrasen/kakel/internal/testhome"
+	"github.com/marrasen/kakel/internal/testport"
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/remote"
 	"github.com/marrasen/kakel/serve"
@@ -16,10 +18,10 @@ import (
 func ownApps(t *testing.T) (a, b *app, keyFile string) {
 	t.Helper()
 	a, _ = agentApp(t)
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	a.serving.hostKey, a.serving.allowed = filepath.Join(dir, "host_key"), filepath.Join(dir, "authorized_keys")
 	b, keyFile = clientOf(t, a)
-	book, err := remote.LoadBook(filepath.Join(t.TempDir(), "servers.json"))
+	book, err := remote.LoadBook(filepath.Join(testhome.Dir(t), "servers.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,12 +133,7 @@ func TestOwnKakelsAreConnectedToAgainAtStart(t *testing.T) {
 // user disconnects it.
 func TestAnOwnKakelNotReachedAtStartIsKept(t *testing.T) {
 	a, b, keyFile := ownApps(t)
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := l.Addr().(*net.TCPAddr).Port
-	_ = l.Close()
+	port := testport.TCP(t)
 	if err := b.book.Put(remote.Host{Name: "gone", Address: "127.0.0.1", Port: port, Window: true, Identities: []string{keyFile}}, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +144,7 @@ func TestAnOwnKakelNotReachedAtStartIsKept(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.reconnectAtStart()
-	pumpBoth(t, a, b, "the dial to fail", func() bool { return b.machines.Get(id).Window == nil && len(b.st.Notices) > 0 })
+	pumpBoth(t, a, b, "the dial to fail", func() bool { r := b.rejoins[id]; return r != nil && r.tries > 0 && !r.trying })
 	if err := b.keepReconnect(); err != nil {
 		t.Fatal(err)
 	}

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/marrasen/kakel/internal/testhome"
 )
 
 func TestTheCrashLogKeepsOnlyRunsThatCrashed(t *testing.T) {
@@ -31,7 +33,7 @@ func TestTheCrashLogKeepsOnlyRunsThatCrashed(t *testing.T) {
 }
 
 func TestEachStartWritesItsHeadingUnderTheLastCrash(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "kakel", crashFile)
+	path := filepath.Join(testhome.Dir(t), "kakel", crashFile)
 	then, wasVersion := time.Unix(0, 0), thisVersion
 	thisVersion = func() string { return "v1.2.3" }
 	// The runtime holds the log open until told of no other, and
@@ -83,17 +85,20 @@ func TestAPanicIsKeptInTheCrashLog(t *testing.T) {
 		if _, err := keepCrashesIn(path, time.Now()); err != nil {
 			t.Fatal(err)
 		}
+		// done is closed only if the line doesn't panic: closed by a defer,
+		// it would be as the panic unwinds, and this test could end and the
+		// run pass before the runtime ends it.
 		done := make(chan struct{})
 		go func() {
-			defer close(done)
 			var rows []int
 			at := -1
 			_ = rows[at]
+			close(done)
 		}()
 		<-done
 		return
 	}
-	path := filepath.Join(t.TempDir(), crashFile)
+	path := filepath.Join(testhome.Dir(t), crashFile)
 	cmd := exec.Command(os.Args[0], "-test.run=^TestAPanicIsKeptInTheCrashLog$")
 	cmd.Env = append(os.Environ(), "KAKEL_CRASH_TO="+path)
 	if out, err := cmd.CombinedOutput(); err == nil {

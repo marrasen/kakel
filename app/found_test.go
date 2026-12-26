@@ -7,6 +7,7 @@ import (
 	"github.com/marrasen/gunim"
 	"github.com/marrasen/gunim/filemanager"
 
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/settings"
 	shellfind "github.com/marrasen/kakel/shells"
 )
@@ -95,7 +96,7 @@ func TestTheUsersOwnShellHiddenStartsTheFirstShown(t *testing.T) {
 // the user gave it, as a profile does.
 func TestAFoundShellHasTheFolderAndVariablesGivenIt(t *testing.T) {
 	a := foundApp(t)
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	a.handle(SaveFound{Found: settings.FoundProfile{ID: "cmd", Folder: dir, Env: []string{"FOO=bar"}}})
 	folder, env := a.foundRun(a.shellCommand("cmd"))
 	if folder != dir || !slices.Equal(env, []string{"FOO=bar"}) {
@@ -162,7 +163,7 @@ func TestAServerWithEverythingHiddenIsLeftOut(t *testing.T) {
 // it is given, and one already there is refused.
 func TestAFavouriteIsKeptFromSettings(t *testing.T) {
 	a := fontApp(t)
-	dir, other := t.TempDir(), t.TempDir()
+	dir, other := testhome.Dir(t), testhome.Dir(t)
 	a.handle(SaveFavourite{Path: dir, Name: "Work"})
 	if err := a.saveFavourite(SaveFavourite{Path: dir}); err == nil {
 		t.Fatal("the same folder was kept twice")

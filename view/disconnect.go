@@ -190,13 +190,22 @@ func (w *Window) asksBeforeDisconnect(m machines.ID) bool {
 
 // disconnect disconnects m, asking first while anything is open there
 // and the user has not said to stop asking.
-func (w *Window) disconnect(m machines.ID, u *gunim.UI) {
+func (w *Window) disconnect(m machines.ID, u *gunim.UI) { w.disconnectThen(m, u, nil) }
+
+// disconnectThen is disconnect, which calls yes, where it is not nil,
+// as the disconnect goes: at once, or as the user says Disconnect when
+// asked. Cancelled, it is not called.
+func (w *Window) disconnectThen(m machines.ID, u *gunim.UI, yes func()) {
+	if yes == nil {
+		yes = func() {}
+	}
 	if _, _, far := m.Far(); far {
-		w.confirmFarDisconnect(m, u)
+		w.confirmFarDisconnect(m, u, yes)
 		return
 	}
 	c := w.closingOn(m)
 	if c.empty() || !w.asksBeforeDisconnect(m) {
+		yes()
 		u.Send(w, app.Disconnect{Machine: m})
 		return
 	}
@@ -219,6 +228,7 @@ func (w *Window) disconnect(m machines.ID, u *gunim.UI) {
 		if stop.Checked() {
 			u.Send(w, app.SetDisconnectAsk{Machine: m, Ask: false})
 		}
+		yes()
 		return app.Disconnect{Machine: m}
 	}
 	d.OnDismiss = widget.Sends(app.DialogClosed{})
@@ -227,15 +237,18 @@ func (w *Window) disconnect(m machines.ID, u *gunim.UI) {
 
 // confirmFarDisconnect asks before closing another window's connection
 // to the machine m it reaches: whoever uses that window loses what is
-// open there too.
-func (w *Window) confirmFarDisconnect(m machines.ID, u *gunim.UI) {
+// open there too. yes is called as the user says Disconnect.
+func (w *Window) confirmFarDisconnect(m machines.ID, u *gunim.UI, yes func()) {
 	window, _, _ := m.Far()
 	d := widget.NewDialog("Disconnect " + w.farHostName(m) + " on " + w.nameOf(window) + "?")
 	d.Body = widget.NewLabel("This closes " + w.nameOf(window) + "'s own connection to " + w.farHostName(m) +
 		", and everything open on it there and on any server reached through it, for anyone working in that kakel too.")
 	d.SetButtons("Disconnect", "Cancel")
 	d.Danger = true
-	d.OnAccept = widget.Sends(app.Disconnect{Machine: m})
+	d.OnAccept = func(*gunim.UI) gunim.Intent {
+		yes()
+		return app.Disconnect{Machine: m}
+	}
 	d.OnDismiss = widget.Sends(app.DialogClosed{})
 	w.openDialog(d, u)
 }

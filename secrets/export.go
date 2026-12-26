@@ -15,9 +15,16 @@ import (
 type Export struct {
 	Item
 	Value string
+	// Key is an SSH key's private key file, locked with Value.
+	Key []byte
+	// History and Forgot are its earlier values, and the IDs of those
+	// forgotten here (history.go). The CSV file has neither.
+	History []Earlier
+	Forgot  []string
 }
 
-// Everything is every secret in the vault, with its value.
+// Everything is every secret in the vault, with its value, but for this
+// computer's vault key (VaultKey).
 //
 // The only call here that brings them all into the open at once, and
 // the only one that should. It exists so that a password manager
@@ -33,10 +40,17 @@ func (v *Vault) Everything() ([]Export, error) {
 	if v.data == nil {
 		return nil, ErrLocked
 	}
+	done, err := v.lockFiles()
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	v.refresh()
 	v.touch()
-	out := make([]Export, 0, len(v.items))
-	for _, e := range v.items {
+	// The vault key is this computer's alone. Those kept on this computer
+	// only are in, as theirs: Item.Here.
+	var out []Export
+	for _, e := range v.all() {
 		out = append(out, Export(e))
 	}
 	return out, nil
@@ -51,10 +65,15 @@ func (v *Vault) Everything() ([]Export, error) {
 // that read a Chrome export read this. Then notes, which is where a
 // note's own text goes.
 //
-// Then kind, file and logins, which are this window's own. They are what lets
-// kakel read its own export back without losing what it knows, and
-// every importer ignores a column it does not recognise.
-var csvHeader = []string{"name", "url", "username", "password", "notes", "kind", "file", "logins"}
+// Then kind, file, logins and here, which are this window's own. They are what
+// lets kakel read its own export back without losing what it knows, and
+// every importer ignores a column it does not recognise. Here says "yes" of
+// an item kept on this computer only: read back in, it is kept here again,
+// never put in the vault file that syncs.
+//
+// Key is an SSH key's private key file, as it was on disk, locked with the
+// passphrase in the password column.
+var csvHeader = []string{"name", "url", "username", "password", "notes", "kind", "file", "logins", "here", "key"}
 
 // WriteCSV writes secrets as comma-separated values.
 //
@@ -95,5 +114,13 @@ func csvRow(e Export) []string {
 	if kind == "" {
 		kind = Password
 	}
-	return []string{e.Name, e.URL, e.User, password, notes, string(kind), e.File, strings.Join(e.Logins, " ")}
+	here := ""
+	if e.Here {
+		here = "yes"
+	}
+	key := ""
+	if kind == SSHKey {
+		key = string(e.Key)
+	}
+	return []string{e.Name, e.URL, e.User, password, notes, string(kind), e.File, strings.Join(e.Logins, " "), here, key}
 }

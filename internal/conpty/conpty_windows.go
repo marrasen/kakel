@@ -116,18 +116,18 @@ func newWith(h *host, cols, rows int) (*Console, error) {
 	// The console host reads the far end of one pipe and writes the far
 	// end of the other. Once it has them, this process lets go of its
 	// copies, so the output pipe breaks when the host ends.
-	inFar, in, err := os.Pipe()
+	in, inFar, err := pipe(false)
 	if err != nil {
-		return nil, fmt.Errorf("pipe for a pseudoconsole: %w", err)
+		return nil, err
 	}
-	out, outFar, err := os.Pipe()
+	out, outFar, err := pipe(true)
 	if err != nil {
-		_, _ = inFar.Close(), in.Close()
-		return nil, fmt.Errorf("pipe for a pseudoconsole: %w", err)
+		_, _ = windows.CloseHandle(inFar), in.Close()
+		return nil, err
 	}
 	var hpc windows.Handle
-	r, _, _ := h.create.Call(uintptr(coord(cols, rows)), inFar.Fd(), outFar.Fd(), 0, uintptr(unsafe.Pointer(&hpc)))
-	_, _ = inFar.Close(), outFar.Close()
+	r, _, _ := h.create.Call(uintptr(coord(cols, rows)), uintptr(inFar), uintptr(outFar), 0, uintptr(unsafe.Pointer(&hpc)))
+	_, _ = windows.CloseHandle(inFar), windows.CloseHandle(outFar)
 	if r != 0 {
 		_, _ = in.Close(), out.Close()
 		return nil, fmt.Errorf("make a pseudoconsole with %s: %w", h.name, windows.Errno(r&0xffff))
@@ -262,11 +262,15 @@ func (c *Console) Release() bool {
 	return true
 }
 
-// Close frees the pseudoconsole, if Release has not, and closes the
-// pipes.
+// Close frees the pseudoconsole, if Release has not, and has the pipes
+// closed, without waiting for that. It is called on the goroutine that
+// runs the whole program, which a close that Windows holds up must not
+// stop: see pipe. A pipe that fails to close is said in the log.
 func (c *Console) Close() error {
 	c.Release()
-	return errors.Join(c.in.Close(), c.out.Close())
+	go closePipe(c.in)
+	go closePipe(c.out)
+	return nil
 }
 
 // Start runs the program at path in the console, with args as its

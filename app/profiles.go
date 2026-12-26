@@ -142,6 +142,9 @@ func (a *app) saveProfile(p settings.Profile) error {
 	if a.settings == nil {
 		return errNoSettings
 	}
+	if remote.IsShared(p.HostID) {
+		return a.saveSharedProfile(p)
+	}
 	// The dialog checked p against the profiles this window last read,
 	// and another kakel may have saved one since.
 	err := a.settings.PutProfile(p, func(have []settings.Profile) (settings.Profile, error) {
@@ -156,9 +159,7 @@ func (a *app) saveProfile(p settings.Profile) error {
 	if err != nil {
 		return err
 	}
-	a.st.Profiles = a.settings.Profiles()
-	a.st.ServerShells = a.settings.ServerShells()
-	a.mergeShells()
+	a.sharedProfilesChanged()
 	return nil
 }
 
@@ -170,12 +171,13 @@ func (a *app) removeProfile(id string) error {
 	if a.settings == nil {
 		return errNoSettings
 	}
+	if shared, err := a.removeSharedProfile(id); shared || err != nil {
+		return err
+	}
 	if err := a.settings.DropProfile(id); err != nil {
 		return err
 	}
-	a.st.Profiles = a.settings.Profiles()
-	a.st.ServerShells = a.settings.ServerShells()
-	a.mergeShells()
+	a.sharedProfilesChanged()
 	if kept, chosen := a.settings.Shell(); chosen && kept == id {
 		return a.pickShell("")
 	}
@@ -397,6 +399,5 @@ func (a *app) dropProfilesOn(m machines.ID, called string) {
 		a.failed("Couldn't remove the profiles on "+called, err.Error())
 		return
 	}
-	a.st.Profiles = a.settings.Profiles()
-	a.st.ServerShells = a.settings.ServerShells()
+	a.sharedProfilesChanged()
 }

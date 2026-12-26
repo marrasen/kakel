@@ -249,6 +249,9 @@ func TestTakingOverAWindowOffersKeysOnly(t *testing.T) {
 	}
 	defer a.close()
 
+	if len(a.ladder) == 0 {
+		t.Fatal("it would try nothing, not even a key")
+	}
 	for _, r := range a.ladder {
 		if r.method != methodPublicKey {
 			t.Errorf("it would try %q, which is %s and not a key", r.what, r.method)
@@ -456,7 +459,7 @@ func climbed(t *testing.T, a *auth) []string {
 	// A fingerprint no key has, so nothing is accepted.
 	s.Accept("SHA256:nothing")
 	_, err := dial(t.Context(), overTCP, s.Addr(), "tester", a.next,
-		ssh.FixedHostKey(s.HostKey()), nil, nil)
+		ssh.FixedHostKey(s.HostKey()), nil, nil, nil)
 	if err == nil {
 		t.Fatal("the server accepted a key it refuses")
 	}

@@ -56,3 +56,26 @@ func inside(path, dir string) bool {
 	rel, err := filepath.Rel(dir, path)
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
+
+// A test's folders go after what was set up once the first was made, as
+// t.TempDir's do: a shell started in the second is closed first.
+func TestDirsGoLast(t *testing.T) {
+	var second string
+	t.Run("a test", func(t *testing.T) {
+		first := Dir(t)
+		t.Cleanup(func() {
+			for _, dir := range []string{first, second} {
+				if _, err := os.Stat(dir); err != nil {
+					t.Errorf("gone before what was set up after the first: %v", err)
+				}
+			}
+		})
+		second = Dir(t)
+		if first == second {
+			t.Errorf("both are %q", first)
+		}
+	})
+	if _, err := os.Stat(filepath.Dir(second)); !os.IsNotExist(err) {
+		t.Errorf("it is left behind: %v", err)
+	}
+}

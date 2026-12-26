@@ -36,6 +36,9 @@ func TestNoticesKeepTheirKinds(t *testing.T) {
 	a.worked("Saved web1", "tester@web1", "")
 	a.notify("Disconnected from web1", "", "")
 	want := []NoticeKind{NoticeFailed, NoticeWorked, NoticePlain}
+	if len(a.st.Notices) != len(want) {
+		t.Fatalf("%d notices were made, want %d", len(a.st.Notices), len(want))
+	}
 	for i, n := range a.st.Notices {
 		if n.Kind != want[i] {
 			t.Errorf("notice %q is of kind %d, want %d", n.Title, n.Kind, want[i])

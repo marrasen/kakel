@@ -402,13 +402,8 @@ func (k *kakel) anyShows(m match, within time.Duration) (string, bool) {
 }
 
 // serverPane is a pane here showing a shell on the connected kakel:
-// one with a tab "… on …", but not skip.
-func (k *kakel) serverPane(skip string) (got struct {
-	ID, Title, Kind, Joined, Layout, Slot string
-	Machine                               string
-	Window                                int
-	Screen                                string
-}) {
+// one with a tab "… on …", but none of skip.
+func (k *kakel) serverPane(skip ...string) (got pane) {
 	k.t.Helper()
 	k.await("a pane of the server's", func() string {
 		st := k.state()
@@ -419,7 +414,7 @@ func (k *kakel) serverPane(skip string) (got struct {
 			}
 		}
 		for _, p := range st.Panes {
-			if p.ID == skip || p.Kind != "" || p.Machine == "" {
+			if slices.Contains(skip, p.ID) || p.Kind != "" || p.Machine == "" {
 				continue
 			}
 			for _, tab := range tabs {
@@ -447,12 +442,7 @@ func readyIn(screen string) string {
 // still x. It returns the pane it tried, and why not where it is not.
 func (k *kakel) sameShell(win, x string, skip map[string]bool) (id string, why string) {
 	k.t.Helper()
-	var p struct {
-		ID, Title, Kind, Joined, Layout, Slot string
-		Machine                               string
-		Window                                int
-		Screen                                string
-	}
+	var p pane
 	found := k.awaitFor(30*time.Second, func() bool {
 		for _, q := range k.state().Panes {
 			if q.Kind == "" && !skip[q.ID] && strings.Contains(q.Screen, "ready "+x) {

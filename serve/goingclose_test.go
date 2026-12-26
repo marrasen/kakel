@@ -54,7 +54,7 @@ func TestCloseRightAfterSendingGuestsAwayKeepsTheirReason(t *testing.T) {
 			s.seats[st] = struct{}{}
 		}
 		s.clients = append(s.clients, c)
-		s.watching = append(s.watching, newWatcher(c, slowChannel{took: 40 * time.Millisecond, mu: &mu, said: &said[i]}))
+		s.addWatcher(newWatcher(c, slowChannel{took: 40 * time.Millisecond, mu: &mu, said: &said[i]}))
 	}
 	// The last guest came in some other way, and stays until the close.
 	s.SetShares([]Share{{ID: "s1"}})
@@ -84,7 +84,7 @@ func TestCloseWhileKeysAreTakenKeepsTheirReason(t *testing.T) {
 	for i := range n {
 		c := &Client{Name: fmt.Sprintf("guest %d", i), key: fmt.Sprintf("key %d", i)}
 		s.clients = append(s.clients, c)
-		s.watching = append(s.watching, newWatcher(c, slowChannel{took: 40 * time.Millisecond, mu: &mu, said: &said[i]}))
+		s.addWatcher(newWatcher(c, slowChannel{took: 40 * time.Millisecond, mu: &mu, said: &said[i]}))
 	}
 	taken := make(chan struct{})
 	go func() {

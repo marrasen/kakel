@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/marrasen/gunim/single"
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/remote"
 	"github.com/marrasen/kakel/settings"
@@ -40,7 +41,7 @@ func newFakeFiles(t *testing.T) *fakeFiles {
 
 func (f *fakeFiles) NewPane(o filemanager.Options, host filemanager.PaneHost) (*filemanager.Window, error) {
 	f.opened = append(f.opened, o)
-	o.PrefsPath, o.Poll = filepath.Join(f.t.TempDir(), "files.json"), -1
+	o.PrefsPath, o.Poll = filepath.Join(testhome.Dir(f.t), "files.json"), -1
 	w, err := f.hub.NewPane(o, host)
 	if err == nil {
 		// Stopped before its folder is taken away, which Windows refuses
@@ -146,7 +147,7 @@ func TestAFolderOpenedAnywhereOpensInTheFileManager(t *testing.T) {
 	}
 
 	// A file opens its folder, with the file selected.
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	file := filepath.Join(dir, "download.zip")
 	if err := os.WriteFile(file, nil, 0o644); err != nil {
 		t.Fatal(err)
@@ -165,7 +166,7 @@ func TestAFileManagerPaneFollowsItsPaneToAnotherWindow(t *testing.T) {
 	a, one, two := twoWindowApp(t)
 	a.files = newFakeFiles(t)
 	a.front(one)
-	if err := a.filesOn(machines.Local, t.TempDir()); err != nil {
+	if err := a.filesOn(machines.Local, testhome.Dir(t)); err != nil {
 		t.Fatal(err)
 	}
 	id := a.st.Focus
@@ -196,7 +197,7 @@ func TestNewTabIsLikeTheTabInFront(t *testing.T) {
 	files := newFakeFiles(t)
 	a.files = files
 	term := a.st.Focus
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	if err := a.filesOn(machines.Local, dir); err != nil {
 		t.Fatal(err)
 	}
@@ -247,7 +248,7 @@ func TestAFileManagerWindowOpensWhereTheLastOneClosed(t *testing.T) {
 	open := func(n int) *ownWin {
 		t.Helper()
 		before := a.cur
-		a.openFolder(t.TempDir())
+		a.openFolder(testhome.Dir(t))
 		waitFor(t, a, "the window opens", func() bool {
 			panes := a.panesIn(a.cur)
 			return len(opened()) == n && a.cur != before && len(panes) == 1 && panes[0].Kind == KindFileManager
@@ -286,7 +287,7 @@ func TestAnotherFileManagerOpensWithItsItemSelected(t *testing.T) {
 	a.settings = mustSettings(t)
 	files := newFakeFiles(t)
 	a.files = files
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	panes := len(a.st.Panes)
 	a.openFilePaneLike(filemanager.Options{FS: filemanager.LocalFS(), Dir: dir, Select: "notes.md"})
 	if len(files.opened) != 1 || len(a.st.Panes) != panes+1 {

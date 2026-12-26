@@ -3,6 +3,7 @@
 package view
 
 import (
+	"cmp"
 	"fmt"
 	"image/color"
 	"log"
@@ -132,8 +133,10 @@ type Window struct {
 	themeEditor *themePane
 	looks       map[string]look.Themed
 	lastTerm    string
-	// agents are the agent shares as last published.
-	agents []app.Share
+	// agents are the agent shares as last published, and agentAddPane
+	// the terminal the palette's lines for adding to one were made for.
+	agents       []app.Share
+	agentAddPane string
 	// serving is the serving as last published.
 	serving app.Serving
 	// bells is the bells as last published.
@@ -147,8 +150,32 @@ type Window struct {
 	// windows connected to, as last published.
 	savedCommands []settings.SavedCommand
 	remoteWindows []app.RemoteWindow
+	// keptWindows are the windows of the user's other kakels, connected
+	// or not, for the palette and the machines' menus.
+	keptWindows []app.KeptWindow
 	// joined are the shares this kakel joined, as last published.
 	joined []app.JoinedShare
+	// kakels are the kakels of the network, as the Machines pane shows
+	// them, and netRelay the host of its relay.
+	kakels   []app.NetDevice
+	netRelay string
+	// netAway names what the kakels meet at while it can't be reached
+	// (app.NetworkState.Away).
+	netAway string
+	// netIn says this kakel is in a network; netShown are the machines
+	// its other kakels show, netShowing its own it shows them, and netLeft
+	// what removed kakels left (#354).
+	netIn      bool
+	netShown   []app.NetShown
+	netShowing []machines.ID
+	netLeft    []app.NetLeft
+	// netShares says this kakel shares machines with the others in its
+	// network, as an admin: a machine's gear offers to share it.
+	netShares bool
+	// netWaits are the machines that are shared once nothing uses them.
+	netWaits []app.NetStepMachine
+	// netName is the name of the network this kakel is in.
+	netName string
 	// shellChoices are the shells here, chosenShell the one kept, and
 	// defaultShell the one a new terminal starts, as last published.
 	shellChoices []app.ShellChoice
@@ -224,9 +251,13 @@ type Window struct {
 	// window that the dock takes nowhere.
 	dropLit *anim.Float
 	// mirrorOf is the kakel whose window this one shows, "" for none; mirrorLit is how far its edge shows, in mirrorHue.
-	mirrorOf  string
-	mirrorLit *anim.Float
-	mirrorHue color.NRGBA
+	mirrorOf string
+	// called is this window's name where somebody gave it one, or the kakel's whose window it shows, "" for neither.
+	called string
+	// windowNames is what each of kakel's windows here is called.
+	windowNames map[int]app.WindowName
+	mirrorLit   *anim.Float
+	mirrorHue   color.NRGBA
 	// dock is the window's tabs and splits; docked is the layout it was
 	// last given, dockFocus the pane it was last told has the keyboard,
 	// fronts the pane in front of each group, and plusMenu the menu a right
@@ -352,6 +383,9 @@ type Window struct {
 	// and secretEditSeen the last secret it sent to change.
 	viewedSeen     uint64
 	secretEditSeen uint64
+	// keyForm is the SSH key form waiting for the program's answer, or
+	// open again with why it couldn't be done (keyFormAnswered).
+	keyForm *keyForm
 	// dialog is the dialog open over the window, which keeps the
 	// keyboard until it starts to leave. beforeDialog had the keyboard
 	// as it opened, in the pane beforeDialogIn, and takes it back as it
@@ -374,12 +408,26 @@ type Window struct {
 	// paletteChips those of the chips of the palette's machines.
 	// paletteLast is the command of the chip last picked on each
 	// machine, which the palette lights on it next.
-	ask          *widget.Dialog
-	askID        uint64
-	saved        []remote.Host
-	serverIDs    []string
-	paletteIDs   []string
-	paletteChips [][]string
+	ask   *widget.Dialog
+	askID uint64
+	// askMore is what changes in it while it is open, nil for one that
+	// closes as it is answered.
+	askMore *askMore
+	saved   []remote.Host
+	// folders are how the Machines pane files the saved servers, and folderUndos the folders removed, by ID, to
+	// offer Undo for once they are gone.
+	folders settings.MachineFolders
+	// folderRefused is the ID of the last folder the program would not make.
+	folderRefused string
+	folderUndos   map[string]folderUndo
+	serverIDs     []string
+	paletteIDs    []string
+	paletteChips  [][]string
+	// palettePicks are what the palette's lines for one of a list send,
+	// a saved command, tunnel or folder, by their command, as the list
+	// was when the palette's was made: the list may change while it is
+	// open, and a line picked runs what it shows.
+	palettePicks map[string]gunim.Intent
 	paletteLast  map[machines.ID]string
 	// menus are the bar's menus as made last, and subs the lines of
 	// their lines' submenus, as w.layout's. picks are what the lines
@@ -476,6 +524,11 @@ func NewWindow(sh *screen.Shells, keys *ui.Keymap, all []look.Themed) *Window {
 		case i == len(w.palette.Items) && joinLink != "":
 			return app.JoinShare{Link: joinLink}
 		case i < len(w.paletteIDs):
+			if in, ok := w.palettePicks[w.paletteIDs[i]]; ok {
+				w.afterUnlock = ""
+				u.Send(w, in)
+				break
+			}
 			w.run(w.paletteIDs[i], u)
 		}
 		return nil
@@ -495,6 +548,10 @@ func NewWindow(sh *screen.Shells, keys *ui.Keymap, all []look.Themed) *Window {
 		if i < len(w.paletteChips) && chip < len(w.paletteChips[i]) {
 			w.paletteLast[machines.ID(strings.TrimPrefix(w.paletteIDs[i], "machine:"))] = w.paletteChips[i][chip]
 			w.palette.Items[i].Chip = chip
+			if in, ok := w.palettePicks[w.paletteChips[i][chip]]; ok {
+				u.Send(w, in)
+				return nil
+			}
 			w.run(w.paletteChips[i][chip], u)
 		}
 		return nil
@@ -560,6 +617,9 @@ func (w *Window) run(id string, u *gunim.UI) bool {
 			w.palette.Close(u)
 			return true
 		}
+		// Its agent share lines follow the pane in front, which may
+		// have changed since the list was last made.
+		w.servers(w.saved)
 		w.palette.Open(w, geom.Rc(0, 48, w.size.W, 0), u)
 		return true
 	case "menu.open":
@@ -596,6 +656,9 @@ func (w *Window) run(id string, u *gunim.UI) bool {
 		return true
 	case "pane.rename":
 		w.rename(u)
+		return true
+	case "window.rename":
+		w.renameOwnWindow(w.winID, u)
 		return true
 	case "layout.save":
 		w.saveLayoutDialog(u)
@@ -698,6 +761,9 @@ func (w *Window) run(id string, u *gunim.UI) bool {
 		return true
 	case "help.shortcuts":
 		u.Send(w, app.ShowSettings{Tab: app.SettingsTabShortcuts})
+		return true
+	case "app.network":
+		u.Send(w, app.ShowSettings{Tab: app.SettingsTabNetwork})
 		return true
 	case "shortcuts.write":
 		u.Send(w, app.WriteShortcuts{Bindings: w.keys.Bindings()})
@@ -903,8 +969,13 @@ func (w *Window) openDialog(d *widget.Dialog, u *gunim.UI) {
 // formOf is the form a dialog's body is, or nil. A dialog scrolls a
 // body taller than the window itself.
 func formOf(body gunim.Node) *widget.Form {
-	f, _ := body.(*widget.Form)
-	return f
+	if f, ok := body.(*widget.Form); ok {
+		return f
+	}
+	if b, ok := body.(*wideBody); ok {
+		return b.form
+	}
+	return nil
 }
 
 // formRows are a form's labels and fields, in order, through every one of
@@ -966,10 +1037,24 @@ func (w *Window) showTitle(st app.State, u *gunim.UI) {
 	if pane != "" {
 		title = app.ProgramName + " — " + pane
 	}
-	if st.MirrorOf != "" {
-		title = st.MirrorOf + " — " + title
+	// The window's own name comes first, where somebody gave it one.
+	called := ""
+	if n := st.WindowNames[st.Window]; n.Own {
+		called = n.Name
+	} else if st.MirrorOf != "" {
+		called = st.MirrorOf
 	}
+	if called != "" {
+		title = called + " — " + title
+	}
+	w.windowNames = st.WindowNames
 	w.showMirror(st.MirrorOf, u)
+	if called != w.called {
+		// Where the title shows, with no tabs in its place, the old one
+		// fades out and the new one in: settleTitleRow.
+		w.called = called
+		u.Invalidate()
+	}
 	if title != w.title {
 		w.title = title
 		u.SetTitle(title)
@@ -986,22 +1071,27 @@ func (w *Window) showTitle(st app.State, u *gunim.UI) {
 	}
 }
 
-// showMirror names the window after the kakel whose window it shows, and fades in an edge in that kakel's colour,
+// ownTitle is what the window's title bar calls it: its own name, or kakel's.
+func (w *Window) ownTitle() string {
+	if w.called != "" {
+		return w.called
+	}
+	return app.ProgramName
+}
+
+// showMirror fades in an edge on a window that shows a window of the kakel called of, in that kakel's colour,
 // or out once it shows none.
 func (w *Window) showMirror(of string, u *gunim.UI) {
 	if of == w.mirrorOf {
 		return
 	}
 	w.mirrorOf = of
-	bar := app.ProgramName
 	if of != "" {
-		bar = of
 		w.mirrorHue = hueOf(of)
 		w.mirrorLit.Animate(1, widget.Settle.Get(u.Theme()))
 	} else {
 		w.mirrorLit.Animate(0, widget.Settle.Get(u.Theme()))
 	}
-	w.bar.Title = bar
 	u.Invalidate()
 }
 
@@ -1188,21 +1278,26 @@ func (w *Window) connectDialog(u *gunim.UI) {
 // dialog, and takes the dialog away when its question goes, as when the
 // connection gives up.
 func (w *Window) showAsk(asks []app.Ask, u *gunim.UI) {
+	// One whose last answer is being carried out leaves room for another, as
+	// the one that unlocks the secrets for it, and comes back after it.
+	at := max(slices.IndexFunc(asks, func(q app.Ask) bool { return q.Busy == "" }), 0)
 	if w.ask != nil {
-		for _, q := range asks {
-			if q.ID == w.askID {
-				return
+		i := slices.IndexFunc(asks, func(q app.Ask) bool { return q.ID == w.askID })
+		if i >= 0 && (i == at || asks[i].Busy == "") {
+			if w.askMore != nil {
+				w.askMore.update(asks[i], u)
 			}
+			return
 		}
 		u.Remove(w.ask)
-		w.ask = nil
+		w.ask, w.askMore = nil, nil
 	}
 	if len(asks) == 0 || w.dialog != nil && u.Presence(w.dialog) != gunim.Exiting {
 		return
 	}
-	q := asks[0]
-	d := askDialog(q, w)
-	w.ask, w.askID = d, q.ID
+	q := asks[at]
+	d, more := askDialogMore(q, w)
+	w.ask, w.askID, w.askMore = d, q.ID, more
 	w.openDialog(d, u)
 	// A question can come while another window is in front, as when a
 	// file manager window connects. One to type an answer to, asked here
@@ -1219,7 +1314,16 @@ func (w *Window) showAsk(asks []app.Ask, u *gunim.UI) {
 // askDialog is the dialog that asks q, its buttons' intents sent from
 // the node from: in a kakel window, or in a window of its own.
 func askDialog(q app.Ask, from gunim.Node) *widget.Dialog {
+	d, _ := askDialogMore(q, from)
+	return d
+}
+
+// askDialogMore is askDialog, with what changes in it for a question that
+// stays, nil for any other.
+func askDialogMore(q app.Ask, from gunim.Node) (*widget.Dialog, *askMore) {
+	var more *askMore
 	form := widget.NewForm()
+	var above gunim.Node
 	if q.Text != "" {
 		note := widget.NewLabel(q.Text)
 		if q.Preformatted {
@@ -1233,7 +1337,11 @@ func askDialog(q app.Ask, from gunim.Node) *widget.Dialog {
 			// own rather than making the dialog taller than the screen.
 			shown = &linesHigh{child: widget.NewScroll(note), lines: mostPromptLines}
 		}
-		form.Add("", shown)
+		if q.Wide {
+			above = shown
+		} else {
+			form.Add("", shown)
+		}
 	}
 	for _, line := range q.Small {
 		l := widget.NewLabel(line)
@@ -1254,7 +1362,9 @@ func askDialog(q app.Ask, from gunim.Node) *widget.Dialog {
 		col.Gap = factGap
 		form.Add(fact.Label, col)
 	}
-	if q.Problem != "" {
+	if q.Stays {
+		more = newAskMore(q)
+	} else if q.Problem != "" {
 		problem := widget.NewLabel(q.Problem)
 		problem.Color = widget.DialogDangerInk
 		form.Add("", problem)
@@ -1271,6 +1381,21 @@ func askDialog(q app.Ask, from gunim.Node) *widget.Dialog {
 		}
 		fields = append(fields, f)
 		form.Add(strings.TrimSuffix(strings.TrimSpace(prompt), ":"), f)
+	}
+	// Boxes to tick, each on a line of its own.
+	var ticks []*widget.Checkbox
+	for i, t := range q.Ticks {
+		c := widget.NewCheckbox(t)
+		if i < len(q.Ticked) && q.Ticked[i] {
+			c.SetChecked(true, nil)
+		}
+		ticks = append(ticks, c)
+		if more != nil {
+			// The width of the dialog, for a label with a name and a time.
+			more.ticks = append(more.ticks, c)
+			continue
+		}
+		form.Add("", c)
 	}
 	var also *widget.Checkbox
 	if q.Also != "" {
@@ -1298,6 +1423,9 @@ func askDialog(q app.Ask, from gunim.Node) *widget.Dialog {
 		form.Add("", also)
 	}
 	d := widget.NewDialog(q.Title)
+	if more != nil {
+		more.d, d.StayOpen, d.GrowDown = d, true, true
+	}
 	// Buttons that do something and leave the question up.
 	for _, act := range q.Actions {
 		if act == "Copy" {
@@ -1308,6 +1436,16 @@ func askDialog(q app.Ask, from gunim.Node) *widget.Dialog {
 		d.AddAction(act, func(u *gunim.UI) gunim.Intent { u.Send(from, app.AskAction{ID: q.ID, Action: act}); return nil })
 	}
 	d.Body = form
+	if above != nil {
+		col := widget.Column(above, form)
+		col.Gap = widget.FormGap
+		d.Body = &wideBody{Flex: col, form: form}
+	}
+	if more != nil {
+		col := widget.Column(slices.Concat(more.parts(), []gunim.Node{d.Body}, more.ticks)...)
+		col.Gap, col.PartGaps = widget.FormGap, true
+		d.Body = &wideBody{Flex: col, form: form, more: more}
+	}
 	id := q.ID
 	answer := func(choice string) gunim.Intent {
 		answers := make([]string, len(fields))
@@ -1316,6 +1454,13 @@ func askDialog(q app.Ask, from gunim.Node) *widget.Dialog {
 		}
 		if choice != "" {
 			answers = append(answers, choice)
+		}
+		for _, c := range ticks {
+			yes := ""
+			if c.Checked() {
+				yes = "yes"
+			}
+			answers = append(answers, yes)
 		}
 		if also != nil {
 			yes := ""
@@ -1327,13 +1472,27 @@ func askDialog(q app.Ask, from gunim.Node) *widget.Dialog {
 		if saved != nil {
 			answers = append(answers, strconv.Itoa(saved.Selected()-1))
 		}
-		return app.AskAnswered{ID: id, Yes: true, Answers: answers}
+		ans := app.AskAnswered{ID: id, Yes: true, Answers: answers}
+		if more != nil {
+			ans = more.answer(ans)
+		}
+		return ans
 	}
 	no := q.No
 	if no == "" {
 		no = "Cancel"
 	}
-	if len(q.Choose) > 0 {
+	switch {
+	case len(q.Words) > 0:
+		// The one button lets nobody in, and has the keyboard: nothing is
+		// picked by an Enter meant for another window.
+		d.Body = newWordsBody(q, form, func(words string, u *gunim.UI) {
+			d.Close(u)
+			u.Send(from, answer(words))
+		})
+		d.SetButtons(no, "")
+		d.OnAccept = widget.Sends(app.AskAnswered{ID: id})
+	case len(q.Choose) > 0:
 		d.SetButtons(q.Choose[0], no)
 		// Where the first choice is the safe one, such as Leave It
 		// beside Replace, Tab from the fields reaches it first.
@@ -1342,7 +1501,7 @@ func askDialog(q app.Ask, from gunim.Node) *widget.Dialog {
 		for _, c := range q.Choose[1:] {
 			d.AddButton(c, func(u *gunim.UI) gunim.Intent { return answer(c) })
 		}
-	} else {
+	default:
 		d.SetButtons(q.Yes, no)
 		d.OnAccept = func(u *gunim.UI) gunim.Intent { return answer("") }
 	}
@@ -1358,12 +1517,15 @@ func askDialog(q app.Ask, from gunim.Node) *widget.Dialog {
 			return nil
 		}
 	}
-	d.Danger, d.Careful = q.Danger, q.Careful
+	d.Danger, d.Careful = q.Danger, q.Careful || len(q.Words) > 0
 	d.Icon = askIcons[q.Icon]
 	if q.Plain {
 		d.SetButtons(q.Yes, "")
 	}
-	return d
+	if more != nil && d.OK() != nil {
+		d.OK().Disabled = more.waits(q)
+	}
+	return d, more
 }
 
 // servers fills the Machines menu and the palette: the window's own
@@ -1403,6 +1565,12 @@ func (w *Window) servers(saved []remote.Host) {
 		w.menus[i] = withAccessKeys(m, n-5, n-4, n-3, n-2, n-1)
 		w.publishBar()
 	}
+	if w.palette.IsOpen() {
+		// Its list stays as it is while something is looked for in it: what
+		// it has found are places in the list, and would be other commands
+		// in another. Opened, it is made again.
+		return
+	}
 	// First every machine by name, the latest used first, the saved
 	// servers not connected to as well, as the launcher has them: one
 	// line each, with what opens on it as chips, a terminal and a
@@ -1410,7 +1578,22 @@ func (w *Window) servers(saved []remote.Host) {
 	// this computer's settings, its log, and for a server saved,
 	// connecting to it, editing it and removing it. Then the commands,
 	// and each folder saved for a machine.
-	w.palette.Items, w.paletteIDs, w.paletteChips = nil, nil, nil
+	// A switch's tick is set as the state comes, so it is carried over
+	// to the list made again here.
+	ticked := map[string]bool{}
+	for i, id := range w.paletteIDs {
+		if i < len(w.palette.Items) && w.palette.Items[i].Checked {
+			ticked[id] = true
+		}
+	}
+	defer func() {
+		for i, id := range w.paletteIDs {
+			if ticked[id] && i < len(w.palette.Items) {
+				w.palette.Items[i].Checked = true
+			}
+		}
+	}()
+	w.palette.Items, w.paletteIDs, w.paletteChips, w.palettePicks = nil, nil, nil, map[string]gunim.Intent{}
 	machineLine := func(m machines.ID) {
 		where, ic := w.nameOf(m), icon.Server
 		var note string
@@ -1424,6 +1607,15 @@ func (w *Window) servers(saved []remote.Host) {
 		cmd := w.cmdName(m)
 		var titles, ids []string
 		chip := func(title, id string) { titles, ids = append(titles, title), append(ids, id) }
+		// A kakel of the network opens a window on it first, as its card
+		// does, connected or not.
+		if i := slices.IndexFunc(w.kakels, func(d app.NetDevice) bool { return !d.This && d.Machine == m }); i >= 0 && m != "" {
+			device, _ := m.NetDevice()
+			id := kakelOpenPrefix + device
+			chip("Open Window", id)
+			w.palettePicks[id] = app.OpenKakel{Device: device}
+			also = append(also, "open window", "window", "kakel", "network", "computer")
+		}
 		if m == "" && len(w.shellChoices) > 0 {
 			// The shells, in the order the user put them in.
 			shellIDs := w.shellIDs()
@@ -1480,9 +1672,11 @@ func (w *Window) servers(saved []remote.Host) {
 		w.paletteIDs = append(w.paletteIDs, "machine:"+string(m))
 		w.paletteChips = append(w.paletteChips, ids)
 	}
+	lined := map[machines.ID]bool{}
 	for _, m := range w.paletteMachines() {
 		if !w.offersNothing(m) {
 			machineLine(m)
+			lined[m] = true
 		}
 	}
 	// The layouts, each to open: a window is opened as one is a
@@ -1493,6 +1687,26 @@ func (w *Window) servers(saved []remote.Host) {
 		w.paletteIDs = append(w.paletteIDs, ids[i])
 		w.paletteChips = append(w.paletteChips, nil)
 	}
+	// The kakels of the network that no line above has: each opens a
+	// window on it, as its card's Open Window does.
+	for _, d := range w.kakels {
+		if d.This || d.Machine == "" || lined[d.Machine] {
+			continue
+		}
+		device, _ := d.Machine.NetDevice()
+		w.palette.Items = append(w.palette.Items, widget.PaletteItem{Title: d.Name, Detail: kakelNote(d), Icon: openWindowIcon,
+			Chips: []string{"Open Window"}, Also: []string{"open window", "window", "kakel", "machine", "computer", "network", "terminal", "connect"}})
+		id := kakelOpenPrefix + device
+		w.paletteIDs = append(w.paletteIDs, id)
+		w.paletteChips = append(w.paletteChips, []string{id})
+		w.palettePicks[id] = app.OpenKakel{Device: device}
+	}
+	// Then the windows of the user's other kakels, connected or not.
+	for _, k := range w.keptWindows {
+		w.palette.Items = append(w.palette.Items, widget.PaletteItem{Title: k.Name, Detail: k.Note(), Icon: look.KindIcons["keptwindow"], Also: k.Also()})
+		w.paletteIDs = append(w.paletteIDs, keptOpenPrefix+k.Key())
+		w.paletteChips = append(w.paletteChips, nil)
+	}
 	for _, c := range commands {
 		if notInPalette[c.id] {
 			continue
@@ -1501,6 +1715,15 @@ func (w *Window) servers(saved []remote.Host) {
 			Hint: hint(c.id), Also: commandAlso[c.id]})
 		w.paletteIDs = append(w.paletteIDs, c.id)
 		w.paletteChips = append(w.paletteChips, nil)
+		if c.id == "agent.share" {
+			// Beside making a new agent share, a line for each one there
+			// is, to put the terminal in front in it.
+			for _, it := range w.agentAddItems() {
+				w.palette.Items = append(w.palette.Items, it.item)
+				w.paletteIDs = append(w.paletteIDs, agentAddPrefix+it.share)
+				w.paletteChips = append(w.paletteChips, nil)
+			}
+		}
 	}
 	// A connection's log, of an account no machine above has.
 	for _, m := range w.accounts {
@@ -1519,7 +1742,9 @@ func (w *Window) servers(saved []remote.Host) {
 		for i, f := range w.foldersOn(m) {
 			w.palette.Items = append(w.palette.Items, widget.PaletteItem{Title: f.Label(), Detail: where, Icon: icon.Folder,
 				Also: []string{"files", "favourite", "new file manager", f.Path}})
-			w.paletteIDs = append(w.paletteIDs, "conn.files."+w.cmdName(m)+"."+strconv.Itoa(i+1))
+			id := "conn.files." + w.cmdName(m) + "." + strconv.Itoa(i+1)
+			w.paletteIDs = append(w.paletteIDs, id)
+			w.palettePicks[id] = app.OpenFilesOn{Machine: m, Path: f.Path}
 		}
 	}
 	// Each shell here by its name, the one a new terminal starts said;
@@ -1558,8 +1783,10 @@ func (w *Window) servers(saved []remote.Host) {
 		}
 	}
 	for i, it := range w.savedCommandItems() {
+		id := "conn.saved." + strconv.Itoa(i+1)
 		w.palette.Items = append(w.palette.Items, it)
-		w.paletteIDs = append(w.paletteIDs, "conn.saved."+strconv.Itoa(i+1))
+		w.paletteIDs = append(w.paletteIDs, id)
+		w.palettePicks[id] = app.RunSavedCommand{Saved: w.savedCommands[i]}
 	}
 	for _, name := range w.fonts {
 		id := app.FontCommandID(name)
@@ -1567,8 +1794,10 @@ func (w *Window) servers(saved []remote.Host) {
 		w.paletteIDs = append(w.paletteIDs, id)
 	}
 	for i, it := range w.savedTunnelItems() {
+		id := "conn.savedtunnel." + strconv.Itoa(i+1)
 		w.palette.Items = append(w.palette.Items, it)
-		w.paletteIDs = append(w.paletteIDs, "conn.savedtunnel."+strconv.Itoa(i+1))
+		w.paletteIDs = append(w.paletteIDs, id)
+		w.palettePicks[id] = app.OpenSavedTunnel{Saved: w.savedTunnels[i]}
 	}
 }
 
@@ -1673,8 +1902,19 @@ func (w *Window) runItem(id string, u *gunim.UI) bool {
 		if i, ok := nth(strings.TrimPrefix(id, "conn.savedtunnel.")); ok && i < len(w.savedTunnels) {
 			u.Send(w, app.OpenSavedTunnel{Saved: w.savedTunnels[i]})
 		}
+	case strings.HasPrefix(id, keptOpenPrefix):
+		for _, k := range w.keptWindows {
+			if keptOpenPrefix+k.Key() == id {
+				u.Send(w, app.OpenKeptWindow{Machine: k.Machine, Name: k.Name})
+				break
+			}
+		}
 	case strings.HasPrefix(id, layoutOpenPrefix):
 		u.Send(w, app.OpenLayout{ID: strings.TrimPrefix(id, layoutOpenPrefix)})
+	case strings.HasPrefix(id, agentAddPrefix):
+		// The terminal the lines were made for, not one that came to
+		// the front while the palette was open.
+		u.Send(w, app.SharePane{Share: strings.TrimPrefix(id, agentAddPrefix), Pane: w.agentAddPane})
 	default:
 		return false
 	}
@@ -1772,9 +2012,23 @@ func (w *Window) foldersOn(m machines.ID) []app.Favourite {
 	return out
 }
 
-// removeSays is what removing a server closes, and nothing when it
-// closes nothing.
+// removeSays is what removing a server closes, and that a shared one
+// goes from every kakel in the network; nothing when neither is so.
 func (w *Window) removeSays(name machines.ID) string {
+	said := w.removeCloses(name)
+	if remote.IsShared(string(name)) {
+		network := w.netName
+		if network == "" {
+			network = "your network"
+		}
+		said = strings.TrimSpace(said + " It is shared, so it goes from every kakel in " + network + ".")
+	}
+	return said
+}
+
+// removeCloses is what removing a server closes, and nothing when it
+// closes nothing.
+func (w *Window) removeCloses(name machines.ID) string {
 	called := w.nameOf(name)
 	switch {
 	case slices.ContainsFunc(w.remoteWindows, func(rw app.RemoteWindow) bool { return rw.Name == name }):
@@ -2111,19 +2365,34 @@ func (w *Window) Update(st app.State, u *gunim.UI) {
 	rows := sidebarRows(own, st.Tunnels, app.Share{Panes: st.AgentPanes()}, st.Windows, saved, w.named, st.Dropped...)
 	rows = withoutShareMachines(rows, st.Joined)
 	rows = joinedRows(rows, all, app.Share{Panes: st.AgentPanes()}, st.Joined)
+	// The kakels of the network, each with a card, connected or not, and
+	// a line in the palette.
+	kakelsAgain := !slices.EqualFunc(w.kakels, st.Network.Devices, func(x, y app.NetDevice) bool {
+		return x.Machine == y.Machine && x.Name == y.Name && x.Role == y.Role
+	})
+	w.kakels, w.netRelay = st.Network.Devices, relayHostOf(firstReached(st.Network))
+	if kakelsAgain {
+		defer func() { w.servers(w.saved) }()
+	}
+	w.netAway = st.Network.Away
+	w.netShares, w.netName, w.netWaits = st.Network.Shares, st.Network.Name, st.Network.ShareWaits
+	w.netIn, w.netShown, w.netShowing, w.netLeft = st.Network.In, st.Network.Shown, st.Network.Showing, st.Network.Left
+	rows = kakelRows(rows, st.Network.Devices)
+	rows = shownRows(rows, st.Network.Shown, st.Network.Left)
 	// The kakels connected to this one, under this computer.
 	for i, c := range st.Serving.Clients {
 		at := slices.IndexFunc(rows, func(r sideItem) bool { return r.key == "machine:" }) + 1
 		for at < len(rows) && !rows[at].heading {
 			at++
 		}
-		key := "client:" + c.Name + ":" + strconv.Itoa(i)
+		// By its ID, so its row takes a name that comes later in its place
+		key := "client:" + cmp.Or(c.ID, c.Name+":"+strconv.Itoa(i))
 		item := sideItem{key: key, text: c.Name, note: "from " + c.From, local: func(u *gunim.UI) { w.showSharing(app.SharingRowShare+settings.EverythingID, u) },
-			closes: app.DisconnectClient{Name: c.Name, From: c.From}}
+			closes: app.DisconnectClient{ID: c.ID, Name: c.Name, From: c.From}}
 		rows = slices.Insert(rows, at, item)
 		// Under it, a row for each tunnel it holds through this window.
 		for j, t := range st.Serving.Tunnels {
-			if t.Client != c.Name || t.From != c.From {
+			if t.ClientID != c.ID || t.Client != c.Name || t.From != c.From {
 				continue
 			}
 			at++
@@ -2133,6 +2402,7 @@ func (w *Window) Update(st app.State, u *gunim.UI) {
 	}
 	rows = w.shareGuestRows(rows, st)
 	rows = w.markRows(rows, st)
+	rows = windowGroups(rows, st, w.nameOf)
 	rows = windowNotes(rows, st.AllPanes, st.Window)
 	w.rows = rows
 	w.sideOrder = w.sideOrder[:0]
@@ -2197,8 +2467,8 @@ func (w *Window) Update(st app.State, u *gunim.UI) {
 	w.dialing = st.Dialing
 	w.dropped = st.Dropped
 	w.keyFiles = st.KeyFiles
-	if renamed || !slices.Equal(st.Connected, w.connected) {
-		w.connected = st.Connected
+	if renamed || !slices.Equal(st.Connected, w.connected) || !slices.Equal(st.KeptWindows, w.keptWindows) {
+		w.connected, w.keptWindows = st.Connected, st.KeptWindows
 		w.servers(w.saved)
 	}
 	w.setSavedCommands(st.SavedCommands)
@@ -2335,9 +2605,12 @@ func (w *Window) Update(st app.State, u *gunim.UI) {
 	}
 	w.listShown = slices.ContainsFunc(w.dock.Shown(), func(id string) bool { return w.kindOf(id) == app.KindServers }) &&
 		u.Presence(w.cards.grid) != gunim.Exiting
+	w.folders, w.folderRefused = st.MachineFolders, st.FolderRefused
 	w.showServers(st, u)
+	w.offerFolderUndos(u)
 	w.vault = st.Secrets
 	w.showSecretEdits(st.Secrets, u)
+	w.keyFormAnswered(st.Secrets.KeyForm, u)
 	w.useWhenOpen(u)
 	w.noteFocus(st.Focus)
 	if w.walk != nil {
@@ -2641,6 +2914,13 @@ func titleIn(list []machines.Info, p app.Pane) string {
 		return p.Title + " on " + p.From
 	case p.Machine == "":
 		return p.Title
+	case p.Gone != "" && !slices.ContainsFunc(list, func(m machines.Info) bool { return m.ID == p.Machine }):
+		// Its kakel was removed from the network, and from the list: the
+		// tab still says where it ran.
+		if strings.Contains(p.Title, p.Gone) {
+			return p.Title
+		}
+		return p.Title + " on " + p.Gone
 	case p.Kind == app.KindFileManager:
 		return captionIn(list, p) + ": " + p.Title
 	case p.Kind != app.KindTerminal || !slices.ContainsFunc(list, func(m machines.Info) bool { return m.ID == p.Machine && m.Window }):
@@ -2825,7 +3105,7 @@ func (w *Window) focusNode(id string, u *gunim.UI) gunim.Node {
 		return w.jobs.clear
 	}
 	if w.kindOf(id) == app.KindSecrets && w.secrets != nil {
-		return w.secrets.table
+		return w.secrets.focusTarget()
 	}
 	if w.kindOf(id) == app.KindSettings && w.settings != nil && w.settings.onShortcuts() {
 		return w.shortcuts.focusTarget()
@@ -3129,6 +3409,12 @@ type sideItem struct {
 	hues   look.Marks
 	// guests says a guest of the window the pane is in sees it.
 	guests bool
+	// group says the row heads the rows after it on its card, as the window their tabs are in; under is the group a
+	// row stands in, "" for none.
+	group bool
+	under string
+	// rename asks for another name for the window a group's row heads, nil where it has none to give.
+	rename func(*Window, *gunim.UI)
 }
 
 // shareGuestRows puts a row under this computer for each guest of a
@@ -3332,6 +3618,8 @@ func (w *Window) quietNotes(u *gunim.UI) {
 type sideRow struct {
 	anim.Group
 	w *Window
+	// drag is a press on a saved server's card header, which a move starts dragging to a folder.
+	drag dragFrom
 	// keys works the row by Enter or Space, as gunim's buttons go: goes
 	// to it, or opens a machine card's menu.
 	keys widget.ActKey
@@ -3369,19 +3657,70 @@ type sideRow struct {
 	pointed, typed bool
 	// dim says the row's thing has ended, and its words are faint.
 	dim bool
+	// group says the row heads a window's rows on a card, and indent is how far in the row stands, moving as it
+	// joins a group or leaves one.
+	group  bool
+	indent *anim.Float
+	// rename asks for another name for the window the row heads, nil for none, and menuAt is where its menu opens,
+	// nil for the row's end.
+	rename func(*Window, *gunim.UI)
+	menuAt *geom.Point
+	// slide is how far the row stands from its place on a card, coming to 0 as it slides there.
+	slide *anim.Float
 	// card is what a machine's heading shows as a card's header, nil for
 	// a plain row; chips are its buttons, and chipRects where they are.
-	card      *cardInfo
-	chips     []*widget.Button
+	card  *cardInfo
+	chips []*widget.Button
+	// gear is the gear among chips, as the tree holds it: a button a
+	// screen reader calls "Settings for" the machine.
+	gear      *widget.IconButton
 	chipRects []geom.Rect
 	// chipFades fade each of chips in and out as it comes and goes,
 	// made at the first layout as the buttons stand then.
 	chipFades []*anim.Float
+	// headH is a card's header's height, which grows and shrinks as its
+	// bottom row of buttons comes and goes; headCompact says whether it
+	// stood compact at the last layout.
+	headH       *anim.Float
+	headCompact bool
+	// rooms are how much of its room each of chips takes, from 0 to 1:
+	// one that comes grows into its room as it fades in, and one that
+	// goes shrinks out of it, so the others move aside, or close up, and
+	// none lies on another. twin measures a button's width
+	// with its words and without them. connEnd is where the status
+	// switch ended at the last layout, once laid.
+	rooms    []*anim.Float
+	twin     *widget.Button
+	connEnd  float32
+	connLaid bool
+	// connWords runs from 0, the switch bare, to 1, saying its words.
+	// coming is how much wider the card gets once the Machines pane's
+	// rail has slid where it goes, which its words are judged by.
+	connWords *anim.Float
+	coming    float32
 	// conn is a card's status switch, which connects and disconnects;
 	// nil on this computer's card.
 	conn *connSwitch
-	// tags are a share's card's, saying what it lets this kakel do.
-	tags []*widget.Badge
+	// tags are a share's card's, saying what it lets this kakel do, or a
+	// kakel of the network's, saying the path to it; presence is how far
+	// a kakel of the network's dot is lit, 1 online and 0 away.
+	tags     []*widget.Badge
+	presence *anim.Float
+	// subWas is what a card's who and where said before it last changed,
+	// and subSwap how far the new words have faded in over it: 1 once
+	// they have, nil before they ever changed.
+	subWas  string
+	subSwap *anim.Float
+	// tagEnd is where a card's tags must end, before its chip, and
+	// tagFades fade each tag in and out as it has room there or not.
+	// tagCut is where they are cut off now, before the chip as it
+	// stands, wider than it will be while its words go.
+	tagEnd   float32
+	tagCut   float32
+	tagFades []*anim.Float
+	// tagsAt is where a card's tags start, after the room its buttons
+	// take.
+	tagsAt float32
 	// textX is where a card's name and who and where start, and
 	// nameRoom and subRoom how wide each can be; nameAt and subAt are
 	// where they were drawn, and nameCut and subCut say they were cut,
@@ -3422,7 +3761,8 @@ func (w *Window) newSideRow(it sideItem) *sideRow {
 	r.set(it)
 	r.ring = anim.NewFloat(0)
 	r.marks.guested = anim.NewFloat(anim.OnOff(it.guests))
-	r.Add(r.active, r.hover, r.ring, r.marks.guested)
+	r.indent, r.slide = anim.NewFloat(float32(it.depth*depthStep)), anim.NewFloat(0)
+	r.Add(r.active, r.hover, r.ring, r.marks.guested, r.indent, r.slide)
 	return r
 }
 
@@ -3439,7 +3779,14 @@ func (r *sideRow) set(it sideItem) {
 		r.machine = machines.ID(m)
 	}
 	if !it.heading {
-		r.dim = it.dim
+		r.dim, r.group, r.rename = it.dim, it.group, it.rename
+		// A window renamed fades from what it was called, and so does a
+		// kakel connected to this one whose name came after it.
+		r.title.Fades = it.group || strings.HasPrefix(it.key, "client:")
+		r.title.Size = widget.TextSize
+		if it.group {
+			r.title.Size = widget.CaptionSize
+		}
 		r.inkTitle()
 	}
 }
@@ -3449,7 +3796,7 @@ func (r *sideRow) set(it sideItem) {
 func (r *sideRow) inkTitle() {
 	switch {
 	case r.heading:
-	case r.dim:
+	case r.dim, r.group:
 		r.title.Color = look.Faint
 	case r.on:
 		r.title.Color = look.RowActiveInk
@@ -3474,11 +3821,15 @@ func (r *sideRow) setActive(on bool, u *gunim.UI) {
 // Children implements [gunim.Composite].
 func (r *sideRow) Children() []gunim.Node {
 	out := []gunim.Node{r.title, r.note}
-	for _, b := range r.chips {
+	for i, b := range r.chips {
+		if i == chipGear && r.gear != nil {
+			out = append(out, r.gear)
+			continue
+		}
 		out = append(out, b)
 	}
 	if r.conn != nil {
-		out = append(out, r.conn.sw)
+		out = append(out, r.conn.node)
 	}
 	for _, t := range r.tags {
 		out = append(out, t)
@@ -3532,6 +3883,11 @@ func (r *sideRow) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Children
 		r.marks.guested.Animate(to, widget.Settle.Get(f.Theme))
 		f.RedrawAt(f.Now)
 	}
+	if to := float32(r.marks.depth * depthStep); r.indent.Target() != to {
+		r.indent.Animate(to, widget.Settle.Get(f.Theme))
+		f.RedrawAt(f.Now)
+	}
+	r.marks.indent = r.indent.Value()
 	padX, height := look.SidebarPad.Get(f.Theme), look.SidebarRow.Get(f.Theme)
 	// Room at the end for the cross a closing row shows on hover, and
 	// for a traffic graph.
@@ -3596,8 +3952,12 @@ func (r *sideRow) Handle(e input.Event, u *gunim.UI) bool {
 	if r.heading {
 		return r.handleHeading(e, u)
 	}
+	// A key pressed while its menu is open is the menu's.
+	if k, press := e.(input.KeyPress); press && r.groupKey(k, u) {
+		return true
+	}
 	if act, took := actKey(&r.keys, e, input.ModControl|input.ModAlt|input.ModSuper); took {
-		if act {
+		if act && r.menu == nil {
 			r.activate(u)
 		}
 		return true
@@ -3621,6 +3981,10 @@ func (r *sideRow) Handle(e input.Event, u *gunim.UI) bool {
 			}
 			r.keys.Drop()
 			r.activate(u)
+			return true
+		}
+		if e.Button == input.ButtonSecondary && r.rename != nil {
+			r.w.openGroupMenu(r, e.Pos, u)
 			return true
 		}
 		return false
@@ -3901,11 +4265,12 @@ func (w *Window) paletteMachines() []machines.ID {
 
 // showMachineMenu opens a heading's menu of items, each with its icon and doing its act;
 // an item with no act is a caption over the group under it.
-func (w *Window) showMachineMenu(r *sideRow, items []string, icons []*icon.Icon, acts []func(*gunim.UI), u *gunim.UI) {
+func (w *Window) showMachineMenu(r *sideRow, items []string, icons []*icon.Icon, acts []func(*gunim.UI), u *gunim.UI, checked ...string) {
 	r.closeMenu(u)
 	lines := make([]widget.MenuItem, len(items))
 	for i, label := range items {
 		lines[i].Label = label
+		lines[i].Checked = slices.Contains(checked, label)
 		if i < len(icons) {
 			lines[i].Icon = icons[i]
 		}
@@ -3979,7 +4344,7 @@ func (r *sideRow) closeMenu(u *gunim.UI) {
 		return
 	}
 	r.popup.Close()
-	r.popup, r.menu = nil, nil
+	r.popup, r.menu, r.menuAt = nil, nil, nil
 	if r.back != nil {
 		u.Focus(r.back)
 		r.back = nil
@@ -3991,11 +4356,13 @@ func (r *sideRow) closeMenu(u *gunim.UI) {
 var askIcons = map[string]*icon.Icon{
 	"refresh-cw":   icon.RefreshCw,
 	"shield-alert": icon.ShieldAlert,
+	"share-2":      icon.Share2,
 	"key-round":    icon.KeyRound,
 	"log-in":       icon.LogIn,
 	"unplug":       icon.Unplug,
 	"lock":         icon.Lock,
 	"user-round":   icon.UserRound,
+	"smartphone":   icon.Smartphone,
 }
 
 // toastKinds are the toasts for the kinds of notice.
@@ -4032,13 +4399,28 @@ func (w *Window) openMachineMenu(r *sideRow, u *gunim.UI) {
 		items, icons = append(items, title), append(icons, ic)
 		acts = append(acts, act)
 	}
+	if isLeftCard(m) {
+		w.addLeftItems(m, add)
+		w.showMachineMenu(r, items, icons, acts, u)
+		return
+	}
 	send := func(in gunim.Intent) func(*gunim.UI) { return func(u *gunim.UI) { u.Send(w, in) } }
+	if r.kakelAway() {
+		// A kakel of the network not connected: nothing that needs a
+		// connection, only what the network does with it.
+		w.addKeptWindows(m, add)
+		checked := w.addKakelItems(m, add)
+		w.showMachineMenu(r, items, icons, acts, u, checked...)
+		return
+	}
 	window := slices.ContainsFunc(w.remoteWindows, func(rw app.RemoteWindow) bool { return rw.Name == m })
 	for _, h := range w.saved {
 		if machines.ID(h.ID) == m && h.Window && !window {
 			// Saved as a window and not connected: nothing that needs a
 			// shell applies, and its card's buttons do the rest.
 			add(icon.Folder, "Files", send(app.OpenFilesOn{Machine: m}))
+			w.addKeptWindows(m, add)
+			w.addFolderItems(m, r, add)
 			w.showMachineMenu(r, items, icons, acts, u)
 			return
 		}
@@ -4060,7 +4442,7 @@ func (w *Window) openMachineMenu(r *sideRow, u *gunim.UI) {
 		}
 		heading("Open Window")
 		for _, sw := range rw.Windows {
-			add(icon.AppWindow, sw.Name, send(app.OpenServerWindow{Machine: m, Window: sw.Window}))
+			add(look.KindIcons["keptwindow"], sw.Name, send(app.OpenServerWindow{Machine: m, Window: sw.Window}))
 		}
 	}
 	heading("Files")
@@ -4091,8 +4473,57 @@ func (w *Window) openMachineMenu(r *sideRow, u *gunim.UI) {
 		heading("Connection")
 		add(icon.X, "Clear", send(app.ClearMachine{ID: m}))
 	}
-	w.showMachineMenu(r, items, icons, acts, u)
+	if _, _, shown := m.Shown(); !shown {
+		// A machine another kakel shows stands under that kakel's card,
+		// in no folder.
+		w.addFolderItems(m, r, add)
+	}
+	checked := w.addKakelItems(m, add)
+	w.showMachineMenu(r, items, icons, acts, u, checked...)
 }
+
+// addKeptWindows adds, for the card of a kakel not connected, the windows
+// it last said it has: opening one connects to it first.
+func (w *Window) addKeptWindows(m machines.ID, add func(*icon.Icon, string, func(*gunim.UI))) {
+	first := true
+	for _, k := range w.keptWindows {
+		if k.Machine != m {
+			continue
+		}
+		if first {
+			add(nil, "Open Window", nil)
+			first = false
+		}
+		add(look.KindIcons["keptwindow"], k.Name, func(u *gunim.UI) { u.Send(w, app.OpenKeptWindow{Machine: k.Machine, Name: k.Name}) })
+	}
+}
+
+// keptOpenPrefix starts the palette's line that opens a window of another
+// of the user's kakels.
+const keptOpenPrefix = "window.kept."
+
+// addKakelItems adds, for the card of a kakel of the network, what the
+// network does with it: Forward agent, ticked while a window on it
+// carries this kakel's SSH agent there, and Remove from network…, which
+// asks first. It returns the items ticked.
+func (w *Window) addKakelItems(m machines.ID, add func(*icon.Icon, string, func(*gunim.UI))) []string {
+	device, ok := m.NetDevice()
+	if !ok {
+		return nil
+	}
+	d, _ := w.kakelOf(m)
+	add(nil, "Network", nil)
+	add(icon.KeyRound, forwardAgentItem, func(u *gunim.UI) { u.Send(w, app.NetworkForwardAgent{Device: device, On: !d.ForwardAgent}) })
+	add(icon.UserMinus, "Remove from network…", func(u *gunim.UI) { u.Send(w, app.NetworkRemove{Device: device}) })
+	if d.ForwardAgent {
+		return []string{forwardAgentItem}
+	}
+	return nil
+}
+
+// forwardAgentItem is the item of a kakel's menu that turns Forward
+// agent on and off.
+const forwardAgentItem = "Forward agent"
 
 // askSplit splits the focused pane at once, to the right or below with
 // vertical, and puts a chooser in the new half, where a new terminal or
@@ -4211,6 +4642,43 @@ func (w *Window) failed(title, why string, u *gunim.UI) {
 // showSharing goes to the Sharing pane, at row, "" for where it was.
 func (w *Window) showSharing(row string, u *gunim.UI) { u.Send(w, app.ShowSharing{Row: row}) }
 
+// agentAddPrefix starts the palette's id for putting the terminal in
+// front in an agent share; the share's id follows.
+const agentAddPrefix = "agent.add."
+
+// agentAdd is a palette line that puts the terminal in front in an
+// agent share.
+type agentAdd struct {
+	item  widget.PaletteItem
+	share string
+}
+
+// agentAddItems are the palette's lines for putting the terminal in
+// front in an agent share, one for each share it is not in yet. None
+// when the pane in front is not a terminal.
+func (w *Window) agentAddItems() []agentAdd {
+	w.agentAddPane = ""
+	if w.focused == "" || w.kindOf(w.focused) != app.KindTerminal {
+		return nil
+	}
+	w.agentAddPane = w.focused
+	var out []agentAdd
+	for _, sh := range w.agents {
+		if slices.ContainsFunc(sh.Panes, func(p app.SharedPane) bool { return p.Pane == w.focused }) {
+			continue
+		}
+		// A share that is off keeps the pane, but no agent comes in by
+		// it until it is turned on, so the line says so.
+		note := ""
+		if !sh.On {
+			note = "off"
+		}
+		out = append(out, agentAdd{share: sh.ID, item: widget.PaletteItem{Title: "Add to Agent Share: " + sh.Name, Detail: note, Icon: icon.Bot,
+			Also: []string{"agent", "share pane with agent", "add this pane to the share", "ai agent", sh.Name}}})
+	}
+	return out
+}
+
 // agentRowOf is the Sharing pane's row of the agent share pane is in,
 // the first one's when it is in none, or the overview when there is
 // no agent share.
@@ -4245,8 +4713,8 @@ func (w *Window) toast(t widget.Toast, u *gunim.UI) {
 // finished. While another program has the keyboard, everything is out
 // of sight: a bell in any pane, and a long command finishing in the
 // pane in front. A bell in sight lights the window's edges softly
-// instead. A faint ring goes out again and again while a connection is
-// being made.
+// instead. A faint ring goes out again and again from the window in
+// front while a connection is being made.
 func (w *Window) echoFor(st app.State, u *gunim.UI) {
 	// Each window counts its own: a pane's from the window it is in.
 	was, now := w.pings, st.Pings
@@ -4299,7 +4767,15 @@ func (w *Window) echoFor(st app.State, u *gunim.UI) {
 			u.Cue(gunim.CueBell, w)
 		}
 	}
-	w.echo.Wait(u, widget.EchoWait, len(st.Dialing) > 0 && rings.Connected)
+	w.echo.Wait(u, widget.EchoWait, ringsConnecting(st))
+}
+
+// ringsConnecting reports whether the window st is for sends the faint
+// rings of a connection being made: the window in front alone, where it
+// was asked for. A ring is a window of its own round this one, and on
+// Windows one shown for a window behind can bring that window forward.
+func ringsConnecting(st app.State) bool {
+	return len(st.Dialing) > 0 && st.Rings.Connected && !st.Behind
 }
 
 // present fills the screen with the stage, the pane or split in front,

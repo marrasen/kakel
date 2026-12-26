@@ -81,6 +81,19 @@ func (a *app) endPane(id string, ask bool) {
 	if cmd, ok := a.commands[id]; ok {
 		start, question = "Run Again", commandQuestion(cmd.argv, status, known, a.notRun[id], a.cutOff(id, t))
 	}
+	if why, ok := a.removedFrom[id]; ok {
+		// Its kakel turns this one away now: nothing to reconnect to.
+		if t.Asking() != why {
+			if i := slices.IndexFunc(a.st.Panes, func(p Pane) bool { return p.ID == id }); i >= 0 {
+				log.Printf("%s ended: %s", a.paneForLog(a.st.Panes[i]), why)
+			}
+			t.Ask(why, uiterm.Choice{Label: "Close", Default: true, Do: func() error {
+				go func() { a.events <- func() { a.closePane(id) } }()
+				return nil
+			}})
+		}
+		return
+	}
 	// Told twice: as the output ends, and again once the program's
 	// status is in. The second asks again only when it knows more.
 	if t.Asking() == question {
@@ -203,7 +216,11 @@ func (a *app) startAgainOr(id string, dial bool) error {
 		if argv == nil {
 			argv = a.localShell()
 		}
+		// Opened for a kakel of the network, it reaches that kakel's
+		// agent again.
+		opened := a.openingFor(a.openedFrom[id])
 		sess, err := a.startLocalSession(argv, "", t.Size().Cols, t.Size().Rows, true)
+		opened()
 		if err != nil {
 			return err
 		}
@@ -224,9 +241,12 @@ func (a *app) startAgainOr(id string, dial bool) error {
 		// Where it ran, and what, for a window that has to open it anew.
 		key, cmd := a.farHostOf(id), a.commands[id]
 		a.restarting[id] = true
+		// A window here showing the window there it is in waits for the new shell to be named, and shows it once
+		shown := a.waitOpening(id)
 		go func() {
 			var sess session.Session
 			var err error
+			asked := false
 			if farID != "" {
 				// Ended, it is not listed there, and is asked for by the
 				// ID the window gave it; one on a machine beyond it is.
@@ -248,11 +268,17 @@ func (a *app) startAgainOr(id string, dial bool) error {
 				}
 			}
 			bind := func(n serve.Attached) {
-				go func() { a.events <- func() { a.bindFar(w, n.ID, id) } }()
+				go func() {
+					a.events <- func() {
+						a.bindFar(w, n.ID, id)
+						shown()
+					}
+				}()
 			}
 			if sess == nil && err == nil && (key != "" || len(cmd.argv) > 0) {
 				// Opened anew where it ran: the machine beyond, or the
 				// command again.
+				asked = true
 				sess, err = w.Serve.OpenOn(key, joinLine(cmd.argv), cmd.dir, size.Cols, size.Rows, bind)
 				if errors.Is(err, serve.ErrCannotOpenOn) {
 					sess, err = nil, nil
@@ -262,6 +288,7 @@ func (a *app) startAgainOr(id string, dial bool) error {
 				// A window of a build before that: a shell on its own
 				// machine, in its place.
 				moved := key != ""
+				asked = true
 				sess, err = w.Serve.Open(size.Cols, size.Rows, func(n serve.Attached) {
 					if moved {
 						go func() { a.events <- func() { a.onWindowsOwn(id) } }()
@@ -272,6 +299,11 @@ func (a *app) startAgainOr(id string, dial bool) error {
 			a.events <- func() {
 				if err == nil {
 					err = a.restarted(id, t, sess)
+				}
+				if err != nil || !asked {
+					defer shown()
+				} else {
+					a.afterNamed(shown)
 				}
 				if err != nil {
 					a.failed("Couldn't start it again", err.Error())
@@ -425,7 +457,7 @@ func (a *app) clearFinished() {
 		}
 	}
 	for _, t := range slices.Clone(a.st.Tunnels) {
-		if !t.Live {
+		if !t.Live && !t.Reconnecting {
 			_ = a.closeTunnel(t.ID)
 		}
 	}
@@ -460,6 +492,8 @@ func (a *app) clearMachine(name machines.ID) {
 	dropped := a.machines.Get(name).Dropped
 	a.machines.At(name).Dropped = false
 	a.withdrawLost(name)
+	// Nor is it connected to as kakel next starts
+	delete(a.startReconnect, name)
 	a.giveUpRejoin(name)
 	for _, p := range slices.Clone(a.st.Panes) {
 		if p.Machine == name && p.Kind != KindMachine && (p.Ended || dropped && p.Kind != KindLog) {

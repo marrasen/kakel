@@ -205,9 +205,7 @@ func (a *app) setDefaultProfile(in SetDefaultProfile) error {
 	if id == LoginShell {
 		id = ""
 	}
-	err := a.settings.PutServerShell(string(in.Machine), id)
-	a.st.ServerShells = a.settings.ServerShells()
-	return err
+	return a.putServerShell(string(in.Machine), id)
 }
 
 // connectMachine connects to m in place.
@@ -333,7 +331,7 @@ func (a *app) moveStartFolder() {
 			a.st.Found = a.settings.Found()
 		}
 	}
-	a.st.Profiles = a.settings.Profiles()
+	a.st.Profiles = a.profilesNow()
 	if err == nil {
 		err = a.settings.PutLocal("")
 		a.showThisComputer()
@@ -384,5 +382,6 @@ func (a *app) forgetTunnel(t settings.SavedTunnel) error {
 		return err
 	}
 	a.st.SavedTunnels = a.settings.Tunnels()
+	a.tunnelsStillWait()
 	return nil
 }

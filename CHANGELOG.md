@@ -7,6 +7,701 @@ and the numbering follows [semantic versioning](https://semver.org/spec/v2.0.0.h
 While the major version is 0 the shape is still moving: a minor bump may
 change how something behaves.
 
+## Unreleased
+
+### Changed
+
+- **Files on a server no longer connect again by themselves.** When the
+  connection drops, press `F5` to connect. kakel signs in to a server only when
+  you do, or where you ticked that it should, as with a tunnel's **Connect
+  automatically**. Files on your own kakels still come back by themselves.
+
+### Fixed
+
+- **Take kakel's keys off your machines** said nothing about keys of another
+  kakel network on a machine, as one you had before. It now names that network
+  and its computers, and asks before it takes them off.
+- **Update**, **What's New**, **About** and the restart window show kakel's icon,
+  and take their colours from it. They showed a "k" on a blue tile.
+
+## v0.12.2-beta.34
+
+**kakel no longer puts keys on your machines.** Earlier betas connected to each
+shared machine by themselves, and wrote your computers' public keys into
+`~/.ssh/authorized_keys` there. beta.31 to beta.33 did, and are withdrawn. That is gone, with *Your keys on your servers*
+in Settings › Network. kakel changes nothing on a shared machine, and connects
+to one only when you do. To sign in from another computer, keep the key or the
+password in Secrets.
+
+Update every laptop and desktop: an older one can write them again. Then take
+off what was written, with **Take kakel's keys off your machines** in
+Settings › Network. kakel goes to a machine only when you press its button, and
+deletes only its own lines.
+
+### Changed
+
+- **Sharing another kakel** says how that one joins your network, with a button
+  for *Add a computer…*.
+- **Settings › Network** is in plainer words, and *Add a phone* says what each
+  step is for.
+
+## v0.12.2-beta.33
+
+**Your own network, step by step.** Create a network now takes you through it,
+one page at a time, with what to type in your router and what each thing means.
+
+**Your secrets on all your computers.** Passwords, notes and SSH keys can be
+the same on each laptop and desktop, with their earlier values. It is off until
+you turn it on.
+
+**Your way back in.** If every laptop and desktop is lost, the recovery
+sheet brings your network back from any computer that is left, also a
+server, or from a backup file. Update all your kakels, also the servers:
+only an updated one can help in a recovery. They then keep what it needs by
+themselves. Then make a new recovery sheet, as kakel asks you to: one from an
+older kakel lacks the hub's door key.
+
+### Added
+
+- **Every item in Secrets keeps its earlier values.** **History** in a row's
+  ⋯ menu lists them, the newest first, with when and on which computer each
+  was replaced and what changed, and Show, Copy and Put Back for each. Put Back keeps what it
+  replaces. **Forget History…** clears them here and on all your laptops and
+  desktops, also those off at the time. They sync with the item, and stay on
+  this computer for an item kept here. A vault file with a history is refused
+  by an older kakel rather than losing it. See USAGE.md › "Earlier values:
+  History".
+- **Passwords, notes and SSH keys on all your laptops and desktops.** A switch in
+  Secrets, and in Settings › Network, keeps them the same on each. An SSH key
+  goes with its passphrase as one item, and kakel signs in with it from memory
+  while your secrets are open, with no file written: after the key named for
+  the server, the one that let you in last time and your own keys, so a server
+  that takes few tries still lets you in, and one that hangs up is connected
+  to again with the rest. It is off
+  until you turn it on; another computer gets them only after a yes on one that
+  has them, and Refuse is the default. Your servers carry them sealed, and your
+  recovery sheet opens them. Remove keeps an item 30 days under **Recently
+  deleted**, with **Put Back**. **Keep on this computer only…** takes one out of
+  the sync. A password from another computer asks before it is first used here,
+  naming where it goes, unless this computer's own disk notes it was used,
+  saved or typed here. After a computer that could read them is removed,
+  Secrets lists what to change, the SSH keys first. See USAGE.md › "Passwords,
+  notes and SSH keys on all your laptops and desktops".
+- **Create a network, step by step.** Seven steps: the name, the hub, your
+  router, your home's name on the internet, a passphrase for your secrets, what
+  to share, and the recovery sheet. **Back** keeps what you typed, and if you
+  close kakel on the way, it goes on where you were. Each value for the port
+  forward has **Copy**. kakel says whether the address your router shows can
+  work, and whether your home's name leads there. Nothing is made before you
+  click **Create**. A hub on a server, and an older `kakel -relay`, are under
+  **Another computer of mine**. See USAGE.md › "Create a network".
+- **Join a network in one page.** The invite, a passphrase for your secrets, and
+  what this computer shares, with one click on **Join**. A join that gets no
+  answer says why, and what you typed stays for a new try.
+- **Four words in place of a long fingerprint.** The computer that joins shows
+  four words, and the one that lets it in asks which of three sets it shows. A
+  wrong pick lets nobody in. With a kakel of beta.32 or older, both still show
+  the fingerprint, which says nothing of whether the invite was changed on the way:
+  update both first. See USAGE.md › "Add a computer".
+- **Works at home only, or reached from outside?** Settings › Network says it
+  under the network's name, with who came in last, and what to check when nobody
+  can. Your other computers say it too. **Set up away from home…** does the router's
+  steps later.
+- **The recovery sheet** now has all that a new computer needs: the
+  network's name, the hub's address and port, the hub's door key and the
+  recovery code. Copy it or save it as a file, and tick **I have it on
+  paper** to go on. When something on it changes, kakel says that the sheet
+  is old, and shows a new one with the same code.
+- **Recover a network** takes the sheet, typed or from a file, and makes the
+  new computer the hub in the lost one's place. The computers that are left
+  come by themselves and hand over what they know. You see who is in the
+  network, and say who stays, before anything changes. Once you have
+  said so, it goes on also after kakel was closed. On a computer with no
+  secrets yet, their passphrase is asked on the same page, as when you create
+  or join a network. Your synced passwords, notes and SSH keys come back with the copy a
+  server kept.
+- **Save a backup…** saves a file that brings the network back when no
+  computer is left. Only the recovery code opens it. Settings › Network says
+  how old the last one is.
+- **Set aside…** is the way on when kakel can't open your network and never
+  will, as after its keys were lost. It moves the network's folder away,
+  deletes nothing, and lets you create, join or recover a network. See
+  USAGE.md › "Create a network".
+- **What a removed computer could read** is one list on all the laptops and
+  desktops that sync, with its ticks. Tick an item off on one, and it is ticked
+  off on the others. **Edit** ticks off by itself what you change. The list
+  holds no names and no passwords. With syncing off, it stays on that computer.
+- **Take over anyway** is for a hub that answers but won't give its place up,
+  as on a server somebody broke into. It asks for your recovery sheet, and the
+  old hub's computer is removed unless you tick it. See USAGE.md › "The old hub
+  answers, but won't give its place up".
+
+### Changed
+
+- **A window opened on a computer from afar stays off its screen** while no
+  window of kakel is open there, as when kakel is only in the tray. A notice
+  there says only which computer opened it, and the tray's menu shows the
+  window. What its programs copy, their titles, bells and an agent's question
+  stay off that computer; the question is answered from the computer that
+  opened it, as before. With no tray there for 20 seconds it shows. With a window of kakel open there, it opens there,
+  as before.
+- **The Secrets pane fits the room it has.** As it narrows, a step at a time
+  and only where the room runs out: first the buttons fold to their icons, each
+  saying its name in a tooltip; then User or key and Kind fade out whole,
+  leaving Name and Where; last Show, Edit and Remove go into the ⋯ menu. An
+  ordinary window keeps every column, none cut short, and Show, Edit and Remove
+  in the bar. Type and Copy keep their words, and wide, the auto-lock button
+  shows its time. The row selected stays in sight while secrets arrive.
+- **Tunnels come back by themselves.** A tunnel or SOCKS proxy with
+  **Connect automatically** ticked comes back when the connection to its
+  server drops, as when a VPN goes down or the computer sleeps. kakel
+  connects to the server again and opens the tunnel in the same row. Before,
+  only connections to another kakel came back. See USAGE.md › "Tunnels come
+  back too".
+- **Saved servers with such a tunnel connect as kakel starts.** If the server
+  isn't there yet, as when the VPN isn't up, kakel keeps trying until it is.
+  Before, the tunnel opened only once you connected to the server yourself.
+- **Hub and relay.** The place where your kakels and phones meet is called the
+  hub everywhere now. Settings › Network lists **Every hub, in order**, also
+  those run with `kakel -relay -network-listen`, whose lines now start `kakel
+  hub:`. A new recovery sheet says *Hub over TCP* and *Hub fingerprint*, and
+  an older one still reads. An older kakel skips those two lines, so recover a
+  network whose hub takes TCP alone with this kakel or a newer one. "Relay"
+  means only the web server that shares windows with a browser. The Sharing
+  pane's Relays page says what a relay is, and, in a network, that your kakels
+  meet at its hub instead.
+- **Add a kakel…** is **Add a computer…** now.
+- **Close kakel while an invite is open**, and it shows the invite, or asks its
+  question, again when you open it.
+- **`kakel -serve -install -network-join` waits until it is let in**, says how it
+  went, and only then installs. Refused, it installs nothing. `kakel -serve
+  -network-join` says it too.
+- **`kakel -network-leave` takes a server out of its network**, and says first what
+  it deletes. `-network-join` with an invite to another network than the server's
+  stops with an error, where it said that all was well.
+- A link, the launcher and `kakel -network-join` open **Join a network** filled
+  in. They join when you click **Join**, so you see first what is shared.
+- **Cancel** while a join waits takes it back on the other computer too, and an
+  invite that ran out or was refused leaves nothing behind. Before, such a join
+  could wait for ever.
+- When only your own network may use this computer, it is shared again when
+  kakel starts, without asking.
+- You can let your other computers use this one before there are any.
+- **Recover with a code** is **Recover a network** now. It works with no
+  hub left. One that still runs is found with the sheet.
+- A recovery always lists the whole network first, and gives it a new key,
+  so computers you leave out can't read what comes after.
+- A hub now lets whoever has the recovery code read its sealed
+  records, so the list can show names. The code could open them before too.
+- **`kakel -serve -install` keeps a `kakel.service` you wrote or changed
+  yourself**, as `kakel.service.bak`, says so, and goes on. Before, it was
+  written over.
+- **A computer or hub that stops answering shows as offline sooner**: at once
+  when kakel quits there, and within 25 seconds when it is cut off or asleep.
+
+### Fixed
+
+- **Remember them for this share** keeps the key the guest signed in with. It
+  could, rarely, keep one that is gone once their kakel closes, and then the
+  guest was asked about again.
+- A wrong passphrase for an SSH key in the older PEM format is always called
+  that, and asked for again. About once in 256, kakel said that the file isn't
+  a key, and gave up signing in with it.
+- **A terminal opened on another kakel starts with its prompt once**, at the
+  top, not after a screenful of blank lines, where its pane there was laid
+  out smaller before the screen reached it.
+- **Two kakels at home meet directly.** Soon after a laptop joins at home, it
+  and the hub's computer reach each other straight over the LAN, every time,
+  not through the hub in some runs. kakel now tries the hub at its address at
+  home on its own, rather than judging by whichever way to the hub was
+  fastest. (#507)
+- **The first Open Window after a laptop moves to another network opens the
+  window.** It could say *Couldn't connect … the connection to the hub was
+  lost*, and the second click worked: it had gone on the connection to where
+  the hub was. It is now asked for again over the new one. (#509)
+- A kakel kept from the last run that took a while to connect no longer takes
+  the keyboard from a shell you went on to meanwhile. (#509)
+- All Commands runs the saved command, tunnel or folder its line shows, also
+  when one was saved or removed while it was open. (#509)
+- **Secrets kept on this computer only** are told apart by the system's machine
+  ID, not the computer's name: two computers sharing one secrets file, or a
+  renamed one, no longer say that kept secrets are missing.
+- A Replace import of your own export no longer loses a kept value whose synced
+  item was removed since.
+- A row marked with Space keeps its mark as it moves to this computer only, so
+  Remove removes all that were marked.
+- The Secrets pane no longer waits on a secrets file that another kakel holds:
+  it shows what it read last, and typing and terminals go on. A busy file says
+  *Your secrets are busy in another kakel. Try again in a moment.*, and the
+  passphrase you typed stays.
+- **New keys stay new with two kakels on one computer.** After Replace keys in
+  one kakel, a second on the same computer, as `kakel -serve` beside the
+  desktop's, could take it back to its old device ID while the new keys were
+  in place, or take itself for removed and leave the network. It now serves
+  and connects with the new keys, without a restart. The two also no longer
+  lose a vault key each let in at once, or what a key replacement left to
+  tidy up. After the update, start every kakel on the computer again before
+  you use Replace keys: an older one still running takes itself for removed.
+- **Reached from outside** shows on a computer whose clock is more than five
+  minutes behind the hub's, at the time it was first heard of.
+- **Your other computers come back at once after a recovery.** With
+  **Recover a network** and **Make this computer the hub**, they could take
+  another half a minute to find the new hub once you had signed. They now
+  follow it from when they find it.
+- **Open Window, clicked just as a kakel connects, no longer disconnects it.**
+  On a narrow Machines pane, the buttons that come with the connection moved the
+  status switch to where **Open Window** stood, and a click meant for **Open
+  Window** asked to disconnect. The buttons now grow into the room between their
+  neighbours as they fade in, so none lies on another, and a button's words come
+  only once they fit. The switch's words fade as it runs short of room. The
+  switch takes no click for a moment after it moves, or after its state changes
+  without you; a click it takes no notice of makes no sound. A click, or Space,
+  means what the switch said as you pressed it. You can still undo your own
+  **Connect** at once. As the window narrows, cards keep their layout and words
+  while the Machines rail slides away, and fold their words over frames. Saying yes
+  to **Disconnect** after the connection has dropped no longer shows an error.
+  (#560)
+- **A guest sees your shared folder again.** Where you stopped sharing its files
+  and shared them again at once, a guest whose page was busy could be left with
+  an empty Files pane.
+- **A file browser connects again by itself.** When the connection to its server
+  or kakel dropped, it said "Open its files again to connect again", and stayed
+  that way, also after `F5`. Now kakel connects again and the folder comes back.
+  After **Disconnect**, or when signing in needs you, `F5` connects. See
+  USAGE.md › "Files come back too".
+- A window of another kakel that drops every connection before it says what
+  windows it has no longer says "Connecting to…" for ever. kakel tries a few
+  times, waiting longer each time, then says the connection was lost and offers
+  **Retry**. A kakel that drops once, or restarts, still comes back by itself.
+  (#551)
+- A connection made just as **Replace keys** moved this computer to its new keys
+  could, rarely, read its key half replaced. It now reads the old key or the
+  new one. (#552)
+- A computer removed after it was let in, and before it had the network's key,
+  waited at "waiting to be let in" for ever. It now says that it was removed,
+  and by whom: another of your computers, or the recovery sheet. It is also told
+  after many changes to the network while it waited, and only when a hub proves
+  that it was let in. (#550)
+- **A computer let in and removed at once is told it was removed.** When a
+  computer was let in, and taken out again before it heard, as with the
+  recovery sheet used while it joined, it said that nobody let it in. It now
+  says that it was removed from the network, and that it can come back with a
+  new invite.
+- **Open Window on one of your kakels always answers.** Clicked while kakel
+  was quietly connecting to it again, as after a laptop moved to another
+  network, the click could be lost: nothing opened, and nothing said why. That
+  try is now yours. It opens the window in front, or says why it couldn't. A
+  kakel kept from the last run that needs your key's passphrase asks for it
+  once the network comes, also when the computer started before its Wi-Fi.
+- A tunnel to a machine reached through another kakel, with **Connect
+  automatically** ticked, opens over that machine when the kakel connects. It
+  opened over the kakel's own machine instead.
+- **Replace keys** no longer deletes this computer's new admin key when
+  another computer changes the network at the same moment. If it happened to
+  you, that computer can't change the network any more: remove it on another
+  laptop or desktop, and invite it again.
+- The recovery sheet now also removes a stolen computer whose admin key was
+  written into the line of one of your own.
+- After you used the recovery sheet, kakel could later show your first recovery
+  code again in place of the new one. That happened when you hadn't yet ticked
+  **I have it on paper**, and the old code no longer works. It now shows only
+  the code that works.
+- On Windows, a laptop that moved to another network could still be looked for
+  at your home address, so your other computers couldn't reach it.
+- **Your computers connect again after a restart.** A kakel that was
+  connected comes back by itself, also when it starts later than this one.
+  Before, kakel tried once as it started, said "Couldn't connect", and
+  stayed off. Now it tries again by itself, and at once when your network's
+  hub says that the other is there. One you disconnected stays off. (#482)
+- A kakel whose name came or changed just as it connected was refused, and you
+  had to click Open Window again. It is let in now.
+- Open Window on a kakel that is off says once why it can't, and no longer
+  again and again while kakel waits for it.
+- **Notices call a kakel by its name**, as on its card, and not by an ID such
+  as `net:8c29…`. So do titles, rows and the list of who is in. When a new
+  kakel's name isn't known yet, the notice waits for it a moment. (#483)
+- What changed in your network is no longer lost when kakel ends before it
+  said so: it says it at the next start. Two computers with the same name are
+  told apart by the start of their key.
+- **A card says when the hub can't be reached**, as *Can't reach the hub, last
+  seen 18:40*, and no longer only when the kakel was last seen, as if it were
+  off: nobody can know that then. One you are connected to counts as online.
+- All Commands no longer shows, and runs, another command than the one found
+  when a machine came or went while it was open.
+- A kakel that connects just as the hub stops hears that it stopped. It could
+  wait 30 seconds before it tried again.
+- Somebody you refused the moment they connected sometimes saw only a lost
+  connection. Now they are told that they were refused.
+- With the kakel window and `kakel -serve` open on one computer, your other
+  computers could see that computer's old addresses for good, as each wrote a
+  record of its own for it. kakel now keeps one, the later, and puts two that
+  are out there now back to one. And one of them no longer takes back the
+  question to be let in to the synced secrets that you asked in the other, so
+  you no longer wait for a yes nobody can give. (#536)
+- In Settings › Network, a hub with no fingerprint no longer keeps an empty
+  line under its name: its icon and dot sit beside the name. When its
+  fingerprint becomes known, the line opens under the name. (#535)
+- **A window of one of your kakels opens, and is not called someone else's.**
+  Opened from the launcher just as the connection to that kakel was made, it
+  could say "is not a kakel of your own" instead. That happened when the kakel
+  said who it is a moment later, or when the connection dropped before it said
+  anything. Now it waits to hear, and one that dropped is connected to again,
+  and the window opens then. (#547)
+
+## v0.12.2-beta.32
+
+**Your own network, with one UDP port and no relay server.** This is a
+beta of it. It works, but the steps that take you through it, and the
+printed recovery sheet, come later: until then, write down the recovery
+code that kakel shows. Update all your kakels before you move a network
+you have to a hub.
+
+### Added
+
+- **This computer can be your network's hub.** A hub is where your
+  kakels and phones meet. In Create a network, pick **This computer**:
+  kakel picks a UDP port and says which port to forward on your router,
+  and to which address. You need no relay server and no TCP port. While
+  the hub runs, kakel stays in the tray when its last window closes, and
+  keeps the computer awake while it has mains power. A network that
+  blocks UDP can't reach it, unless you also switch on TCP.
+- **A server can be the hub.** `kakel -serve -hub` runs one, and prints a
+  `kakelhub1.` line to paste into Create a network. **Add a hub…** in
+  Settings › Network takes the same line for a second hub. On Linux,
+  `-install` makes it start with the computer. See USAGE.md › "The hub on
+  a server".
+- **Adding your first phone is easier.** While nothing is set up for
+  phones, Add a phone first asks what the phone is for. Where your router
+  doesn't let a phone at home use your home's public address, it gives a
+  second code for use at home.
+- **A network relay on UDP alone.** A network relay started with
+  `-wireguard-listen` now lets your kakels in on that UDP port too, over
+  QUIC, so it needs no TCP port forward. It is on by default;
+  `-network-quic=false` turns it off. `-network-host` names its public
+  name. A new relay prints a `kakel-claim` line: paste it whole into
+  Create a network, at home. Your kakels try UDP at home and outside at
+  once, and TCP half a second later while the relay still has it. At
+  home they find the relay with one datagram, also after its address
+  changed. After sleep or on another network they try again at once.
+  The relay's row in Settings › Network › Relays has **Let kakels in
+  over UDP**, **Stop using TCP…** and, when it can't be reached, a field
+  for its new address; `kakel -serve -hub-at` does the same on a server.
+  To move a network you have, update the relay first, then an admin
+  kakel, then the others: see USAGE.md › "Over UDP alone". A kakel of
+  an older release keeps working over TCP until you stop it, and keeps
+  the new roster fields as they are. Invites to a network on UDP alone
+  start `kakelnet2.`; an older kakel says to update.
+- **Another computer as the hub.** Settings › Network says which
+  computer is your network's hub. **Move the hub here…** moves a hub
+  that runs: nobody is asked anything, and phones keep their codes.
+  **Make this computer the hub** replaces one that is dead or stolen,
+  with your recovery sheet. Without the sheet, your other computers ask
+  whether it was you; on a server, `kakel -network-accept-hub` asks. An
+  admin key alone can't move your network to another hub, take a hub
+  off, or change how one is reached: the hub has to say yes. So a stolen
+  laptop can't take your network over. Until you remove it, it can
+  disturb the network; you are told of each change. One use of your
+  recovery sheet always ends that, also against several stolen computers
+  at once. It shows everything in your network, each with a tick, and
+  your network is exactly what you ticked after it. Your other
+  computers follow at once, whatever somebody changes at that moment, and
+  no thief is faster: a hub has other changes wait for a few seconds. If
+  somebody changed the network while you were looking, kakel says what to
+  do again. A computer that came in meanwhile is told that it is out, and
+  can be invited again. The addresses your phones open are in the list
+  too, and each change of them is a notice with who signed it. An
+  admin key that belongs to none of your computers is refused, told, and
+  goes with the sheet. Removing a computer lists those it let in; they
+  stay unless you tick them. At home, your
+  computers find the new hub by themselves. An old hub that wakes up
+  later learns of it and stops. Removing the hub's computer offers to
+  give the network another hub first. Each change of a hub, its address
+  and port too, is a notice on your other computers, with who signed it.
+  So is each computer let in or removed, and phones taken off. If two
+  computers change the network without knowing of each other, kakel says
+  so, and your recovery sheet settles it. See USAGE.md ›
+  "Another computer as the hub".
+- **Leave a network.** Settings › Network › This kakel has **Leave…**. It
+  removes this kakel's own copy of the network and its keys, also when no
+  hub or relay answers. Then it can join again, or another network.
+- **kakel for Linux on arm64.** A Raspberry Pi, or any 64-bit ARM
+  computer with Linux, gets a release of its own. `install.sh` picks it,
+  and it updates as on amd64. With no screen, run `kakel -serve` there:
+  it needs no display libraries. On a Raspberry Pi, kakel needs the
+  64-bit Raspberry Pi OS.
+- **`kakel -version`** prints which kakel this is.
+- **Windows have names.** Rename Window… in the Pane menu, or a right
+  click or F2 on a window's row in Machines, gives a window a name. It
+  works for a window of another of your kakels too: the name is changed
+  there, and every kakel of yours sees it. `kakel -serve` keeps it when
+  it starts again, and a window you have open from there finds its window
+  by name. Both kakels need this release. See USAGE.md › "The server's
+  windows".
+- **Arrange the folders in Machines from the rail.** Right-click a folder
+  in the list down the left to make a folder inside it, rename, move or
+  remove it, and the room under the list to make one. Double-click a
+  folder to rename it there. Drag one onto another, or between two, to
+  put it in that place. Removing a folder still moves what was in it up a
+  level, with Undo.
+- **Windows of your other kakels, connected or not.** The palette and the
+  launcher list them by name, remembered from the last connection. Pick
+  one, and kakel connects, finds the window and shows it. If it has gone
+  there, kakel offers the others. The ⋯ menu of a kakel that is not
+  connected has them too. See USAGE.md › "The server's windows".
+- **An agent on another of your kakels.** An agent share's page lists
+  the other kakels of your network. Tick one, and an agent that runs
+  there can use the share's panes with the share's code, as an agent on
+  this computer does. Copy Prompt and Set Up… under the kakel are
+  written for it. Both kakels need this release, and Everything has to
+  be on where the agent runs, as it is with `kakel -serve`. See
+  USAGE.md › "An agent on another kakel".
+
+### Fixed
+
+- **A crash when a connection is given up.** Giving up a connection to
+  another kakel in the moment after it got through could close the whole
+  kakel.
+- **`kakel -relay -check` on Windows.** It could say that the check did not
+  finish, for a relay that belongs to a network. It says that the relay is
+  claimed now.
+- **Open Window goes to a tab that runs.** With a tab left from a
+  connection that ended, **Open Window** on one of your computers went to
+  that dead tab, even with a live one open beside it.
+- **Open Window works at the first click.** Clicked while the old
+  connection was still closing, or while kakel was connecting again by
+  itself, it did nothing and said nothing. Clicked twice, it opens what
+  is there once.
+- **Connecting no longer brings every kakel window to the front.** On
+  Windows, opening a shell on a machine that wasn't connected could pull
+  all of kakel's windows over your other programs: each drew the rings
+  shown while connecting. Now only the window in front does.
+- **A hub or relay whose UDP port is taken always says so.** Now and then
+  it started on another port instead, and said it ran on the one asked
+  for: nobody could reach it.
+- **Checking that a relay answers phones can't stop kakel on Windows.**
+  The check used a kind of network socket whose Windows code could
+  damage the program's memory as it closed, and Windows then ended
+  kakel at once. A relay on Windows that phones use had the same. Both
+  use ordinary sockets now.
+- **A connection lost right after it was made comes back by itself.** If
+  the connection to one of your own kakels dropped before it had said
+  anything, kakel took it for somebody's share: it asked whether to
+  reconnect, and a window waiting to open there said the connection
+  "was ended".
+- **One change a relay won't take no longer holds up the others.** A
+  kakel sent all its changes to your network in one go, and a relay took
+  all of them or none. Now they go in parts. A change the relay won't
+  take is set aside, and the rest go. The Window Log names it once, and
+  the foot of Machines and Settings › Network say how many there are. It
+  is tried again when it changes, when kakel starts, and every hour. This
+  works with the relays you have.
+- **A network with thousands of records is far quicker.** For one change,
+  a kakel and its relay went through all they held, some parts of it many
+  times. Now they keep an index. And a relay near its limit of 20,000
+  records could lose some when it restarted: no longer.
+- **Two kakels on one computer no longer undo each other's changes.** The
+  window and `kakel -serve` both keep the network's copy. One could miss
+  what the other just wrote, or write an older copy over it. Now they
+  take turns, with a lock file the system lets go of if a kakel stops.
+- **A relay that refuses a change is no longer said to hide it.** With
+  two relays, your other kakels read in the first one's word that a
+  change was made, and blamed the second, which never took it. Now a
+  relay is told only of what it holds. A change made in the same moment
+  as a lost answer, or after a restart, is no longer taken for an old
+  copy either.
+- **Kakels of a large network can meet.** With about 5,400 records or
+  more, two kakels meeting through serve dropped their whole connection.
+  Now what each says goes in parts. A kakel from before this release in
+  such a network is handed the newest roster, and asked nothing back:
+  update it too.
+- **Connecting to a kakel again no longer takes its window apart.** With
+  a window open here that shows one of another kakel, ending the
+  connection and connecting again could move that window's tabs out into
+  windows of their own there. The window now shows here again as it is.
+- **A window of another kakel stays when the connection comes back.** Now
+  and then kakel looked for it before the other kakel had said which
+  windows it has, took it for closed, and stopped showing it here.
+  A kakel that connects is also no longer told first which windows there
+  were when the last one left.
+- **Windows: closing a local pane no longer freezes kakel now and then.**
+  Windows could hold up the closing of one pane for as long as another
+  pane was quiet. kakel now waits for a pane's output in a way that
+  can't hold up another, and closes a pane's pipes in the background.
+
+## v0.12.2-beta.31
+
+**A network needs a network relay from this release.** No earlier
+release has one: see USAGE.md › Setting up your network relays. The
+public relay for share links needs no update. If you run a network
+relay built from main before this release, update it and restart it
+(`systemctl --user restart kakel-relay`): it now tells your kakels its
+LAN addresses, so they go direct at home, and says why a spent invite
+can't be used.
+
+**Relay update needed for phones.** Phones reach your network only
+through a relay of this release or later that runs with
+`-wireguard-listen :51820`. Update kakel on each network relay, add the
+flag, let UDP 51820 through its router or firewall, and restart it. Update
+your kakels too: one that is too old answers no phone. Without phones
+nothing needs to change.
+
+### Added
+
+- **Your kakel network.** Your laptop, desktop and `kakel -serve`
+  kakels form a network of their own through a network relay you run,
+  in place of Tailscale. A signed roster says which kakels are yours,
+  and only a laptop or desktop holding the admin key changes it. The
+  relay keeps your shared config sealed, and can't read it. Create one
+  in Settings › Network › Create a network: you get a recovery code to
+  write down. Every kakel shows the others as cards under Your kakels,
+  with a dot, a role icon and "last seen", and Open Window opens one
+  with no code and no fingerprint. See USAGE.md › "Your kakel network".
+- **Network relays.** `kakel -relay -network-listen :7443` runs one,
+  alone or beside the public relay. It speaks TLS 1.3 with its own key
+  and answers only your kakels. `-network-claim` prints a new claim
+  token. `-install` writes a systemd unit, `-system` writes it for the
+  whole machine, and `-name` gives a second unit a name of its own.
+  `-check host:port -fingerprint SHA256:…` tests a relay from outside.
+  See USAGE.md › Setting up your network relays.
+  Settings › Network › Relays adds a second relay (Add a relay…),
+  replaces a relay's certificate (Replace certificate…) and removes one.
+  Your kakels try the relays in order.
+- **Invites.** Settings › Network › Add a computer… makes a one-use
+  invite that lasts 15 minutes: a `kakel://network` link, a QR code and
+  one line of text. Join with Settings › Network › Join a network, by
+  pasting the invite into the launcher (*Join Home*), with `kakel
+  -network-join '<the invite>'`, or on a server with `kakel -serve
+  -network-join '<the invite>'`. With `-install`, the server's join
+  starts as the unit is written, and the unit leaves the spent invite
+  out. The kakel that made the invite approves the new one, by its
+  device key.
+- **Direct at home.** On a home network your kakels reach each other
+  without the relay. kakel finds home by itself through the relay's LAN
+  addresses, with Settings › Network's switch *This network is home*,
+  or with `kakel -serve -home`. A start without `-home` takes away the
+  marks `-home` made; marks made in Settings stay. Not built on macOS
+  yet.
+- **Shared machines.** *Share with your kakels* in a machine's gear
+  shares it with every kakel: its address, user, folder, profiles,
+  where its files open, its locations, and the host keys
+  `~/.ssh/known_hosts` holds for it. Key files, passwords and the shell
+  a new terminal runs stay on each kakel. *Keep on this kakel only*
+  takes it back.
+- **Machines of one kakel.** *Show to your kakels* lets your other
+  kakels reach a machine through the one kakel that reaches it, as a
+  NAS at home, with SSH from end to end. On a server: `kakel -serve
+  -show nas,backup.lan`.
+- **Ports of your kakels.** A kakel offers a port, as T3 Code at
+  `127.0.0.1:3773`, and another turns it on to reach it at the same
+  port on its own `127.0.0.1`. Settings › Network has both sides. On a
+  server: `kakel -serve -offer-port 'T3 Code=127.0.0.1:3773'` and
+  `kakel -serve -use-port 'nas/T3 Code'`. `-use-port` turns off only
+  the ports it turned on itself.
+- **Your keys on your servers.** kakel keeps one marked block in
+  `~/.ssh/authorized_keys` on each shared machine, and in
+  `C:\ProgramData\ssh\administrators_authorized_keys` on Windows. It
+  holds your laptops' and desktops' device keys, the keys you list with
+  Add key, and each server kakel you tick with *Let \<server\> sign in
+  with its own key*. Write again writes it now. Lines outside the block
+  are never touched.
+- **Forward agent.** A kakel card's ⋯ menu has *Forward agent*: a window
+  on that kakel carries your SSH agent there. The shells `kakel -serve`
+  holds keep one stable `SSH_AUTH_SOCK`, which reaches the agent of the
+  kakel forwarding now. It signs only SSH sign-ins.
+- **Lend your keys.** A kakel left on lends its SSH keys to your other
+  kakels: Off, Ask each time or Without asking. The question names the
+  server signed in to, with Allow, Allow anywhere for 10 minutes and
+  Refuse. The key never leaves the lending kakel. When one lender can't
+  be reached the next is asked; a Refuse stops it.
+- **Carry keys to your kakels.** A key file can be carried, sealed,
+  into another kakel's own vault, so it signs in with every laptop
+  closed. While carried, anything run on that kakel can use it.
+  Removing that kakel says to replace the key.
+- **Remove, replace and recover.** *Remove from network…* on a kakel's
+  card says what it may have reached, then shuts it out and seals what
+  changes after with a new key. *Replace this kakel's keys…* and
+  *Replace certificate…* replace keys in place. *Recover with a code*
+  takes the network back on a fresh kakel when every laptop and desktop
+  is lost.
+- **`kakel -relay-pipe <name>`** reaches a kakel of your network by
+  name, for plain ssh's `ProxyCommand`. It tries the network's relays
+  in order. Plain ssh signs in with your own key, so let it in first.
+- **Kakels you saved before move into your network.** When a kakel
+  you saved, by an address or a relay code, joins your network, kakel
+  asks once: *Move these kakels into your network?* Each one ticked
+  moves to its card under Your kakels, keeping its name, its folder,
+  its kept tunnels and the reconnect at start, and leaves the saved
+  list. One connected now is connected again through the network, with
+  its tabs. The match is by host key, never by name, and the Window Log
+  says what moved. Nothing moves without the yes.
+- **The network's relays in the Sharing pane.** Set up › Relays lists
+  them as "Home (your kakels only)", with their address. They are never
+  offered for links or shares: share links keep going through the
+  public relays, so a guest on a phone types in a shared window while
+  your network kakels keep working.
+- **Phones on your network.** A phone with the WireGuard app, and no
+  kakel on it, opens the services you choose on your kakels. A network
+  relay started with `-wireguard-listen :51820` is the tunnel's other end,
+  and needs no root. Settings › Network › Phones › Add a phone… tries
+  each relay's tunnel from outside and from here, then shows one QR code
+  per relay. Phones shows when each phone connected last, and renames it,
+  shows its codes again, gives it a new key or removes it. The Window Log
+  says when a phone comes in through another relay or from another
+  address. See USAGE.md › Phones on your network.
+- **Phone addresses.** Settings › Network › Phone addresses gives a port a
+  kakel offers an address in the tunnel, as `10.98.99.2:3773`. A service
+  keeps its own port, so several share one address. You pick which relays
+  carry each address. Names, as `t3.desktop.kakel`, are a switch, and
+  start off.
+- **A start page for phones**, at `http://10.98.99.1`: what the phone can
+  open, which kakels are on the relay, and a box that opens a pairing link
+  made for the computer's own address.
+- **Offer this computer's SSH** offers port 22 here in one click, for your
+  kakels and for phones you give an address for it.
+- **Folders in the Machines pane.** Add › New Folder… makes one, and
+  folders can hold folders. Drag a saved server or a folder onto a
+  folder to move it, or use the ⋯ menu or the keys: N, F2, M, Delete,
+  and Alt with the arrow keys. A removed folder comes back with Undo. In
+  a wide pane, a list down the left picks what the cards show:
+  Connected, Jump hosts, All machines or one folder.
+- **Add to Agent Share in the palette.** Ctrl+Shift+K offers "Add to
+  Agent Share: \<name\>" for each agent share the terminal in front is
+  not in yet.
+- **USAGE.md › "Your kakel network"** walks through all of the above:
+  creating a network, invites, relays and what to back up, direct at
+  home, shared machines, machines of one kakel, your keys on your
+  servers, Forward agent, lending and carrying keys, ports, removing,
+  replacing and recovering, and links beside the network.
+
+### Changed
+
+- A machine's card groups its tabs by the window they are in, when kakel
+  has more than one window or the machine keeps windows of its own. A
+  click on a window's row brings it to the front.
+- A saved server that others connect through is one small line while
+  nothing is open on it. Press J, or use its menu, to set its size. Its
+  card says how many connections go through it.
+- kakel offers an update only after checking its signature.
+  Before, the signature was checked only when it was installed.
+- A portable copy's name in a network ends in "(portable)", so it and
+  the kakel installed on the same computer have two cards you can tell
+  apart.
+- A kakel's record in the network now carries its host key from before
+  it joined, signed with that key, and a slow salted hash of its relay
+  code, for the move above. A kakel that can't sign with the host key it
+  names is never offered, so a stolen server can't pose as another
+  kakel. The hash takes years to undo by trying every code, and the code
+  itself is never written. Older kakels ignore both.
+
+### Fixed
+
+- The quick picker opens at the top of its list. With more than ten
+  items it opened a few pixels down.
+- An update that could not finish at its first start is finished soon
+  after, so Windows' list of installed apps no longer keeps the old
+  version until the next start.
+- On Windows, text no longer jumps as a control greys out or comes back.
+
 ## v0.12.2-beta.30
 
 No relay update is needed: a relay at v0.12.2-beta.29 does everything

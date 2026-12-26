@@ -378,13 +378,21 @@ func (w *Window) settleTitleRow(th *theme.Live) {
 	switch want := len(w.panes) > 0; {
 	case want == t.laid:
 		if !t.laid {
+			if w.bar.Title != w.ownTitle() {
+				// Called something else: the old goes before the new comes.
+				t.titleFade.Animate(0, rowFadeOut)
+				if t.titleFade.Active() {
+					return
+				}
+				w.bar.Title = w.ownTitle()
+			}
 			t.titleFade.Animate(1, rowFadeIn)
 		}
 	case t.laid:
 		// The tabs have gone with their panes; the title comes.
 		t.laid = false
 		w.barBox.Width = 0
-		w.bar.Title, w.bar.Subtitle = app.ProgramName, w.paneTitle
+		w.bar.Title, w.bar.Subtitle = w.ownTitle(), w.paneTitle
 		w.leadRow.Grow(w.barFade, 1)
 		t.titleFade.Jump(0)
 		t.titleFade.Animate(1, rowFadeIn)

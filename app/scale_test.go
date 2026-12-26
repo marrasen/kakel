@@ -109,7 +109,7 @@ func TestAFilesWindowKeepsItsScaleAndStepsClearAfterItChanged(t *testing.T) {
 	open := func(n int) *ownWin {
 		t.Helper()
 		before := a.cur
-		a.openFolder(t.TempDir())
+		a.openFolder(testhome.Dir(t))
 		waitFor(t, a, "the window opens", func() bool {
 			mu.Lock()
 			got := len(asked)

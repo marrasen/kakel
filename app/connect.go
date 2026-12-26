@@ -42,13 +42,22 @@ type Ask struct {
 	// after that by "yes" when ticked, and with no by "yes" alone. No
 	// names the button that says no, Cancel when empty.
 	Choose []string
+	// Words are answers to pick from by a button each, over one another and as
+	// wide as the question, answered by the words picked. No is then the one
+	// button under it, which has the keyboard.
+	Words []string
 	// FirstIsSafe says the first of Choose is the safe answer, such as
 	// Leave It beside Replace: Tab reaches it before the others, so Tab
 	// then Enter does what Enter alone does.
 	FirstIsSafe bool
-	Also        string
-	Yes         string
-	No          string
+	// Ticks are boxes to tick, one a line, each ticked as it opens
+	// where Ticked says so; answered after the choice, each by "yes"
+	// when ticked and "" when not, before Also.
+	Ticks  []string
+	Ticked []bool
+	Also   string
+	Yes    string
+	No     string
 	// Actions are buttons that do something and leave the question
 	// open, answered by AskAction; Copy is what a Copy button copies,
 	// and Link what Open Link opens.
@@ -61,6 +70,9 @@ type Ask struct {
 	// Preformatted shows Text as it was written, in the fixed-width
 	// face, to be selected: a secret, not a sentence.
 	Preformatted bool
+	// Wide lays Text out over the question's whole width, above the labels
+	// and their fields: for a long text beside a long label.
+	Wide bool
 	// Saved names saved secrets to answer with instead of typing, in a
 	// list under the fields. Its answer comes last: the index of the
 	// one picked, or -1 for none.
@@ -81,6 +93,50 @@ type Ask struct {
 	// Icon is the Lucide name of the icon before the title, one of
 	// askIcons, or empty for none; a Danger question shows a warning.
 	Icon string
+	// Stays keeps the question open after a yes, for what comes next to
+	// show in it: Problem, Busy and Later change while it is open
+	// (askStays). It is asked in the kakel window in front, as it grows and
+	// shrinks, and a window of its own can't.
+	Stays bool
+	// Busy says what is being done about the last answer, "" for nothing: no
+	// answer is taken meanwhile.
+	Busy string
+	// List and Later are parts that fold open over the rest, at the top of
+	// the question, where they are in view however small the window is. Only
+	// one of them is open.
+	List, Later AskPart
+}
+
+// AskPart is a part of a question that stays, which folds open while Open is
+// set: Text, a field named Prompt, unless that is empty, which hides what is
+// typed, and Rows to tick. The answer's Later is what the field holds, and its
+// Rows those ticked in the part that is open.
+type AskPart struct {
+	Open         bool
+	Text, Prompt string
+	Rows         []AskRow
+	// Wait says that more is to come before a yes is taken.
+	Wait bool
+}
+
+// AskRow is a row to tick in a part of a question: what it is, and, under it
+// and faint, what is to be known of it.
+type AskRow struct {
+	ID, Label, Detail string
+	// Warn is what its user has to look at, in the colour of a warning under
+	// Detail, "" for nothing.
+	Warn string
+	// Note is under Detail, for what may change while the question is open, as other
+	// rows are ticked: the new words fade in, and the rows stay as they are. A row
+	// that has one always has one.
+	Note string
+	// Head is a heading over it, "" for none.
+	Head   string
+	Ticked bool
+	// Fixed has it stay as it is, and With names a row it goes with: it is
+	// unticked, and stays so, while that one is.
+	Fixed bool
+	With  string
 }
 
 // AskFact is one thing a question is about: Label, as "Key", the Name,
@@ -114,7 +170,7 @@ func (a *app) orAsking(noAsk bool, again func() error, then func(error)) func(er
 type noAsking struct{}
 
 // errNoAsking is why a connection that asks nothing did not connect.
-var errNoAsking = errors.New("signing in needs a question answered on this computer, and none is asked for a connection nobody here started; connect it here first")
+var errNoAsking = errors.New("signing in there needs an answer from you: open a terminal on it from Machines first")
 
 // connect connects to a server, through the jump hosts a saved one
 // names, and opens a shell there once it is connected.
@@ -124,6 +180,10 @@ func (a *app) connect(in ConnectTo) error { return a.connectThen(in, nil) }
 // program's goroutine, with why it could not connect or nil; or opens a
 // shell there when then is nil.
 func (a *app) connectThen(in ConnectTo, then func(error)) error {
+	if in.back != nil && a.rejoins[in.back.name] != in.back {
+		// Given up while it waited on a jump host
+		return context.Canceled
+	}
 	if in.win == 0 {
 		in.win = a.askedIn()
 	}
@@ -165,7 +225,13 @@ func (a *app) connectThen(in ConnectTo, then func(error)) error {
 			win := machines.ID(hosts[k].ID)
 			w := a.machines.Get(win).Window
 			if w == nil {
-				return a.reachWindow(ConnectWindow{ID: win, Addr: hosts[k].ServeAddr(), KeyFile: hosts[k].KeyFile(), Only: true, NoAsk: in.NoAsk}, true, func(err error) {
+				addr := hosts[k].ServeAddr()
+				if remote.IsKakelVia(hosts[k].ID) {
+					// A kakel of the network, which a shared machine is
+					// reached through: by its ID, through the relay.
+					addr = hosts[k].ID
+				}
+				return a.reachWindow(ConnectWindow{ID: win, Addr: addr, KeyFile: hosts[k].KeyFile(), Only: true, NoAsk: in.NoAsk}, true, func(err error) {
 					if err == nil {
 						err = a.connectThen(in, then)
 						if err == nil {
@@ -188,11 +254,19 @@ func (a *app) connectThen(in ConnectTo, then func(error)) error {
 			}
 			behind = k
 			first = func(ctx context.Context, addr string) (net.Conn, error) { return w.Serve.DialOn(ctx, "", addr) }
+			if host, ok := a.shownDial(machines.ID(hosts[k+1].ID)); ok {
+				// A machine the kakel shows: asked for by its record,
+				// and dialled there at the address that kakel saved.
+				first = func(ctx context.Context, _ string) (net.Conn, error) { return w.Serve.DialOn(ctx, host, "") }
+			}
 			break
 		}
 		for _, h := range hosts {
-			hops = append(hops, h.Config())
+			hops = append(hops, a.hostConfig(h))
 			names = append(names, machines.ID(h.ID))
+			if remote.IsKakelVia(h.ID) {
+				h.Name = a.machines.Name(machines.ID(h.ID))
+			}
 			shown = append(shown, h.Name)
 		}
 	} else {
@@ -235,6 +309,13 @@ func (a *app) connectThen(in ConnectTo, then func(error)) error {
 		}
 		return a.open(name, Placement{Win: in.win})
 	}
+	if r := a.rejoins[name]; r != nil && r.server && r.trying && in.back == nil && !in.Quiet && a.machines.Get(name).Dialing != nil {
+		// One made by itself gives way to the user's, which may ask
+		m := a.machines.At(name)
+		m.Waiters = append(m.Waiters, func(error) { a.connectLate(in, name, then) })
+		m.Dialing()
+		return nil
+	}
 	if a.machines.Get(name).Dialing != nil {
 		if in.Quiet && then != nil {
 			// The one on its way will do: nobody is asked.
@@ -248,17 +329,7 @@ func (a *app) connectThen(in ConnectTo, then func(error)) error {
 		// A jump host on its way already, for another server: waited for,
 		// and then gone through, so it is signed in to once.
 		m := a.machines.At(by)
-		m.Waiters = append(m.Waiters, func(error) {
-			err := a.connectThen(in, then)
-			switch {
-			case err == nil:
-			case then != nil:
-				then(err)
-			case !in.Quiet:
-				a.failed("Couldn't connect to "+a.machines.Name(name), err.Error())
-				a.problem()
-			}
-		})
+		m.Waiters = append(m.Waiters, func(error) { a.connectLate(in, name, then) })
 		return nil
 	}
 	dctx, cancel := context.WithCancel(a.ctx)
@@ -401,9 +472,10 @@ func (a *app) connectThen(in ConnectTo, then func(error)) error {
 					} else {
 						logLine(acct, "", "disconnected")
 					}
+					lived := time.Since(a.machines.Get(name).Since)
 					a.machines.At(name).Conn = nil
 					a.machines.At(name).SavedID = ""
-					a.machines.At(name).Since, a.machines.At(name).RTT = time.Time{}, 0
+					a.machines.At(name).Since, a.machines.At(name).RTT, a.machines.At(name).Silent = time.Time{}, 0, false
 					if err := a.tunnelsDiedOn(name, a.machines.Get(name).LetGo); err != nil {
 						a.failed("Trouble closing the tunnels on "+a.machines.Name(name), err.Error())
 					}
@@ -420,6 +492,7 @@ func (a *app) connectThen(in ConnectTo, then func(error)) error {
 						// is cleared.
 						a.machines.At(name).Dropped = true
 						a.pingsIn(a.cur).Lost++
+						a.reconnectServer(name, lived)
 					}
 					// Why it went is in the toast, and so in the Window
 					// Log, not only in the server's own log.
@@ -427,17 +500,35 @@ func (a *app) connectThen(in ConnectTo, then func(error)) error {
 					if err != nil {
 						why = err.Error()
 					}
+					if a.rejoins[name] != nil {
+						why = strings.TrimSpace(why + "\n\nReconnecting by itself.")
+					}
 					a.notify("Disconnected from "+a.machines.Name(name), why, "")
 				}
 			}()
 			a.dialed(logPane, name, then == nil && !in.Only, in.win)
+			a.serverBack(name, in.back != nil)
 			a.openAutoTunnels(name)
+			a.filesBack(name)
 			if then != nil {
 				then(nil)
 			}
 		}
 	}()
 	return nil
+}
+
+// connectLate connects to name as in asks, once the connection it waited on has ended, and says why where it cannot.
+func (a *app) connectLate(in ConnectTo, name machines.ID, then func(error)) {
+	err := a.connectThen(in, then)
+	switch {
+	case err == nil:
+	case then != nil:
+		then(err)
+	case !in.Quiet:
+		a.failed("Couldn't connect to "+a.machines.Name(name), err.Error())
+		a.problem()
+	}
 }
 
 // hopOnItsWay is the machine whose dial is on its way through a jump
@@ -502,6 +593,7 @@ func (a *app) ask(ctx context.Context, q Ask) (AskAnswered, error) {
 	if ctx.Value(noAsking{}) != nil {
 		return AskAnswered{}, errNoAsking
 	}
+	defer putsUp(ctx)()
 	q.ID = a.askIDs.Add(1)
 	reply := make(chan AskAnswered, 1)
 	a.events <- func() {
@@ -524,8 +616,51 @@ func (a *app) ask(ctx context.Context, q Ask) (AskAnswered, error) {
 	}
 }
 
+// askStays shows q until dropAsk, on the program's goroutine, and has then
+// hear each answer there. A no closes it.
+func (a *app) askStays(q Ask, then func(AskAnswered)) uint64 {
+	q.ID, q.Stays = a.askIDs.Add(1), true
+	if a.staying == nil {
+		a.staying = map[uint64]func(AskAnswered){}
+	}
+	a.staying[q.ID] = then
+	a.pose(q)
+	return q.ID
+}
+
+// askChanges changes the question id, one that stays, and reports whether it
+// is open still.
+func (a *app) askChanges(id uint64, change func(q *Ask)) bool {
+	for i := range a.st.Asks {
+		if q := &a.st.Asks[i]; q.ID == id {
+			was := q.Problem
+			change(q)
+			if q.Problem != "" && q.Problem != was {
+				log.Printf("%s: %s", q.Title, q.Problem)
+			}
+			return true
+		}
+	}
+	return false
+}
+
+// stayAnswered gives an answer to a question that stays, and reports whether
+// it was to one.
+func (a *app) stayAnswered(in AskAnswered) bool {
+	then, ok := a.staying[in.ID]
+	if !ok {
+		return false
+	}
+	if !in.Yes && !in.Ticking {
+		a.dropAsk(in.ID)
+	}
+	then(in)
+	return true
+}
+
 func (a *app) dropAsk(id uint64) {
 	delete(a.replies, id)
+	delete(a.staying, id)
 	for i, q := range a.st.Asks {
 		if q.ID == id {
 			a.st.Asks = append(a.st.Asks[:i:i], a.st.Asks[i+1:]...)
@@ -595,9 +730,12 @@ func (q asker) Passphrase(ctx context.Context, key remote.LockedKey) (string, er
 	// The one the secrets keep, the first time round: one the key has
 	// just refused is worth nothing twice.
 	if key.Wrong == 0 {
+		// The file's public key, read here, off the window's goroutine: an
+		// SSH key of the secrets is found by it (#516).
+		pub := remote.PublicOfKeyFile(key.Path)
 		kept := make(chan string, 1)
 		select {
-		case q.a.events <- func() { kept <- q.a.passphraseInHand(key.Path) }:
+		case q.a.events <- func() { kept <- q.a.passphraseInHand(key.Path, pub) }:
 		case <-ctx.Done():
 			return "", ctx.Err()
 		}
@@ -611,8 +749,8 @@ func (q asker) Passphrase(ctx context.Context, key remote.LockedKey) (string, er
 		}
 		// Kept in the secrets, which are locked: they are asked to open
 		// first, and the passphrase comes from them.
-		if q.unlockFor(ctx, hintOf("key", key.Path), AskFact{Label: "Saved for", Name: keyName(key.Path), Note: keyNote(key.Path)}) {
-			if pass := q.inHand(ctx, func() string { return q.a.passphraseInHand(key.Path) }); pass != "" {
+		if q.unlockFor(ctx, keyHints(key.Path, pub), AskFact{Label: "Saved for", Name: keyName(key.Path), Note: keyNote(key.Path)}) {
+			if pass := q.inHand(ctx, func() string { return q.a.passphraseInHand(key.Path, pub) }); pass != "" {
 				return pass, nil
 			}
 		}
@@ -709,11 +847,12 @@ func (q asker) password(ctx context.Context, user, host, said string) (string, e
 			// The one the secrets keep for this login, the first time
 			// round. Refused, the question that follows says so.
 			*q.asked = true
-			if pass := q.inHand(ctx, func() string { return q.a.passwordInHand(login) }); pass != "" {
+			pass, refused := q.savedPassword(ctx, login)
+			if pass != "" {
 				return pass, nil
 			}
-			if q.unlockFor(ctx, hintOf("login", login), AskFact{Label: "Saved for", Name: login, Note: "its password"}) {
-				if pass := q.inHand(ctx, func() string { return q.a.passwordInHand(login) }); pass != "" {
+			if !refused && q.unlockFor(ctx, []string{hintOf("login", login)}, AskFact{Label: "Saved for", Name: login, Note: "its password"}) {
+				if pass, _ := q.savedPassword(ctx, login); pass != "" {
 					return pass, nil
 				}
 			}
@@ -843,6 +982,9 @@ func (a *app) saveServer(in SaveServer) error {
 		return err
 	}
 	a.st.Saved = a.book.Hosts()
+	if h, ok := a.book.Lookup(in.Host.Name); ok {
+		a.rejoinSaved(machines.ID(h.ID))
+	}
 	// Its files say what goes wrong by its name, the new one.
 	if h, ok := a.book.Lookup(in.Host.Name); ok {
 		a.savedInPane(in.Pane, machines.ID(h.ID))
@@ -854,11 +996,10 @@ func (a *app) saveServer(in SaveServer) error {
 		}
 		// The server list takes no field it does not know, so the
 		// profile its new terminal runs is kept with the profiles.
-		if a.settings != nil && a.settings.ServerShell(h.ID) != in.Shell {
-			if err := a.settings.PutServerShell(h.ID, in.Shell); err != nil {
+		if a.settings != nil && a.serverShellsNow()[h.ID] != in.Shell {
+			if err := a.putServerShell(h.ID, in.Shell); err != nil {
 				a.failed("Server saved, but its shell wasn't", err.Error())
 			}
-			a.st.ServerShells = a.settings.ServerShells()
 		}
 	}
 	// Its key is kept, to be offered for the next server: a key chosen
@@ -884,7 +1025,9 @@ func (a *app) removeServer(name machines.ID) error {
 		return err
 	}
 	a.st.Saved = a.book.Hosts()
+	unfiled := a.unfileServer(name)
 	a.forgetFavourites(name)
+	a.keepWindowNames(name, nil)
 	a.closeMachinePanes(name)
 	a.dropProfilesOn(name, called)
 	a.dropFoundOn(name, called)
@@ -907,12 +1050,15 @@ func (a *app) removeServer(name machines.ID) error {
 		a.clearMachine(name)
 	case a.giveUp(name):
 	case a.machines.Get(name).Window != nil:
-		return a.disconnectWindow(name)
+		return errors.Join(a.disconnectWindow(name), unfiled)
 	case a.machines.Get(name).Conn != nil:
 		// On purpose: no dropped row kept for it to reconnect from.
 		a.machines.At(name).LetGo = true
 		a.machines.LetGoOfRiders(a.machines.Get(name).Conn)
-		return a.machines.Get(name).Conn.Close()
+		return errors.Join(a.machines.Get(name).Conn.Close(), unfiled)
+	}
+	if unfiled != nil {
+		return fmt.Errorf("%s was removed, but not from its folder: %w", called, unfiled)
 	}
 	a.worked("Removed "+called, "", "")
 	return nil

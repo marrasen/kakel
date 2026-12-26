@@ -162,3 +162,23 @@ func DefaultKeyPath() (string, error) {
 	}
 	return filepath.Join(home, ".ssh", "id_ed25519_kakel"), nil
 }
+
+// WriteKeyFile writes body, a private key file, at path, as MakeKey writes
+// one: mode 0600, locked to the user on Windows, whole or not at all, and
+// never over a file that is there. The path has to be a full one.
+func WriteKeyFile(path string, body []byte) error {
+	path = strings.TrimSpace(path)
+	switch {
+	case path == "":
+		return errors.New("the key needs somewhere to be written")
+	case !filepath.IsAbs(path):
+		return fmt.Errorf("%s is not a full path. A key needs one, because where it sits is part of what keeps it private", path)
+	}
+	if err := free(path); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return fmt.Errorf("make %s: %w", filepath.Dir(path), err)
+	}
+	return writeWhole(path, body, KeyPerm)
+}

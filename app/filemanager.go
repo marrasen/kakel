@@ -205,10 +205,16 @@ func (a *app) fmFilesOf(m machines.ID, f vfs.FS) filemanager.FS {
 }
 
 // fmBack hands the file manager m's files, opened again, so a window
-// that lost them has them again.
+// that lost them has them again, and reads its folder again.
 func (a *app) fmBack(m machines.ID, f vfs.FS) {
 	if fm := a.fmFiles[m]; fm != nil {
+		lost := !fm.live()
 		fm.set(f)
+		if lost {
+			fm.coming.Store(false)
+			a.refreshFilePanes(m)
+			a.notePlaces()
+		}
 	}
 }
 
@@ -217,6 +223,8 @@ func (a *app) fmBack(m machines.ID, f vfs.FS) {
 func (a *app) fmGone(m machines.ID) {
 	if fm := a.fmFiles[m]; fm != nil {
 		fm.set(nil)
+		// Said once it is known whether it is connected to again
+		a.later(func() { a.tellFilePanes(m) })
 	}
 }
 

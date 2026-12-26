@@ -9,6 +9,7 @@ import (
 
 	"github.com/marrasen/kakel/grid"
 	"github.com/marrasen/kakel/input"
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/machines"
 )
 
@@ -72,7 +73,7 @@ func TestCtrlClickOpensAnAddressInTheBrowser(t *testing.T) {
 
 func TestCtrlClickOpensAFileInTheViewer(t *testing.T) {
 	a, _ := agentApp(t)
-	file := filepath.Join(t.TempDir(), "notes.txt")
+	file := filepath.Join(testhome.Dir(t), "notes.txt")
 	if err := os.WriteFile(file, []byte("one\ntwo\nthree\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -174,7 +175,7 @@ func TestAPathOnAServerOpensWithItsFilesNotOpen(t *testing.T) {
 	if a.fsFor("srv") != nil {
 		t.Fatal("the server's files were open before anything asked for them")
 	}
-	file := filepath.Join(t.TempDir(), "notes.txt")
+	file := filepath.Join(testhome.Dir(t), "notes.txt")
 	if err := os.WriteFile(file, []byte("one\ntwo\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -259,7 +260,7 @@ func TestAPathNotThereOnAServerIsLookedForAgain(t *testing.T) {
 	a, answering := dialApp(t)
 	a.handle(OpenOn{Machine: "srv"})
 	waitFor(t, a, "a shell on the server", func() bool { answering(); return oneShell(a) })
-	file := filepath.Join(t.TempDir(), "later.txt")
+	file := filepath.Join(testhome.Dir(t), "later.txt")
 	waitFor(t, a, "the path found missing", func() bool {
 		a.findFar("srv", file, "")
 		a.far.mu.Lock()

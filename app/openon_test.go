@@ -16,6 +16,7 @@ import (
 	"github.com/marrasen/kakel/agent"
 	"github.com/marrasen/kakel/grid"
 	"github.com/marrasen/kakel/input"
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/remote"
 	"github.com/marrasen/kakel/screen"
@@ -511,7 +512,7 @@ func TestAnEndingFromAnotherWindowReadsAsItsOwn(t *testing.T) {
 func TestAWindowsSavedFoldersReachTheOther(t *testing.T) {
 	_, conn, _ := tunnelApp(t)
 	a, b := connectedWindows(t)
-	book, err := remote.LoadBook(filepath.Join(t.TempDir(), "servers.json"))
+	book, err := remote.LoadBook(filepath.Join(testhome.Dir(t), "servers.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

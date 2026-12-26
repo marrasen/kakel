@@ -22,6 +22,7 @@ import (
 	"github.com/marrasen/gunim/gunimtest"
 
 	"github.com/marrasen/kakel/guestconn"
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/look"
 	"github.com/marrasen/kakel/relay"
 	"github.com/marrasen/kakel/screen"
@@ -288,7 +289,7 @@ func (r *linkRig) keysHere() {
 	if r.a.serving.hostKey != "" {
 		return
 	}
-	dir := r.t.TempDir()
+	dir := testhome.Dir(r.t)
 	r.a.serving.hostKey, r.a.serving.allowed = filepath.Join(dir, "host_key"), filepath.Join(dir, "authorized_keys")
 	r.a.shares.people = filepath.Join(dir, PeopleFile)
 	r.t.Cleanup(r.a.stopSharesServer)

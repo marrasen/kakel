@@ -56,6 +56,10 @@ func NewSFTP(name string, place any, client *sftp.Client, close func() error) *S
 	return s
 }
 
+// Wait waits for the session to end: with Close, with the connection it runs
+// over, or by itself, as when the server's end of it is killed.
+func (s *SFTP) Wait() error { return s.client.Wait() }
+
 // Name is what the panel calls the machine.
 func (s *SFTP) Name() string {
 	s.mu.Lock()

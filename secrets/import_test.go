@@ -573,3 +573,28 @@ func TestALoginIsTheSameUserExactly(t *testing.T) {
 		t.Fatal("logins compare wrongly")
 	}
 }
+
+// The keys of the user's network are written out with the rest, and left
+// out as the file is read back in: as passwords they would open nothing.
+func TestNetworkKeysAreNotImported(t *testing.T) {
+	var buf bytes.Buffer
+	if err := WriteCSV(&buf, []Export{
+		{Item: Item{Name: "db", Kind: Password}, Value: "hunter2"},
+		{Item: Item{Name: "Phone key: pixel", Kind: PhoneKey, Phone: "p1"}, Value: "AAAA"},
+		{Item: Item{Name: "Network admin key: Home", Kind: NetworkAdminKey}, Value: "BBBB"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	in, err := ReadCSV(&buf)
+	if err != nil || len(in) != 3 || !in[1].Kind.OfNetwork() || !in[2].Kind.OfNetwork() {
+		t.Fatalf("read back: %v, %d rows", err, len(in))
+	}
+	v, _, _ := aVault(t)
+	added, skipped, err := v.Import(in, KeepBoth)
+	if err != nil || added != 1 || skipped != 0 {
+		t.Fatalf("%d came in, %d left, %v", added, skipped, err)
+	}
+	if items, err := v.Items(); err != nil || len(items) != 1 || items[0].Name != "db" {
+		t.Fatalf("the items are %+v, %v", items, err)
+	}
+}

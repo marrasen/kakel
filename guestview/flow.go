@@ -818,6 +818,7 @@ func (f *flow) look(s Session) {
 			f.where(s)
 		}
 	}
+	f.countFiles()
 	f.publish()
 	f.tend()
 	f.tendFiles()

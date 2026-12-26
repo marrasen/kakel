@@ -56,7 +56,7 @@ func TestAReaderIsToldHowItsSaveWent(t *testing.T) {
 // they are asked for; with more than one, or none, at home.
 func TestFilesOnAServerWithOneSavedFolderOpenThere(t *testing.T) {
 	a, answering := dialApp(t)
-	there := t.TempDir()
+	there := testhome.Dir(t)
 	h, _ := a.book.Lookup("srv")
 	a.settings = mustSettings(t)
 	if err := a.settings.PutFavourites([]settings.Favourite{{Machine: h.ID, Path: there}}); err != nil {

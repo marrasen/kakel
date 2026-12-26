@@ -22,7 +22,7 @@ func fontApp(t *testing.T) *app {
 	w := gunimtest.New(t, geom.Sz(400, 300), nil)
 	a := newApp(w.Client(), screen.NewShells())
 	a.ctx = t.Context()
-	set, err := settings.Load(t.TempDir() + "/settings.json")
+	set, err := settings.Load(testhome.Dir(t) + "/settings.json")
 	if err != nil {
 		t.Fatal(err)
 	}

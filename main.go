@@ -18,6 +18,7 @@ import (
 	"runtime"
 	"runtime/pprof"
 	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -27,6 +28,7 @@ import (
 	"github.com/marrasen/kakel/app"
 	"github.com/marrasen/kakel/conf"
 	"github.com/marrasen/kakel/hold"
+	"github.com/marrasen/kakel/internal/quiet"
 	"github.com/marrasen/kakel/internal/sound"
 	"github.com/marrasen/kakel/relay"
 
@@ -78,7 +80,7 @@ func main() {
 	// Nor has a pipe to a window through a relay, which ssh starts as
 	// its ProxyCommand.
 	if relay.PipeAsked(os.Args[1:]) {
-		if err := relay.Pipe(context.Background(), os.Args[1:], os.Stdin, os.Stdout, os.Stderr); err != nil {
+		if err := relay.PipeTo(context.Background(), os.Args[1:], os.Stdin, os.Stdout, os.Stderr, app.PipeByName); err != nil {
 			log.Fatal(err)
 		}
 		return
@@ -87,7 +89,9 @@ func main() {
 	// installer, and `kakel -install` and `kakel -uninstall` are done
 	// there; the installed one goes on.
 	// kakel -serve runs on a server with no screen, and is never installed so.
-	if !app.ServeAsked(os.Args[1:]) {
+	// Nor is one asked only which version it is, or for its hub's line, or to leave its network.
+	if !app.ServeAsked(os.Args[1:]) && !app.VersionAsked(os.Args[1:]) && !app.HubClaimAsked(os.Args[1:]) &&
+		!app.AcceptHubAsked(os.Args[1:]) && !app.NetworkLeaveAsked(os.Args[1:]) {
 		install.Run(app.Installer())
 	}
 	err := run()
@@ -98,9 +102,40 @@ func main() {
 			log.Printf("couldn't start %s again: %v", exe, serr)
 		}
 	}
+	var told toldError
+	if errors.As(err, &told) {
+		// Said to the person who typed the command, as a sentence, with
+		// no time of day before it.
+		fmt.Fprintln(os.Stderr, sentence(told.err.Error()))
+		os.Exit(1)
+	}
 	if err != nil {
 		log.Fatal(err)
 	}
+}
+
+// toldError is an error of a command a person types and waits for, as
+// kakel -serve -install: said as words, not logged.
+type toldError struct{ err error }
+
+func (e toldError) Error() string { return e.err.Error() }
+func (e toldError) Unwrap() error { return e.err }
+
+// told makes err a toldError; nil stays nil.
+func told(err error) error {
+	if err == nil {
+		return nil
+	}
+	return toldError{err}
+}
+
+// sentence is s ending in a full stop, or the mark it has.
+func sentence(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" || strings.ContainsAny(s[len(s)-1:], ".!?:") {
+		return s
+	}
+	return s + "."
 }
 
 // runHold runs the holder of kakel's shells, in the folder args name or else its own, until it is idle or stopped.
@@ -170,8 +205,27 @@ func run() error {
 	if alone, err := app.RunAlone(ctx, opts); alone {
 		return err
 	}
+	if opts.PrintsHubClaim() || opts.AcceptsHub() || opts.LeavesNetwork() || opts.InstallsService() {
+		quiet.ToParentConsole()
+		// Commands a person types and reads: what is logged is said to
+		// them, with no time of day before it.
+		log.SetFlags(0)
+	}
+	if opts.PrintsHubClaim() {
+		return told(app.PrintHubClaim(os.Stdout))
+	}
+	if opts.AcceptsHub() {
+		return told(app.AcceptHub(os.Stdin, os.Stdout))
+	}
+	if opts.LeavesNetwork() {
+		return told(app.LeaveNetwork(os.Stdin, os.Stdout))
+	}
 	if opts.InstallsService() {
-		return app.InstallService(os.Stdout, opts, os.Args[1:])
+		// It goes on without its terminal: a join waits for somebody elsewhere.
+		stop()
+		ctx, stop = signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return told(app.InstallService(ctx, os.Stdout, opts, os.Args[1:]))
 	}
 	if path := os.Getenv("KAKEL_PROFILE"); path != "" {
 		f, err := os.Create(path)
@@ -250,7 +304,7 @@ func run() error {
 		}
 		go stressWindows(ctx, a)
 		return app.Start(ctx, app.Config{
-			Client: c, Window: w, Shells: sh, OpenWindow: ws.openFrom, WindowClosed: ws.closed, Options: opts,
+			Client: c, Window: w, Shells: sh, OpenWindow: ws.openFrom, OpenHiddenWindow: ws.openHidden, WindowClosed: ws.closed, Options: opts,
 			Themes: all, ThemeTrouble: trouble, RegisterThemes: ws.registerThemes,
 			Tray: app.Tray{Set: a.SetTray, StayOpen: a.StayOpen, Notify: a.TrayNotify}, Handovers: handovers,
 			OpenLauncher: ws.openLauncher, HotKeys: a.RegisterHotKey, OpenPrompt: ws.openPrompt, Sound: sounds,
@@ -351,6 +405,18 @@ func (ws *ownWindows) openFrom(from *gunim.Window, at geom.Point, size geom.Size
 		o.Place, o.Parent = place, nil
 	case from == nil && ws.place != nil:
 		// With none open, as from the tray: where the last one was.
+		o.Place = ws.place()
+	}
+	w, c, err := ws.open(o)
+	return c, w, err
+}
+
+// openHidden opens a window size large as openFrom does with none open,
+// where the last one was, without showing it: for what another kakel
+// opens here while no window of kakel shows.
+func (ws *ownWindows) openHidden(_ *gunim.Window, _ geom.Point, size geom.Size, _ *driver.Placement) (gunim.Client, *gunim.Window, error) {
+	o := gunim.WindowOptions{Size: size, Hidden: true}
+	if ws.place != nil {
 		o.Place = ws.place()
 	}
 	w, c, err := ws.open(o)

@@ -63,8 +63,8 @@ func (a *app) showFavourites() {
 	}
 	kept, _ := a.settings.Favourites()
 	a.st.Favourites = favouritesOf(kept)
-	a.st.Locations = favouritesOf(a.settings.Locations())
-	a.st.LocationOrder = a.settings.LocationOrder()
+	a.st.Locations = favouritesOf(a.locationsNow())
+	a.st.LocationOrder = a.locationOrderNow()
 }
 
 // favouritesOf are the folders kept, as kakel's windows are told them.
@@ -364,20 +364,19 @@ func (a *app) removeFavourite(in RemoveFavourite) error {
 // machine m follow a folder whose key was is now now, or forget it for
 // a now of "".
 func (a *app) rekeyFolder(m machines.ID, was, now string) error {
-	if a.settings.FilesDefault()[string(m)] == was {
-		if err := a.settings.PutFilesDefault(string(m), now); err != nil {
+	if a.filesDefaultNow()[string(m)] == was {
+		if err := a.putFilesDefault(string(m), now); err != nil {
 			return err
 		}
-		a.st.FilesDefault = a.settings.FilesDefault()
 	}
-	order := a.settings.LocationOrder()[string(m)]
+	order := a.locationOrderNow()[string(m)]
 	if i := slices.Index(order, was); i >= 0 {
 		if now == "" {
 			order = slices.Delete(order, i, i+1)
 		} else {
 			order[i] = now
 		}
-		if err := a.settings.PutLocationOrder(string(m), order); err != nil {
+		if err := a.putLocationOrder(string(m), order); err != nil {
 			return err
 		}
 	}
@@ -402,7 +401,7 @@ func (a *app) editFolders(locations bool, edit func([]settings.Favourite) ([]set
 	}
 	put := a.settings.EditFavourites
 	if locations {
-		put = a.settings.EditLocations
+		put = a.editLocations
 	}
 	if err := put(edit); err != nil {
 		return err

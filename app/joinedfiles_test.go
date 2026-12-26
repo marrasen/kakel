@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/marrasen/kakel/internal/testhome"
 )
 
 // A host's program says, with OSC 7, that its shell is in a folder of
@@ -18,7 +20,7 @@ func TestAShareFolderSaidByTheHostIsNotThisComputers(t *testing.T) {
 	r.do(JoinShare{Link: l.Link})
 	r.joinIn(l, true)
 	id := r.hereOf("p1")
-	target := t.TempDir()
+	target := testhome.Dir(t)
 	host, _ := os.Hostname()
 	// Said once the guest follows p1: said before, it is part of the
 	// screen the guest is first sent, which carries no folder. What the
@@ -34,7 +36,7 @@ func TestAShareFolderSaidByTheHostIsNotThisComputers(t *testing.T) {
 		d, _ := r.a.terminal(id).Dir()
 		return d != ""
 	})
-	src := filepath.Join(t.TempDir(), "secret.txt")
+	src := filepath.Join(testhome.Dir(t), "secret.txt")
 	if err := os.WriteFile(src, []byte("mine"), 0o600); err != nil {
 		t.Fatal(err)
 	}

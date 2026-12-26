@@ -328,7 +328,7 @@ func TestAnUnknownPathWarnsInThePrompt(t *testing.T) {
 	was := exeKnown
 	exeKnown = func() (string, bool) { return "", false }
 	t.Cleanup(func() { exeKnown = was })
-	a.copyAgentPrompt("", agenthost.ClaudeCode)
+	a.copyAgentPrompt("", agenthost.ClaudeCode, "")
 	if !slices.ContainsFunc(a.st.Notices, func(n Notice) bool { return n.Title == "kakel path not found" }) {
 		t.Fatalf("with no path, the prompt said %+v", a.st.Notices)
 	}

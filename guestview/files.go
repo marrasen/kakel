@@ -46,23 +46,24 @@ const filesRoom = "\x00files"
 const filesLinger = time.Second
 
 // FilesPlaced says the view has a place for the file manager of pane
-// Pane, as the folder of count Folders shows: the node of ID At, which it
-// is mounted under.
+// Pane, as the folder shows for the time of count Shows: the node of ID At,
+// which it is mounted under.
 type FilesPlaced struct {
-	Pane    string
-	Folders uint32
-	At      gunim.ID
+	Pane  string
+	Shows uint32
+	At    gunim.ID
 }
 
 // filesFlow is the program's half of the Files panes.
 type filesFlow struct {
 	// hub and fs are the file manager and the folder it reads, of the
-	// folder of count folders, and none while no files are shown. stop
-	// ends the hub.
+	// folder of count folders, and none while no files are shown: shows is
+	// which time it is that one is. stop ends the hub.
 	hub     *filemanager.Hub
 	stop    context.CancelFunc
 	fs      *sharedFS
 	folders uint32
+	shows   uint32
 	may     guestconn.FilesMay
 	// reached is the connection the folder's channel was made over, and
 	// asking the one it is being asked over, 0 for none. tries counts the
@@ -74,7 +75,7 @@ type filesFlow struct {
 	said            string
 	panes           map[string]*filesPane
 	// places are where the view has a place for each pane's file manager,
-	// of this folder, as it said last: it may say so before the file
+	// for this time, as it said last: it may say so before the file
 	// manager is made.
 	places map[string]gunim.ID
 	// made counts the file managers made, for their IDs.
@@ -120,6 +121,15 @@ func (f *flow) filesPanes() []guestconn.Pane {
 	return out
 }
 
+// countFiles counts a time that the folder comes to be shown, which tendFiles
+// is to begin, before the page is told of it: its places are made for that
+// time, also where the page never saw that the one before was over.
+func (f *flow) countFiles() {
+	if f.filesOn() && len(f.filesPanes()) > 0 && (f.files.hub == nil || f.files.folders != f.st.Folders) {
+		f.st.Shows++
+	}
+}
+
 // tendFiles has a file manager in each Files pane while the folder is
 // shown, over the folder as it is shared now, and none once it is not.
 func (f *flow) tendFiles() {
@@ -136,6 +146,7 @@ func (f *flow) tendFiles() {
 	if ff.hub == nil {
 		ctx, stop := context.WithCancel(f.ctx)
 		ff.hub, ff.stop, ff.folders = filemanager.NewHub(ctx, nil), stop, f.st.Folders
+		ff.shows = f.st.Shows
 		ff.hub.SetMemory(int64(f.holdFiles()))
 		ff.fs = newSharedFS("kakel-share:"+strconv.FormatUint(uint64(ff.folders), 10), f.st.Folder)
 		ff.panes, ff.may = map[string]*filesPane{}, f.st.Files
@@ -304,7 +315,7 @@ func (f *flow) openFiles(pn guestconn.Pane) {
 // mounted in now or once it is made: whichever comes first.
 func (f *flow) placed(in FilesPlaced) {
 	ff := &f.files
-	if ff.hub == nil || in.Folders != ff.folders {
+	if ff.hub == nil || in.Shows != ff.shows {
 		return
 	}
 	ff.places[in.Pane] = in.At

@@ -30,7 +30,9 @@ and no cgo: `CGO_ENABLED=0` is the whole build. A Linux release
 cross-compiles from Windows and the other way round.
 
 What a built kakel needs to run is a desktop's own libraries, opened
-when it starts. A desktop has them.
+when it starts. A desktop has them. `kakel -serve` opens none of them:
+it needs only glibc, so it runs on a server or a Raspberry Pi with no
+screen, but not on Alpine Linux. The releases are for amd64 and arm64.
 
 The desktop it was built and run on is X11.
 

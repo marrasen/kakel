@@ -58,21 +58,21 @@ type paneView struct {
 }
 
 // face is what a pane shows: a terminal, the share's folder in a Files
-// pane, of the folder of count folders, or in place of either says,
+// pane, for the time of count shows, or in place of either says,
 // which is empty for a terminal that is yet to come.
 type face struct {
-	sh      *screen.Shell
-	files   bool
-	folders uint32
-	says    string
-	icon    *icon.Icon
+	sh    *screen.Shell
+	files bool
+	shows uint32
+	says  string
+	icon  *icon.Icon
 }
 
 // faceOf is what pane pn shows.
 func (w *windowPage) faceOf(pn guestconn.Pane) face {
 	switch held := w.st.Held[pn.ID]; {
 	case pn.Kind == guestconn.KindFiles && w.st.Files != guestconn.FilesNone && w.st.Folder != "":
-		return face{files: true, folders: w.st.Folders}
+		return face{files: true, shows: w.st.Shows}
 	case pn.Kind != guestconn.KindTerminal:
 		return face{says: notShared, icon: iconOf(pn)}
 	case held == HeldLarge:
@@ -117,7 +117,7 @@ func (v *paneView) showing(f face) gunim.Node {
 	v.face, v.themes = f, v.w.themes
 	if f.files {
 		v.term, v.themed = nil, nil
-		return newFilesView(v, f.folders)
+		return newFilesView(v, f.shows)
 	}
 	if f.sh == nil {
 		v.term, v.themed = nil, nil

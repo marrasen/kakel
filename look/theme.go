@@ -9,6 +9,7 @@ import (
 	"image/color"
 	"log"
 	"math"
+	"slices"
 	"strings"
 
 	"github.com/marrasen/gunim"
@@ -248,6 +249,31 @@ func washOf(ground, fill, ink color.NRGBA, from uint8, need float64) color.NRGBA
 		}
 	}
 	return best
+}
+
+// warningInk is the ink of a warning, for its words as well as its icon:
+// gunim's amber where that reads on every one of grounds, and on a badge
+// of its own colour there, as on a dark look. Else it is yellow, the
+// theme's own, moved as little as it takes to read there.
+func warningInk(yellow color.NRGBA, grounds ...color.NRGBA) color.NRGBA {
+	tint := int(widget.BadgeTint.Default()*100 + 0.5)
+	on := func(c color.NRGBA) []color.NRGBA {
+		out := slices.Clone(grounds)
+		for _, g := range grounds {
+			out = append(out, mix(g, c, tint))
+		}
+		return out
+	}
+	amber := widget.ToastWarningInk.Default()
+	if firm(amber, TextContrast, on(amber)...) == amber {
+		return amber
+	}
+	c := yellow
+	// Again and again, as the badge's tint moves along.
+	for range 4 {
+		c = firm(c, TextContrast, on(c)...)
+	}
+	return c
 }
 
 // inkOn is the ink for words on the solid fill c: fg or bg, the frame's
@@ -502,6 +528,7 @@ func Of(t themes.Theme) (Themed, error) {
 		theme.Set(widget.RowHover, rowHover),
 		theme.Set(RowActiveInk, activeInk),
 		theme.Set(Faint, faint),
+		theme.Set(widget.ToastWarningInk, warningInk(nrgba(pal.ANSI[3]), append(slices.Clone(grounds), over(sideFill, rowHover))...)),
 		theme.Set(widget.SideFaint, faint),
 		theme.Set(widget.CaptionInk, faint),
 		theme.Set(Guest, guest),
@@ -560,6 +587,7 @@ func Of(t themes.Theme) (Themed, error) {
 		theme.Set(widget.Placeholder, legible(fg, bg, 36, stageField, stageMenu)),
 		theme.Set(widget.MenuFill, stageMenu),
 		theme.Set(Faint, stageFaint),
+		theme.Set(widget.ToastWarningInk, warningInk(nrgba(pal.ANSI[3]), card, stageMenu, bg)),
 		theme.Set(widget.SideFaint, stageFaint),
 		theme.Set(widget.CaptionInk, stageFaint),
 		theme.Set(Guest, guest),

@@ -304,7 +304,7 @@ func (a *app) joinShare(in JoinShare) error {
 // showJoinedCards shows the Machines pane, where the shares joined stand,
 // in a window of its own where kakel has none open, as in the tray.
 func (a *app) showJoinedCards() {
-	if len(a.liveWins()) == 0 {
+	if len(a.shownWins()) == 0 {
 		a.newWindow(a.showServers)
 		return
 	}

@@ -63,6 +63,14 @@ func (s *Server) serveChannels(ctx context.Context, c *Client, chans <-chan ssh.
 	// finish and read by this one.
 	var files, streams, logs, screens atomic.Int32
 	for nch := range chans {
+		if c.offers {
+			_ = nch.Reject(ssh.Prohibited, onlyOffers)
+			continue
+		}
+		if c.borrow && nch.ChannelType() != chanLend {
+			_ = nch.Reject(ssh.Prohibited, onlyBorrows)
+			continue
+		}
 		if !s.mayOpen(c) {
 			_ = nch.Reject(ssh.ResourceShortage, "that is more than this kakel opens for one guest")
 			continue
@@ -111,6 +119,38 @@ func (s *Server) serveChannels(ctx context.Context, c *Client, chans <-chan ssh.
 			running.Go(func() {
 				defer streams.Add(-1)
 				s.runDial(ctx, nch, want)
+			})
+			continue
+		}
+		if nch.ChannelType() == chanPort {
+			var want portOn
+			if err := ssh.Unmarshal(nch.ExtraData(), &want); err != nil || want.Name == "" || len(want.Name) > mostID ||
+				len(want.Target) > mostID {
+				_ = nch.Reject(ssh.ConnectionFailed, "that is not a port this kakel understands")
+				continue
+			}
+			if streams.Load() >= mostStreams {
+				_ = nch.Reject(ssh.ResourceShortage,
+					"this kakel is already carrying as many streams as it will on one connection")
+				continue
+			}
+			streams.Add(1)
+			running.Go(func() {
+				defer streams.Add(-1)
+				s.runPort(ctx, nch, c, want)
+			})
+			continue
+		}
+		if nch.ChannelType() == chanLend {
+			if streams.Load() >= mostStreams {
+				_ = nch.Reject(ssh.ResourceShortage,
+					"this kakel is already carrying as many streams as it will on one connection")
+				continue
+			}
+			streams.Add(1)
+			running.Go(func() {
+				defer streams.Add(-1)
+				s.runLend(ctx, nch, c)
 			})
 			continue
 		}
@@ -225,7 +265,7 @@ func (s *Server) serveChannels(ctx context.Context, c *Client, chans <-chan ssh.
 					if s.cfg.OpenOn == nil {
 						return nil, Attached{}, errors.New("this kakel cannot open anything on the machines it reaches")
 					}
-					return s.cfg.OpenOn(want.Host, want.Command, want.Dir, cols, rows)
+					return s.opensFor(c).OpenOn(want.Host, want.Command, want.Dir, cols, rows)
 				})
 			})
 			continue
@@ -270,7 +310,7 @@ func (s *Server) serveChannels(ctx context.Context, c *Client, chans <-chan ssh.
 			}
 			running.Go(func() {
 				s.runSession(ctx, c, "", ch, reqs, want.Cols, want.Rows, false, func(cols, rows int) (session.Session, Attached, error) {
-					return s.cfg.OpenInWindow(int(want.Window), want.Beside, cols, rows)
+					return s.opensFor(c).OpenInWindow(int(want.Window), want.Beside, cols, rows)
 				})
 			})
 			continue
@@ -332,7 +372,7 @@ func (s *Server) serveChannels(ctx context.Context, c *Client, chans <-chan ssh.
 func (s *Server) runSessionIn(ctx context.Context, c *Client, nch ssh.NewChannel, want openOn) {
 	cols := min(max(int(want.Cols), 1), mostCells)
 	rows := min(max(int(want.Rows), 1), mostCells)
-	sess, named, err := s.cfg.OpenIn(want.Host, want.Command, want.Dir, cols, rows)
+	sess, named, err := s.opensFor(c).OpenIn(want.Host, want.Command, want.Dir, cols, rows)
 	if err != nil {
 		why := ssh.ConnectionFailed
 		if errors.Is(err, ErrNoFolder) {
@@ -431,6 +471,16 @@ func (s *Server) runDial(ctx context.Context, nch ssh.NewChannel, want dialOn) {
 		return
 	}
 	s.carry(ctx, nch, dialWait, func(ctx context.Context) (net.Conn, error) { return s.cfg.Dial(ctx, want.Host, want.Addr) })
+}
+
+// runPort dials the port the client asks for, as this kakel offers it
+// to its network, and carries it.
+func (s *Server) runPort(ctx context.Context, nch ssh.NewChannel, c *Client, want portOn) {
+	if s.cfg.Port == nil {
+		_ = nch.Reject(ssh.Prohibited, "this kakel offers no ports")
+		return
+	}
+	s.carry(ctx, nch, dialWait, func(ctx context.Context) (net.Conn, error) { return s.cfg.Port(ctx, c, want.Name, want.Target) })
 }
 
 // runDirect dials a plain SSH client's tunnel, from the machine its
@@ -610,7 +660,7 @@ func (s *Server) starter(c *Client, want openSession) func(cols, rows int) (sess
 		case s.cfg.Open == nil:
 			return nil, Attached{}, errors.New("this kakel has nothing to open")
 		}
-		return s.cfg.Open(cols, rows)
+		return s.opensFor(c).Open(cols, rows)
 	}
 }
 
@@ -961,6 +1011,37 @@ type Attached struct {
 // give the pane that size, or may keep its own and let the watcher see
 // a screen of another size; either way the watcher has said.
 type Attacher func(want Attached, cols, rows int) (session.Session, error)
+
+// Opens are the opens for one client's requests: see Config.ForClient.
+type Opens struct {
+	Open         Opener
+	OpenOn       func(host, command, dir string, cols, rows int) (session.Session, Attached, error)
+	OpenIn       func(host, command, dir string, cols, rows int) (session.Session, Attached, error)
+	OpenInWindow func(window int, beside string, cols, rows int) (session.Session, Attached, error)
+}
+
+// opensFor is what opens things for client c: what ForClient gives, and
+// the config's own where it gives none.
+func (s *Server) opensFor(c *Client) Opens {
+	o := Opens{Open: s.cfg.Open, OpenOn: s.cfg.OpenOn, OpenIn: s.cfg.OpenIn, OpenInWindow: s.cfg.OpenInWindow}
+	if s.cfg.ForClient == nil {
+		return o
+	}
+	got := s.cfg.ForClient(c)
+	if got.Open != nil && o.Open != nil {
+		o.Open = got.Open
+	}
+	if got.OpenOn != nil && o.OpenOn != nil {
+		o.OpenOn = got.OpenOn
+	}
+	if got.OpenIn != nil && o.OpenIn != nil {
+		o.OpenIn = got.OpenIn
+	}
+	if got.OpenInWindow != nil && o.OpenInWindow != nil {
+		o.OpenInWindow = got.OpenInWindow
+	}
+	return o
+}
 
 // Opener starts something for a client to work in, and says what this
 // window calls it.

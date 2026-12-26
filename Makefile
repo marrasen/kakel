@@ -1,8 +1,8 @@
 # Local build helpers, and what a release is made of.
 #
 # Every build is pure Go. No C toolchain, no development headers, and no
-# platform can only be built on itself: cgo is off everywhere, so both
-# releases cross-compile from either machine.
+# platform can only be built on itself: cgo is off everywhere, so every
+# release cross-compiles from any machine.
 
 export CGO_ENABLED = 0
 
@@ -18,6 +18,9 @@ STAMP    = -X github.com/marrasen/kakel/internal/build.version=$(VERSION)
 # binary, so two people building the same tag get the same bytes.
 BUILD = go build -trimpath -tags webclient -ldflags "$(STAMP)"
 DIST  = dist
+
+# The processors a release has a Linux program for. install.sh names them too.
+LINUX_ARCHS = amd64 arm64
 
 # gunimsign signs, and is the only one given the private key: what builds
 # and checks is not. The key is in its environment, where make prints
@@ -83,17 +86,19 @@ sign-client: | build-client
 # Everything a release ships, into dist/. Run by CI on a tag, and by
 # hand to see what a release would contain.
 #
-# Both cross-compile, so this makes a whole release wherever it is run.
-# The web client is built once, and the same one embedded in both.
+# All of it cross-compiles, so this makes a whole release wherever it is
+# run. The web client is built once, and the same one embedded in each.
 release: clean client
 	mkdir -p $(DIST)
 	$(GO_WIN) build -trimpath -tags webclient -ldflags "$(STAMP) -H=windowsgui" -o $(DIST)/kakel.exe .
 	$(WINRES) $(DIST)/kakel.exe
 	cd $(DIST) && zip -q kakel_$(VERSION)_windows_amd64.zip kakel.exe
 	rm $(DIST)/kakel.exe
-	GOOS=linux GOARCH=amd64 $(BUILD) -o $(DIST)/kakel .
-	cd $(DIST) && tar czf kakel_$(VERSION)_linux_amd64.tar.gz kakel
-	rm $(DIST)/kakel
+	set -e; for arch in $(LINUX_ARCHS); do \
+		GOOS=linux GOARCH=$$arch $(BUILD) -o $(DIST)/kakel .; \
+		tar czf $(DIST)/kakel_$(VERSION)_linux_$$arch.tar.gz -C $(DIST) kakel; \
+		rm $(DIST)/kakel; \
+	done
 	cd $(DIST) && sha256sum * > SHA256SUMS
 	cat $(DIST)/SHA256SUMS
 	@test -s $(CLIENT)/client.manifest.sig || echo "WARNING: the web client in this release is NOT SIGNED. No relay takes it without -allow-unsigned." >&2

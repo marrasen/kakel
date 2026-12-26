@@ -341,7 +341,7 @@ func CountsAsSharingEdit(in any) bool {
 		EditShare, SetShareHere, RemovePick, ChooseShareFolder, TurnShare,
 		NewShareLink, NewShareCode, CopyShareCode, KickGuest, StopAllSharing,
 		AddPerson, RemovePerson, RenamePerson, SetPersonRemote, SetPersonIn,
-		AddRelay, RemoveRelay, SetDefaultRelay, SetRelayVia:
+		AddRelay, RemoveRelay, SetDefaultRelay, SetRelayVia, SetAgentKakel:
 		return true
 	}
 	return false
@@ -363,6 +363,8 @@ func (a *app) handleSharing(in any) bool {
 		err = a.addShare(in.Name)
 	case RenameShare:
 		err = a.renameShare(in.ID, in.Name)
+	case SetAgentKakel:
+		err = a.setAgentKakel(in)
 	case RemoveShare:
 		err = a.removeShare(in.ID)
 	case EditShare:
@@ -425,7 +427,7 @@ func sharingFailed(in any) string {
 		return "Couldn't add the share"
 	case RemoveShare:
 		return "Couldn't remove the share"
-	case EditShare, RemovePick, SetShareHere:
+	case EditShare, RemovePick, SetShareHere, SetAgentKakel:
 		return "Couldn't change the share"
 	case RenameShare:
 		return "Couldn't rename the share"
@@ -1078,7 +1080,7 @@ func (a *app) shareName(id string) string {
 // the server's. Remember, ticked with Allow, makes them one of the
 // share's people, never one with remote access.
 func (a *app) askAboutGuest(ctx context.Context, c *serve.Client) bool {
-	key := c.Key()
+	key := c.KeyToRemember()
 	with := ""
 	if _, about := c.Guest(); strings.TrimSpace(about) != "" {
 		with = ", with " + oneLine(about)
@@ -1689,7 +1691,7 @@ func (a *app) showSharing() {
 		byShare[c.Share()] = append(byShare[c.Share()], g)
 	}
 	for _, c := range a.serving.clients {
-		g := Guest{ID: a.serving.ids[c], Name: oneLine(c.Name), From: c.Addr, Since: c.At}
+		g := Guest{ID: a.serving.ids[c], Name: a.clientListed(c), From: a.clientFrom(c), Since: c.At}
 		if c.Share() != "" {
 			// One who came by a link to the Everything share.
 			g.Name, g.Via, g.Waiting = visitorName(c), c.Via(), c.Waiting()
@@ -1776,7 +1778,8 @@ func (a *app) showSharing() {
 		s.Here = a.localKeys(remote.Plus(only))
 	}
 	a.showShareNames(&s)
-	for _, w := range a.liveWins() {
+	// Not a window opened from afar: what is in it is not this computer's to share
+	for _, w := range a.shownWins() {
 		sw := PickWindow{N: w.id}
 		for _, p := range a.panesIn(w) {
 			if servedKind(p.Kind) == "" {

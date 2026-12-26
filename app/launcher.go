@@ -3,11 +3,15 @@ package app
 import (
 	"encoding/json"
 	"errors"
+	"net"
 	"runtime"
 	"slices"
 	"strings"
 
 	"github.com/marrasen/kakel/machines"
+	"github.com/marrasen/kakel/network"
+	"github.com/marrasen/kakel/relay"
+	"github.com/marrasen/kakel/remote"
 	"github.com/marrasen/kakel/settings"
 	"github.com/marrasen/kakel/tunnel"
 	"github.com/marrasen/kakel/winkeys"
@@ -340,13 +344,33 @@ func (a *app) launchMachines() []LaunchMachine {
 		}
 		rest = append(rest, withDefault(lm))
 	}
+	// The kakels of the network, each with Open Window, as on its card.
+	for _, d := range a.st.Network.Devices {
+		if d.This || d.Machine == "" || slices.ContainsFunc(a.st.Saved, func(h remote.Host) bool { return machines.ID(h.ID) == d.Machine }) {
+			continue
+		}
+		lm := LaunchMachine{ID: d.Machine, Name: d.Name, Window: true, Note: "your kakel, in your network",
+			Actions: []LaunchAction{{ID: launchKakel, Title: "Open Window"}}}
+		if d.Role == "server" {
+			lm.Note = "your server, in your network"
+		}
+		if d.Online {
+			lm.Note += " · online"
+		}
+		rest = append(rest, lm)
+	}
 	return append(out, rest...)
 }
+
+// launchKakel is the launcher's action that opens a window on a kakel of
+// the network.
+const launchKakel = "kakel"
 
 // launchThings are what the launcher finds besides the machines: each
 // shell here, files and a terminal on each machine, the files of each
 // WSL distribution, a connection's log, the favourites, the saved
-// commands, copies and tunnels, the layouts, and kakel's own windows.
+// commands, copies and tunnels, the layouts, the windows of the user's
+// other kakels, and kakel's own windows.
 func (a *app) launchThings(ms []LaunchMachine) []LaunchThing {
 	var out []LaunchThing
 	for _, sh := range a.st.Shells {
@@ -436,6 +460,9 @@ func (a *app) launchThings(ms []LaunchMachine) []LaunchThing {
 		out = append(out, LaunchThing{Title: l.Name, Note: LayoutNote(l), Also: append([]string{"layout", "window", "open", "saved"}, LayoutMachines(l, a.serverNamed)...),
 			Kind: "layout", Action: "layout:" + l.ID})
 	}
+	for _, k := range a.keptWindowList() {
+		out = append(out, LaunchThing{Title: k.Name, Note: k.Note(), Also: k.Also(), Kind: "keptwindow", Machine: k.Machine, Action: "kept:" + k.Name})
+	}
 	if a.overviewAlone() && len(a.st.Panes) > 0 {
 		out = append(out, LaunchThing{Title: "All Panes", Note: "kakel", Also: []string{"show all panes", "overview", "every pane", "windows", "mission control"},
 			Kind: "panes", Action: "app:panes"})
@@ -463,6 +490,10 @@ func (a *app) handleLaunch(in gunim.Intent) {
 	case JoinShare:
 		a.closeLauncher()
 		a.handle(in)
+	case NetworkJoinOpen:
+		a.closeLauncher()
+		a.handle(ShowSettings{Tab: SettingsTabNetwork})
+		a.handle(in)
 	case Launch:
 		a.closeLauncher()
 		if a.launch.last == nil {
@@ -487,6 +518,17 @@ func (a *app) handleLaunch(in gunim.Intent) {
 			a.handle(OpenLayout{ID: id})
 			return
 		}
+		if name, ok := strings.CutPrefix(in.Action, "kept:"); ok {
+			// A window of its own, as it is on its kakel.
+			a.handle(OpenKeptWindow{Machine: in.Machine, Name: name})
+			return
+		}
+		if in.Action == launchKakel {
+			if device, ok := in.Machine.NetDevice(); ok {
+				a.handle(OpenKakel{Device: device})
+			}
+			return
+		}
 		if in.Action == "app:window" {
 			// A window of its own: not first in the window worked in.
 			a.newWindow(func() { a.handle(NewTerminal{}) })
@@ -501,6 +543,52 @@ func (a *app) handleLaunch(in gunim.Intent) {
 			a.toTray(func() { a.launchOn(in) })
 		}
 	}
+}
+
+// NetworkJoinLine is the launcher's line that joins the network an
+// invite typed or pasted is to, as a kakel://network link or its one
+// line of text. A late invite, or one from a newer kakel, gets the line
+// too: the join then says what is wrong with it.
+func NetworkJoinLine(text string) (LaunchThing, bool) {
+	s := strings.TrimSpace(text)
+	line, name := s, ""
+	if relay.IsNetworkLink(s) {
+		l, err := relay.ParseNetworkLink(s)
+		if errors.Is(err, relay.ErrNewerLink) {
+			return LaunchThing{Title: "Join Network", Note: "needs a newer kakel", Kind: "network"}, true
+		}
+		if err != nil {
+			return LaunchThing{}, false
+		}
+		line, name = l.Invite, cleanName(l.Name, 40)
+	}
+	inv, err := network.ParseInvite(line)
+	// One from a newer kakel is long, as every invite is: a machine's
+	// name that starts as one does keeps its own lines.
+	newer := errors.Is(err, network.ErrNewerInvite) && len(line) >= 64
+	if err != nil && !newer {
+		return LaunchThing{}, false
+	}
+	t := LaunchThing{Title: "Join Network", Note: "your network", Kind: "network"}
+	if name != "" {
+		t.Title = "Join " + name
+	}
+	if len(inv.Relays) > 0 {
+		through := relayHost(inv.Relays[0].Address)
+		if network.MadeUp(inv.Relays[0].Address) {
+			through = network.RelayName(inv.Relays[0])
+		}
+		t.Note = "through " + cleanName(through, 60)
+	}
+	return t, true
+}
+
+// relayHost is the host of a relay's address, without its port.
+func relayHost(addr string) string {
+	if h, _, err := net.SplitHostPort(addr); err == nil {
+		return h
+	}
+	return addr
 }
 
 // launchOn opens what in asks for, in the window in front.

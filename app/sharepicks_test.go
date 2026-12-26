@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/remote"
 	"github.com/marrasen/kakel/settings"
 )
@@ -92,7 +93,7 @@ func paneItem(id string) settings.ShareItem {
 // allowed. The pane from no layout is said as not open since kakel
 // restarted, and Remove takes it out.
 func TestPicksLastARestartWithALayoutOpenedAtStart(t *testing.T) {
-	path, dir := filepath.Join(t.TempDir(), "settings.json"), t.TempDir()
+	path, dir := filepath.Join(testhome.Dir(t), "settings.json"), testhome.Dir(t)
 	shell := settings.SavedPane{Kind: settings.LayoutTerminal, Command: plainShell()}
 
 	// The first run.
@@ -191,7 +192,7 @@ func TestPicksLastARestartWithALayoutOpenedAtStart(t *testing.T) {
 // and says it has nothing left; picking a pane from no layout offers to
 // save its window as a layout, and saving it makes the pick last.
 func TestAShareWithNothingLeftStaysOnAndSavingKeepsIt(t *testing.T) {
-	path, dir := filepath.Join(t.TempDir(), "settings.json"), t.TempDir()
+	path, dir := filepath.Join(testhome.Dir(t), "settings.json"), testhome.Dir(t)
 	a, _ := pickRun(t, path, dir)
 	if err := a.open("", Placement{}); err != nil {
 		t.Fatal(err)
@@ -241,7 +242,7 @@ func TestAShareWithNothingLeftStaysOnAndSavingKeepsIt(t *testing.T) {
 // A layout open twice: the share has the window that opened first, and
 // its page says so. A window picked whole is found again by its layout.
 func TestALayoutOpenTwiceGivesTheFirstWindow(t *testing.T) {
-	path, dir := filepath.Join(t.TempDir(), "settings.json"), t.TempDir()
+	path, dir := filepath.Join(testhome.Dir(t), "settings.json"), testhome.Dir(t)
 	shell := settings.SavedPane{Kind: settings.LayoutTerminal, Command: plainShell()}
 	a, opened := pickRun(t, path, dir)
 	l := keep(t, a, alone("Work", shell))
@@ -299,7 +300,7 @@ func scopePanes(t *testing.T, a *app, id string) []string {
 // A pick not open since kakel restarted names a pane of the last run.
 // A new pane given the same id in this run is never shared by it.
 func TestAGonePickNeverReachesANewPaneOfItsID(t *testing.T) {
-	path, dir := filepath.Join(t.TempDir(), "settings.json"), t.TempDir()
+	path, dir := filepath.Join(testhome.Dir(t), "settings.json"), testhome.Dir(t)
 	a, _ := pickRun(t, path, dir)
 	if err := a.open("", Placement{}); err != nil {
 		t.Fatal(err)
@@ -331,7 +332,7 @@ func TestAGonePickNeverReachesANewPaneOfItsID(t *testing.T) {
 // share the new layout's panes: picks of the removed one lose its name
 // as it goes, and the new one has an ID of its own.
 func TestALayoutRemovedAndAnotherSavedUnderItsNameGivesNothing(t *testing.T) {
-	path, dir := filepath.Join(t.TempDir(), "settings.json"), t.TempDir()
+	path, dir := filepath.Join(testhome.Dir(t), "settings.json"), testhome.Dir(t)
 	shell := settings.SavedPane{Kind: settings.LayoutTerminal, Command: plainShell()}
 	a, opened := pickRun(t, path, dir)
 	l := keep(t, a, alone("Work", shell))
@@ -389,7 +390,7 @@ func TestALayoutRemovedAndAnotherSavedUnderItsNameGivesNothing(t *testing.T) {
 // not the one now first; and a layout saved over from another window
 // leaves the share's picks of it with no name, never the new panes.
 func TestALayoutSavedAgainOrOverKeepsPicksToTheirPanes(t *testing.T) {
-	path, dir := filepath.Join(t.TempDir(), "settings.json"), t.TempDir()
+	path, dir := filepath.Join(testhome.Dir(t), "settings.json"), testhome.Dir(t)
 	named := func(title string) settings.SavedPane {
 		return settings.SavedPane{Kind: settings.LayoutTerminal, Command: plainShell(), Title: title}
 	}
@@ -461,7 +462,7 @@ func TestALayoutSavedAgainOrOverKeepsPicksToTheirPanes(t *testing.T) {
 // reaches nothing; its layout opened again gives it back, by its slot,
 // and the page says it came back.
 func TestAPickedPaneClosedComesBackWithItsLayout(t *testing.T) {
-	path, dir := filepath.Join(t.TempDir(), "settings.json"), t.TempDir()
+	path, dir := filepath.Join(testhome.Dir(t), "settings.json"), testhome.Dir(t)
 	shell := settings.SavedPane{Kind: settings.LayoutTerminal, Command: plainShell()}
 	a, opened := pickRun(t, path, dir)
 	l := keep(t, a, alone("Work", shell, shell))
@@ -504,7 +505,7 @@ func TestAPickedPaneClosedComesBackWithItsLayout(t *testing.T) {
 // first, and waits while that window's pane is still starting, rather
 // than taking the later window's.
 func TestAPickWaitsForTheFirstWindowsPane(t *testing.T) {
-	path, dir := filepath.Join(t.TempDir(), "settings.json"), t.TempDir()
+	path, dir := filepath.Join(testhome.Dir(t), "settings.json"), testhome.Dir(t)
 	shell := settings.SavedPane{Kind: settings.LayoutTerminal, Command: plainShell()}
 	a, opened := pickRun(t, path, dir)
 	l := keep(t, a, alone("Work", shell))
@@ -603,7 +604,7 @@ func savedAgentPanes(t *testing.T, a *app, key string) map[string]settings.Agent
 // Pausing one, then the other, leaves the other's panes and both codes
 // as they were.
 func TestTwoAgentSharesKeepTheirOwnPicksAcrossARestart(t *testing.T) {
-	path, dir := filepath.Join(t.TempDir(), "settings.json"), t.TempDir()
+	path, dir := filepath.Join(testhome.Dir(t), "settings.json"), testhome.Dir(t)
 	shell := settings.SavedPane{Kind: settings.LayoutTerminal, Command: plainShell()}
 
 	a, opened := pickRun(t, path, dir)
@@ -720,7 +721,7 @@ func TestTwoAgentSharesKeepTheirOwnPicksAcrossARestart(t *testing.T) {
 // third in another, quit, start again. Each share has its own panes,
 // both still on, each with its own code reaching its own panes.
 func TestTwoAgentSharesFromShareWithAgentLastARestart(t *testing.T) {
-	path, dir := filepath.Join(t.TempDir(), "settings.json"), t.TempDir()
+	path, dir := filepath.Join(testhome.Dir(t), "settings.json"), testhome.Dir(t)
 	shell := settings.SavedPane{Kind: settings.LayoutTerminal, Command: plainShell()}
 	a, opened := pickRun(t, path, dir)
 	l := keep(t, a, alone("Work", shell, shell, shell))
@@ -785,7 +786,7 @@ func TestTwoAgentSharesFromShareWithAgentLastARestart(t *testing.T) {
 // the layout, or its pane, open all along and never picked. The layout
 // opened again gives them its new window and pane.
 func TestAClosedPickNeverTakesACopyOpenAllAlong(t *testing.T) {
-	path, dir := filepath.Join(t.TempDir(), "settings.json"), t.TempDir()
+	path, dir := filepath.Join(testhome.Dir(t), "settings.json"), testhome.Dir(t)
 	shell := settings.SavedPane{Kind: settings.LayoutTerminal, Command: plainShell()}
 	a, opened := pickRun(t, path, dir)
 	l := keep(t, a, alone("Work", shell))
@@ -830,7 +831,7 @@ func TestAClosedPickNeverTakesACopyOpenAllAlong(t *testing.T) {
 // window has the same pane, open all along. Another layout opening
 // hands it nothing; the layout opened again hands it the new pane.
 func TestAnAgentsClosedPaneNeverTakesACopyOpenAllAlong(t *testing.T) {
-	path, dir := filepath.Join(t.TempDir(), "settings.json"), t.TempDir()
+	path, dir := filepath.Join(testhome.Dir(t), "settings.json"), testhome.Dir(t)
 	shell := settings.SavedPane{Kind: settings.LayoutTerminal, Command: plainShell()}
 	a, opened := pickRun(t, path, dir)
 	l := keep(t, a, alone("Work", shell))
@@ -867,7 +868,7 @@ func TestAnAgentsClosedPaneNeverTakesACopyOpenAllAlong(t *testing.T) {
 // layout, both closed, and a third copy open all along: each copy opened
 // again gives the agent one more, and the third copy's pane never.
 func TestAnAgentsTwoClosedPanesOfOneSlotEachComeBack(t *testing.T) {
-	path, dir := filepath.Join(t.TempDir(), "settings.json"), t.TempDir()
+	path, dir := filepath.Join(testhome.Dir(t), "settings.json"), testhome.Dir(t)
 	shell := settings.SavedPane{Kind: settings.LayoutTerminal, Command: plainShell()}
 	a, opened := pickRun(t, path, dir)
 	l := keep(t, a, alone("Work", shell))
@@ -910,7 +911,7 @@ func TestAnAgentsTwoClosedPanesOfOneSlotEachComeBack(t *testing.T) {
 // the new pane; the other must not take the third copy's.
 func TestTwoClosedPicksOfOneSlotNeverTakeACopyOpenAllAlong(t *testing.T) {
 	for _, windows := range []bool{false, true} {
-		path, dir := filepath.Join(t.TempDir(), "settings.json"), t.TempDir()
+		path, dir := filepath.Join(testhome.Dir(t), "settings.json"), testhome.Dir(t)
 		shell := settings.SavedPane{Kind: settings.LayoutTerminal, Command: plainShell()}
 		a, opened := pickRun(t, path, dir)
 		l := keep(t, a, alone("Work", shell))
@@ -959,7 +960,7 @@ func TestTwoClosedPicksOfOneSlotNeverTakeACopyOpenAllAlong(t *testing.T) {
 // is picked, then closed. Retry starts B's pane, open all along as a
 // waiting pane: the share must not take it.
 func TestARetriedPaneOpenAllAlongNeverTakesAClosedPick(t *testing.T) {
-	path, dir := filepath.Join(t.TempDir(), "settings.json"), t.TempDir()
+	path, dir := filepath.Join(testhome.Dir(t), "settings.json"), testhome.Dir(t)
 	a, opened := pickRun(t, path, dir)
 	srv := servers(t, a, "two")
 	refused(t, a, "bad")
@@ -1001,7 +1002,7 @@ func TestARetriedPaneOpenAllAlongNeverTakesAClosedPick(t *testing.T) {
 // agent share.
 func TestUndoOfARemovedLayoutKeepsAClosedPick(t *testing.T) {
 	for _, agent := range []bool{false, true} {
-		path, dir := filepath.Join(t.TempDir(), "settings.json"), t.TempDir()
+		path, dir := filepath.Join(testhome.Dir(t), "settings.json"), testhome.Dir(t)
 		shell := settings.SavedPane{Kind: settings.LayoutTerminal, Command: plainShell()}
 		a, opened := pickRun(t, path, dir)
 		l := keep(t, a, alone("Work", shell))
@@ -1054,7 +1055,7 @@ func TestUndoOfARemovedLayoutKeepsAClosedPick(t *testing.T) {
 // is picked, then A closes. B, unchanged, is saved over Work. Opened
 // again, Work still has that slot, and its new copy gives the pick back.
 func TestSavingAnotherCopyOverALayoutKeepsAClosedPick(t *testing.T) {
-	path, dir := filepath.Join(t.TempDir(), "settings.json"), t.TempDir()
+	path, dir := filepath.Join(testhome.Dir(t), "settings.json"), testhome.Dir(t)
 	shell := settings.SavedPane{Kind: settings.LayoutTerminal, Command: plainShell()}
 	a, opened := pickRun(t, path, dir)
 	l := keep(t, a, alone("Work", shell, shell))
@@ -1089,7 +1090,7 @@ func TestSavingAnotherCopyOverALayoutKeepsAClosedPick(t *testing.T) {
 // saved over Work. That window was never a copy of Work opened after
 // the pick closed: the pick must not take it.
 func TestAWindowSavedOverALayoutIsNoNewCopyOfIt(t *testing.T) {
-	path, dir := filepath.Join(t.TempDir(), "settings.json"), t.TempDir()
+	path, dir := filepath.Join(testhome.Dir(t), "settings.json"), testhome.Dir(t)
 	shell := settings.SavedPane{Kind: settings.LayoutTerminal, Command: plainShell()}
 	a, opened := pickRun(t, path, dir)
 	l := keep(t, a, alone("Work", shell))
@@ -1116,7 +1117,7 @@ func TestAWindowSavedOverALayoutIsNoNewCopyOfIt(t *testing.T) {
 // new window, opened from no layout, is saved over Work; another layout
 // opens. The pick must not take the window saved over.
 func TestAWindowSavedOverALayoutIsNoCopyForAPickGoneAtStart(t *testing.T) {
-	path, dir := filepath.Join(t.TempDir(), "settings.json"), t.TempDir()
+	path, dir := filepath.Join(testhome.Dir(t), "settings.json"), testhome.Dir(t)
 	shell := settings.SavedPane{Kind: settings.LayoutTerminal, Command: plainShell()}
 	a, opened := pickRun(t, path, dir)
 	l := keep(t, a, alone("Work", shell))
@@ -1147,7 +1148,7 @@ func TestAWindowSavedOverALayoutIsNoCopyForAPickGoneAtStart(t *testing.T) {
 // The mark lasts through the file. A share set up the same way by hand
 // is left on, as above.
 func TestAWindowShareOfNoLayoutIsOffAfterARestart(t *testing.T) {
-	path, dir := filepath.Join(t.TempDir(), "settings.json"), t.TempDir()
+	path, dir := filepath.Join(testhome.Dir(t), "settings.json"), testhome.Dir(t)
 	a, _ := pickRun(t, path, dir)
 	if err := a.open("", Placement{}); err != nil {
 		t.Fatal(err)

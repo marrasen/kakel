@@ -42,9 +42,11 @@ type rowMarks struct {
 	guests  bool
 	// guested fades the stripe of a guest's in and out, as it is laid
 	// out; nil before the row is made.
-	guested  *anim.Float
-	hues     look.Marks
+	guested *anim.Float
+	hues    look.Marks
+	// depth is how many steps in the row stands, and indent how far in it stands now, moving there.
 	depth    int
+	indent   float32
 	heading  bool
 	closable bool
 	// rate turns the traffic's totals into the speeds the graph draws.
@@ -77,7 +79,7 @@ const (
 
 // startRoom is the room the marks take before the words.
 func (m *rowMarks) startRoom(*sideRow) float32 {
-	room := float32(m.depth*depthStep) + markRoom
+	room := m.indent + markRoom
 	if m.kind != "" && !m.heading {
 		room += iconRoom
 	}
@@ -100,8 +102,8 @@ func (m *rowMarks) endRoom(*sideRow) float32 {
 // whose words end at end.
 func (m *rowMarks) laid(padX, end, height, width float32) {
 	m.height = height
-	m.markX = padX + float32(m.depth*depthStep) + 3
-	m.iconX = padX + float32(m.depth*depthStep) + markRoom
+	m.markX = padX + m.indent + 3
+	m.iconX = padX + m.indent + markRoom
 	right := width - padX
 	m.cross = geom.Rect{}
 	if m.closable {

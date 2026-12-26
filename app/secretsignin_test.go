@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/remote"
 	"github.com/marrasen/kakel/secrets"
 	"github.com/marrasen/kakel/settings"
@@ -196,7 +197,7 @@ func TestAPickedSecretForAnotherKeyChangesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = mine
-	if _, err := keepSignIn(a.secrets, signIn{file: "/k/one", picked: other.ID}); err == nil {
+	if _, _, _, err := keepSignIn(a.secrets, signIn{file: "/k/one", picked: other.ID}); err == nil {
 		t.Fatal("a secret for another key was linked")
 	}
 	if got, _ := a.secrets.PassphraseFor("/k/one"); got != "a" {
@@ -252,7 +253,7 @@ func TestLockedSecretsHoldingAKeysPassphraseAreAskedToOpen(t *testing.T) {
 // mustSettings is settings of a test's own.
 func mustSettings(t *testing.T) *settings.Settings {
 	t.Helper()
-	s, err := settings.Load(filepath.Join(t.TempDir(), "settings.json"))
+	s, err := settings.Load(filepath.Join(testhome.Dir(t), "settings.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -262,7 +263,7 @@ func mustSettings(t *testing.T) *settings.Settings {
 // A key is named by its file, its folder said only where it is not
 // ~/.ssh.
 func TestAKeyIsNamedByItsFile(t *testing.T) {
-	home := t.TempDir()
+	home := testhome.Dir(t)
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	if got := keyFolder(filepath.Join(home, ".ssh", "id_rsa")); got != "" {
@@ -275,7 +276,7 @@ func TestAKeyIsNamedByItsFile(t *testing.T) {
 
 // A key's note says the comment it was made with, from its public half.
 func TestAKeysNoteSaysItsComment(t *testing.T) {
-	home := t.TempDir()
+	home := testhome.Dir(t)
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	key := filepath.Join(home, ".ssh", "id_rsa")
@@ -321,7 +322,7 @@ func TestAnExistingKeyIsAddedToSavedKeys(t *testing.T) {
 	if !slices.Contains(KeysHere(), keyFile) {
 		t.Fatalf("the keys here are %v", KeysHere())
 	}
-	not := filepath.Join(t.TempDir(), "notes.txt")
+	not := filepath.Join(testhome.Dir(t), "notes.txt")
 	if err := os.WriteFile(not, []byte("hello"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -403,5 +404,36 @@ func TestWhatIsAPasswordQuestion(t *testing.T) {
 	}
 	if got := loginHost("[::1]:22"); got != "::1" {
 		t.Errorf("[::1]:22 is %q", got)
+	}
+}
+
+// A new password typed for one login of a secret kept on this computer only,
+// which other logins share, is kept on this computer only too: it never goes
+// in the secrets that sync.
+func TestANewPasswordForALoginOfAKeptSecretStaysKept(t *testing.T) {
+	a, _ := secretsApp(t)
+	startVault(t, a)
+	if a.secrets.HerePath() == "" {
+		t.Fatal("these secrets keep nothing on this computer only")
+	}
+	shared, err := a.secrets.Put(secrets.Item{Name: "work", Kind: secrets.Password, Logins: []string{"me@a.example", "me@b.example"}, Here: true}, "old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !shared.Here {
+		t.Fatal("not kept here")
+	}
+	a.keepSignIns(&signIns{list: []signIn{{login: "me@b.example", user: "me", value: "new"}}})
+	if got, _ := a.secrets.PasswordFor("me@b.example"); got != "new" {
+		t.Fatalf("this login signs in with %q", got)
+	}
+	items, err := a.secrets.Items()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range items {
+		if !it.Here {
+			t.Errorf("%s is in the secrets that sync", it.Name)
+		}
 	}
 }

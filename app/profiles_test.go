@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/marrasen/kakel/internal/sessiontest"
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/settings"
 	shellfind "github.com/marrasen/kakel/shells"
 	"github.com/marrasen/kakel/shellsetup"
@@ -29,7 +30,7 @@ func TestAProfileIsCheckedBeforeItIsSaved(t *testing.T) {
 	}
 	t.Cleanup(func() { lookPath = was })
 	have := []settings.Profile{{ID: "profile:git-bash", Name: "Git Bash", Command: []string{"bash"}}}
-	folder := t.TempDir()
+	folder := testhome.Dir(t)
 	for _, c := range []struct {
 		what                     string
 		id, name, line, dir, env string
@@ -130,7 +131,7 @@ func TestASaveSeesTheProfilesAnotherKakelSaved(t *testing.T) {
 	lookPath = func(file string) (string, error) { return "/usr/bin/" + file, nil }
 	t.Cleanup(func() { lookPath = was })
 	a := fontApp(t)
-	path := filepath.Join(t.TempDir(), "settings.json")
+	path := filepath.Join(testhome.Dir(t), "settings.json")
 	here, err := settings.Load(path)
 	if err != nil {
 		t.Fatal(err)
@@ -198,7 +199,7 @@ func TestAKeptProfileWhoseProgramHasGoneFallsBack(t *testing.T) {
 // profile with no folder, or one whose folder is gone, starts there.
 func TestAProfileStartsInItsFolder(t *testing.T) {
 	a := fontApp(t)
-	start, own := t.TempDir(), t.TempDir()
+	start, own := testhome.Dir(t), testhome.Dir(t)
 	if err := a.settings.PutLocal(start); err != nil {
 		t.Fatal(err)
 	}
@@ -481,7 +482,7 @@ func TestAServerProfileIsCheckedOnItsServer(t *testing.T) {
 // with them, not started here, and not what a pane here is known by.
 func TestAServerProfileIsNoShellHere(t *testing.T) {
 	a := fontApp(t)
-	a.handle(SaveProfile{Profile: settings.Profile{Name: "tmux", HostID: "srv", Command: []string{"tmux"}, Folder: t.TempDir()}})
+	a.handle(SaveProfile{Profile: settings.Profile{Name: "tmux", HostID: "srv", Command: []string{"tmux"}, Folder: testhome.Dir(t)}})
 	a.detected, a.looked = []shellfind.Shell{{ID: "cmd", Title: "Command Prompt", Path: `C:\Windows\System32\cmd.exe`}}, true
 	a.mergeShells()
 	if len(a.st.Shells) != 1 || a.st.Shells[0].ID != "cmd" || a.shellCommand("profile:tmux") != nil {

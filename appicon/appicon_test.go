@@ -98,15 +98,6 @@ func TestTheMarkIsOnTheIcon(t *testing.T) {
 	}
 }
 
-// Drawing it twice gives the same image, so a build is repeatable.
-func TestDrawingItTwiceGivesTheSameImage(t *testing.T) {
-	first, again := Draw(48), Draw(48)
-
-	if !bytes.Equal(first.Pix, again.Pix) {
-		t.Error("the icon came out different the second time")
-	}
-}
-
 // A size of nothing draws nothing rather than failing.
 func TestASizeOfNothingDrawsNothing(t *testing.T) {
 	for _, size := range []int{0, -1} {

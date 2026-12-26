@@ -282,14 +282,23 @@ func TestADismissedDialogIsNotSaidAsAKeyThatFailed(t *testing.T) {
 	s := sshtest.New(t)
 	path := sshtest.WriteEncryptedKey(t, testPassphrase)
 
+	// Wrong is called on the goroutine of the handshake, which may
+	// still be ending once Connect returns.
+	var mu sync.Mutex
 	var wrong []string
 	cfg := keyConfig(t, s, path)
 	cfg.Ask = &testAsk{passphraseErr: errors.New("the user closed the dialog")}
-	cfg.Wrong = func(what string) { wrong = append(wrong, what) }
+	cfg.Wrong = func(what string) {
+		mu.Lock()
+		wrong = append(wrong, what)
+		mu.Unlock()
+	}
 
 	if _, err := Connect(t.Context(), cfg); err == nil {
 		t.Fatal("it connected after the dialog was dismissed")
 	}
+	mu.Lock()
+	defer mu.Unlock()
 	if saidSomethingWith(wrong, path) {
 		t.Fatalf("what went wrong was %v, want nothing about the key", wrong)
 	}

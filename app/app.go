@@ -15,6 +15,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"golang.org/x/crypto/ssh"
+
 	"github.com/marrasen/gunim/filemanager"
 	"github.com/marrasen/gunim/install"
 	"github.com/marrasen/gunim/widget/dock"
@@ -69,6 +71,10 @@ type State struct {
 	Behind bool
 	// MirrorOf is the name of the kakel of the user's own whose window this window shows, "" for none.
 	MirrorOf string
+	// WindowNames is what each of kakel's windows is called, by its number.
+	WindowNames map[int]WindowName
+	// KeptWindows are the windows of the user's other kakels there are to open, also of those not connected.
+	KeptWindows []KeptWindow
 	// Panes are the open panes, in the sidebar's order.
 	Panes []Pane
 	// Layout is where every window's panes stand, in tabs and splits,
@@ -148,6 +154,9 @@ type State struct {
 	Secrets Secrets
 	// Sharing is the shares and the people, for the Sharing pane.
 	Sharing Sharing
+	// Network is this kakel's network of the user's own kakels, for
+	// Settings › Network.
+	Network NetworkState
 	// Agents are the agent shares, in the order they were made, and
 	// AgentOffer every window's terminals, to tick for one.
 	Agents     []Share
@@ -201,6 +210,10 @@ type State struct {
 	// each machine known: its shell and its folder.
 	FilesDefault map[string]string
 	Defaults     map[machines.ID]MachineDefaults
+	// MachineFolders is how the Machines pane files the saved servers.
+	MachineFolders settings.MachineFolders
+	// FolderRefused is the ID of the last folder asked for that was not made, for the row it was named in to go.
+	FolderRefused string
 	// Found are the user's changes to the profiles kakel finds itself,
 	// and which are hidden. FoundShells are the shells found here,
 	// hidden ones too, by the names they are found by, and Drives the
@@ -347,9 +360,9 @@ func (a *app) done()    { a.pingsIn(a.cur).Dones++ }
 
 // pingsIn is what window w sends echoes out for: a pane's from the
 // window it is in, which is where the user looks for it. A window gone
-// counts nothing that is shown.
+// counts nothing that is shown, nor does a hidden one: nothing of a window opened from afar rings or flashes here.
 func (a *app) pingsIn(w *ownWin) *Pings {
-	if w == nil {
+	if w == nil || w.hidden {
 		return &Pings{}
 	}
 	return &w.pings
@@ -387,6 +400,9 @@ type Notice struct {
 	Close bool
 	// win is the window it shows in.
 	win int
+	// logged is what goes in the Window Log in its place, where it names
+	// a secret, which no log ever does: "" for what it says.
+	logged string
 }
 
 // NoticeButton is a button of a notice that asks: its label, and the
@@ -419,6 +435,9 @@ type Pane struct {
 	// On is the machine the pane runs on when that is a server the
 	// window in Machine reached, and "" for the window's own.
 	On string
+	// Gone is what the kakel in Machine was called, once it was removed
+	// from the network: its tab still says where it ran.
+	Gone string
 	// Joined is the key of the share joined that the pane shows a pane
 	// of, as JoinedShare.Key, and From who shares it; "" for a pane of
 	// this kakel's own.
@@ -657,6 +676,9 @@ type (
 		// a connection nobody here asked for, whose questions would
 		// wait on a screen nobody is at.
 		NoAsk bool
+		// back is the rejoin a connection made again by itself is for,
+		// which is given up once that one is.
+		back *rejoin
 	}
 	// SaveServer saves a server, in place of the one named Under when
 	// that is set. Shell is the ID of the profile its new terminal runs,
@@ -678,6 +700,13 @@ type (
 		ID      uint64
 		Yes     bool
 		Answers []string
+		// Later is what the field of Ask.Later holds, and Rows are the IDs
+		// of the rows ticked in the part that is open (AskPart).
+		Later string
+		Rows  []string
+		// Ticking says that a box was ticked, or unticked, and nothing is
+		// answered yet: it comes from a question that stays.
+		Ticking bool
 	}
 )
 
@@ -697,15 +726,34 @@ type app struct {
 	heldMu   sync.Mutex
 	held     []*hold.Pane
 	heldGone bool
-	// rejoins are the dropped connections to kakels of the user's own being made again, by the machine.
-	rejoins map[machines.ID]*rejoin
+	// rejoins are the dropped connections being made again by themselves, by the machine: to kakels of the user's own,
+	// and to servers with tunnels that connect automatically. rejoinTries are the tries a server's last one took.
+	// unheard counts the connections in a row to a kakel that dropped before it said what it has open.
+	rejoins     map[machines.ID]*rejoin
+	rejoinTries map[machines.ID]int
+	unheard     map[machines.ID]int
+	// kakelAsked are the windows on kakels of the network asked for and
+	// not there yet, and tabsComing the kakels whose tabs are being opened
+	// here.
+	kakelAsked map[machines.ID]*kakelAsk
+	tabsComing map[machines.ID]*tabsComing
 	// keepsReconnect says this run connected again to the kakels kept to, and keeps the list as it ends.
 	// startReconnect are those of them not connected to yet.
 	keepsReconnect bool
 	startReconnect map[machines.ID]bool
+	// keptReconnect is the list of them as last written down (reconnectMoved).
+	keptReconnect []string
+	// keepingAgain tries once more to write that list down, set after it couldn't be.
+	keepingAgain *time.Timer
+	// dials are the connections to other kakels on their way.
+	dials map[machines.ID]*windowDial
 	// dropWaits are the panes that ended with no status on a window of the user's own, true while they wait to hear
 	// whether its whole connection dropped.
 	dropWaits map[string]bool
+	// removedFrom are the panes on kakels this one may not reach any
+	// more, as it was removed from their network: by the pane's ID, the
+	// words its end says in place of offering to reconnect.
+	removedFrom map[string]string
 	// heldIn is the shell at the holder each pane runs, by the pane's ID.
 	heldIn map[string]string
 	// tabs is what keeps kakel -serve's windows between runs.
@@ -724,6 +772,15 @@ type app struct {
 	fills      int
 	intents    chan windowIn
 	openWindow WindowOpener
+	// openHidden opens a window that does not show on this screen, for
+	// what another kakel opens here while no window of kakel shows; nil
+	// opens it as openWindow does (see farwindows.go).
+	openHidden WindowOpener
+	// openedNames are what the connections of the kakels that opened panes here called them, by their keys.
+	openedNames map[string]string
+	// hiding says a hidden window is on its way, and noTraySince since when there has been no tray to find one in.
+	hiding      bool
+	noTraySince time.Time
 	// placed, when set, says where a window is on the screen, in place
 	// of asking it, for a test.
 	placed func(w *ownWin) (driver.Placement, bool)
@@ -749,6 +806,10 @@ type app struct {
 	// openedFor are the panes opened here for another window, which
 	// their rows say for as long as they are open.
 	openedFor map[string]bool
+	// openedFrom are the kakels of the network each pane opened for
+	// another window was opened for, by the key it signs in with, so a
+	// shell started again reaches that kakel's agent as the first did.
+	openedFrom map[string]ssh.PublicKey
 	// run is this run's token, which the windows connected to this one
 	// are told, so a pane ID one of them kept is known to be this run's.
 	// Made at random as kakel starts, and never logged.
@@ -794,6 +855,8 @@ type app struct {
 	// layoutJoins counts, by machine, the layouts waiting on a dial that
 	// something else started, to tell them from the other waiters.
 	layoutJoins map[machines.ID]int
+	// kept is what is known of the windows of the user's other kakels, and those being opened.
+	kept keptWindows
 	// hopDialing are the jump hosts being signed in to on the way to
 	// another machine, each with the machine whose dial does it, for a
 	// second dial through the same jump host to wait for.
@@ -833,10 +896,14 @@ type app struct {
 	ctx      context.Context
 	machines *machines.Registry
 	ring     *remote.Ring
+	// heldKeys are the SSH keys of the secrets the ring holds (sshkeysync.go).
+	heldKeys heldKeys
 	book     *remote.Book
 	// replies waits for the answers to asks, by ID, and askIDs counts
 	// them.
 	replies map[uint64]chan AskAnswered
+	// staying hears the answers to the questions that stay open, by ID.
+	staying map[uint64]func(AskAnswered)
 	// draftTyped are the draft machine panes with something typed in
 	// them, which ask before they close.
 	draftTyped map[string]bool
@@ -865,9 +932,24 @@ type app struct {
 	// secrets is the vault, once asked for, and secretsAt where it is
 	// kept, when a test says. lastTerminal is the terminal pane that
 	// last had the keyboard, for typing a secret into.
-	secrets      *secrets.Vault
-	secretsAt    string
-	lastTerminal string
+	secrets   *secrets.Vault
+	secretsAt string
+	// net is this kakel's network, and networkAt where networks are
+	// kept, when a test says (conf.Private() otherwise).
+	net   netHere
+	netsh netSharedHere
+	// hub is the hub this kakel runs, for its network.
+	hub hubHere
+	// steps are Create a network, step by step.
+	steps     stepsHere
+	join      joinHere
+	networkAt string
+	// moving is the program's hold on moving saved kakels to their cards
+	// in the network (#360), and knownWindowsAt where the windows'
+	// host keys are kept, when a test says.
+	moving         movingIn
+	knownWindowsAt string
+	lastTerminal   string
 	// secretEdits counts the secrets sent to a form to change, and
 	// secretEditing is the one waiting for its window to show it.
 	secretEdits   uint64
@@ -882,6 +964,23 @@ type app struct {
 	// watchingVault while an open secrets pane reads the vault again.
 	leaving       bool
 	watchingVault bool
+	// vaultRead is the read of the secrets' files that runs off the
+	// program's goroutine (readVault).
+	vaultRead vaultReading
+	// sync is how the synced secrets stand here (secretssync.go).
+	sync secretsSync
+	// goneWatches counts the times secrets-gone.json was kept, off the
+	// program's goroutine too (secretsgone.go).
+	goneWatches atomic.Uint64
+	// hubAsked is set once hubAlone has asked, until kakel is no longer
+	// alone with the hub.
+	hubAsked bool
+	// history is the History page's (#517).
+	history map[int]*secretHistory
+	// keepingHere are the IDs of items on their way to be kept on this
+	// computer only: a History open on one follows it to its new ID, and
+	// doesn't say it was removed meanwhile.
+	keepingHere map[string]bool
 	// copied is the last secret put on the clipboard, and copiedAt when.
 	copied   string
 	copiedAt time.Time
@@ -1123,11 +1222,17 @@ func newApp(c gunim.Client, sh *screen.Shells) *app {
 		slots:        map[string]*slot{},
 		layoutDials:  map[machines.ID]bool{},
 		layoutJoins:  map[machines.ID]int{},
+		kept:         keptWindows{waits: map[string]*windowWait{}, missing: map[machines.ID]time.Time{}, none: map[machines.ID]bool{}},
 		hopDialing:   map[machines.ID]machines.ID{},
 		saying:       map[string]string{},
 		openedFor:    map[string]bool{},
 		rejoins:      map[machines.ID]*rejoin{},
+		unheard:      map[machines.ID]int{},
+		rejoinTries:  map[machines.ID]int{},
+		kakelAsked:   map[machines.ID]*kakelAsk{},
+		tabsComing:   map[machines.ID]*tabsComing{},
 		dropWaits:    map[string]bool{},
+		removedFrom:  map[string]string{},
 		programTitle: map[string]string{},
 		parked:       map[*remote.Conn]int{},
 		linksAt:      map[string]*atomic.Pointer[machines.ID]{},
@@ -1194,6 +1299,7 @@ func (a *app) run(ctx context.Context) error {
 	}
 	a.showShare()
 	a.showServing()
+	a.loadNetwork()
 	a.scanShells()
 	a.scanFonts()
 	// Whether there are secrets, read off the disk and left locked.
@@ -1216,18 +1322,10 @@ func (a *app) run(ctx context.Context) error {
 			}
 			return fmt.Errorf("kakel -serve: %w", err)
 		}
-	case a.settings != nil && a.settings.ServeOn():
-		// Served as it last closed: again as the user said to, or asked.
-		switch a.settings.ServeAtStart() {
-		case settings.ServeAlways:
-			if err := a.startServing(a.servedLast()); err != nil {
-				a.failed("Couldn't turn on "+settings.EverythingShare, err.Error())
-			}
-		case settings.ServeNever:
-		default:
-			go a.offerToServeAgain()
-		}
+	case a.settings != nil && a.settings.ServeOn() && a.serving.server == nil:
+		a.serveAgain()
 	}
+	a.netPortsShut(a.serving.server == nil)
 	a.loadBook()
 	a.showFavourites()
 	a.moveFolders()
@@ -1267,9 +1365,13 @@ func (a *app) run(ctx context.Context) error {
 	default:
 		a.openFirstOrSay()
 	}
+	if a.opts.networkJoin != "" && !a.opts.serve.on {
+		a.takeNetworkJoin(a.opts)
+	}
 	if a.opts.join == "" && !a.opts.launcher && a.hold == nil {
 		// The kakels of the user's own connected as kakel last ended
 		a.reconnectAtStart()
+		a.connectTunnelServers()
 	}
 	a.publish()
 	if a.opts.shot != "" {
@@ -1296,20 +1398,16 @@ func (a *app) run(ctx context.Context) error {
 	for {
 		select {
 		case <-ctx.Done():
-			// Stopped from outside, as by Ctrl+C where it was started:
-			// where the window is is kept as on any other way out.
-			if !a.gone {
-				a.keepPlaces()
-				a.endErr = a.keepReconnect()
-			}
-			a.takeSecretBack()
-			a.hangUp()
-			a.leaveTray()
-			return a.endErr
+			return a.stoppedFromOutside()
 		case in := <-a.intents:
 			if in.closed && ctx.Err() != nil {
-				// Closed as kakel is stopped from outside: stopped as above, the holder keeping its shells
+				// Closed as kakel is stopped from outside: stopped as ctx.Done is, the holder keeping its shells
 				continue
+			}
+			if in.closed && a.closedByDriver(in.w) {
+				// The driver heard the signal first, and closed the window before kakel heard it (#381)
+				log.Printf("a window closed, though kakel did not close it: kakel is stopping, and leaves its shells to kakel's shell holder")
+				return a.stoppedFromOutside()
 			}
 			if in.closed {
 				a.windowClosed(in.w)
@@ -1317,6 +1415,11 @@ func (a *app) run(ctx context.Context) error {
 				// its way, as the first, hidden, gives way to one shown.
 				// A file manager window open keeps kakel too, and so does
 				// a question in a window of its own.
+				if len(a.wins) == 0 && !a.inTray() && a.opening == 0 && !a.prompted() && a.hubKeepsKakel() {
+					// The hub runs here, with no tray to stay in: settle
+					// asks Exit's question, and a No opens a window again.
+					break
+				}
 				if len(a.wins) == 0 && !a.inTray() && a.opening == 0 && !a.prompted() {
 					a.closeAll()
 					a.leaveTray()
@@ -1359,13 +1462,7 @@ func (a *app) run(ctx context.Context) error {
 			a.closeAll()
 			return a.stopWith
 		}
-		// Empty, and connecting to nothing that would open a pane: the
-		// window leaves, and the last one takes the program with it.
-		a.rehome()
-		a.leaveIfEmpty()
-		a.leaveEmpty()
-		a.showPrompt()
-		if a.nothingLeft() {
+		if a.settle() {
 			// Leaving with no window to wait for, as from the tray.
 			a.closeAll()
 			a.leaveTray()
@@ -1386,11 +1483,70 @@ func (a *app) run(ctx context.Context) error {
 	}
 }
 
+// settle is what the run loop does after each event. Empty, and
+// connecting to nothing that would open a pane, a window leaves, and the
+// last one takes the program with it. Left with nothing on screen while
+// the hub runs here, kakel asks Exit's question once. It reports whether
+// kakel is done.
+func (a *app) settle() bool {
+	a.rehome()
+	a.hiddenAlone()
+	a.leaveIfEmpty()
+	a.leaveEmpty()
+	a.showPrompt()
+	a.hubAlone()
+	return a.nothingLeft()
+}
+
+// hubAlone asks Exit's question once each time kakel is left with no
+// window, no tray, no window on its way and no question, while the hub
+// keeps it running: however that came about, as a question in a window
+// of its own answered Cancel after the last window closed. Without it,
+// kakel would run on unseen with the hub.
+func (a *app) hubAlone() {
+	alone := len(a.wins) == 0 && len(a.liveWins()) == 0 && !a.inTray() && a.opening == 0 &&
+		!a.prompted() && !a.leaving && a.hubKeepsKakel()
+	if !alone {
+		a.hubAsked = false
+		return
+	}
+	if a.hubAsked {
+		return
+	}
+	a.hubAsked = true
+	a.hubLastWindowGone()
+}
+
+// stoppedFromOutside ends kakel stopped from outside, as by Ctrl+C where it was started, or SIGTERM: where the window
+// is is kept as on any other way out. Its panes stay as they are, so the holder keeps their shells, and a kakel
+// watching them hears its connection drop, not each shell end.
+func (a *app) stoppedFromOutside() error {
+	if !a.gone {
+		a.keepPlaces()
+		a.endErr = a.keepReconnect()
+		a.saysWaiting()
+	}
+	a.takeSecretBack()
+	a.hangUp()
+	// The hub says goodbye, so the others try again at once.
+	a.hubClose()
+	a.leaveTray()
+	return a.endErr
+}
+
+// closedByDriver reports whether window w closed though kakel did not let it go, in a kakel whose shells the holder
+// keeps: the driver closed it, as kakel -serve is stopped. The headless driver hears SIGINT and SIGTERM itself, and
+// may close the windows before kakel hears the same signal. Closed as any other window, its panes would close, and end
+// their shells at the holder.
+func (a *app) closedByDriver(w *ownWin) bool {
+	return a.hold != nil && !w.gone && !a.gone
+}
+
 // nothingLeft reports whether kakel is done, with no window of its own
 // to wait for: leaving, or with nothing else to stay for, no tray, no
 // window on its way and no question.
 func (a *app) nothingLeft() bool {
-	return (a.gone || !a.inTray() && a.opening == 0 && !a.prompted()) && len(a.liveWins()) == 0 && len(a.wins) == 0
+	return (a.gone || !a.inTray() && a.opening == 0 && !a.prompted() && !a.hubKeepsKakel()) && len(a.liveWins()) == 0 && len(a.wins) == 0
 }
 
 // startJoining starts kakel for a link to a shared window: its first
@@ -1449,6 +1605,7 @@ func (a *app) loadSettings() {
 			a.st.NoDisconnectAsk = noAskOf(s)
 			a.st.ProfileOrder = s.ProfileOrder()
 			a.st.FilesDefault = s.FilesDefault()
+			a.st.MachineFolders = s.MachineFolders()
 			a.st.Found = s.Found()
 			a.mergeShells()
 			a.st.ThisComputer.StartFolder = s.Local()
@@ -1574,6 +1731,24 @@ func failedTitle(in gunim.Intent) string {
 		return "Couldn't save the order of the profiles"
 	case SetDefaultFiles:
 		return "Couldn't make it the default"
+	case NewMachineFolder:
+		return "Couldn't create the folder"
+	case RenameMachineFolder:
+		return "Couldn't rename the folder"
+	case MoveMachineFolder:
+		return "Couldn't move the folder"
+	case RemoveMachineFolder:
+		return "Couldn't remove the folder"
+	case RestoreMachineFolder:
+		return "Couldn't restore the folder"
+	case FileMachines:
+		return "Couldn't move it to the folder"
+	case SetMachineSize:
+		return "Couldn't change the card's size"
+	case ShutMachineFolder:
+		return "Couldn't expand or collapse the folder"
+	case PickMachinesView:
+		return "Couldn't save the Machines pane's view"
 	case ReorderPlaces:
 		return "Couldn't save the order of the folders"
 	case ForgetCommand:
@@ -1695,12 +1870,14 @@ func (a *app) openFirstOrSay() {
 }
 
 // leaveIfEmpty ends the program once it is empty and idle, or in the
-// tray lets its windows go and stays.
+// tray lets its windows go and stays. The hub running here keeps it as
+// the tray does: once its windows have gone, hubAlone asks Exit's
+// question rather than end the hub unasked.
 func (a *app) leaveIfEmpty() {
 	if !a.emptyAndIdle() {
 		return
 	}
-	if !a.inTray() {
+	if !a.inTray() && !a.hubKeepsKakel() {
 		a.leave()
 		return
 	}
@@ -1724,7 +1901,11 @@ func (a *app) publish() {
 	}
 	a.forgetUnused()
 	a.keepFocusShown()
+	a.keptMoved()
+	a.reconnectMoved()
+	a.shareWaited()
 	a.tellMirrors()
+	a.nameWindows()
 	a.tellJoinedFocus()
 	a.tellMachineShareFocus()
 	a.noteMachineUsed()
@@ -1778,6 +1959,7 @@ func (a *app) publish() {
 	st.NoDisconnectAsk = slices.Clone(a.st.NoDisconnectAsk)
 	st.ProfileOrder = maps.Clone(a.st.ProfileOrder)
 	st.FilesDefault = maps.Clone(a.st.FilesDefault)
+	st.MachineFolders = a.st.MachineFolders.Clone()
 	st.Defaults = a.machineDefaults()
 	st.Found = slices.Clone(a.st.Found)
 	st.FoundShells = slices.Clone(a.st.FoundShells)
@@ -1789,6 +1971,8 @@ func (a *app) publish() {
 	st.MachinesUsed = slices.Clone(a.lastOn)
 	st.SavedCopies = slices.Clone(a.st.SavedCopies)
 	st.Layouts = slices.Clone(a.st.Layouts)
+	st.WindowNames = a.windowNames()
+	st.KeptWindows = a.keptWindowList()
 	st.Connected = a.machines.Connected()
 	st.Dialing = a.machines.Dialing()
 	st.Dropped = a.machines.Dropped()
@@ -1799,6 +1983,7 @@ func (a *app) publish() {
 	st.Secrets.Waiting = a.waitingForSecret()
 	st.Secrets.TypeInto, st.Secrets.TypeIntoTitle = a.typeTarget()
 	st.Secrets.Editing = slices.Clone(a.secretEditing)
+	st.Secrets.KeyForm = a.heldKeys.answer
 	for _, w := range a.wins {
 		if !w.gone {
 			_ = w.c.Publish(WindowTopic, a.stateFor(w, st))
@@ -1810,7 +1995,10 @@ func (a *app) publish() {
 }
 
 func (a *app) handle(in gunim.Intent) {
-	if a.handleTab(in) || a.handleOverview(in) || a.handleServers(in) || a.handleSharing(in) {
+	// A History page goes with its window's Secrets tab, however that
+	// goes: closed, or moved to another window.
+	defer a.historiesGone()
+	if a.handleTab(in) || a.handleOverview(in) || a.handleServers(in) || a.handleSharing(in) || a.handleNetwork(in) || a.handleShared(in) || a.handleSecretsSync(in) || a.secretsHistoryIntent(in) {
 		return
 	}
 	var err error
@@ -1849,8 +2037,21 @@ func (a *app) handle(in gunim.Intent) {
 		a.moveToWindow(in.Pane, a.cur)
 	case PaneToNewWindow:
 		a.paneToNewWindow(in)
+	case OpenKeptWindow:
+		err = a.openKeptWindow(in)
+	case TakeOffered:
+		a.takeOffered(in)
 	case OpenServerWindow:
 		err = a.openServerWindow(in)
+	case RenameWindow:
+		err = a.renameOwnWindow(in)
+	case RenameServerWindow:
+		err = a.renameServerWindow(in)
+	case ShowWindow:
+		if w := a.winByID(in.Window); w != nil && !w.gone {
+			a.raise(w)
+			a.front(w)
+		}
 	case NextPane:
 		a.nextPane(in.Back)
 	case PopOut:
@@ -1925,11 +2126,17 @@ func (a *app) handle(in gunim.Intent) {
 		err = a.openFiles()
 	case SaveServer:
 		err = a.saveServer(in)
+		// A machine shown to the other kakels is shown as saved now.
+		a.netShowSync()
 	case ImportSSHConfig:
 		err = a.importSSHConfig()
 	case RemoveServer:
 		err = a.removeServer(in.ID)
+		a.netShowSync()
 	case AskAnswered:
+		if a.stayAnswered(in) {
+			break
+		}
 		if reply, ok := a.replies[in.ID]; ok {
 			a.dropAsk(in.ID)
 			reply <- in
@@ -1946,14 +2153,26 @@ func (a *app) handle(in gunim.Intent) {
 		a.showTunnel(in.ID)
 	case ShowSecrets:
 		a.showSecretsPane(func(string) {})
+	case ShowSecretsChange:
+		a.showSecretsChange()
 	case UnlockSecrets:
 		a.withSecrets("Couldn't open the secrets", func(*secrets.Vault) error { return nil })
 	case LockSecrets:
 		a.lockSecrets()
+	case DismissSecretsNotice:
+		a.dismissSecretsNotice()
 	case SetSecretsLockAfter:
 		a.setSecretsLockAfter(in.After)
 	case PutSecret:
 		a.putSecret(in)
+	case AddSSHKey:
+		a.addSSHKey(in)
+	case SaveSSHKeyAs:
+		a.saveSSHKeyAs(in)
+	case ChangeSSHKey:
+		a.changeSSHKey(in)
+	case KeepSSHKeyHere:
+		a.keepKeyHere(in.ID)
 	case RemoveSecret:
 		a.removeSecrets("Couldn't remove the secret", []string{in.ID})
 	case RemoveSecrets:
@@ -1989,9 +2208,9 @@ func (a *app) handle(in gunim.Intent) {
 	case SetAgentMay:
 		a.setAgentMay(in)
 	case CopyAgentPrompt:
-		a.copyAgentPrompt(in.Share, in.Host)
+		a.copyAgentPrompt(in.Share, in.Host, in.Kakel)
 	case CopyAgentSetup:
-		a.copyAgentSetup(in.Share, in.Host)
+		a.copyAgentSetup(in.Share, in.Host, in.Kakel)
 	case StartServing:
 		err = a.startServing(in)
 		a.st.Serving.Tries++
@@ -2118,6 +2337,24 @@ func (a *app) handle(in gunim.Intent) {
 		err = a.reorderProfiles(in)
 	case SetDefaultFiles:
 		err = a.setDefaultFiles(in)
+	case NewMachineFolder:
+		err = a.newMachineFolder(in)
+	case RenameMachineFolder:
+		err = a.renameMachineFolder(in)
+	case MoveMachineFolder:
+		err = a.moveMachineFolder(in)
+	case RemoveMachineFolder:
+		err = a.removeMachineFolder(in)
+	case RestoreMachineFolder:
+		err = a.restoreMachineFolder(in)
+	case FileMachines:
+		err = a.fileMachines(in)
+	case SetMachineSize:
+		err = a.setMachineSize(in)
+	case ShutMachineFolder:
+		err = a.shutMachineFolder(in)
+	case PickMachinesView:
+		err = a.pickMachinesView(in)
 	case ReorderPlaces:
 		err = a.reorderPlaces(in)
 	case ConnectMachine:
@@ -2329,6 +2566,12 @@ func (a *app) notice(kind NoticeKind, title, body, clip string) {
 	a.post(Notice{Title: title, Body: body, Kind: kind, Clipboard: clip})
 }
 
+// secretNotice is notice for one that names a secret: logged is what the
+// Window Log says instead, which names none.
+func (a *app) secretNotice(kind NoticeKind, title, body, logged string) {
+	a.post(Notice{Title: title, Body: body, Kind: kind, logged: logged})
+}
+
 // post shows n in the window in front, numbered after the last.
 func (a *app) post(n Notice) { a.postIn(a.frontID(), n) }
 
@@ -2341,21 +2584,31 @@ func (a *app) postIn(win int, n Notice) {
 	// Into the Window Log too, where it stays once the toast has gone:
 	// a failure is read again there, or copied. What it puts on the
 	// clipboard is not: that may be a secret.
-	if n.Body != "" {
+	switch {
+	case n.logged != "":
+		log.Print(n.logged)
+	case n.Body != "":
 		log.Printf("%s: %s", n.Title, n.Body)
-	} else {
+	default:
 		log.Print(n.Title)
 	}
 	a.notices++
 	// A window shows only the notices meant for it. One that asks, with
 	// no window open, waits for the next: see addWindow.
 	n.ID, n.win = a.notices, win
-	if len(n.Buttons) > 0 && len(a.liveWins()) == 0 {
+	if len(n.Buttons) > 0 && len(a.shownWins()) == 0 {
 		n.win = 0
 	}
 	a.st.Notices = append(a.st.Notices, n)
 	a.trimNotices()
+	if noticedE2E != nil {
+		noticedE2E(n)
+	}
 }
+
+// noticedE2E is told of every notice shown, in a build for the
+// end-to-end tests (e2e.go), and nil in every other.
+var noticedE2E func(Notice)
 
 // trimNotices keeps the newest few notices: the window has shown the
 // rest by now.
@@ -2370,6 +2623,10 @@ func (a *app) trimNotices() {
 // its command line, which may hold a password, so a command is only
 // called one, and what may be one a terminal.
 func (a *app) paneForLog(p Pane) string {
+	if a.paneHidden(p.ID) {
+		// Nothing of what is in a window opened from afar, whose title its program sets from what it does there
+		return "a hidden pane opened from " + oneLine(a.openerOf(p.ID))
+	}
 	s := fmt.Sprintf("%q", oneLine(p.Title))
 	switch {
 	case p.Command:
@@ -2386,8 +2643,11 @@ func (a *app) paneForLog(p Pane) string {
 	return s
 }
 
-// titleOf returns a pane's title, or empty.
+// titleOf returns a pane's title, or empty; "Hidden pane" for one in a window opened from afar, as All Panes says.
 func (a *app) titleOf(id string) string {
+	if a.paneHidden(id) {
+		return "Hidden pane"
+	}
 	for _, p := range a.st.Panes {
 		if p.ID == id {
 			return p.Title
@@ -2414,6 +2674,10 @@ type Placement struct {
 	// where nothing above says: that window, if it is open still, and
 	// not whichever the user has gone to since.
 	Win int
+	// quiet leaves the window in front and the keyboard as they are, and
+	// unsaid leaves a terminal of another kakel's that couldn't open for
+	// the one who asked to say.
+	quiet, unsaid bool
 }
 
 // asked is at, with the window it is asked for in.
@@ -2480,7 +2744,7 @@ func (a *app) hooks(id string) screen.Hooks {
 					// A pane waiting for a window: the one in front.
 					w = a.cur
 				}
-				if w != nil {
+				if w != nil && !w.hidden {
 					w.bells++
 				}
 				if w == nil || a.focusIn(w) != id {
@@ -2508,6 +2772,11 @@ func (a *app) hooks(id string) screen.Hooks {
 // happens when a file is sent as it is, base64 once, where the program
 // meant to copy the file's base64.
 func (a *app) programCopied(id, s string) {
+	if a.paneHidden(id) {
+		// The kakel that opened it copies it there, from what it is sent; nothing of it on this screen or clipboard
+		log.Printf("a program in a window opened from afar copied something: left to %s", a.openerOf(id))
+		return
+	}
 	if !utf8.ValidString(s) || strings.ContainsRune(s, 0) {
 		a.failed("Not copied", fmt.Sprintf("%s sent %d bytes that are not text, and the clipboard holds text. To copy a file's base64, base64 it twice: once for the text, once for OSC 52.", a.titleOf(id), len(s)))
 		return
@@ -2953,6 +3222,11 @@ func (a *app) remove(id string) {
 	if p := a.st.Panes[i]; p.Kind != KindChooser && p.Kind != KindLog && !a.gone {
 		log.Printf("closed %s", a.paneForLog(p))
 	}
+	a.phonePaneClosed(a.st.Panes[i].Kind)
+	if a.st.Panes[i].Kind == KindSecrets {
+		// What its History showed goes with the tab (historiesGone).
+		defer a.historiesGone()
+	}
 	if w := a.ownerOf(id); w != nil {
 		// Read now, while the pane is there to say: a window whose last
 		// pane closes is a file manager window still as it goes.
@@ -2974,6 +3248,7 @@ func (a *app) remove(id string) {
 	delete(a.notRun, id)
 	delete(a.choosers, id)
 	delete(a.openedFor, id)
+	delete(a.openedFrom, id)
 	delete(a.farPanes, id)
 	if _, ok := a.naming[id]; ok {
 		delete(a.naming, id)
@@ -3005,6 +3280,7 @@ func (a *app) remove(id string) {
 	delete(a.endCounted, id)
 	delete(a.restarting, id)
 	delete(a.dropWaits, id)
+	delete(a.removedFrom, id)
 	// A scrollback of it has nothing left to read again, and says so.
 	for rid, r := range a.st.Readers {
 		if r.Of == id && rid != id {
@@ -3019,6 +3295,7 @@ func (a *app) remove(id string) {
 		}
 	}
 	a.slotClosed(id)
+	a.keptClosed(id)
 	w := a.ownerOf(id)
 	next := a.take(id)
 	a.refocus(w, id, next, i)
@@ -3165,15 +3442,18 @@ func (a *app) previewTheme(name string) {
 // gone, the command line, and the themes on offer, with what went wrong
 // reading them.
 type Config struct {
-	Client         gunim.Client
-	Window         *gunim.Window
-	Shells         *screen.Shells
-	OpenWindow     WindowOpener
-	WindowClosed   func(*gunim.Window)
-	Options        Options
-	Themes         []look.Themed
-	ThemeTrouble   error
-	RegisterThemes func([]look.Themed)
+	Client     gunim.Client
+	Window     *gunim.Window
+	Shells     *screen.Shells
+	OpenWindow WindowOpener
+	// OpenHiddenWindow opens a window as OpenWindow does, without
+	// showing it; unset, OpenWindow opens it.
+	OpenHiddenWindow WindowOpener
+	WindowClosed     func(*gunim.Window)
+	Options          Options
+	Themes           []look.Themed
+	ThemeTrouble     error
+	RegisterThemes   func([]look.Themed)
 	// Tray shows kakel in the system tray, and Handovers are the command
 	// lines kakels started later hand this one; either may be unset.
 	Tray      Tray
@@ -3208,6 +3488,7 @@ func Start(ctx context.Context, cfg Config) error {
 	a := newApp(cfg.Client, cfg.Shells)
 	a.wins[0].gw = cfg.Window
 	a.openWindow = cfg.OpenWindow
+	a.openHidden = cfg.OpenHiddenWindow
 	a.closedWindow = cfg.WindowClosed
 	a.opts = cfg.Options
 	a.themes = cfg.Themes

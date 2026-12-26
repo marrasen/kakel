@@ -45,6 +45,11 @@ const handshakeTimeout = 20 * time.Second
 // everything else itself.
 type Window struct {
 	client *ssh.Client
+	// agent is how this window's SSH agent is reached, while it forwards
+	// it to the other (agent.go).
+	agent agentFrom
+	// agentShares are the agent shares offered to the other window.
+	agentShares agentShares
 
 	// addr is where it was reached, for saying which window this is.
 	addr string
@@ -87,6 +92,8 @@ type Window struct {
 	layout []WindowLayout
 	theme  []byte
 	sizeBy SizeBy
+	// laidOut is whether layout was ever said.
+	laidOut bool
 	// waitFor is what it waits for, as the other window last said, and
 	// shareView what its share shows of itself.
 	waitFor   string
@@ -105,8 +112,10 @@ type Window struct {
 
 	// listed is closed once the first list of what the other window has
 	// open has been read, or once none will be: listedOnce closes it.
+	// gotList tells the two apart: it is set as the first list is read.
 	listed     chan struct{}
 	listedOnce sync.Once
+	gotList    bool
 
 	// yield is DialConfig.Yield, never nil, and large holds the one large
 	// screen of its panes' that may be held at a time: see ScreenPane.
@@ -548,6 +557,7 @@ func (w *Window) watch() {
 			} else {
 				w.open, w.folders, w.machines, w.run, w.watchOnly = snap.Open, snap.Folders, snap.Machines, snap.Run, snap.Watch
 				w.waiting, w.whole, w.shared = snap.Waiting, snap.Whole, snap.Shared
+				w.gotList = true
 			}
 			w.mu.Unlock()
 			if snap.Going == "" {
@@ -567,6 +577,17 @@ func (w *Window) listedNow() { w.listedOnce.Do(func() { close(w.listed) }) }
 // names a machine by what the window calls it waits for it, bounded:
 // the list arrives a moment after the connection is made.
 func (w *Window) Listed() <-chan struct{} { return w.listed }
+
+// Heard reports whether the other window's first list has been read.
+// Listed closes without one where the window refuses to say, or where
+// the control channel ends first, as it does when the connection drops
+// a moment after it is made: then what the window would have said of
+// itself, Whole among it, is not known, rather than said to be no.
+func (w *Window) Heard() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.gotList
+}
 
 // Addr is where this window was reached.
 func (w *Window) Addr() string { return w.addr }
@@ -1119,6 +1140,15 @@ func (s *remoteSession) readRequests(reqs <-chan *ssh.Request) {
 			// window then draws its own row for the pane and leaves the
 			// other window's row beside it: two rows for one shell,
 			// which is what it did before there was a name to send.
+			//
+			// Answered before it is named. The other window closes what
+			// it opened when the connection goes with no answer, and
+			// whoever hears the name may let go of the connection at
+			// once, as this kakel does when it quits.
+			if req.WantReply {
+				_ = req.Reply(false, nil)
+				req.WantReply = false
+			}
 			var got opened
 			if err := ssh.Unmarshal(req.Payload, &got); err == nil && got.ID != "" {
 				s.named(Attached(got))
@@ -1203,8 +1233,37 @@ var ErrCannotForward = errors.New("serve: that kakel is too old to carry tunnels
 // through that window. It gives up when ctx ends, and a stream that
 // opens after that is closed.
 func (w *Window) DialOn(ctx context.Context, host, addr string) (net.Conn, error) {
+	return w.openStream(ctx, chanDial, ssh.Marshal(dialOn{Host: host, Addr: addr}), addr, ErrCannotForward)
+}
+
+// ErrDisconnected is what a stream asked of a window whose connection
+// has gone says, matched with errors.Is.
+var ErrDisconnected = errors.New("serve: that kakel is disconnected")
+
+// gone is a stream that couldn't open as the connection under it went:
+// it says what went wrong, and is an ErrDisconnected.
+type gone struct{ error }
+
+func (g gone) Unwrap() error      { return g.error }
+func (gone) Is(target error) bool { return target == ErrDisconnected }
+
+// ErrNoPorts is what DialPort says when the window over there does not
+// know ports: a build from before kakels offered them.
+var ErrNoPorts = errors.New("serve: that kakel is too old to offer ports")
+
+// DialPort opens a stream to the port the other kakel offers its
+// network as name, and for a SOCKS port on to target. It gives up when
+// ctx ends, and a stream that opens after that is closed.
+func (w *Window) DialPort(ctx context.Context, name, target string) (net.Conn, error) {
+	return w.openStream(ctx, chanPort, ssh.Marshal(portOn{Name: name, Target: target}), name, ErrNoPorts)
+}
+
+// openStream opens a channel of kind with payload, which carries one
+// stream to what, as a network connection. old is what a window that
+// doesn't know kind says.
+func (w *Window) openStream(ctx context.Context, kind string, payload []byte, what string, old error) (net.Conn, error) {
 	if w.isClosed() {
-		return nil, errors.New("serve: that kakel is disconnected")
+		return nil, ErrDisconnected
 	}
 	type opened struct {
 		ch   ssh.Channel
@@ -1213,7 +1272,7 @@ func (w *Window) DialOn(ctx context.Context, host, addr string) (net.Conn, error
 	}
 	got := make(chan opened, 1)
 	go func() {
-		ch, reqs, err := w.client.OpenChannel(chanDial, ssh.Marshal(dialOn{Host: host, Addr: addr}))
+		ch, reqs, err := w.client.OpenChannel(kind, payload)
 		got <- opened{ch, reqs, err}
 	}()
 	var o opened
@@ -1226,17 +1285,17 @@ func (w *Window) DialOn(ctx context.Context, host, addr string) (net.Conn, error
 				_ = late.ch.Close()
 			}
 		}()
-		return nil, fmt.Errorf("serve: reach %s through %s: %w", addr, w.addr, ctx.Err())
+		return nil, fmt.Errorf("serve: reach %s through %s: %w", what, w.addr, ctx.Err())
 	}
 	ch, reqs, err := o.ch, o.reqs, o.err
 	var open *ssh.OpenChannelError
 	switch {
 	case errors.As(err, &open) && open.Reason == ssh.UnknownChannelType:
-		return nil, ErrCannotForward
+		return nil, old
 	case errors.As(err, &open):
 		return nil, errors.New(Plain(open.Message))
 	case err != nil:
-		return nil, fmt.Errorf("serve: open a stream on %s: %w", w.addr, err)
+		return nil, fmt.Errorf("serve: open a stream on %s: %w", w.addr, gone{err})
 	}
 	go ssh.DiscardRequests(reqs)
 	return channelConn{Channel: ch, from: w.client.LocalAddr(), to: w.client.RemoteAddr()}, nil
@@ -1356,7 +1415,7 @@ func (w *Window) heard(req *ssh.Request) bool {
 			return false
 		}
 		w.mu.Lock()
-		w.layout = layout
+		w.layout, w.laidOut = layout, true
 		w.mu.Unlock()
 	case reqTheme:
 		var t themeSaid
@@ -1424,6 +1483,15 @@ func (w *Window) Layout() []WindowLayout {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return cloneLayout(w.layout)
+}
+
+// LaidOut reports whether the other window has said how its panes stand.
+// It says so a moment after its first list of what it has open (Listed):
+// before that, a window missing from Layout may be there all the same.
+func (w *Window) LaidOut() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.laidOut
 }
 
 // Theme is the other window's theme, as it wrote it, nil for one that
@@ -1546,6 +1614,32 @@ func (w *Window) EndPane(pane string) error {
 	}
 	if !ok {
 		return ErrNotEnded
+	}
+	return nil
+}
+
+// ErrNotRenamed is what RenameWindow says when the window over there did not rename its window: one of a build from
+// before it could, or one that could not, which says why in its own log.
+var ErrNotRenamed = errors.New("serve: that kakel did not rename its window")
+
+// RenameWindow asks the other window to call its window, as its layout numbers it, name, or what it is called by
+// itself for "". Only a window that reaches the whole of the other may.
+func (w *Window) RenameWindow(window int, name string) error {
+	if len(name) > mostWindowName {
+		return fmt.Errorf("serve: that name is over the %d bytes that may be said", mostWindowName)
+	}
+	w.mu.Lock()
+	ch := w.control
+	w.mu.Unlock()
+	if ch == nil {
+		return errors.New("serve: that kakel says nothing of itself, and hears nothing")
+	}
+	ok, err := ch.SendRequest(reqRename, true, ssh.Marshal(renameSaid{Window: uint32(window), Name: name}))
+	if err != nil {
+		return fmt.Errorf("serve: ask the other kakel to rename its window: %w", err)
+	}
+	if !ok {
+		return ErrNotRenamed
 	}
 	return nil
 }

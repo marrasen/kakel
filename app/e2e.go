@@ -7,17 +7,23 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image/png"
 	"log"
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/marrasen/gunim"
 	"github.com/marrasen/gunim/access"
 	"github.com/marrasen/gunim/geom"
 	gi "github.com/marrasen/gunim/input"
+	"golang.org/x/crypto/ssh"
 
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/winkeys"
@@ -34,7 +40,32 @@ import (
 // KAKEL_E2E_CLIENT names the web client's bundle to give a relay, as a
 // release has one in it.
 
-func init() { startE2E, clientE2E = serveE2E, giveClientE2E }
+func init() {
+	startE2E, clientE2E = serveE2E, giveClientE2E
+	noticedE2E = func(n Notice) {
+		if n.Close {
+			return
+		}
+		e2eNoticed.Lock()
+		defer e2eNoticed.Unlock()
+		e2eNoticed.all = append(e2eNoticed.all, strings.TrimSuffix(n.Title+": "+n.Body, ": "))
+	}
+	home := lanDialable
+	lanDialable = func(s string) bool { return !e2eAway.Load() && home(s) }
+}
+
+// e2eNoticed is every notice shown since the start, title and body, as
+// the toasts keep only the newest few.
+var e2eNoticed struct {
+	sync.Mutex
+	all []string
+}
+
+// e2eAway plays a kakel taken away from home: POST /away sets it, and
+// from then on it dials no other kakel's LAN address, as one at a café
+// can't reach them. The tests run every kakel on one computer, where a
+// LAN address always answers.
+var e2eAway atomic.Bool
 
 // e2eWindow is one of the windows the tests may drive: kakel's own, by
 // their numbers, and a question's window of its own, as "prompt".
@@ -69,6 +100,8 @@ type e2eState struct {
 	Asks    []e2eAsk             `json:"asks"`
 	Joined  []e2eJoined          `json:"joined"`
 	Notices []string             `json:"notices"`
+	// Noticed is every notice shown since the start, title and body.
+	Noticed []string `json:"noticed"`
 	// Copied is what the last notice that copied something copied, as
 	// the clipboard holds it.
 	Copied  string   `json:"copied"`
@@ -85,6 +118,143 @@ type e2eState struct {
 	Kakels []e2eKakel `json:"kakels"`
 	// SavedKakels are the names of the other kakels saved in Machines.
 	SavedKakels []string `json:"savedKakels"`
+	// Network is this kakel's network, as the goal of "Your network"
+	// (#345, e2e/network_test.go) reads it. It stays empty until the
+	// network is built: #349 fills in the network and its kakels, #350
+	// who is online, #352 the path, #353 the shared machines, #358 the
+	// ports, #359 the relays.
+	Network e2eNetwork `json:"network"`
+}
+
+// e2eNetwork is the network this kakel is in, as the tests read it.
+type e2eNetwork struct {
+	// ID is the network's, "" when this kakel is in none.
+	ID string `json:"id"`
+	// Name is what the network is called, as "Home".
+	Name string `json:"name"`
+	// Roster is the roster's version, the highest this kakel has seen.
+	Roster int `json:"roster"`
+	// Admin says this kakel holds an admin key.
+	Admin bool `json:"admin"`
+	// Sync is the sync state in words, as the Machines pane's foot says
+	// it: "Synced", "2 changes waiting: …" (#351).
+	Sync     string             `json:"sync"`
+	Devices  []e2eDevice        `json:"devices"`
+	Machines []e2eSharedMachine `json:"machines"`
+	Relays   []e2eNetRelay      `json:"relays"`
+	Ports    []e2ePort          `json:"ports"`
+	// Lend are this kakel's SSH keys and how each is lent, and Carried
+	// the fingerprints of the keys carried to each kakel, by device ID,
+	// as the network's keys record lists them (#357).
+	Lend    []e2eLend           `json:"lend"`
+	Carried map[string][]string `json:"carried"`
+	// Borrowed are the fingerprints of the keys other kakels lend this
+	// one, as its shells' agent lists them.
+	Borrowed []string `json:"borrowed"`
+	// Phones, PhoneAddrs, PhoneNames and Code are the network's phones,
+	// as the goal of "Phones on your network" (#406,
+	// e2e/phones_test.go) reads them. The phones, the address map and
+	// the names switch come from the roster (e2ephones.go); the code
+	// from Add a phone while it is open.
+	Phones     []e2ePhone     `json:"phones"`
+	PhoneAddrs []e2ePhoneAddr `json:"phoneAddrs"`
+	PhoneNames bool           `json:"phoneNames"`
+	// Code is the exact text of the QR code the add-a-phone page, or
+	// Show the codes again, shows now: the WireGuard config, or the
+	// start page's link. "" while it shows none.
+	Code string `json:"code"`
+	// HubPort is the UDP port of the hub this kakel runs, 0 while it
+	// runs none (#462).
+	HubPort int `json:"hubPort"`
+}
+
+// e2ePhone is one of the network's phones.
+type e2ePhone struct {
+	// ID is the phone's, and Name what it is called, as "pixel".
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// Address is the phone's own in the tunnel, as "10.98.98.2", and
+	// Key its WireGuard public key, in base64.
+	Address string `json:"address"`
+	Key     string `json:"key"`
+	// KeptBy is the device ID of the kakel that keeps its private key.
+	KeptBy string `json:"keptBy"`
+	// Through is the relay its last handshake was with, by name, and
+	// Handshake when, the zero time when it has had none.
+	Through   string    `json:"through"`
+	Handshake time.Time `json:"handshake"`
+}
+
+// e2ePhoneAddr is one entry of the address map: a port a kakel offers,
+// at an address phones reach.
+type e2ePhoneAddr struct {
+	// Kakel is the device ID of the kakel offering the port, and Port
+	// its name, as "T3 Code".
+	Kakel string `json:"kakel"`
+	Port  string `json:"port"`
+	// Addr is where phones reach it, as "10.98.99.2:3773": the port the
+	// kakel offers it on, kept.
+	Addr string `json:"addr"`
+	// Via are the relays that carry it, by name.
+	Via []string `json:"via"`
+	// Name is its DNS name with names on, as "t3.desktop.kakel".
+	Name string `json:"name"`
+}
+
+// e2eLend is one of this kakel's SSH keys, and how it is lent: "",
+// "ask" or "free".
+type e2eLend struct {
+	Fingerprint, Mode string
+}
+
+// e2eDevice is a kakel in the network.
+type e2eDevice struct {
+	ID, Name string
+	// Role is "admin" or "server".
+	Role string
+	// This says it is this kakel.
+	This   bool
+	Online bool
+	// Path is how this kakel reaches it now: "direct", "relay", or ""
+	// while it does not.
+	Path string
+	// Via is the relay's address while Path is "relay".
+	Via string
+	// ForwardAgent says Forward agent is on for it here (#356).
+	ForwardAgent bool
+	// Direct are the LAN addresses its device record says it listens on,
+	// as this kakel tries them (Direct at home, #507).
+	Direct []string
+}
+
+// e2eSharedMachine is a machine shared with every kakel in the network.
+type e2eSharedMachine struct {
+	ID, Name, Address string
+	// Kakel is the device ID of the kakel showing it to the others
+	// (#354), "" for one shared with all (#353).
+	Kakel string
+}
+
+// e2eNetRelay is one of the network's relays, in the roster's order.
+type e2eNetRelay struct {
+	// Name is what the relay is called, as "picard".
+	Name         string
+	Address, Pin string
+	Reached      bool
+	// WireGuard is "waits" while it runs WireGuard the network doesn't
+	// have yet, "in" once it has, and "" for none.
+	WireGuard string
+}
+
+// e2ePort is a port another kakel offers, and whether it is on here.
+type e2ePort struct {
+	// Kakel is the device ID of the kakel offering it.
+	Kakel, Name string
+	// Local is where it listens on this computer while on.
+	Local string
+	On    bool
+	// AtStart says it opens when this kakel starts.
+	AtStart bool
 }
 
 type e2eKakel struct {
@@ -114,6 +284,9 @@ type e2ePane struct {
 	Window  int
 	// Screen is what a terminal shows.
 	Screen string
+	// Ended says what ran in it has ended, or its connection has.
+	// Reconnecting says its connection is being made again.
+	Ended, Reconnecting bool
 }
 
 type e2eAsk struct {
@@ -181,7 +354,7 @@ func serveE2E(a *app) {
 		// while ago: a page sliding in, drawn where it started, reads the
 		// same twice and seems to stand still, and a click there misses
 		// it once it has moved on. A shot draws a frame now first.
-		if _, err := c.Shot(ctx); err != nil && !errors.Is(err, gunim.ErrNoPixels) {
+		if _, err := shotOf(ctx, c); err != nil && !errors.Is(err, gunim.ErrNoPixels) {
 			reply(w, nil, err)
 			return
 		}
@@ -205,6 +378,23 @@ func serveE2E(a *app) {
 		}
 		walk(tree.Root, 0)
 		reply(w, out, nil)
+	})
+	mux.HandleFunc("GET /shot", func(w http.ResponseWriter, r *http.Request) {
+		// What the window shows, as a picture, for a person to look at.
+		c, err := e2eClient(a, r.URL.Query().Get("w"))
+		if err != nil {
+			reply(w, nil, err)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+		defer cancel()
+		shot, err := shotOf(ctx, c)
+		if err != nil {
+			reply(w, nil, err)
+			return
+		}
+		w.Header().Set("Content-Type", "image/png")
+		_ = png.Encode(w, shot)
 	})
 	mux.HandleFunc("POST /input", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
@@ -256,6 +446,47 @@ func serveE2E(a *app) {
 		}
 		reply(w, nil, err)
 	})
+	mux.HandleFunc("POST /away", func(w http.ResponseWriter, r *http.Request) {
+		// Taken away from home: no LAN address is dialled, and the
+		// windows on kakels reached directly lose their connection, as
+		// they would when the laptop leaves.
+		_, err := onApp(a, func() (struct{}, error) {
+			e2eAway.Store(true)
+			var errs []error
+			for id, p := range a.net.lan.paths {
+				if p.direct == "" || a.machines.Get(id).Window == nil {
+					continue
+				}
+				if err := a.disconnect(id); err != nil {
+					errs = append(errs, err)
+				}
+				delete(a.net.lan.paths, id)
+			}
+			a.showNetwork()
+			return struct{}{}, errors.Join(errs...)
+		})
+		reply(w, nil, err)
+	})
+	mux.HandleFunc("POST /hangup", func(w http.ResponseWriter, r *http.Request) {
+		// Every window on a kakel of the network lets go of its
+		// connection, so the next one opened makes a new connection.
+		_, err := onApp(a, func() (struct{}, error) {
+			var errs []error
+			for id := range a.net.lan.paths {
+				if a.machines.Get(id).Window == nil {
+					continue
+				}
+				if err := a.disconnect(id); err != nil {
+					errs = append(errs, err)
+				}
+				delete(a.net.lan.paths, id)
+			}
+			a.showNetwork()
+			return struct{}{}, errors.Join(errs...)
+		})
+		reply(w, nil, err)
+	})
+	e2ePhonesRoutes(a, mux)
 	mux.HandleFunc("GET /state", func(w http.ResponseWriter, r *http.Request) {
 		st, err := onApp(a, func() (e2eState, error) { return e2eNow(a), nil })
 		reply(w, st, err)
@@ -331,7 +562,7 @@ func e2eNow(a *app) e2eState {
 		st.Agents = append(st.Agents, e2eAgent{ID: ag.ID, Name: ag.Name, Code: ag.Code, On: ag.On, Panes: panes})
 	}
 	for _, p := range a.st.Panes {
-		ep := e2ePane{ID: p.ID, Title: p.Title, Kind: p.Kind, Joined: p.Joined, Machine: string(p.Machine)}
+		ep := e2ePane{ID: p.ID, Title: p.Title, Kind: p.Kind, Joined: p.Joined, Machine: string(p.Machine), Ended: p.Ended, Reconnecting: p.Reconnecting}
 		if w := a.ownerOf(p.ID); w != nil {
 			ep.Window = w.id
 		}
@@ -366,6 +597,10 @@ func e2eNow(a *app) e2eState {
 		m := a.mshares[id]
 		st.Joined = append(st.Joined, e2eJoined{Key: m.key, Name: m.share, Live: m.ended.IsZero(), Panes: cards[m.key]})
 	}
+	st.Network = e2eNetworkOf(a)
+	e2eNoticed.Lock()
+	st.Noticed = slices.Clone(e2eNoticed.all)
+	e2eNoticed.Unlock()
 	for _, n := range a.st.Notices {
 		if n.Close {
 			continue
@@ -403,4 +638,53 @@ func e2eNow(a *app) e2eState {
 		st.Focus[strconv.Itoa(w.id)] = a.focusIn(w)
 	}
 	return st
+}
+
+// e2eNetworkOf is the network as the tests read it: what is built so
+// far (#349, #350, #351, #358), the rest left empty.
+func e2eNetworkOf(a *app) e2eNetwork {
+	a.showNetwork()
+	n := a.st.Network
+	out := e2eNetwork{ID: n.ID, Name: n.Name, Roster: int(n.Roster), Admin: n.Admin, Sync: n.Sync}
+	for _, d := range n.Devices {
+		out.Devices = append(out.Devices, e2eDevice{ID: d.ID, Name: d.Name, Role: d.Role, This: d.This, Online: d.Online, Path: d.Path, Via: d.Via, ForwardAgent: d.ForwardAgent,
+			Direct: a.netDirects(d.ID)})
+	}
+	for _, rl := range n.Relays {
+		out.Relays = append(out.Relays, e2eNetRelay{Name: rl.Name, Address: rl.Address, Pin: rl.Fingerprint, Reached: rl.Reached, WireGuard: rl.WireGuard})
+	}
+	for _, id := range slices.Sorted(mapsKeys(a.netsh.machines)) {
+		sm := a.netsh.machines[id]
+		out.Machines = append(out.Machines, e2eSharedMachine{ID: id, Name: sm.Body.Name, Address: sm.Body.Address})
+	}
+	for _, p := range n.Ports {
+		e := e2ePort{Kakel: p.Kakel, Name: p.Name, On: p.On, AtStart: p.AtStart}
+		if p.On {
+			e.Local = p.Local
+		}
+		out.Ports = append(out.Ports, e)
+	}
+	for _, sh := range a.shownState() {
+		out.Machines = append(out.Machines, e2eSharedMachine{ID: string(sh.ID), Name: sh.Name, Address: sh.Address, Kakel: sh.Kakel})
+	}
+	for _, k := range n.Keys.Lend {
+		out.Lend = append(out.Lend, e2eLend{Fingerprint: k.Fingerprint, Mode: k.Mode})
+	}
+	for _, srcs := range a.lentList() {
+		if len(srcs) > 0 {
+			out.Borrowed = append(out.Borrowed, ssh.FingerprintSHA256(srcs[0].pub))
+		}
+	}
+	slices.Sort(out.Borrowed)
+	out.Carried = map[string][]string{}
+	for device, keys := range a.net.keys.auth.Carried {
+		for _, k := range keys {
+			out.Carried[device] = append(out.Carried[device], k.Print)
+		}
+	}
+	e2ePhonesOf(a, &out)
+	if h := n.Hub; h != nil && h.Runs {
+		out.HubPort = h.Port
+	}
+	return out
 }

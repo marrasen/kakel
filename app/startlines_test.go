@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/marrasen/kakel/input"
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/remote"
 	"github.com/marrasen/kakel/settings"
 	"github.com/marrasen/kakel/ui/term"
@@ -45,7 +46,7 @@ func bashWith(t *testing.T, rc string) []string {
 	if err != nil {
 		t.Skip("no bash here")
 	}
-	file := filepath.Join(t.TempDir(), "rc")
+	file := filepath.Join(testhome.Dir(t), "rc")
 	if err := os.WriteFile(file, []byte(rc+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -477,7 +478,7 @@ func waitingSlow(t *testing.T, a *app, id string) string {
 // slowLayout is a layout of one terminal that waits for its folder,
 // with start lines.
 func slowLayout(t *testing.T, name string, start ...string) settings.SavedLayout {
-	return alone(name, settings.SavedPane{Kind: settings.LayoutTerminal, Command: plainShell(), Folder: t.TempDir(), Start: start})
+	return alone(name, settings.SavedPane{Kind: settings.LayoutTerminal, Command: plainShell(), Folder: testhome.Dir(t), Start: start})
 }
 
 // A layout removed while its terminal is still starting, and brought
@@ -663,7 +664,7 @@ func TestLinesSavedWhileStartingAreTyped(t *testing.T) {
 	a, opened := openingApp(t)
 	a.st.ShellSetup = false
 	kept := keep(t, a, alone("Slow", settings.SavedPane{Kind: settings.LayoutTerminal, Command: plainShell(),
-		Folder: t.TempDir(), Start: []string{"echo OLD-LINE"}}))
+		Folder: testhome.Dir(t), Start: []string{"echo OLD-LINE"}}))
 	a.handle(OpenLayout{ID: kept.ID})
 	waitFor(t, a, "the waiting pane", func() bool {
 		for _, s := range a.slots {

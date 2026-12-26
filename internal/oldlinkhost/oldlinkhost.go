@@ -697,7 +697,7 @@ func (ls *Server) view(h *Host, st guestconn.State) error {
 			}
 		}
 		mine = append(mine, serve.WindowLayout{Window: win, Root: root, Room: serve.Size{W: w.Room.W, H: w.Room.H},
-			Cell: serve.Size{W: w.Cell.W, H: w.Cell.H}, Title: w.Title})
+			Cell: serve.Size{W: w.Cell.W, H: w.Cell.H}, Title: w.Title, GuestTitle: w.Title})
 	}
 	ls.mu.Lock()
 	if ls.layouts == nil {

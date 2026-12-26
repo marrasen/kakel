@@ -141,6 +141,81 @@ The whole list. The [README](README.md) has the short version.
   over WebSockets on HTTPS, which gets through HTTP proxies. The relay
   only carries bytes: the two kakels speak SSH through it, the keys
   allowed in are the same, and the host key is checked as for any kakel.
+- **Your kakel network, in place of Tailscale.** Your laptop, desktop
+  and `kakel -serve` kakels form a network of their own through a
+  hub you run: in kakel itself, or on a server (`kakel -serve -hub`, or
+  `kakel -relay -network-listen`). A signed
+  roster says which kakels are yours; only a laptop or desktop with the
+  admin key changes it, and the hub stores your shared config as
+  ciphertext it cannot read. Create the network in Settings › Network,
+  add a computer with a one-time invite and four words that both
+  screens show, and every kakel shows
+  the others as cards under Your kakels, opened with no code and no
+  fingerprint. On a home network they connect directly. A machine can
+  be shared with every kakel, or shown by one kakel that reaches it
+  alone. A port on one kakel, as T3 Code, answers on another's
+  localhost. A lost laptop is removed in seconds, keys and the hub's
+  certificate are replaced in place. If every laptop and desktop is
+  lost, a printed recovery sheet takes the network back from any
+  computer that is left, or from a backup file. Kakels saved before
+  move to their cards after one yes, matched by host key, keeping
+  names, folders and kept tunnels. A portable copy joins as a kakel of
+  its own. Share links stay on the relays, the web servers for browsers: the hub
+  answers your kakels and phones alone.
+- **Joining your network, every way.** An invite is a
+  `kakel://network` link, a QR code and one line of text, all on one
+  page. A new computer joins on one page: the invite, a passphrase for
+  its secrets and what it shares. The launcher (*Join Home*), a link and
+  `kakel -network-join` open that page filled in. On a server, `kakel
+  -serve -install -network-join` does it all, and `kakel -network-leave`
+  takes it out of its network again. You pick the four words
+  that the new computer shows among three sets, and a wrong pick lets
+  nobody in. Either computer can restart meanwhile, and goes on where it
+  was. A spent invite says whether it was used or closed.
+- **More than one hub.** Settings › Network › Every hub, in order adds a
+  hub with its claim token, replaces a hub's certificate and removes
+  one. Your kakels try the hubs in order, and so does `kakel
+  -relay-pipe <name>` for plain ssh. `kakel -relay -check` tests a hub
+  from outside, and `-install` (with `-system` and `-name`) writes its
+  systemd unit.
+- **Direct at home, found by itself.** The hub tells your kakels its
+  LAN addresses, so a kakel at home goes direct even when the roster
+  names the hub by a public name. Settings has a switch for it, and a
+  headless kakel takes `kakel -serve -home`. On Linux and Windows.
+- **Your keys follow you.** The SSH keys in Secrets are on each of your
+  laptops and desktops. kakel changes nothing on your machines. Forward agent
+  on a kakel's card carries your SSH agent there, and the shells `kakel -serve` holds
+  keep one `SSH_AUTH_SOCK` across connections. Both ends sign only SSH
+  sign-ins, never the vault's challenge.
+- **Keys while your laptops are closed.** A desktop left on lends its
+  keys: Off, Ask each time (the question names the server signed in
+  to, with Allow, or Allow anywhere for 10 minutes) or Without asking. The key stays on
+  the desktop. Or a key is carried, sealed, into another kakel's own
+  vault, with its risk said beside the tick, and kakel says to replace
+  it when that kakel is removed.
+- **Ports and machines for headless kakels too.** `-offer-port`,
+  `-use-port 'nas/T3 Code'`, `-show` and `-home` give a `kakel -serve`
+  what Settings › Network gives a desktop. Each flag is the whole list
+  it manages. `-home` and `-use-port` leave choices made in Settings
+  alone.
+- **Phones, through the WireGuard app.** A phone needs no kakel and no
+  account: it scans one QR code per hub. The hub speaks
+  WireGuard itself (`-wireguard-listen :51820`), with no root and no
+  network interface. Add a phone tries each hub's tunnel from outside
+  and from here before it shows a code.
+- **Only the services you pick.** A phone reaches the phone addresses and
+  nothing else: each is an address in the tunnel for one port a kakel
+  offers, as `10.98.99.2:3773`. You pick the hubs that carry each one,
+  with the risk said beside them. The rest of the phone's traffic goes
+  out as before.
+- **A start page on the phone.** `http://10.98.99.1` lists the services,
+  with a green dot where the kakel is on the hub, and opens a pairing
+  link made for the computer's own address. A service that can't be
+  reached answers with a page that says why.
+- **Phones kept in order.** Settings › Network shows by which hub each
+  phone came in last, and when. A phone can get its codes again, a new
+  key, or be removed, which stops its key on every hub. Names, as
+  `t3.desktop.kakel`, are a switch.
 - **Tunnels for plain ssh.** `ssh -N -L`, `-J` and `-W` work against a
   kakel with Everything on, with the keys it allows. The user name
   picks where the tunnel goes out from: its machine, or a machine saved
@@ -182,6 +257,9 @@ The whole list. The [README](README.md) has the short version.
   useless at once.
   `kakel -mcp` is the Model Context Protocol server the agent runs;
   it holds no credentials and reaches nothing until you give it a code.
+  The agent can run on another kakel of your network too: tick that
+  kakel for the share, and the code works there. The panes stay here,
+  and this kakel decides each request.
 - **One machine reached through another.** A saved server can say it is
   behind another one. The second connection is carried inside a channel
   of the first, so no local port is opened for it and nothing else on
@@ -204,6 +282,14 @@ The whole list. The [README](README.md) has the short version.
   tabs, in this window or another. Drop it on a pane: near an edge it
   splits the pane on that side, and in the middle it joins its tabs. Let
   it go outside every window and it opens a window of its own.
+- **Windows with names.** Give a window a name with Rename Window…, or
+  with F2 on its row in Machines, also a window of another of your
+  kakels. The name is kept where the window is, and shows on every kakel
+  of yours and to no guest.
+- **Windows of your other kakels from anywhere.** The palette and the
+  launcher list them by name, also of a kakel that is not connected.
+  Pick one, and kakel connects, finds the window and shows it, or offers
+  the others if it has gone.
 - **Maximize a pane.** Double-click a tab, or press Ctrl+Shift+M, and its
   pane fills the window, the others sliding away. Double-click it again,
   press the same key, or click the button at the end of its bar, and they
@@ -370,7 +456,10 @@ The whole list. The [README](README.md) has the short version.
   goes through it, and the button that closes it. Watching is off
   until asked for, because a tunnel carries whatever it carries. A
   tunnel can be kept the way a command can, and each one kept is a
-  line on the palette.
+  line on the palette. One kept with Connect automatically opens
+  whenever its machine connects. kakel connects to a saved SSH server
+  with such a tunnel as it starts. When the connection drops, kakel
+  connects to the machine again by itself and opens the tunnel again.
 - **Tunnels.** A port here that stands for a service over there, a port
   over there that stands for one here, or a SOCKS5 proxy that reaches
   whatever it is asked for as the far machine sees it. A tunnel with no
@@ -395,6 +484,24 @@ The whole list. The [README](README.md) has the short version.
   anything is open on it. Nothing polls: the row is worked out afresh
   each frame from when the last byte went by, so an idle list redraws
   nothing at all. `Ctrl+Shift+B` opens and closes it.
+- **Machine folders.** Saved servers go in folders, and folders go in
+  folders. Add › New Folder… creates one. A machine's menu, or `M` on
+  its card, moves it to a folder, and so does dragging its card onto
+  the folder, in the pane or on the rail. A folder's heading drags into
+  another folder the same way. A folder's heading expands and
+  collapses with a click, `Enter` or the arrow keys, and says how many
+  machines it holds and how many are on. Its ⋯ menu renames, moves and
+  removes it, and a removed folder can be put back with Undo. Wide, a
+  rail down the left shows Connected, Jump hosts, All machines or one
+  folder. A server that only carries connections to others shows small,
+  as one line, while nothing is open on it. `J` on a card, or its menu,
+  sets its size by hand. The folders are saved in the settings file.
+- **Arrange folders on the rail.** Right-click a folder there for New
+  Folder Inside, Rename, Move to…, Move Up, Move Down and Remove Folder,
+  or the empty room for New Folder. A new folder is a row with its name
+  to type. Double-click a folder, or press F2, to rename it in its row.
+  Drag one onto another to put it inside, or between two to put it there.
+  N, Delete, M and Alt with the arrows work as on a folder's heading.
 - **Machines are saved.** A machine you add gets a line on the Machines
   menu and an entry in the palette, kept in a JSON file under the OS
   configuration directory. It holds no secret and never will. A list

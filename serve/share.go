@@ -342,6 +342,7 @@ const (
 	backExt    = "kakel-back"
 	versionExt = "kakel-code-version"
 	claimExt   = "kakel-claim"
+	borrowExt  = "kakel-borrow"
 )
 
 // NewLink makes a one-time link to the share named id, good until it is
@@ -484,6 +485,9 @@ type door struct {
 	version uint64
 	// claim says the key is let in once the one-time claim follows it; see Config.Claim.
 	claim bool
+	// borrow says the key is let in only to borrow the keys this kakel
+	// lends: see SetBorrowers.
+	borrow bool
 }
 
 func (d door) perms(key ssh.PublicKey) *ssh.Permissions {
@@ -498,6 +502,9 @@ func (d door) perms(key ssh.PublicKey) *ssh.Permissions {
 	if d.claim {
 		ext[claimExt] = "1"
 	}
+	if d.borrow {
+		ext[borrowExt] = "1"
+	}
 	return &ssh.Permissions{Extensions: ext}
 }
 
@@ -505,7 +512,7 @@ func doorOf(perms *ssh.Permissions) door {
 	ext := perms.Extensions
 	version, _ := strconv.ParseUint(ext[versionExt], 10, 64)
 	return door{name: ext[whoExt], share: ext[shareExt], via: Via(ext[viaExt]), back: ext[backExt] != "", version: version,
-		claim: ext[claimExt] != ""}
+		claim: ext[claimExt] != "", borrow: ext[borrowExt] != ""}
 }
 
 // doorFor is the way in key has now for a caller signing in as user,
@@ -577,6 +584,9 @@ func (s *Server) doorFor(key ssh.PublicKey, user string, code codeWay) (door, er
 			return door{}, errors.New("serve: that key reaches this kakel without a share")
 		}
 		return door{name: name}, nil
+	}
+	if name, ok := s.borrowers.Load().Who(key); ok && named == "" && !code.alone && code.share == "" {
+		return door{name: name, borrow: true}, nil
 	}
 	if code.share != "" && !code.alone {
 		// The door's own share, and no other, at the door's own code.
@@ -1110,6 +1120,7 @@ func (s *Server) tell(c *Client, why string) {
 	s.mu.Unlock()
 	switch {
 	case done != nil:
+		s.waitToListen(c)
 		s.GoingTo(c, why)
 		close(done)
 	case wait != nil:
@@ -1433,6 +1444,21 @@ func (c *Client) Key() ssh.PublicKey {
 		// The link's own key, anybody's who has the link. One that came
 		// back signed in with a key it handed over.
 		return nil
+	}
+	key, err := ssh.ParsePublicKey([]byte(c.key))
+	if err != nil {
+		return nil
+	}
+	return key
+}
+
+// KeyToRemember is the key to make c one of a share's people by: the one it
+// signed in with, whatever it hands over with Keep meanwhile, as that brings
+// it back to this seat alone. One that came by a link, or came back, has only
+// Key.
+func (c *Client) KeyToRemember() ssh.PublicKey {
+	if c == nil || c.back || c.seat == nil || c.seat.via == ViaLink {
+		return c.Key()
 	}
 	key, err := ssh.ParsePublicKey([]byte(c.key))
 	if err != nil {

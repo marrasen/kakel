@@ -20,20 +20,29 @@ on:
   push:
     branches: [main]
 
+# A push to a branch makes the run of the push before pointless. Each push
+# to main is checked to the end.
+concurrency:
+  group: checks-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
+  # For the tests' part from-nothing, which asks GitHub about issues.
+  issues: read
 
 jobs:
   check:
-    name: Format, lint and test
+    name: Format and lint
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-go@v5
+      - uses: ./.github/actions/go
+        id: go
         with:
-          # The one place the version is written down is go.mod.
-          go-version-file: go.mod
+          name: lint
 
       # Before the linter, because a file that is not formatted makes
       # every other finding harder to read.
@@ -56,9 +65,11 @@ jobs:
           # read the newer one's export data, and reports the whole tree
           # as a type error.
           version: v2.13.2
+          # Ours has the linter's cache too.
+          skip-cache: true
 
       # The parts that are built for a browser, which the steps round this
-      # one never build for it. Vetting builds them. The tests below open
+      # one never build for it. Vetting builds them. The tests open
       # the client in the Chrome that is on this machine.
       - name: Browser client
         env:
@@ -69,7 +80,7 @@ jobs:
           go vet -tags demo ./webclient/...
 
       # The web client as a release has it in it, though not signed: no
-      # key is here. The tests below build it too, serve it from a relay
+      # key is here. The tests build it too, serve it from a relay
       # and open it in Chrome.
       - name: Web client bundle
         run: |
@@ -77,9 +88,41 @@ jobs:
           go vet -tags webclient ./webbundle
           go test -tags webclient ./webbundle
 
-      # On Linux only. The release workflow runs the suite on Windows as
-      # well, which is where the interesting differences are; running
-      # both here would double the wait on every push for a difference
-      # that a tag will catch.
-      - name: Test
-        run: go test ./...
+      - uses: ./.github/actions/go-save
+        if: github.ref == 'refs/heads/main'
+        with:
+          paths: ${{ steps.go.outputs.paths }}
+          key: ${{ steps.go.outputs.key }}
+
+  # On Linux only. The release workflow runs the suite on Windows as well,
+  # and so does Nightly, which is where the interesting differences are.
+  test:
+    name: Test
+    uses: ./.github/workflows/tests.yml
+    with:
+      os: ubuntu-latest
+
+  # That a release builds, and that its Linux programs install and serve
+  # on amd64 and arm64, on a machine with no screen.
+  try:
+    name: Release
+    uses: ./.github/workflows/try.yml
+
+  # GitHub keeps 10 GB of caches, and lets go of what was used longest ago.
+  # Only the newest of each is ever read.
+  prune:
+    name: Remove old caches
+    if: github.ref == 'refs/heads/main'
+    needs: [check, test, try]
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh cache list --ref refs/heads/main --key go- --limit 200 --sort created_at --order desc \
+            --json id,key --jq '.[] | "\(.id) \(.key | sub("-[^-]*$"; ""))"' |
+            awk 'seen[$2]++ { print $1 }' |
+            while read -r id; do gh cache delete "$id" || true; done

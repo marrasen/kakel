@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/marrasen/kakel/internal/sshtest"
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/relay"
 	"github.com/marrasen/kakel/remote"
@@ -20,7 +21,7 @@ func withBastion(t *testing.T, a *app) (*sshtest.Server, machines.ID, func()) {
 	t.Helper()
 	s := sshtest.New(t)
 	host, port := s.Host()
-	book, err := remote.LoadBook(filepath.Join(t.TempDir(), "servers.json"))
+	book, err := remote.LoadBook(filepath.Join(testhome.Dir(t), "servers.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +46,7 @@ func withBastion(t *testing.T, a *app) (*sshtest.Server, machines.ID, func()) {
 func TestAWindowIsReachedThroughASavedServer(t *testing.T) {
 	t.Setenv("SSH_AUTH_SOCK", "")
 	a, _ := agentApp(t)
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	a.serving.hostKey, a.serving.allowed = filepath.Join(dir, "host_key"), filepath.Join(dir, "authorized_keys")
 	b, keyFile := clientOf(t, a)
 	s, bastion, answering := withBastion(t, b)
@@ -64,7 +65,7 @@ func TestAWindowIsReachedThroughASavedServer(t *testing.T) {
 func TestARelayIsReachedThroughASavedServer(t *testing.T) {
 	t.Setenv("SSH_AUTH_SOCK", "")
 	a, _ := agentApp(t)
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	a.serving.hostKey, a.serving.allowed = filepath.Join(dir, "host_key"), filepath.Join(dir, "authorized_keys")
 	b, keyFile := clientOf(t, a)
 	if err := a.stopServing(); err != nil {
@@ -94,7 +95,7 @@ func TestARelayIsReachedThroughASavedServer(t *testing.T) {
 func TestAServerIsReachedThroughAKakelWindow(t *testing.T) {
 	t.Setenv("SSH_AUTH_SOCK", "")
 	a, _ := agentApp(t)
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	a.serving.hostKey, a.serving.allowed = filepath.Join(dir, "host_key"), filepath.Join(dir, "authorized_keys")
 	b, keyFile := clientOf(t, a)
 	s := sshtest.New(t)
@@ -104,7 +105,7 @@ func TestAServerIsReachedThroughAKakelWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	n, _ := strconv.Atoi(wPort)
-	book, err := remote.LoadBook(filepath.Join(t.TempDir(), "servers.json"))
+	book, err := remote.LoadBook(filepath.Join(testhome.Dir(t), "servers.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +147,7 @@ func TestAServerIsReachedThroughAKakelWindow(t *testing.T) {
 func TestAServerIsReachedThroughAWindowBehindAJumpHost(t *testing.T) {
 	t.Setenv("SSH_AUTH_SOCK", "")
 	a, _ := agentApp(t)
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	a.serving.hostKey, a.serving.allowed = filepath.Join(dir, "host_key"), filepath.Join(dir, "authorized_keys")
 	b, keyFile := clientOf(t, a)
 	s := sshtest.New(t)
@@ -156,7 +157,7 @@ func TestAServerIsReachedThroughAWindowBehindAJumpHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	n, _ := strconv.Atoi(wPort)
-	book, err := remote.LoadBook(filepath.Join(t.TempDir(), "servers.json"))
+	book, err := remote.LoadBook(filepath.Join(testhome.Dir(t), "servers.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

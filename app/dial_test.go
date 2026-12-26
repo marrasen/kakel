@@ -34,7 +34,7 @@ func dialApp(t *testing.T) (a *app, answering func()) {
 	w := gunimtest.New(t, geom.Sz(400, 300), nil)
 	a = newApp(w.Client(), screen.NewShells())
 	a.ctx = t.Context()
-	book, err := remote.LoadBook(filepath.Join(t.TempDir(), "servers.json"))
+	book, err := remote.LoadBook(filepath.Join(testhome.Dir(t), "servers.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -307,7 +307,7 @@ func TestAServersShellAsksForItsTerm(t *testing.T) {
 	host, port := s.Host()
 	a := newApp(gunimtest.New(t, geom.Sz(400, 300), nil).Client(), screen.NewShells())
 	a.ctx = t.Context()
-	book, err := remote.LoadBook(filepath.Join(t.TempDir(), "servers.json"))
+	book, err := remote.LoadBook(filepath.Join(testhome.Dir(t), "servers.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -602,5 +602,20 @@ func TestAWrongTypedPasswordIsForgotten(t *testing.T) {
 	}
 	if got := a.machines.QuickPassword(a.st.Panes[0].Machine); got != "" {
 		t.Fatalf("kept %q for connecting again", got)
+	}
+}
+
+// A Disconnect said yes to once the connection is gone, as when the user confirms it after it dropped, does nothing
+// and says nothing.
+func TestADisconnectOnceTheConnectionIsGoneSaysNothing(t *testing.T) {
+	a, answering := dialApp(t)
+	a.handle(ConnectTo{Server: "srv"})
+	waitFor(t, a, "a shell on the server", func() bool { answering(); return oneShell(a) })
+	a.handle(Disconnect{Machine: "srv"})
+	waitFor(t, a, "the connection to close", func() bool { return a.machines.Get("srv").Conn == nil })
+	notices := len(a.st.Notices)
+	a.handle(Disconnect{Machine: "srv"})
+	if got := a.st.Notices[notices:]; len(got) > 0 {
+		t.Fatalf("a Disconnect with no connection left said %+v", got)
 	}
 }

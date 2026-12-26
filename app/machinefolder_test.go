@@ -16,6 +16,7 @@ import (
 	"github.com/marrasen/gunim/gunimtest"
 
 	"github.com/marrasen/kakel/guestconn"
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/serve"
 	"github.com/marrasen/kakel/settings"
 )
@@ -26,7 +27,7 @@ import (
 func folderShareApps(t *testing.T) (a, b *app, addr, keyFile, dir string) {
 	t.Helper()
 	a, b, addr, keyFile = joinedMachineApps(t)
-	dir = filepath.Join(t.TempDir(), "Reports")
+	dir = filepath.Join(testhome.Dir(t), "Reports")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -360,7 +361,7 @@ func TestAFolderAddedToAShareIsToLookAt(t *testing.T) {
 	a.handle(AddShare{Name: "Photos"})
 	shares := a.settings.Shares()
 	id := shares[len(shares)-1].ID
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	addFolderAsUser(t, a, id, dir)
 	if err := a.addShareFolder(id, dir+string(filepath.Separator)); err != nil {
 		t.Fatal(err)
@@ -374,7 +375,7 @@ func TestAFolderAddedToAShareIsToLookAt(t *testing.T) {
 	if len(sc.Folders) != 1 || sc.Folders[0].Path != dir || sc.Folders[0].Name != filepath.Base(dir) {
 		t.Errorf("served as %+v", sc.Folders)
 	}
-	none := t.TempDir()
+	none := testhome.Dir(t)
 	addFolderAsUser(t, a, id, none)
 	a.handle(EditShare{ID: id, Edit: func(sh *settings.Share) {
 		for i := range sh.What.Items {

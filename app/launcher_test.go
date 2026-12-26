@@ -397,3 +397,45 @@ func TestTheLauncherOffersEverythingSaved(t *testing.T) {
 		t.Fatalf("the copy's action reads back as %+v, %v", back, err)
 	}
 }
+
+// The launcher lists the kakels of the network, each with Open Window,
+// as their cards in Machines do, and picking one opens a window on it,
+// not a terminal here.
+func TestTheLauncherListsTheKakelsOfTheNetwork(t *testing.T) {
+	a, _, _ := twoWindowApp(t)
+	a.st.Network.Devices = []NetDevice{
+		{ID: "me", Name: "robin-laptop", This: true},
+		{ID: "d1", Name: "robin-desktop", Machine: machines.NetID("d1"), Online: true},
+		{ID: "c1", Name: "cabin", Role: "server", Machine: machines.NetID("c1")},
+	}
+	ms := a.launchMachines()
+	find := func(name string) LaunchMachine {
+		t.Helper()
+		i := slices.IndexFunc(ms, func(m LaunchMachine) bool { return m.Name == name })
+		if i < 0 {
+			t.Fatalf("the launcher has no %s: %+v", name, ms)
+		}
+		return ms[i]
+	}
+	desk, cabin := find("robin-desktop"), find("cabin")
+	if slices.ContainsFunc(ms, func(m LaunchMachine) bool { return m.Name == "robin-laptop" }) {
+		t.Fatal("the launcher lists this kakel as another")
+	}
+	for _, m := range []LaunchMachine{desk, cabin} {
+		if !m.Window || len(m.Actions) != 1 || m.Actions[0] != (LaunchAction{ID: launchKakel, Title: "Open Window"}) {
+			t.Fatalf("%s offers %+v", m.Name, m)
+		}
+	}
+	if desk.Note != "your kakel, in your network · online" || cabin.Note != "your server, in your network" {
+		t.Fatalf("the notes are %q and %q", desk.Note, cabin.Note)
+	}
+	panes := len(a.st.Panes)
+	a.handleLaunch(Launch{Machine: desk.ID, Action: launchKakel})
+	if len(a.st.Panes) != panes {
+		t.Fatal("Open Window opened a pane here")
+	}
+	_, failed := lastNotice(a, "Couldn't open a window on that kakel")
+	if a.kakelAsked[desk.ID] == nil && !failed {
+		t.Fatal("Open Window didn't ask for a window on robin-desktop")
+	}
+}

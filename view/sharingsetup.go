@@ -154,15 +154,33 @@ func (p *sharingPane) back(into string, u *gunim.UI) {
 	}
 }
 
+// What the Relays page says a relay is, and, in a network, that the hub
+// is not one.
+const (
+	relaysSay     = "A relay is a web server that runs kakel -relay. Links, shares, and kakels you reach with a code all go through one."
+	relaysHubSays = "Your own computers and phones in your network meet at its hub, not at a relay."
+)
+
 // relaysPage is the relay list, the proxy, and how to run a relay.
 func (p *sharingPane) relaysPage() spPage {
 	s := p.st.Serving
 	var parts []gunim.Node
+	// The hub's half shows only in a network: with none there is no hub
+	// to tell apart (WORDING.md, "Hub and relay"). Its gap folds away
+	// with it.
+	hubSays := widget.NewFold(under(faintLabel(relaysHubSays), linkUnder), p.st.Network.In)
 	parts = append(parts, pageHead(widget.NewLabel("Relays"), nil),
-		faintLabel("A relay joins two ends that cannot reach each other. Shares and Connect to Another kakel all pick from this one list."))
+		folded(faintLabel(relaysSay), hubSays),
+		faintLabel("Shares and Connect to Another kakel all pick from this one list."))
 	list := widget.NewList()
 	none := widget.NewFold(faintLabel("There is no relay yet."), len(s.Relays) == 0)
 	parts = append(parts, list, none)
+	// The network's relays answer your kakels alone: listed, never
+	// offered for links or shares (#360).
+	homeList := widget.NewList()
+	home := widget.NewFold(section("Your network", "Your network's hubs, for your own computers and phones. Links and shares never use them: they go through the relays above.", homeList),
+		len(p.st.Network.Relays) > 0)
+	parts = append(parts, home)
 	url := widget.NewTextField()
 	url.Placeholder = "Paste https://relay.example.com/k/…"
 	add := widget.NewButton("Add")
@@ -208,7 +226,13 @@ func (p *sharingPane) relaysPage() spPage {
 	col.Cross, col.Gap = widget.CrossStretch, widget.DialogGap
 	return spPage{node: col, sync: func(st app.State, u *gunim.UI) {
 		proxy.show(st.Serving.Proxy, u)
+		hubSays.SetOpen(st.Network.In, u)
 		none.SetOpen(len(st.Serving.Relays) == 0, u)
+		homes := netRelayRows(st.Network)
+		home.SetOpen(len(homes) > 0, u)
+		widget.Sync(homeList, u, homes, func(r netRelayRow) widget.Key { return widget.Key(r.addr) },
+			func(r netRelayRow) *netRelayCard { c := newNetRelayCard(); c.show(r, nil); return c },
+			func(c *netRelayCard, r netRelayRow, u *gunim.UI) { c.show(r, u) })
 		widget.Sync(list, u, st.Serving.Relays, func(r app.RelayChoice) widget.Key { return widget.Key(r.ID) },
 			func(r app.RelayChoice) *relayCard { c := p.newRelayCard(r); c.show(r, nil); return c },
 			func(c *relayCard, r app.RelayChoice, u *gunim.UI) { c.show(r, u) })
@@ -216,6 +240,67 @@ func (p *sharingPane) relaysPage() spPage {
 			u.Invalidate()
 		}
 	}}
+}
+
+// netRelayRow is one of the network's relays, as the Relays page lists
+// it: what it is called, its address, and which of the network's
+// relays it is.
+type netRelayRow struct {
+	name, addr, sub string
+}
+
+// netRelayRows are the network n's relays, the first first. Each is
+// called after the network, "for your kakels only", as nothing else may
+// use it.
+func netRelayRows(n app.NetworkState) []netRelayRow {
+	if !n.In {
+		return nil
+	}
+	name := n.Name
+	if name == "" {
+		name = "Your network"
+	}
+	var out []netRelayRow
+	for i, rl := range n.Relays {
+		addr := rl.Address
+		which := "First hub"
+		if i > 0 {
+			which = "Second hub"
+			if i > 1 {
+				which = "Hub " + strconv.Itoa(i+1)
+			}
+		}
+		out = append(out, netRelayRow{name: name + " (your computers only)", addr: addr, sub: which + " · " + shownWhere(rl)})
+	}
+	return out
+}
+
+// netRelayCard is one of the network's relays on the Relays page: its
+// name and address, with nothing to pick or remove. Settings › Network
+// is where the network's relays change.
+type netRelayCard struct {
+	held
+	name, sub *widget.Label
+}
+
+func newNetRelayCard() *netRelayCard {
+	c := &netRelayCard{name: widget.NewLabel(""), sub: faintLabel("")}
+	c.name.Face = widget.BoldFont
+	words := widget.Column(c.name, c.sub)
+	words.Cross, words.Gap = widget.CrossStretch, settingsDetail
+	top := widget.Row(widget.NewIcon(icon.House, ""), words)
+	top.Grow(words, 1)
+	top.Cross, top.Gap = widget.CrossCenter, settingsButtons
+	c.node = widget.NewCard(top)
+	return c
+}
+
+// show shows r on the card.
+func (c *netRelayCard) show(r netRelayRow, u *gunim.UI) {
+	c.name.Text, c.sub.Text = r.name, r.sub
+	if u != nil {
+		u.Invalidate()
+	}
 }
 
 // relayCard is a relay on the list, with its star, its bin and its
@@ -389,7 +474,10 @@ func (p *sharingPane) agentPage(id string) spPage {
 	host.SetSelected(max(0, slices.Index(agenthost.Names(), st.Host)), nil)
 	hostName := func() string { return agenthost.Names()[max(0, min(host.Selected(), len(agenthost.All)-1))] }
 	setup := widget.NewButton("Set Up…")
-	setup.OnClick = func(u *gunim.UI) gunim.Intent { p.w.setupDialog(id, agenthost.Named(hostName()), u); return nil }
+	setup.OnClick = func(u *gunim.UI) gunim.Intent {
+		p.w.setupDialog(id, agenthost.Named(hostName()), "", agenthost.Here(agenthost.ExePath()), u)
+		return nil
+	}
 	// The dropdown as wide as its names, Set Up… after it, near.
 	hostEnd := widget.NewSpacer()
 	hostRow := widget.Row(widget.NewLabel("Agent"), host, setup, hostEnd).Grow(hostEnd, 1)
@@ -457,26 +545,28 @@ func (p *sharingPane) agentPage(id string) spPage {
 		p.fromAgent(id, true, u, func(u *gunim.UI) { here.SetChecked(true, u) })
 		return nil
 	}
-	agent := widget.NewCheckbox("An agent on this computer")
+	agent := widget.NewCheckbox("An agent")
 	agent.SetChecked(true, nil)
 	agent.Disabled, agent.Why = true, "Goes with This computer. Tick a relay or a port to let people in instead."
-	where := section("Where they reach it", "An agent's share stays on this computer.",
+	where := section("Where they reach it", "An agent connects to the kakel on its own computer.",
 		option(relayBox, "From anywhere, for people. The relay passes the bytes along and cannot read them.", nil),
 		option(portBox, "Same network, or a VPN such as Tailscale, for people.", nil),
 		option(here, hereSays, nil))
 	who := section("Who may come in", "", option(agent, agentWhoSays, nil))
 	if id == settings.AgentID {
-		// kakel's first agent share never leaves this computer: one
-		// line says so, in place of choices that cannot be made.
+		// kakel's first agent share is never for people: one line says
+		// so, in place of choices that cannot be made.
 		where = section("Where they reach it", "",
-			widget.NewLabel("On this computer, for an agent. To let people in, add a share with +."))
-		who = section("Who may come in", "", widget.NewLabel("An agent on this computer, with the share's code."))
+			widget.NewLabel("For an agent. To let people in, add a share with +."))
+		who = section("Who may come in", "", widget.NewLabel("An agent with the share's code."))
 	}
+	kakels := p.newAgentKakels(id, hostName)
 	col := widget.Column(section("Name", "Empty, kakel names it after the panes it gives.", name.node),
 		where, who,
 		section("The agent", "Set up once: Set Up adds kakel's tool to the agent, so it can ask kakel for panes.", hostRow),
 		section("Its code", "All the agent needs. It reaches this share's panes only.", codeRow,
 			faintLabel("Off and on again it stays the same; New Code makes another.")),
+		kakels.node,
 		section("Panes it may use", "Ticked, the agent reads and types there, as each one allows.", notes.node, none, windows),
 		under(buttons(remove), sectionPad))
 	col.Cross = widget.CrossStretch
@@ -492,7 +582,7 @@ func (p *sharingPane) agentPage(id string) spPage {
 		says := "Off. An agent with its code is let in again once it is on."
 		if st.On {
 			badge, ink = agentBadge(st), widget.ToastSuccessInk
-			says = "On, on this computer only · " + words.ManyOf(len(st.Panes), "pane", "panes") + " picked"
+			says = "On, on this computer" + besideHere(st) + " · " + words.ManyOf(len(st.Panes), "pane", "panes") + " picked"
 		}
 		head.show(st.Name, badge, ink, st.On, st.On, says, u)
 		if st.Code != "" {
@@ -519,6 +609,7 @@ func (p *sharingPane) agentPage(id string) spPage {
 		}
 		none.SetOpen(len(all.AgentOffer) == 0, u)
 		notes.sync(all.Sharing.Notes(id), st.On, u)
+		kakels.sync(st, u)
 		first := -1
 		if len(all.AgentOffer) > 0 {
 			first = all.AgentOffer[0].N

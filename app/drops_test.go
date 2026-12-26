@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/marrasen/kakel/internal/testhome"
 )
 
 func TestFilesDroppedOnAShellThatSaidNoFolderAreTyped(t *testing.T) {
@@ -14,7 +16,7 @@ func TestFilesDroppedOnAShellThatSaidNoFolderAreTyped(t *testing.T) {
 }
 
 func TestFilesDroppedOnAShellGoIntoItsFolder(t *testing.T) {
-	here, from := t.TempDir(), t.TempDir()
+	here, from := testhome.Dir(t), testhome.Dir(t)
 	a, sess := localPane(t, saysFolder(here), "/bin/bash")
 	waitFor(t, a, "the shell to say where it is", func() bool {
 		dir, _ := a.terminal("p1").Dir()
@@ -45,7 +47,7 @@ func TestFilesDroppedOnAShellGoIntoItsFolder(t *testing.T) {
 
 func TestFilesDroppedOnAPaneOnAWindowAreCopiedThereAndTyped(t *testing.T) {
 	a, b := connectedWindows(t)
-	src := filepath.Join(t.TempDir(), "report.txt")
+	src := filepath.Join(testhome.Dir(t), "report.txt")
 	if err := os.WriteFile(src, []byte("far"), 0o600); err != nil {
 		t.Fatal(err)
 	}

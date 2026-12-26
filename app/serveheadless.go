@@ -21,6 +21,17 @@ import (
 // the keys -allow names let in. With no key let in yet it hands out a one-time claim. It prints how to connect.
 func (a *app) serveAsAsked() error {
 	o := a.opts.serve
+	if a.opts.networkJoin != "" {
+		if err := a.joinNetworkHeadless(a.opts.networkJoin); err != nil {
+			return err
+		}
+	}
+	if err := a.serveHub(); err != nil {
+		return err
+	}
+	// Shown once the network is read: a joining kakel waits to be
+	// approved first.
+	a.showAsAsked(o.show, time.Now())
 	_, allowedAt, err := a.servePaths()
 	if err != nil {
 		return err
@@ -37,13 +48,31 @@ func (a *app) serveAsAsked() error {
 			in.Relay, in.Pick = true, RelayPick{ID: r.ID}
 		}
 	}
+	if !in.Relay && in.NoPort && a.net.m != nil {
+		// In a network, or joining one: the kakels reach it through the
+		// network relay, and no other way in is needed. Joining, it
+		// serves once it is approved.
+		if !a.netServes() {
+			a.net.serveWhenIn = true
+			return nil
+		}
+		return a.serveNetworkOnly()
+	}
+	if !in.Relay && in.NoPort && o.hub != 0 {
+		// Its hub waits to be claimed, which makes this kakel one of
+		// yours: it serves its network then.
+		a.net.serveWhenIn = true
+		return nil
+	}
 	if !in.Relay && in.NoPort {
-		return errors.New("kakel -serve needs a relay: give -relay with the relay's URL, or -port to listen on a port")
+		return errors.New("kakel -serve needs a relay: give -relay with the relay's URL, -port to listen on a port, or -hub to run your network's hub")
 	}
 	allowed, err := serve.LoadAllowed(allowedAt)
 	if err != nil {
 		return err
 	}
+	// The kakels of its network are let in by the roster.
+	allowed = allowed.Plus(a.netAllowed())
 	claim := ""
 	if allowed.Len() == 0 {
 		if !in.Relay {
@@ -61,6 +90,19 @@ func (a *app) serveAsAsked() error {
 		return a.stopWith
 	}
 	return a.sayServed(claim)
+}
+
+// serveNetworkOnly turns Everything on for the kakels of the network
+// alone, as kakel -serve does in a network with no relay or port named:
+// the roster lets them in, with no key to add first.
+func (a *app) serveNetworkOnly() error {
+	if err := a.startServing(StartServing{NoPort: true}); err != nil {
+		return err
+	}
+	if a.stopWith != nil {
+		return a.stopWith
+	}
+	return a.sayServed("")
 }
 
 // allowKeyFiles lets the keys in the .pub files in list, split by commas, connect, kept in the allowed keys at
@@ -155,6 +197,14 @@ func (a *app) sayServed(claim string) error {
 		p("  Address:   %s\n", addr)
 	}
 	p("  Host key:  %s\n", serve.Fingerprint(srv.HostKey()))
+	if a.net.way != nil {
+		p("  Network:   %s, to its laptops and desktops, as %s\n", netName(a.net.info), a.net.info.DeviceName)
+		if own := a.net.ports.own.Load(); own != nil {
+			for _, q := range *own {
+				p("  Offers:    %s, at %s\n", q.Name, q.Where())
+			}
+		}
+	}
 	if claim != "" {
 		p("No key may connect yet. The first kakel to connect with this link, or the code, may connect from then on.\n")
 		p("The code then lets nobody else in. Paste the link into Connect to Another kakel.\n")

@@ -36,7 +36,17 @@ func frameLetter(n int) byte { return 'A' + byte(n%10) }
 // Ctrl+C to stop it.
 const waitEnv = "KAKEL_CONPTY_TEST_WAIT"
 
+// The test binary run with this set prints lines until it is stopped.
+const floodEnv = "KAKEL_CONPTY_TEST_FLOOD"
+
 func TestMain(m *testing.M) {
+	if os.Getenv(floodEnv) == "1" {
+		for n := 0; ; n++ {
+			if _, err := fmt.Printf("line %d of a program that never stops printing\n", n); err != nil {
+				return
+			}
+		}
+	}
 	if os.Getenv(animateEnv) == "1" {
 		animate()
 		return
@@ -335,5 +345,136 @@ func TestCtrlCStopsAProgramKakelStartedIgnoringIt(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		_ = proc.Kill()
 		t.Fatal("Ctrl+C did not stop the program")
+	}
+}
+
+// handles is how many handles this process has open.
+func handles(t *testing.T) int {
+	t.Helper()
+	var n uint32
+	count := windows.NewLazySystemDLL("kernel32.dll").NewProc("GetProcessHandleCount")
+	if r, _, err := count.Call(uintptr(windows.CurrentProcess()), uintptr(unsafe.Pointer(&n))); r == 0 {
+		t.Fatal(err)
+	}
+	return int(n)
+}
+
+// Many consoles opened and closed at once, some quiet and some in the
+// middle of their output, beside others that stay open and quiet, all
+// close, end their reads and give back their pipes.
+func TestManyConsolesClose(t *testing.T) {
+	const (
+		workers, each = 6, 20
+		limit         = 30 * time.Second
+	)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// open starts a program in a console and reads it to its end, when
+	// read is closed.
+	open := func(env string) (c *Console, proc *os.Process, started, read chan struct{}, err error) {
+		if c, err = New(80, 24); err != nil {
+			return nil, nil, nil, nil, err
+		}
+		if proc, err = c.Start(exe, []string{exe, "-test.run=^$"}, "", append(os.Environ(), env+"=1")); err != nil {
+			_ = c.Close()
+			return nil, nil, nil, nil, err
+		}
+		started, read = make(chan struct{}), make(chan struct{})
+		go func() {
+			defer close(read)
+			buf := make([]byte, 4096)
+			_, err := c.Read(buf)
+			close(started)
+			for err == nil {
+				_, err = c.Read(buf)
+			}
+		}()
+		return c, proc, started, read, nil
+	}
+	within := func(what string, done <-chan struct{}) error {
+		select {
+		case <-done:
+			return nil
+		case <-time.After(limit):
+			return fmt.Errorf("%s did not end in %v", what, limit)
+		}
+	}
+	// end closes a console as a pane does: the console first, and then
+	// its program, if that did not end with it.
+	end := func(c *Console, proc *os.Process, read <-chan struct{}) error {
+		closed := make(chan struct{})
+		go func() { _ = c.Close(); close(closed) }()
+		err := within("a console's close", closed)
+		_ = proc.Kill()
+		_, _ = proc.Wait()
+		if err != nil {
+			return err
+		}
+		return within("the read of a closed console", read)
+	}
+
+	for range 4 {
+		c, proc, started, read, err := open(waitEnv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if err := end(c, proc, read); err != nil {
+				t.Error(err)
+			}
+		}()
+		if err := within("a quiet program's start", started); err != nil {
+			t.Fatal(err)
+		}
+	}
+	round := func() {
+		t.Helper()
+		failed := make(chan error, workers)
+		for w := range workers {
+			go func() {
+				failed <- func() error {
+					for n := range each {
+						env := []string{floodEnv, waitEnv}[(w+n)%2]
+						c, proc, started, read, err := open(env)
+						if err != nil {
+							return err
+						}
+						// Some close before they have printed anything.
+						if n%4 != 3 {
+							if err := within("a program's start", started); err != nil {
+								_ = end(c, proc, read)
+								return err
+							}
+						}
+						if err := end(c, proc, read); err != nil {
+							return err
+						}
+					}
+					return nil
+				}()
+			}()
+		}
+		for range workers {
+			if err := <-failed; err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// Go keeps the threads it starts, and each holds some handles. The
+	// first round starts them, so the second shows what consoles leave.
+	round()
+	before := handles(t)
+	round()
+	// One handle left open by each console would be past this.
+	const spare = workers * each / 2
+	after := handles(t)
+	for deadline := time.Now().Add(limit); after > before+spare && time.Now().Before(deadline); after = handles(t) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Logf("%d handles before and %d after %d consoles", before, after, workers*each)
+	if after > before+spare {
+		t.Fatalf("%d handles are open after the consoles closed, and %d were before", after, before)
 	}
 }

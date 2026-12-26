@@ -21,6 +21,7 @@ import (
 
 	"github.com/marrasen/kakel/guestconn"
 	"github.com/marrasen/kakel/guestview"
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/relay"
 	"github.com/marrasen/kakel/settings"
 )
@@ -54,7 +55,7 @@ func TestASharesFolderWorksAfterAReconnect(t *testing.T) {
 	r := newJoinRig(t)
 	files := newFakeFiles(t)
 	r.a.files = files
-	dir := filepath.Join(t.TempDir(), "Reports")
+	dir := filepath.Join(testhome.Dir(t), "Reports")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -581,7 +582,7 @@ func TestASharesFolderIsSavedInALayout(t *testing.T) {
 	r.withWindows()
 	files := newFakeFiles(t)
 	r.a.files = files
-	dir := filepath.Join(t.TempDir(), "Reports")
+	dir := filepath.Join(testhome.Dir(t), "Reports")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -620,7 +621,7 @@ func TestASharesFolderKeepsItsOwnSettings(t *testing.T) {
 	r := newJoinRig(t)
 	files := newFakeFiles(t)
 	r.a.files = files
-	dir := filepath.Join(t.TempDir(), "Reports")
+	dir := filepath.Join(testhome.Dir(t), "Reports")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}

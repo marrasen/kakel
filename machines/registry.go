@@ -116,6 +116,9 @@ type Registry struct {
 	quick map[ID]quick
 	gone  map[ID]string
 	far   map[ID]string
+	// kakels are the kakels of the user's network, by their IDs here
+	// (NetID), with their names.
+	kakels map[ID]string
 	// hops are the connections to jump hosts made only to go through,
 	// users how many connections go through each connection, and routes
 	// the route each connection was reached by.
@@ -129,7 +132,7 @@ type Registry struct {
 func New(book func() *remote.Book) *Registry {
 	return &Registry{
 		book: book, all: map[ID]*Machine{},
-		quick: map[ID]quick{}, gone: map[ID]string{}, far: map[ID]string{},
+		quick: map[ID]quick{}, gone: map[ID]string{}, far: map[ID]string{}, kakels: map[ID]string{},
 		hops: map[ID]*remote.Conn{}, users: map[*remote.Conn]int{}, routes: map[*remote.Conn]string{},
 	}
 }
@@ -183,6 +186,8 @@ func (r *Registry) Name(id ID) string {
 	switch {
 	case id == Local:
 		return "this computer"
+	case r.kakels[id] != "":
+		return r.kakels[id]
 	case r.quick[id].target != "":
 		// A window through a relay by its code, and not the relay's
 		// secret.
@@ -196,6 +201,10 @@ func (r *Registry) Name(id ID) string {
 	// A saved server removed since, still named in something open.
 	if name := r.gone[id]; name != "" {
 		return name
+	}
+	if d, ok := id.NetDevice(); ok {
+		// Never its whole ID: the words for a kakel whose name nobody knows.
+		return "kakel " + d[:min(len(d), 8)]
 	}
 	return string(id)
 }
@@ -223,7 +232,7 @@ func (r *Registry) Find(name string) (ID, bool) {
 	switch {
 	case name == "" || strings.EqualFold(name, "this computer"):
 		return Local, true
-	case r.IsQuick(id), r.Get(id).Conn != nil, r.Get(id).Window != nil:
+	case r.IsQuick(id), r.Get(id).Conn != nil, r.Get(id).Window != nil, r.kakels[id] != "":
 		return id, true
 	}
 	if b := r.book(); b != nil {
@@ -241,7 +250,62 @@ func (r *Registry) Find(name string) (ID, bool) {
 			return id, true
 		}
 	}
+	// A kakel of the network by its name last: a kakel picks its own
+	// name, so it never stands in for a saved server or a quick
+	// connection, and two kakels of one name are neither.
+	found, n := Local, 0
+	for id, kn := range r.kakels {
+		if strings.EqualFold(kn, name) {
+			found, n = id, n+1
+		}
+	}
+	if n == 1 {
+		return found, true
+	}
 	return Local, false
+}
+
+// netPrefix starts the ID of a kakel of the user's network, before its
+// device ID.
+const netPrefix = "net:"
+
+// NetID is the ID of the kakel of the user's network with device ID
+// device.
+func NetID(device string) ID { return ID(netPrefix + device) }
+
+// NetDevice is the device ID of the kakel of the network whose ID id is,
+// and false for any other machine: a machine far behind it, as one it
+// shows, is not the kakel.
+func (id ID) NetDevice() (string, bool) {
+	d, ok := strings.CutPrefix(string(id), netPrefix)
+	return d, ok && d != "" && !strings.Contains(d, sep)
+}
+
+// IsNetKakel reports whether id is the ID of a kakel of the user's
+// network, known to a registry or not.
+func (id ID) IsNetKakel() bool {
+	_, ok := id.NetDevice()
+	return ok
+}
+
+// SetKakels notes the kakels of the user's network, by device ID, with
+// their names, in place of those before. Never saved in the server list:
+// the roster says who they are.
+func (r *Registry) SetKakels(names map[string]string) {
+	// What one was called is kept, for what still names it once it is gone.
+	maps.Copy(r.gone, r.kakels)
+	clear(r.kakels)
+	for d, n := range names {
+		r.kakels[NetID(d)] = n
+		delete(r.gone, NetID(d))
+	}
+}
+
+// IsKakel reports whether id is a kakel of the user's network that the
+// registry knows of.
+func (r *Registry) IsKakel(id ID) bool {
+	_, ok := r.kakels[id]
+	return ok
 }
 
 // NewQuick notes a quick connection to target, and returns its ID: the
@@ -303,7 +367,7 @@ func (r *Registry) Saved(id ID) (remote.Host, bool) {
 // IsWindow reports whether machine id is a kakel window: one connected
 // to, a saved one, or a quick one.
 func (r *Registry) IsWindow(id ID) bool {
-	if r.Get(id).Window != nil || r.quick[id].window {
+	if r.Get(id).Window != nil || r.quick[id].window || r.kakels[id] != "" {
 		return true
 	}
 	h, ok := r.Saved(id)
@@ -325,6 +389,11 @@ func (r *Registry) Infos() []Info {
 		for _, h := range b.Hosts() {
 			out = append(out, Info{ID: ID(h.ID), Name: h.Name, Window: h.Window})
 		}
+		// The machines the kakels of the network show, listed under
+		// their cards.
+		for _, h := range b.Shown() {
+			out = append(out, Info{ID: ID(h.ID), Name: h.Name})
+		}
 	}
 	for id, q := range r.quick {
 		// Shown by its code, for a window through a relay, and never
@@ -334,6 +403,9 @@ func (r *Registry) Infos() []Info {
 	}
 	for id, name := range r.far {
 		out = append(out, Info{ID: id, Name: name})
+	}
+	for id, name := range r.kakels {
+		out = append(out, Info{ID: id, Name: name, Window: true})
 	}
 	for id, name := range r.gone {
 		if !slices.ContainsFunc(out, func(m Info) bool { return m.ID == id }) {
@@ -345,6 +417,9 @@ func (r *Registry) Infos() []Info {
 		if m := r.all[out[i].ID]; m != nil && m.Conn != nil {
 			out[i].Since, out[i].RTT, out[i].Silent = m.Since, m.RTT, m.Silent
 			out[i].Traffic = m.Traffic
+			out[i].Carries = r.users[m.Conn]
+		} else if h := r.hops[out[i].ID]; h != nil && !h.Closed() {
+			out[i].HopOnly, out[i].Carries = true, r.users[h]
 		}
 	}
 	return out

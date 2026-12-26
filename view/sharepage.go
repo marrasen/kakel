@@ -136,7 +136,7 @@ func (p *sharingPane) sharePage(id string) spPage {
 	// Through shows only where there is a choice: a saved server to
 	// reach the relay through.
 	viaFold := widget.NewFold(under(settingRow("Through", throughSays, via), belowPad), len(viaIDs) > 1)
-	noRelays := faintLabel("Add a relay under Set up › Relays first.")
+	noRelays := faintLabel(noRelaysSays(p.st.Network.In))
 	// Each control the user changes waits for the app to have the change
 	// before a state sets it again: see [edits].
 	relayHeld, pickHeld, viaHeld, reachHeld, portHeld := p.edits.hold(), p.edits.hold(), p.edits.hold(), p.edits.hold(), p.edits.hold()
@@ -370,6 +370,7 @@ func (p *sharingPane) sharePage(id string) spPage {
 			relayPick.SetItems(widget.Labels(relayLabels(relays)...))
 		}
 		relayMore.SetOpen(onRelay && len(relays) > 0, u)
+		noRelays.Text = noRelaysSays(st.Network.In)
 		noRelaysMore.SetOpen(len(relays) == 0, u)
 		viaIDs = p.w.syncThrough(via, viaIDs, machines.ID(sh.Where.RelayVia), u)
 		viaFold.SetOpen(len(viaIDs) > 1, u)
@@ -443,7 +444,7 @@ func (p *sharingPane) sharePage(id string) spPage {
 // What This computer, An agent on this computer and Through say on a
 // page, and the choices of where a port is reached from.
 const (
-	hereSays     = "Only an agent on this computer, through kakel -mcp. Nobody on the network can reach it."
+	hereSays     = "An agent, through kakel -mcp: on this computer, and on the kakels of your network you tick."
 	agentWhoSays = "Reads and types in the panes you pick, with a code of its own. Goes with This computer."
 	throughSays  = "The saved server that reaches the relay, for a network that cannot reach it."
 )
@@ -798,6 +799,20 @@ func boolIndex(b bool) int {
 	return 0
 }
 
+// hubNoLink says that a network's hub makes no links, for one who has a
+// hub and no relay (WORDING.md, "Hub and relay").
+const hubNoLink = "A link needs a relay: your hub is for your own computers and phones, and a browser can't reach it."
+
+// noRelaysSays is the line under A relay while the relay list is empty:
+// in a network, first that the hub can't stand in for a relay.
+func noRelaysSays(inNetwork bool) string {
+	const add = "Add a relay under Set up › Relays first."
+	if inNetwork {
+		return hubNoLink + " " + add
+	}
+	return add
+}
+
 // newLinkWhy says what New Link does, or why it cannot yet.
 func newLinkWhy(sh app.ShareState) string {
 	switch {
@@ -866,6 +881,10 @@ func onSays(parts []string) string {
 	return words.UpperFirst(strings.Join(parts, " · "))
 }
 
+// atStartWords say what the answer to "When kakel starts" is about. Ask has nothing
+// to ask where only the network's own computers come in (app serveAgain).
+const atStartWords = "If " + settings.EverythingShare + " was on as kakel last closed. With Ask, it turns on without a question where only your network's computers can come in."
+
 // remotePage is remote access's page: the Everything share, as remote
 // access always was.
 func (p *sharingPane) remotePage() spPage {
@@ -900,6 +919,7 @@ func (p *sharingPane) remotePage() spPage {
 		return app.SetServeDefaults{Port: n, Anywhere: i == 1}
 	})
 	relays := newRelayPicker(s.Relays, s.RelayID, s.RelayVia)
+	relays.inNetwork = p.st.Network.In
 	relaysAre := relaysShown(s.Relays, s.RelayID, s.RelayVia)
 	via, viaIDs := p.w.throughPicker(s.RelayVia)
 	via.Label = "Through"
@@ -1027,7 +1047,7 @@ func (p *sharingPane) remotePage() spPage {
 	tunnels := widget.NewSwitch("")
 	tunnels.OnChange = counted(&p.edits, func(v bool, u *gunim.UI) gunim.Intent { return app.SetTunnelsConnect{On: v} })
 	options := section("Options", "",
-		settingRow("When kakel starts", "If "+settings.EverythingShare+" was on as kakel last closed.", atStart),
+		settingRow("When kakel starts", atStartWords, atStart),
 		settingRow("Tunnels may connect servers", "A tunnel may connect a saved server that is not connected yet, when that needs nothing asked here.", tunnels))
 
 	offAll.Small = true
@@ -1037,6 +1057,7 @@ func (p *sharingPane) remotePage() spPage {
 	col.Cross = widget.CrossStretch
 	return spPage{node: col, sync: func(st app.State, u *gunim.UI) {
 		s := st.Serving
+		relays.inNetwork = st.Network.In
 		setOn(on, s.On, u)
 		if now := relaysShown(s.Relays, s.RelayID, s.RelayVia); now != relaysAre {
 			// Set again only when the list or the pick changed, so a

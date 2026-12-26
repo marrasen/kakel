@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/relay"
 	"github.com/marrasen/kakel/settings"
 )
@@ -24,7 +25,7 @@ func testRelay(t *testing.T) string {
 
 func TestAWindowIsServedThroughARelay(t *testing.T) {
 	a, _ := agentApp(t)
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	a.serving.hostKey, a.serving.allowed = filepath.Join(dir, "host_key"), filepath.Join(dir, "authorized_keys")
 	clientOf(t, a)
 	if err := a.stopServing(); err != nil {
@@ -64,7 +65,7 @@ func TestServingNowhereIsRefused(t *testing.T) {
 
 func TestAWindowConnectsThroughARelay(t *testing.T) {
 	a, _ := agentApp(t)
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	a.serving.hostKey, a.serving.allowed = filepath.Join(dir, "host_key"), filepath.Join(dir, "authorized_keys")
 	b, keyFile := clientOf(t, a)
 	if err := a.stopServing(); err != nil {
@@ -139,14 +140,14 @@ func TestTheProxyForRelaysIsCheckedAndKept(t *testing.T) {
 // is the Everything share now, and turns on again just as it was.
 func TestEverythingServesAsRemoteAccessDid(t *testing.T) {
 	a, _ := agentApp(t)
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	a.serving.hostKey, a.serving.allowed = filepath.Join(dir, "host_key"), filepath.Join(dir, "authorized_keys")
 	clientOf(t, a)
 	if err := a.stopServing(); err != nil {
 		t.Fatal(err)
 	}
 	url := testRelay(t)
-	path := filepath.Join(t.TempDir(), "settings.json")
+	path := filepath.Join(testhome.Dir(t), "settings.json")
 	old := `{"version": 1, "servePort": 2300, "serveReach": "anywhere", "serveOn": true,
 		"relay": {"url": "` + url + `", "on": true, "noPort": true}}`
 	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
@@ -193,7 +194,7 @@ func TestEverythingServesAsRemoteAccessDid(t *testing.T) {
 // typed, and offers that relay again next time.
 func TestAWindowConnectsThroughARelayOnTheList(t *testing.T) {
 	a, _ := agentApp(t)
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	a.serving.hostKey, a.serving.allowed = filepath.Join(dir, "host_key"), filepath.Join(dir, "authorized_keys")
 	b, keyFile := clientOf(t, a)
 	b.settings = mustSettings(t)
@@ -232,7 +233,7 @@ func TestAWindowConnectsThroughARelayOnTheList(t *testing.T) {
 // relay the next time it turns on.
 func TestConnectingLeavesARelaysThroughAlone(t *testing.T) {
 	a, _ := agentApp(t)
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	a.serving.hostKey, a.serving.allowed = filepath.Join(dir, "host_key"), filepath.Join(dir, "authorized_keys")
 	b, keyFile := clientOf(t, a)
 	b.settings = mustSettings(t)

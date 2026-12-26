@@ -178,6 +178,13 @@ func (a *app) machineNow(name, id string) (machines.ID, error) {
 			}
 		}
 		return a.machines.NewQuick(name, false), nil
+	case machines.ID(id).IsNetKakel():
+		// A kakel of the network, as one moved in from the server list
+		// keeps its tunnels under (#360).
+		if !a.machines.IsKakel(machines.ID(id)) {
+			return "", fmt.Errorf("%s is not in your network now", name)
+		}
+		return machines.ID(id), nil
 	case a.book == nil:
 		return "", fmt.Errorf("the server list could not be read, so %s cannot be found", name)
 	}

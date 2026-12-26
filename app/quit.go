@@ -1,6 +1,7 @@
 package app
 
 import (
+	"crypto/ed25519"
 	"slices"
 	"strings"
 	"sync"
@@ -10,6 +11,7 @@ import (
 	"github.com/marrasen/gunim/geom"
 	"github.com/marrasen/kakel/jobs"
 	"github.com/marrasen/kakel/machines"
+	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/settings"
 	"github.com/marrasen/kakel/words"
 )
@@ -34,14 +36,24 @@ func (a *app) askToLeave(verb string, no func()) {
 		return
 	}
 	open := a.whatIsOpen()
-	if len(open) == 0 {
+	hub := ""
+	if verb == "Exit" {
+		// A restart for an update takes the hub away for some seconds
+		// only: it says goodbye, and the others try again at once.
+		hub = a.hubLeaving()
+	}
+	if len(open) == 0 && hub == "" {
 		a.exitNow()
 		return
+	}
+	text := hub
+	if len(open) > 0 {
+		text = strings.TrimSpace(text + " Still open: " + listOf(open) + ".")
 	}
 	a.leaving = true
 	go func() {
 		_, err := a.ask(a.ctx, Ask{
-			Title: verb + " kakel?", Text: "Still open: " + listOf(open) + ".",
+			Title: verb + " kakel?", Text: text,
 			Yes: verb, Danger: true,
 		})
 		a.events <- func() {
@@ -75,6 +87,9 @@ func (a *app) leave() {
 	// Read before the tries stop
 	a.endErr = a.keepReconnect()
 	a.gone = true
+	a.saysWaiting()
+	// The hub says goodbye, so the others try again at once.
+	a.hubClose()
 	a.letHeldGo()
 	a.stopRejoins()
 	a.closeLauncher()
@@ -83,6 +98,8 @@ func (a *app) leave() {
 	a.closeJoined()
 	a.keepPlaces()
 	a.flushRecords()
+	// What syncing keeps here is on the disk before kakel goes.
+	a.sync.writes.wg.Wait()
 	for _, w := range a.wins {
 		if !w.gone {
 			w.c.Leave()
@@ -94,6 +111,7 @@ func (a *app) leave() {
 func (a *app) closeAll() {
 	if !a.gone {
 		a.endErr = a.keepReconnect()
+		a.saysWaiting()
 	}
 	// The holder keeps its shells: kakel lets go of them, and does not end them
 	a.letHeldGo()
@@ -102,6 +120,7 @@ func (a *app) closeAll() {
 		a.remove(a.st.Panes[0].ID)
 	}
 	a.hangUp()
+	a.hubClose()
 }
 
 // hangUpWait is the longest the program waits, on its way out, for its
@@ -112,6 +131,12 @@ const hangUpWait = 2 * time.Second
 // other windows, so each far end hears goodbye rather than a socket that
 // went. It waits hangUpWait at most.
 func (a *app) hangUp() {
+	// The kakels online now were seen now: kept, so "last seen" says so
+	// after kakel starts again.
+	a.netSeenNow()
+	// Last, the hubs hear goodbye, so the others see this computer go offline
+	// at once, also as it is switched off.
+	defer a.netGoodbye()
 	// Agent shares stay on in the settings: on as kakel starts again.
 	a.leaveAgents()
 	var closers []func() error
@@ -142,6 +167,17 @@ func (a *app) hangUp() {
 	select {
 	case <-done:
 	case <-time.After(hangUpWait):
+	}
+}
+
+// netGoodbye closes this kakel's connections to the hubs, saying goodbye.
+// Without it a hub would see this computer online until it had been silent
+// for 30 seconds.
+func (a *app) netGoodbye() {
+	if m := a.net.m; m != nil {
+		if k := m.KeysNow(); k.Device != nil {
+			netmember.HubPool().CloseKey(k.Device.Public().(ed25519.PublicKey))
+		}
 	}
 }
 
@@ -221,7 +257,7 @@ func listOf(what []string) string {
 // it was before.
 func (a *app) keepPlaces() {
 	kept := map[bool]bool{}
-	for _, w := range append([]*ownWin{a.cur}, a.liveWins()...) {
+	for _, w := range append([]*ownWin{a.cur}, a.shownWins()...) {
 		if w == nil || w.gone || kept[a.filesWin(w)] {
 			continue
 		}
@@ -233,7 +269,8 @@ func (a *app) keepPlaces() {
 // keepPlaceOf keeps where w is: for the next file manager window when
 // w is one, and else for the next window opened with none open.
 func (a *app) keepPlaceOf(w *ownWin) {
-	if a.settings == nil || w == nil {
+	if a.settings == nil || w == nil || w.hidden {
+		// Never shown, it is nowhere the user put it
 		return
 	}
 	place, ok := a.placeOf(w)
@@ -310,7 +347,7 @@ func (a *app) filesPlace() *driver.Placement {
 	}
 	for moved := true; moved; {
 		moved = false
-		for _, w := range a.liveWins() {
+		for _, w := range a.shownWins() {
 			o, ok := a.placement(w)
 			if d := o.Bounds.Min.Sub(p.Bounds.Min); ok && !o.Maximized && abs32(d.X) < cascade/2 && abs32(d.Y) < cascade/2 {
 				p.Bounds = p.Bounds.Add(geom.Pt(cascade, cascade))

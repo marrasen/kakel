@@ -197,7 +197,7 @@ func (a *app) updated(r install.Release) {
 		a.offerRestart(exe, "kakel "+r.Version+" is ready", "It starts the next time kakel does.")
 		return
 	}
-	if len(a.liveWins()) == 0 && a.inTray() && a.traySet.Notify != nil {
+	if len(a.shownWins()) == 0 && a.inTray() && a.traySet.Notify != nil {
 		// No window shows the notice, which waits for the next one: the
 		// tray tells meanwhile.
 		_ = a.traySet.Notify("kakel "+r.Version+" is ready", "Open a window to restart now, or it starts the next time kakel does.")

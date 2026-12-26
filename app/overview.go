@@ -24,6 +24,8 @@ import (
 // OverWindow is one of kakel's windows as All Panes shows it.
 type OverWindow struct {
 	ID int
+	// Name is what the window is called.
+	Name WindowName
 	// Tabs are what it shows and each pane behind, as OverTabs says, and
 	// Front the group of what shows.
 	Tabs  []OverTab
@@ -167,8 +169,9 @@ func (a *app) overviewOpen() bool {
 // overview returns every window as All Panes shows it, oldest first.
 func (a *app) overview() []OverWindow {
 	var out []OverWindow
-	for _, w := range a.liveWins() {
-		ow := OverWindow{ID: w.id, Stage: w.stage.Size(), StageAt: w.stage, Size: w.size, TabsAt: w.tabsAt}
+	names := a.windowNames()
+	for _, w := range a.shownWins() {
+		ow := OverWindow{ID: w.id, Name: names[w.id], Stage: w.stage.Size(), StageAt: w.stage, Size: w.size, TabsAt: w.tabsAt}
 		ow.Tabs = OverTabs(&a.layout, w.id)
 		if len(ow.Tabs) > 0 {
 			ow.Front = ow.Tabs[0].Group
@@ -313,7 +316,7 @@ func (a *app) toggleOverview() {
 			a.publishOverview()
 			c.ToFront()
 			// The windows step aside as their cards come out of them.
-			a.over.faded = a.liveWins()
+			a.over.faded = a.shownWins()
 			for _, w := range a.over.faded {
 				w.c.Fade(true)
 			}
@@ -457,7 +460,7 @@ func (a *app) overviewGone() {
 		raise = a.cur
 	}
 	if raise != nil && !raise.gone && !a.gone {
-		raise.c.ToFront()
+		a.raise(raise)
 	}
 }
 

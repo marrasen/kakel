@@ -53,6 +53,9 @@ func (a *app) handleServers(in any) bool {
 		a.st.SettingsTab = in.Tab
 		a.st.SettingsAsked++
 		a.showSettings()
+		if in.Tab == SettingsTabNetwork {
+			a.hubLookAtFirewall(true)
+		}
 	case ShowThemeEditor:
 		a.showThemeEditor()
 	case ToggleServers:
@@ -93,8 +96,8 @@ func (a *app) showServers() {
 // focusRaised gives pane id the keyboard, and brings its window to the
 // front on the screen when that is not the window asking.
 func (a *app) focusRaised(id string) {
-	if w := a.ownerOf(id); w != nil && w != a.cur && !w.gone {
-		w.c.ToFront()
+	if w := a.ownerOf(id); w != nil && (w != a.cur || w.hidden) && !w.gone {
+		a.raise(w)
 	}
 	a.focus(id)
 }
@@ -104,6 +107,10 @@ func (a *app) allPanes() []Pane {
 	out := make([]Pane, 0, len(a.st.Panes))
 	for _, p := range a.st.Panes {
 		p.Window, _ = a.paneWin(p.ID)
+		if w := a.winByID(p.Window); w != nil && w.hidden {
+			// Listed, to be found, with nothing of what is in it (#577)
+			p = hiddenPane(p, a.openerOf(p.ID))
+		}
 		out = append(out, p)
 	}
 	return out

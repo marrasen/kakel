@@ -84,7 +84,9 @@ Machines and connections:
 Agents:
 
 - `agent`: panes shared with an agent: the code, the port, and what
-  may be asked.
+  may be asked. An agent on another kakel is passed on from there:
+  `agent/far.go`, `serve/agentshare.go` and `app/agentoffer.go`, as
+  `review/remote-agent-plan.md` says.
 - `agentterm`: how an agent reads a terminal and types into it.
 - `agenthost`: the agent programs kakel knows how to set up.
 - `mcp`: shared panes over the Model Context Protocol, on standard

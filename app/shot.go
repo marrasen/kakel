@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image"
 	"image/png"
 	"os"
 	"strings"
@@ -172,7 +173,7 @@ func (a *app) shoot(ctx context.Context, list []steps.Step) error {
 				return err
 			}
 		case steps.Shot:
-			img, err := front().Shot(ctx)
+			img, err := shotOf(ctx, front())
 			if err != nil {
 				return fmt.Errorf("shot:%s: %w", step.Text, err)
 			}
@@ -214,3 +215,17 @@ var startE2E func(*app)
 // clientE2E, set with startE2E, gives the tests' web client to a kakel
 // with none built in, before its shares start.
 var clientE2E func(*app)
+
+// shotOf is c's Shot, asked for again where no frame came in the two seconds
+// that gunim waits: a busy machine that draws without a graphics card can
+// take longer. A window that draws nothing for ten times that has failed.
+func shotOf(ctx context.Context, c interface {
+	Shot(ctx context.Context) (*image.RGBA, error)
+}) (img *image.RGBA, err error) {
+	for range 10 {
+		if img, err = c.Shot(ctx); err == nil || ctx.Err() != nil || errors.Is(err, gunim.ErrNoPixels) {
+			break
+		}
+	}
+	return img, err
+}

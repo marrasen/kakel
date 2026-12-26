@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/marrasen/kakel/internal/testhome"
+	"github.com/marrasen/kakel/internal/testport"
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/screen"
 
@@ -45,7 +48,7 @@ func servedAppWith(t *testing.T, before func(a *app)) (a *app, win *serve.Window
 	if before != nil {
 		before(a)
 	}
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -59,7 +62,9 @@ func servedAppWith(t *testing.T, before func(a *app)) (a *app, win *serve.Window
 	if err := os.WriteFile(a.serving.allowed, []byte(line), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	a.handle(StartServing{Port: "0"})
+	// Tests stop serving and serve again on the same port, so it is one the
+	// system hands out to nobody by itself meanwhile.
+	a.handle(StartServing{Port: strconv.Itoa(testport.TCP(t))})
 	if !a.st.Serving.On {
 		t.Fatalf("asked to serve, the window says %+v, notices %+v", a.st.Serving, a.st.Notices)
 	}
@@ -265,7 +270,7 @@ func pumpBoth(t *testing.T, a, b *app, what string, ok func() bool) {
 // to connect to it.
 func clientOf(t *testing.T, a *app) (b *app, keyFile string) {
 	t.Helper()
-	keyFile = filepath.Join(t.TempDir(), "id_ed25519")
+	keyFile = filepath.Join(testhome.Dir(t), "id_ed25519")
 	writeKey(t, keyFile)
 	pub, err := os.ReadFile(keyFile + ".pub")
 	if err != nil {
@@ -278,7 +283,7 @@ func clientOf(t *testing.T, a *app) (b *app, keyFile string) {
 	if err := a.stopServing(); err != nil {
 		t.Fatal(err)
 	}
-	a.handle(StartServing{Port: "0"})
+	a.handle(StartServing{Port: strconv.Itoa(testport.TCP(t))})
 	w := gunimtest.New(t, geom.Sz(400, 300), nil)
 	b = newApp(w.Client(), screen.NewShells())
 	b.ctx = t.Context()
@@ -295,7 +300,7 @@ func clientOf(t *testing.T, a *app) (b *app, keyFile string) {
 
 func TestAWindowConnectsToAServedOne(t *testing.T) {
 	a, _ := agentApp(t)
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	a.serving.hostKey, a.serving.allowed = filepath.Join(dir, "host_key"), filepath.Join(dir, "authorized_keys")
 	b, keyFile := clientOf(t, a)
 	addr := a.st.Serving.Addr
@@ -345,10 +350,10 @@ func TestAWindowConnectsToAServedOne(t *testing.T) {
 
 func TestASavedWindowIsConnectedToAsOne(t *testing.T) {
 	a, _ := agentApp(t)
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	a.serving.hostKey, a.serving.allowed = filepath.Join(dir, "host_key"), filepath.Join(dir, "authorized_keys")
 	b, keyFile := clientOf(t, a)
-	book, err := remote.LoadBook(filepath.Join(t.TempDir(), "servers.json"))
+	book, err := remote.LoadBook(filepath.Join(testhome.Dir(t), "servers.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -393,7 +398,7 @@ func TestOneServedWindowIsDisconnectedFromItsRow(t *testing.T) {
 // the answer given, Not Now as never and Serve as always.
 func TestServeAgainRemembersTheChoice(t *testing.T) {
 	a := fontApp(t)
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	a.serving.hostKey, a.serving.allowed = filepath.Join(dir, "host_key"), filepath.Join(dir, "authorized_keys")
 	a.st.Serving.Port = 0
 	if err := a.settings.PutServeOn(true); err != nil {
@@ -437,7 +442,7 @@ func TestServeAgainRemembersTheChoice(t *testing.T) {
 // in the pane it had, rather than opening another.
 func TestAPaneOnAServedWindowStartsAgainThere(t *testing.T) {
 	a, _ := agentApp(t)
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	a.serving.hostKey, a.serving.allowed = filepath.Join(dir, "host_key"), filepath.Join(dir, "authorized_keys")
 	b, keyFile := clientOf(t, a)
 	addr := a.st.Serving.Addr
@@ -465,7 +470,7 @@ func TestAPaneOnAServedWindowStartsAgainThere(t *testing.T) {
 // shell of its own there, rather than failing.
 func TestAPaneClosedOnTheServedWindowStartsAgainAsAShell(t *testing.T) {
 	a, _ := agentApp(t)
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	a.serving.hostKey, a.serving.allowed = filepath.Join(dir, "host_key"), filepath.Join(dir, "authorized_keys")
 	b, keyFile := clientOf(t, a)
 	addr := a.st.Serving.Addr
@@ -488,14 +493,14 @@ func TestAPaneClosedOnTheServedWindowStartsAgainAsAShell(t *testing.T) {
 // as one, not SSH to the port it serves on.
 func TestASavedWindowsAddressTypedIsThatWindow(t *testing.T) {
 	a, _ := agentApp(t)
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	a.serving.hostKey, a.serving.allowed = filepath.Join(dir, "host_key"), filepath.Join(dir, "authorized_keys")
 	b, keyFile := clientOf(t, a)
 	host, port, err := net.SplitHostPort(a.st.Serving.Addr)
 	if err != nil {
 		t.Fatal(err)
 	}
-	book, err := remote.LoadBook(filepath.Join(t.TempDir(), "servers.json"))
+	book, err := remote.LoadBook(filepath.Join(testhome.Dir(t), "servers.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -518,7 +523,7 @@ func TestASavedWindowsAddressTypedIsThatWindow(t *testing.T) {
 // matches however it is spelled.
 func TestASavedWindowIsKnownByItsAddressOnly(t *testing.T) {
 	a := fontApp(t)
-	book, err := remote.LoadBook(filepath.Join(t.TempDir(), "servers.json"))
+	book, err := remote.LoadBook(filepath.Join(testhome.Dir(t), "servers.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -601,14 +606,14 @@ func TestDisconnectingAWindowAlreadyGoneSaysSo(t *testing.T) {
 // no key file typed, is dialled with the key saved for it.
 func TestASavedWindowTypedIsDialledWithItsKey(t *testing.T) {
 	a, _ := agentApp(t)
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	a.serving.hostKey, a.serving.allowed = filepath.Join(dir, "host_key"), filepath.Join(dir, "authorized_keys")
 	b, keyFile := clientOf(t, a)
 	host, port, err := net.SplitHostPort(a.st.Serving.Addr)
 	if err != nil {
 		t.Fatal(err)
 	}
-	book, err := remote.LoadBook(filepath.Join(t.TempDir(), "servers.json"))
+	book, err := remote.LoadBook(filepath.Join(testhome.Dir(t), "servers.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -737,4 +742,69 @@ func TestTheServedWindowSaysHowItStandsAndWhoSetsSizes(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, a, "the pane at its own size", func() bool { return !sized(70, 20)() })
+}
+
+// A connection given up at any moment, also just after it got through, only
+// ends: what closes it runs beside the rest, and may start late.
+func TestAConnectionIsGivenUpAtAnyMoment(t *testing.T) {
+	a, _ := agentApp(t)
+	dir := testhome.Dir(t)
+	a.serving.hostKey, a.serving.allowed = filepath.Join(dir, "host_key"), filepath.Join(dir, "authorized_keys")
+	b, keyFile := clientOf(t, a)
+	in := ConnectWindow{Addr: a.st.Serving.Addr, KeyFile: keyFile}
+	b.handle(in)
+	pumpBoth(t, a, b, "the question about the host key", func() bool { return len(b.st.Asks) > 0 })
+	b.handle(AskAnswered{ID: b.st.Asks[0].ID, Yes: true})
+	pumpBoth(t, a, b, "a terminal on the window", func() bool { return oneShell(b) })
+	id := b.machines.Windows()[0]
+	in.InPlace = true
+	ended := false
+	var failed error
+	letGo := func() {
+		t.Helper()
+		if len(b.machines.Windows()) > 0 {
+			if err := b.disconnectWindow(id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		pumpBoth(t, a, b, "the connection to go", func() bool { return len(b.machines.Windows())+len(b.machines.Dialing()) == 0 })
+	}
+	dial := func() time.Time {
+		t.Helper()
+		ended = false
+		if err := b.reachWindow(in, true, func(err error) { ended, failed = true, err }); err != nil {
+			t.Fatal(err)
+		}
+		return time.Now()
+	}
+	letGo()
+	began := dial()
+	pumpBoth(t, a, b, "the connection", func() bool { return ended })
+	took := time.Since(began)
+	if failed != nil {
+		t.Fatal(failed)
+	}
+	letGo()
+	// Later each time, until well after connecting is done: the moment after it
+	// got through lasts less than 0.1 ms.
+	const times = 200
+	for i := range times {
+		end := dial().Add(2 * took * time.Duration(i+1) / times)
+		// Connecting asks both kakels things, so they go on meanwhile.
+		for time.Now().Before(end) && !ended {
+			select {
+			case f := <-a.events:
+				f()
+			case f := <-b.events:
+				f()
+			default:
+				runtime.Gosched()
+			}
+		}
+		if stop := b.machines.Get(id).Dialing; stop != nil {
+			stop()
+		}
+		pumpBoth(t, a, b, "it to be given up", func() bool { return ended })
+		letGo()
+	}
 }

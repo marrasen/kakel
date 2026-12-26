@@ -11,6 +11,7 @@ import (
 	"github.com/marrasen/gunim/geom"
 	"github.com/marrasen/gunim/gunimtest"
 	"github.com/marrasen/kakel/internal/sessiontest"
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/remote"
 	"github.com/marrasen/kakel/screen"
@@ -25,7 +26,7 @@ func layoutApp(t *testing.T) (*app, machines.ID) {
 	t.Helper()
 	a := newApp(gunimtest.New(t, geom.Sz(400, 300), nil).Client(), screen.NewShells())
 	a.ctx = t.Context()
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	set, err := settings.Load(filepath.Join(dir, "settings.json"))
 	if err != nil {
 		t.Fatal(err)

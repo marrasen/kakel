@@ -540,6 +540,28 @@ func TestPeopleAndTheCodeAreAskedAbout(t *testing.T) {
 	}
 }
 
+// A caller that came by the code is remembered by the key it signed in with,
+// also where the key it comes back to its seat with is here before the user
+// is asked: that one is gone once its kakel closes.
+func TestTheKeyToRememberIsTheOneSignedInWith(t *testing.T) {
+	r := serveShares(t, []Share{{ID: "s1", Code: true, Ask: true}}, Config{})
+	own, _ := aKey(t, "own")
+	w, err := r.dial(t, r.code, "", nil, own)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tab, _ := aKey(t, "tab")
+	if err := w.Keep(tab); err != nil {
+		t.Fatalf("keep a key: %v", err)
+	}
+	a := r.question(t)
+	if k := a.c.KeyToRemember(); k == nil || string(k.Marshal()) != string(own.PublicKey().Marshal()) {
+		t.Error("the key to remember is not the one it signed in with")
+	}
+	a.answer <- true
+	reaches(t, w, "p1")
+}
+
 // A caller that hands over a key comes back with it, to the same scope
 // and not asked again.
 func TestComingBackWithAKeptKey(t *testing.T) {
@@ -1557,26 +1579,33 @@ func TestCodeCountsStayBounded(t *testing.T) {
 // it: its time away running out meanwhile does not end it, and it ends
 // once the caller fails to take it.
 func TestASeatIsHeldForTheCallerPastTheDoor(t *testing.T) {
-	const away = 20 * time.Millisecond
-	r := serveShares(t, []Share{{ID: "s1", AwayFor: away}}, Config{})
-	w, _ := r.link(t, "s1")
-	mine, _ := aKey(t, "tab")
-	if err := w.Keep(mine); err != nil {
-		t.Fatal(err)
-	}
-	_ = w.Close()
-	waitFor(t, "the first to go", func() bool { return len(r.srv.Clients()) == 0 })
-	st, ok := r.srv.claimSeat(door{share: "s1"}, string(mine.PublicKey().Marshal()))
-	if !ok {
-		t.Fatal("the seat was not there to hold")
-	}
-	time.Sleep(5 * away)
-	if n := r.seatCount(); n != 1 {
-		t.Fatalf("the seat ended while held: %d seats", n)
-	}
-	r.srv.unclaimSeat(st)
-	if n := r.seatCount(); n != 0 {
-		t.Errorf("the seat nobody took outlived its time away: %d seats", n)
+	// The seat has to be held before its time away runs out. A computer
+	// that stood still for longer than that gets a new try with more time.
+	for away := 20 * time.Millisecond; ; away *= 5 {
+		r := serveShares(t, []Share{{ID: "s1", AwayFor: away}}, Config{})
+		w, _ := r.link(t, "s1")
+		mine, _ := aKey(t, "tab")
+		if err := w.Keep(mine); err != nil {
+			t.Fatal(err)
+		}
+		_ = w.Close()
+		waitFor(t, "the first to go", func() bool { return len(r.srv.Clients()) == 0 })
+		st, ok := r.srv.claimSeat(door{share: "s1"}, string(mine.PublicKey().Marshal()))
+		if !ok {
+			if away < 2*time.Second {
+				continue
+			}
+			t.Fatalf("the seat was not there to hold, with %s to take it", away)
+		}
+		time.Sleep(2 * away)
+		if n := r.seatCount(); n != 1 {
+			t.Fatalf("the seat ended while held: %d seats", n)
+		}
+		r.srv.unclaimSeat(st)
+		if n := r.seatCount(); n != 0 {
+			t.Errorf("the seat nobody took outlived its time away: %d seats", n)
+		}
+		return
 	}
 }
 

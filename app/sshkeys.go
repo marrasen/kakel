@@ -81,15 +81,19 @@ func (a *app) makeKey(in MakeKey) error {
 				}
 			}
 		}
-		it, err := v.Put(secrets.Item{Name: filepath.Base(at), Kind: secrets.Passphrase, File: at}, pass)
+		// The file first: a settling that finds the passphrase makes it an
+		// SSH key that syncs where syncing is on, and only once the file is
+		// there (#475).
+		key, err := remote.MakeKey(at, strings.TrimSpace(in.Comment), pass)
 		if err != nil {
 			return err
 		}
-		key, err := remote.MakeKey(at, strings.TrimSpace(in.Comment), pass)
-		if err != nil {
-			return errors.Join(err, v.Remove(it.ID))
+		if _, err := v.Put(secrets.Item{Name: filepath.Base(at), Kind: secrets.Passphrase, File: at}, pass); err != nil {
+			// Nobody could open a key whose passphrase isn't kept.
+			return errors.Join(err, os.Remove(at), os.Remove(key.Pub))
 		}
 		a.keyWritten(key, true)
+		a.secretsEdited()
 		return nil
 	})
 	return nil

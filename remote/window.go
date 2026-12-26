@@ -81,6 +81,12 @@ type Reach struct {
 	// its turn comes, so a user whose key signs in never makes one.
 	Own func() (ssh.Signer, error)
 
+	// Device, when set, reaches a kakel of the user's own network: it
+	// signs in with this kakel's device key and nothing else, and the
+	// other must show the host key the roster pins for it. Nothing is
+	// asked and known_hosts is not read.
+	Device *DeviceSignIn
+
 	// Claim, when set, is a one-time claim, given as a password after a key a kakel with no key let in yet accepts:
 	// that kakel keeps the key, and lets it in from then on.
 	Claim string
@@ -104,6 +110,46 @@ type BackSeat struct {
 	// where it did. Otherwise, as for Connect to the host's remote
 	// access, a seat that is gone is passed over.
 	Again bool
+}
+
+// DeviceSignIn is how a kakel signs in to another of its network.
+type DeviceSignIn struct {
+	// Key is this kakel's device key.
+	Key ssh.Signer
+	// HostKey is the network host key the roster lists for the other.
+	HostKey ssh.PublicKey
+	// Direct are the addresses on the LAN the other said it listens on,
+	// as host:port. Each is tried straight away, and the stream Through
+	// gives after HeadStart; the first to sign in wins, and the others
+	// are closed. An address is only a hint: the host key decides, and
+	// one that answers with another key is dropped and said to Wrong.
+	Direct []string
+	// HeadStart is how long the LAN has before the relay is tried too.
+	// Zero is DirectHeadStart.
+	HeadStart time.Duration
+	// Went, when set, hears the way that won: the LAN address, or ""
+	// for Through.
+	Went func(direct string)
+}
+
+// DirectHeadStart is how long the LAN addresses of a kakel are tried
+// before its relay is tried too.
+const DirectHeadStart = 250 * time.Millisecond
+
+// DirectAgain is how long after a LAN address of a kakel failed it is
+// tried again, while the relay is still trying.
+var DirectAgain = 500 * time.Millisecond
+
+// ErrWrongHostKey says a kakel of the network showed a host key the
+// roster does not list for it.
+var ErrWrongHostKey = errors.New("it showed a host key the network's roster does not list for it: something stands between the two kakels, or the roster here is old")
+
+// check is the host key check for the kakel the roster pins.
+func (d *DeviceSignIn) check(_ string, _ net.Addr, key ssh.PublicKey) error {
+	if d.HostKey == nil || string(key.Marshal()) != string(d.HostKey.Marshal()) {
+		return ErrWrongHostKey
+	}
+	return nil
 }
 
 // ErrSeatGone says the seat a one-time link gave is gone, and the link
@@ -207,6 +253,9 @@ func (r Reach) reach(ctx context.Context) (win *serve.Window, err error) {
 	if r.Link != nil {
 		return r.reachByLink(ctx)
 	}
+	if r.Device != nil {
+		return r.reachDevice(ctx)
+	}
 
 	r.say(stepKeys)
 	a, err := r.climb(ctx)
@@ -287,6 +336,181 @@ func (r Reach) reachByLink(ctx context.Context) (*serve.Window, error) {
 	}
 	r.say(stepConnected)
 	return win, nil
+}
+
+// reachDevice signs in to a kakel of the network: the device key, and
+// the host key the roster pins. With LAN addresses to try, it races
+// them against the relay (see DeviceSignIn.Direct).
+func (r Reach) reachDevice(ctx context.Context) (*serve.Window, error) {
+	if r.Device.Key == nil {
+		return nil, errors.New("remote: no device key to sign in with")
+	}
+	r.say(stepConnect)
+	var win *serve.Window
+	var err error
+	direct := ""
+	if len(r.Device.Direct) == 0 {
+		win, err = r.dialDevice(ctx, "", r.Saying)
+	} else {
+		win, direct, err = r.raceDevice(ctx)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if r.Device.Went != nil {
+		r.Device.Went(direct)
+	}
+	r.say(stepConnected)
+	return win, nil
+}
+
+// dialDevice signs in to a kakel of the network over one way: straight
+// to the LAN address direct, or through Through when direct is "".
+func (r Reach) dialDevice(ctx context.Context, direct string, saying func(string)) (*serve.Window, error) {
+	cfg := serve.DialConfig{
+		Addr: r.Addr, Reach: r.Through, Shown: r.Shown, Keys: []ssh.Signer{r.Device.Key},
+		HostKey: r.Device.check, Patience: r.Patience, Saying: saying,
+	}
+	if direct != "" {
+		cfg.Addr, cfg.Reach = direct, nil
+	}
+	return serve.Dial(ctx, cfg)
+}
+
+// raceDevice tries each LAN address at once, and the relay after the
+// LAN's head start, or as soon as every LAN address has failed. A LAN
+// address that fails is tried again every DirectAgain while the relay
+// is still trying: a kakel starting again listens on the LAN at once,
+// but is back on the relay only seconds later, and the relay, which
+// waits for it, would win and keep the connection on the relay. The
+// first to sign in wins; the rest are given up on, and any that signs
+// in after is closed. It returns the window and the LAN address that
+// won, "" for the relay.
+func (r Reach) raceDevice(ctx context.Context) (*serve.Window, string, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	type tried struct {
+		win    *serve.Window
+		direct string
+		err    error
+	}
+	back := make(chan tried, len(r.Device.Direct)+1)
+	try := func(direct, label string) {
+		saying := func(what string) { r.say(label + ": " + what) }
+		if label == "" {
+			// Tried again: said once already.
+			saying = nil
+		}
+		go func() {
+			win, err := r.dialDevice(ctx, direct, saying)
+			back <- tried{win: win, direct: direct, err: err}
+		}()
+	}
+	for _, addr := range r.Device.Direct {
+		try(addr, "on the LAN at "+addr)
+	}
+	head := r.Device.HeadStart
+	if head <= 0 {
+		head = DirectHeadStart
+	}
+	timer := time.NewTimer(head)
+	defer timer.Stop()
+	relayOn := false
+	startRelay := func() {
+		if !relayOn && r.Through != nil {
+			relayOn = true
+			try("", "through the relay")
+		}
+	}
+	running := len(r.Device.Direct)
+	// again hears a LAN address to try again; waiting are those to come.
+	again := make(chan string, len(r.Device.Direct))
+	waiting := 0
+	relayDone := false
+	var lanErr, relayErr error
+	for running > 0 || waiting > 0 || !relayOn && r.Through != nil {
+		select {
+		case addr := <-again:
+			waiting--
+			if !relayDone {
+				running++
+				try(addr, "")
+			}
+		case <-timer.C:
+			startRelay()
+			if relayOn {
+				running++
+			}
+		case got := <-back:
+			running--
+			if got.err == nil {
+				// The rest are given up on: one that signs in all the same
+				// is closed, as nothing else would.
+				cancel()
+				go func(left int) {
+					for ; left > 0; left-- {
+						if late := <-back; late.win != nil {
+							_ = late.win.Close()
+						}
+					}
+				}(running)
+				return got.win, got.direct, nil
+			}
+			if got.direct == "" {
+				relayErr, relayDone = got.err, true
+				continue
+			}
+			if errors.Is(got.err, ErrWrongHostKey) {
+				// A hint, and a wrong one: something else answers at that
+				// address. It is dropped, and said so.
+				r.wrong("the kakel's LAN address " + got.direct + " answered with another host key: dropped")
+			} else if r.Through != nil && !relayDone {
+				// Not listening yet, maybe: tried again while the relay
+				// still tries.
+				waiting++
+				addr := got.direct
+				time.AfterFunc(DirectAgain, func() {
+					select {
+					case again <- addr:
+					case <-ctx.Done():
+					}
+				})
+			}
+			lanErr = errors.Join(lanErr, got.err)
+			if running == 0 && !relayOn {
+				// Every LAN address failed: the relay need not wait.
+				timer.Stop()
+				startRelay()
+				if relayOn {
+					running++
+				}
+			}
+		case <-ctx.Done():
+			// The tries end with ctx; the window ReachWindow waits for
+			// never comes.
+			go func(left int) {
+				for ; left > 0; left-- {
+					if late := <-back; late.win != nil {
+						_ = late.win.Close()
+					}
+				}
+			}(running)
+			return nil, "", ctx.Err()
+		}
+	}
+	if relayErr != nil {
+		return nil, "", relayErr
+	}
+	return nil, "", lanErr
+}
+
+// wrong says a step that did not go well.
+func (r Reach) wrong(what string) {
+	if r.Wrong != nil {
+		r.Wrong(what)
+		return
+	}
+	r.say(what)
 }
 
 // reachBack comes back to this kakel's seat in a share, with the key the

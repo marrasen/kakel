@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/remote"
 	"github.com/marrasen/kakel/settings"
@@ -115,7 +116,7 @@ func TestAShellHereIsTaughtAsItsProfileSays(t *testing.T) {
 // where it did; one with a folder of its own keeps it.
 func TestTheStartFolderMovesToEachProfile(t *testing.T) {
 	a := foundApp(t)
-	dir, own := t.TempDir(), t.TempDir()
+	dir, own := testhome.Dir(t), testhome.Dir(t)
 	a.handle(SaveFound{Found: settings.FoundProfile{ID: "cmd", Folder: own}})
 	if err := a.settings.PutLocal(dir); err != nil {
 		t.Fatal(err)
@@ -218,7 +219,7 @@ func TestAFavouriteGoesByItsFoldersName(t *testing.T) {
 // folder has gone is kept.
 func TestAFavouriteMovedOrRenamedStaysOne(t *testing.T) {
 	a := fontApp(t)
-	dir, other := t.TempDir(), t.TempDir()
+	dir, other := testhome.Dir(t), testhome.Dir(t)
 	if err := a.settings.PutFavourites([]settings.Favourite{{Path: dir, Color: "green"}, {Machine: "s1", Path: "/srv/www"}}); err != nil {
 		t.Fatal(err)
 	}

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/marrasen/kakel/internal/keyfile"
 	"github.com/marrasen/kakel/remote"
 	"github.com/marrasen/kakel/secrets"
 	"golang.org/x/crypto/ssh"
@@ -59,11 +60,7 @@ func Candidates(kept func() []string) []string {
 		if _, err := os.Stat(path); err != nil {
 			return
 		}
-		pub, err := os.ReadFile(path + ".pub")
-		if err != nil {
-			return
-		}
-		if key, _, _, _, err := ssh.ParseAuthorizedKey(pub); err != nil || key.Type() != ssh.KeyAlgoED25519 {
+		if key, _, ok := keyfile.Pub(path); !ok || key.Type() != ssh.KeyAlgoED25519 {
 			return
 		}
 		out = append(out, path)
@@ -92,7 +89,7 @@ func Warnings(ring *remote.Ring, v *secrets.Vault, keyFile string) string {
 		out = append(out, "A server you forward the agent to can open any copy of the secrets it has.")
 	}
 	if v != nil {
-		if _, err := v.PassphraseFor(keyFile); err == nil {
+		if _, err := v.PassphraseForKey(keyFile, keyfile.Public(keyFile)); err == nil {
 			out = append(out, "Its passphrase is in the secrets, so another key is still needed to open them.")
 		}
 	}
@@ -104,12 +101,8 @@ func agentHolds(ring *remote.Ring, keyFile string) bool {
 	if ring.AgentTrouble() != nil {
 		return false
 	}
-	pub, err := os.ReadFile(keyFile + ".pub")
-	if err != nil {
-		return false
-	}
-	key, _, _, _, err := ssh.ParseAuthorizedKey(pub)
-	if err != nil {
+	key, _, ok := keyfile.Pub(keyFile)
+	if !ok {
 		return false
 	}
 	held, err := remote.AgentHolds(secrets.Fingerprint(key))

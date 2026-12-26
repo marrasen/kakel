@@ -45,12 +45,18 @@ General › Beta releases turns that on or off for any installed kakel.
 On Windows kakel goes to `%LOCALAPPDATA%\Programs\kakel`, with a Start
 menu shortcut and an entry under Installed apps, which removes it again.
 On Linux it goes to `~/.local/share/kakel`, with a desktop file and a
-link at `~/.local/bin/kakel`. A kakel installed in `~/.local/bin` by an
+link at `~/.local/bin/kakel`. It is for 64-bit Linux, on amd64 and arm64,
+as a Raspberry Pi with the 64-bit Raspberry Pi OS. With no screen, run
+`kakel -serve` there: see USAGE.md › "Running kakel on a server". arm64
+comes with the first release after v0.12.2-beta.31: until a full release
+has it, take the beta. A
+kakel installed in `~/.local/bin` by an
 older release moves itself there the first time it starts.
 
 **Or download a build.** The [releases page](https://github.com/marrasen/kakel/releases)
-has a zip for Windows and a tarball for Linux, both amd64, with
-`SHA256SUMS` beside them. Unpack it and run it: it opens kakel's
+has a zip for Windows on amd64 and tarballs for Linux on amd64 and
+arm64, as a Raspberry Pi with a 64-bit system, with `SHA256SUMS` beside
+them. Unpack it and run it: it opens kakel's
 installer, which also offers a desktop shortcut, a start with the
 computer, and automatic updates, or runs it as it is. Settings ›
 General › Install kakel… installs a copy run that way later. `kakel -install` and
@@ -77,6 +83,11 @@ as kakel starts.
 
 **Or from source.** [BUILDING.md](BUILDING.md).
 
+**Your computers in one network.** [Your first
+network](USAGE.md#your-first-network) goes from nothing to a desktop,
+a laptop, a server and a phone that reach each other from anywhere,
+one step at a time.
+
 ## Start
 
 ```
@@ -86,6 +97,7 @@ kakel -e 'vim /etc/hosts'      # one command
 kakel -font-size 18            # 8 to 96 pixels
 kakel -font-family 'Cascadia Mono'
 kakel -list-fonts              # the monospace families installed
+kakel -version                 # which kakel this is
 kakel -tray                    # into the tray, and only there, as with the computer
 kakel -launcher                # the launcher, from a key the desktop binds
 kakel -quit                    # ends the kakel running
@@ -216,7 +228,7 @@ kakel is gridterm, renamed, with its window rebuilt on gunim.
 | | |
 |---|---|
 | [FEATURES.md](FEATURES.md) | everything it does, in full |
-| [USAGE.md](USAGE.md) | keys, shortcuts, layouts, sharing, agents, relays |
+| [USAGE.md](USAGE.md) | keys, shortcuts, layouts, sharing, agents, relays, [your first network](USAGE.md#your-first-network), your network and its hub |
 | [BUILDING.md](BUILDING.md) | building it, and building a release |
 | [DESIGN.md](DESIGN.md) | why the code is the shape it is |
 | [GAPS.md](GAPS.md) | what is not there yet |

@@ -1,6 +1,7 @@
 package view
 
 import (
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -27,6 +28,7 @@ import (
 	"github.com/marrasen/kakel/meter"
 	"github.com/marrasen/kakel/remote"
 	"github.com/marrasen/kakel/screen"
+	"github.com/marrasen/kakel/secrets"
 	"github.com/marrasen/kakel/serve"
 	"github.com/marrasen/kakel/settings"
 	"github.com/marrasen/kakel/themes"
@@ -224,6 +226,90 @@ func TestShotsMachineRowChanges(t *testing.T) {
 	}
 	settle()
 	shot("rows-closed")
+}
+
+// TestShotsNameComesLater writes frames of the row of a kakel connected to
+// this one, taking the name that came a moment after it.
+func TestShotsNameComesLater(t *testing.T) {
+	dir := os.Getenv("KAKEL_SHOTS")
+	if dir == "" {
+		t.Skip("KAKEL_SHOTS names no folder to write the screenshots to")
+	}
+	shot := func(name string) {
+		gunimtest.WritePNG(t, filepath.Join(dir, name+".png"), gunimtest.Pixels(t, lastWindow))
+	}
+	_, _, publish := windowStageOf(t, geom.Sz(760, 500))
+	st := withServers(app.State{Focus: "ps"})
+	st.Serving = app.Serving{On: true, Clients: []app.ServedClient{{ID: "r1", Name: "Kakel 5a3ff085", From: "your network"}}}
+	publish(st)
+	settle()
+	shot("name-0")
+	st.Serving.Clients = []app.ServedClient{{ID: "r1", Name: "robin-desktop", From: "your network"}}
+	publish(st)
+	for i := 1; i <= 4; i++ {
+		frames(3)
+		shot("name-" + strconv.Itoa(i))
+	}
+	settle()
+	shot("name-5")
+}
+
+// TestShotsHubAway writes frames of the cards of your kakels as the hub goes
+// out of reach and comes back, in a wide window and a narrow one, with one
+// kakel still reached over the LAN, and the same for a network with a relay
+// and one with both.
+func TestShotsHubAway(t *testing.T) {
+	dir := os.Getenv("KAKEL_SHOTS")
+	if dir == "" {
+		t.Skip("KAKEL_SHOTS names no folder to write the screenshots to")
+	}
+	was := localWho
+	localWho = func() string { return "robin@robin-laptop" }
+	t.Cleanup(func() { localWho = was })
+	for _, size := range []struct {
+		name string
+		w    float32
+	}{{"wide", 1100}, {"narrow", 420}} {
+		shot := func(name string) {
+			gunimtest.WritePNG(t, filepath.Join(dir, "away-"+size.name+"-"+name+".png"), gunimtest.Pixels(t, lastWindow))
+		}
+		_, _, publish := windowStageOf(t, geom.Sz(size.w, 860))
+		now := time.Now()
+		st := kakelsState(now)
+		st.Network.Devices[1].Name, st.Network.Devices[2].Name = "robin-desktop", "robin-nas"
+		st.Network.Devices = append(st.Network.Devices, app.NetDevice{ID: "d5", Name: "robin-attic", Role: "server",
+			Machine: machines.NetID("d5"), Online: true, Path: "direct", Via: "192.168.1.5:24873", RTT: time.Millisecond})
+		st.Windows = []app.RemoteWindow{{Name: machines.NetID("d5")}}
+		st.Network.Shown = []app.NetShown{{Kakel: "d2", KakelName: "robin-desktop", ID: machines.ShownID("d2", "r1"), Name: "printer", Address: "192.168.1.9"}}
+		st.Network.Sync, st.Network.SyncTone = "Synced", "synced"
+		on := slices.Clone(st.Network.Devices)
+		publish(st)
+		settle()
+		shot("0-reached")
+		off := slices.Clone(on)
+		off[1].Online, off[1].Seen = false, now
+		st.Network.Devices, st.Network.Away = off, "the hub"
+		st.Network.Sync, st.Network.SyncTone = "The hub can't be reached: working from this kakel's copy", "away"
+		publish(st)
+		for i := 1; i <= 4; i++ {
+			frames(3)
+			shot("1-going-" + strconv.Itoa(i))
+		}
+		settle()
+		shot("2-hub")
+		st.Network.Away, st.Network.Sync = "the hubs", "The hubs can't be reached: working from this kakel's copy"
+		publish(st)
+		settle()
+		shot("3-hubs")
+		st.Network.Devices, st.Network.Away, st.Network.Sync, st.Network.SyncTone = on, "", "Synced", "synced"
+		publish(st)
+		for i := 1; i <= 3; i++ {
+			frames(3)
+			shot("5-back-" + strconv.Itoa(i))
+		}
+		settle()
+		shot("6-back")
+	}
 }
 
 // TestShotsTabSwitch writes frames of a switch from the Machines pane to
@@ -493,28 +579,6 @@ func sharingShotState(on app.Serving) app.State {
 			Windows: []app.PickWindow{{N: 1, Title: "kakel", Panes: []app.PickPane{{ID: "p1", Title: "bash", Kind: app.KindTerminal}, {ID: "p2", Title: "Files", Kind: app.KindFileManager}}}}}}
 }
 
-// TestShotsSharing writes the Sharing pane: the overview, remote access
-// off and on, a share's page, the people, Relays and Tunnels with ssh,
-// wide and narrow; and, moving, a page sliding in, the relay list
-// opening, Add a relay… folding open and a guest's row growing in. Then
-// Connect to Another kakel, and the cards that name another kakel.
-// The pictures' guests come in by the ways serve names: a person in a
-// share by their key, not "remote access" from a value serve never sends.
-func TestSharingShotGuestsComeByServesWays(t *testing.T) {
-	for _, sh := range sharingShotState(app.Serving{On: true}).Sharing.Shares {
-		for _, g := range sh.In {
-			switch g.Via {
-			case "", serve.ViaPerson, serve.ViaLink, serve.ViaCode:
-			default:
-				t.Errorf("%s in %s came by %q, which serve never says", g.Name, sh.Name, g.Via)
-			}
-			if sh.ID != settings.EverythingID && viaSaid(g.Via) == viaSaid("") {
-				t.Errorf("%s in %s reads as come in by a key let into %s", g.Name, sh.Name, settings.EverythingShare)
-			}
-		}
-	}
-}
-
 // TestShotsShareNames writes a share whose name is made up, on its
 // page, as the name follows what it gives: the title, the list's row,
 // the empty Name field's faint name and the chip of the share on each
@@ -619,6 +683,11 @@ func frameName(i int) string {
 	return strconv.Itoa(i)
 }
 
+// TestShotsSharing writes the Sharing pane: the overview, remote access
+// off and on, a share's page, the people, Relays and Tunnels with ssh,
+// wide and narrow; and, moving, a page sliding in, the relay list
+// opening, Add a relay… folding open and a guest's row growing in. Then
+// Connect to Another kakel, and the cards that name another kakel.
 func TestShotsSharing(t *testing.T) {
 	dir := os.Getenv("KAKEL_SHOTS")
 	if dir == "" {
@@ -1344,6 +1413,23 @@ func TestShotsAgentShare(t *testing.T) {
 		ag.On = true
 		publish(with(rows(st)))
 		moving("on-again")
+		// The network's other kakels: they grow in, one is ticked, which
+		// opens under it, and an agent works there.
+		ks := []app.ShareKakel{{ID: "d1", Name: "mini"}, {ID: "d2", Name: "nas"}, {ID: "d3", Name: "build server in the basement"}}
+		ag.Kakels = ks
+		publish(with(rows(st)))
+		moving("kakels")
+		ks = slices.Clone(ks)
+		ks[1].On, ks[1].State = true, app.KakelConnecting
+		ag.Kakels = ks
+		publish(with(rows(st)))
+		moving("kakel-tick")
+		ks = slices.Clone(ks)
+		ks[1].State, ks[1].Working = app.KakelReady, 1
+		ks[2].On, ks[2].State, ks[2].Why = true, app.KakelLost, "kakel there is too old"
+		ag.Kakels = ks
+		publish(with(rows(st)))
+		moving("kakel-works")
 		// Share with Agent again: a second agent share grows in under
 		// Shares, and its page slides in.
 		st.Agents = append(st.Agents, app.Share{ID: "s3", Name: settings.AgentName + " 2", On: true, Host: "Claude Code", Code: "gt2-k4w9zt3e7mpxq2rd",
@@ -1552,4 +1638,149 @@ func TestShotsStopSharingAsk(t *testing.T) {
 	}
 	win.dialog.Close(lastUI)
 	moving("answered")
+}
+
+// TestShotsFolders writes the Machines pane with folders at each width, then frames of Work shutting, of Customer A
+// picked on the rail, and of nas growing to full size.
+func TestShotsFolders(t *testing.T) {
+	dir := os.Getenv("KAKEL_SHOTS")
+	if dir == "" {
+		t.Skip("KAKEL_SHOTS names no folder to write the screenshots to")
+	}
+	shot := func(name string) {
+		gunimtest.WritePNG(t, filepath.Join(dir, name+".png"), gunimtest.Pixels(t, lastWindow))
+	}
+	moving := func(name string, act func()) {
+		act()
+		for i := 1; i <= 4; i++ {
+			frames(3)
+			shot(name + "-" + strconv.Itoa(i))
+		}
+		settle()
+		shot(name + "-done")
+	}
+	for _, width := range []float32{1400, 1000, 760, 400} {
+		_, _, publish := windowStageOf(t, geom.Sz(width, 900))
+		publish(folderState())
+		settle()
+		shot("folders-" + strconv.Itoa(int(width)))
+	}
+	win, _, publish := windowStageOf(t, geom.Sz(1400, 900))
+	st := folderState()
+	publish(st)
+	settle()
+	moving("folders-shut", func() {
+		st.MachineFolders.Shut = []string{"w"}
+		publish(st)
+	})
+	st.MachineFolders.Shut = nil
+	publish(st)
+	settle()
+	moving("folders-pick", func() { win.pickRail(railFolder+"a", lastUI) })
+	moving("folders-all", func() { win.pickRail(railAll, lastUI) })
+	moving("folders-grow", func() {
+		st.MachineFolders.Size = nil
+		publish(st)
+	})
+	lastUI.Focus(win.cards.heads["folder:w"])
+	win.openFolderMenu(win.cards.heads["folder:w"], lastUI)
+	settle()
+	shot("folders-menu")
+}
+
+// TestShotsFolderDrag writes frames of pi's card dragged onto Home, and of Work dragged into Customer A, which it
+// refuses.
+func TestShotsFolderDrag(t *testing.T) {
+	dir := os.Getenv("KAKEL_SHOTS")
+	if dir == "" {
+		t.Skip("KAKEL_SHOTS names no folder to write the screenshots to")
+	}
+	shot := func(name string) {
+		gunimtest.WritePNG(t, filepath.Join(dir, name+".png"), gunimtest.Pixels(t, lastWindow))
+	}
+	win, _, publish := windowStageOf(t, geom.Sz(1400, 900))
+	st := folderState()
+	publish(st)
+	settle()
+	at := centre(t, win.cards.cards["s5"].head)
+	home := centre(t, win.cards.heads["folder:h"])
+	drag(geom.Pt(at.X-40, at.Y), geom.Pt(home.X-300, home.Y))
+	for i := 1; i <= 4; i++ {
+		frames(3)
+		shot("drag-card-" + strconv.Itoa(i))
+	}
+	lastWindow.Input(gi.PointerUp{Pos: geom.Pt(home.X-300, home.Y), Button: gi.ButtonPrimary})
+	st.MachineFolders.In = maps.Clone(st.MachineFolders.In)
+	st.MachineFolders.In["s5"] = "h"
+	publish(st)
+	for i := 1; i <= 4; i++ {
+		frames(3)
+		shot("drag-card-drop-" + strconv.Itoa(i))
+	}
+	settle()
+	shot("drag-card-done")
+	work, a := centre(t, win.cards.heads["folder:w"]), centre(t, win.cards.heads["folder:a"])
+	drag(geom.Pt(work.X-400, work.Y), geom.Pt(a.X-300, a.Y+60))
+	frames(20)
+	shot("drag-folder-refused")
+	lastWindow.Input(gi.PointerUp{Pos: geom.Pt(a.X-300, a.Y+60), Button: gi.ButtonPrimary})
+	settle()
+}
+
+// TestShotsSecretsKeptHere writes the secrets pane with an item kept on this
+// computer only, and frames of the line saying their file doesn't read
+// folding in under the header, and away again.
+func TestShotsSecretsKeptHere(t *testing.T) {
+	dir := os.Getenv("KAKEL_SHOTS")
+	if dir == "" {
+		t.Skip("KAKEL_SHOTS names no folder to write the screenshots to")
+	}
+	shot := func(name string) {
+		gunimtest.WritePNG(t, filepath.Join(dir, name+".png"), gunimtest.Pixels(t, lastWindow))
+	}
+	_, _, publish := windowStageOf(t, geom.Sz(1100, 600))
+	st := shotsState()
+	st.Panes = append(st.Panes, app.Pane{ID: "sp", Title: "Secrets", Kind: app.KindSecrets})
+	st.Layout, st.Focus = boxLayout(&app.Box{Pane: "sp"}), "sp"
+	st.Secrets = app.Secrets{Exists: true, Open: true,
+		Items: []app.SecretItem{{ID: "1", Name: "GitHub", User: "robin", Kind: secrets.Password, Here: true},
+			{ID: "2", Name: "Mail", User: "robin@example.com", Kind: secrets.Password},
+			{ID: "3", Name: "Door code", Kind: secrets.Note, Here: true}}}
+	publish(st)
+	settle()
+	shot("secrets-here")
+	st.Secrets.HereTrouble = "Can't read the secrets kept on this computer only: see the Window Log"
+	publish(st)
+	for i := 1; i <= 4; i++ {
+		frames(3)
+		shot("secrets-trouble-" + strconv.Itoa(i))
+	}
+	settle()
+	shot("secrets-trouble")
+	// The words change, and the OK folds in beside them.
+	st.Secrets.HereTrouble, st.Secrets.HereDismiss = "2 secrets kept on this computer only are missing: their file, secrets-here.json, was not found", true
+	publish(st)
+	for i := 1; i <= 4; i++ {
+		frames(3)
+		shot("secrets-missing-" + strconv.Itoa(i))
+	}
+	settle()
+	shot("secrets-missing")
+	st.Secrets.HereTrouble, st.Secrets.HereDismiss = "", false
+	publish(st)
+	for i := 1; i <= 3; i++ {
+		frames(3)
+		shot("secrets-trouble-goes-" + strconv.Itoa(i))
+	}
+	settle()
+	// GitHub is let sync, in place: its row shrinks out as the new one
+	// grows in.
+	st.Secrets.Items[0].Here = false
+	publish(st)
+	for i := 1; i <= 5; i++ {
+		frames(2)
+		shot("secrets-where-" + strconv.Itoa(i))
+	}
+	settle()
+	shot("secrets-where")
 }

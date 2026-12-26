@@ -108,9 +108,10 @@ func (a *app) reachMachineFolder(ms *machineShare, again bool) {
 	if ms.folder == nil || w == nil {
 		return
 	}
-	if !listed(w) {
+	if !w.Serve.Heard() {
 		// Just in, and the host has not said yet which folders it
 		// gives: the panes wait to hear, rather than fail at once.
+		// One that dropped before it said is gone a moment later.
 		ms.folder.Asking()
 		return
 	}

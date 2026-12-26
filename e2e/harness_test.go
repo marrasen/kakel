@@ -11,17 +11,20 @@ package e2e_test
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -54,6 +57,18 @@ type world struct {
 	relay    string
 	browser  *webtest.Browser
 	n        int
+	// on runs do on the computer at home, where each has a network of its
+	// own (homenet_linux_test.go); nil where all share this computer's.
+	on func(home string, do func() error) error
+}
+
+// run runs do on the computer at home: what it starts, listens at or
+// dials is in that computer's network.
+func (w *world) run(home string, do func() error) error {
+	if w.on == nil {
+		return do()
+	}
+	return w.on(home, do)
 }
 
 var (
@@ -73,26 +88,31 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// build builds kakel with the tag e2e, and the web client with its test
-// hooks, once for all the tests.
+// buildKakel builds kakel with the tag e2e, once for all the tests.
+var buildKakel = sync.OnceValues(func() (string, error) {
+	dir, err := os.MkdirTemp("", "kakel-e2e-")
+	if err != nil {
+		return "", err
+	}
+	builtDir = dir
+	exe := filepath.Join(dir, "kakel")
+	root, err := clientbuild.SourceRoot()
+	if err != nil {
+		return "", err
+	}
+	cmd := exec.Command("go", "build", "-tags", "e2e", "-o", exe, ".")
+	cmd.Dir = root
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("go build -tags e2e: %v\n%s", err, out)
+	}
+	return exe, nil
+})
+
+// build is buildKakel, and builds the web client with its test hooks
+// too, once for all the tests.
 func build() (exe, web string, err error) {
 	builtOnce.Do(func() {
-		dir, err := os.MkdirTemp("", "kakel-e2e-")
-		if err != nil {
-			builtErr = err
-			return
-		}
-		builtDir = dir
-		builtExe = filepath.Join(dir, "kakel")
-		root, err := clientbuild.SourceRoot()
-		if err != nil {
-			builtErr = err
-			return
-		}
-		cmd := exec.Command("go", "build", "-tags", "e2e", "-o", builtExe, ".")
-		cmd.Dir = root
-		if out, err := cmd.CombinedOutput(); err != nil {
-			builtErr = fmt.Errorf("go build -tags e2e: %v\n%s", err, out)
+		if builtExe, builtErr = buildKakel(); builtErr != nil {
 			return
 		}
 		files, err := clientbuild.Build(clientbuild.Demo)
@@ -110,10 +130,31 @@ func build() (exe, web string, err error) {
 			builtErr = err
 			return
 		}
-		builtWeb = filepath.Join(dir, "client.zip")
+		builtWeb = filepath.Join(builtDir, "client.zip")
 		builtErr = os.WriteFile(builtWeb, zipped, 0o600)
 	})
 	return builtExe, builtWeb, builtErr
+}
+
+// newKakelWorld makes one with no relay and no browser, for a test with
+// kakels alone, or skips where it cannot run.
+func newKakelWorld(t *testing.T) *world {
+	t.Helper()
+	if runtime.GOOS != "linux" {
+		t.Skip("the kakels run on a private X server, which only Linux has here")
+	}
+	if testing.Short() {
+		t.Skip("end to end, with kakels: not in -short")
+	}
+	xvfb, err := exec.LookPath("Xvfb")
+	if err != nil {
+		t.Skip("no Xvfb to run kakel on")
+	}
+	exe, err := buildKakel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &world{t: t, exe: exe, xvfb: xvfb, displays: map[string]string{}}
 }
 
 // newWorld makes one, or skips where it cannot run.
@@ -164,6 +205,8 @@ func startX(t *testing.T, xvfb string) string {
 		}
 		cmd := exec.Command(xvfb, name, "-displayfd", "3", "-screen", "0", "1600x1000x24", "-nolisten", "tcp")
 		cmd.ExtraFiles = []*os.File{wr}
+		said := &lockedBuffer{}
+		cmd.Stderr = said
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
 		}
@@ -180,6 +223,12 @@ func startX(t *testing.T, xvfb string) string {
 			_ = r.Close()
 			if ok {
 				t.Cleanup(func() {
+					select {
+					case err := <-done:
+						t.Errorf("the display %s ended before its test did: %v\n%s", name, err, said)
+						return
+					default:
+					}
 					_ = cmd.Process.Signal(syscall.SIGTERM)
 					select {
 					case <-done:
@@ -230,6 +279,8 @@ type kakel struct {
 	done chan struct{}
 	err  error
 	log  *lockedBuffer
+	// http reaches the program where it listens for the tests.
+	http *http.Client
 }
 
 type lockedBuffer struct {
@@ -270,6 +321,16 @@ func (w *world) screenless(home string) []string {
 		// Mesa's threads race on a context that moves between threads
 		// (see the memory note on the Mesa context race).
 		"GALLIUM_THREAD=0", "KAKEL_E2E_CLIENT=" + w.client,
+		// Network keys in plain files: never the keyring or the keychain
+		// of the person running the tests.
+		"KAKEL_KEYSEAL=off",
+		// A bus that isn't there. With no address, the D-Bus library finds
+		// the desktop's own bus by the user's ID, and a kakel then sits in
+		// the tray of the person running the tests, with no window.
+		"DBUS_SESSION_BUS_ADDRESS=unix:path=" + filepath.Join(home, "no-bus"),
+		// Each kakel named for its computer in a network, as laptop,
+		// where all share this computer's name.
+		"KAKEL_DEVICE_NAME=" + filepath.Base(home),
 	}
 }
 
@@ -311,6 +372,15 @@ func (w *world) startServerFrom(exe, name, home string, args ...string) *kakel {
 	w.exe = exe
 	defer func() { w.exe = built }()
 	return w.startServer(name, home, args...)
+}
+
+// startFrom starts kakel from the program exe in place of the one built.
+func (w *world) startFrom(exe, name, home string, args ...string) *kakel {
+	w.t.Helper()
+	built := w.exe
+	w.exe = exe
+	defer func() { w.exe = built }()
+	return w.start(name, home, args...)
 }
 
 // holderOf is the process ID of the holder of shells kakel -serve started for home.
@@ -361,13 +431,22 @@ func stopHolder(t *testing.T, home string) {
 func (w *world) startWith(name, home string, env []string, args ...string) *kakel {
 	w.t.Helper()
 	w.n++
-	k := &kakel{w: w, t: w.t, name: name, home: home, done: make(chan struct{}), log: &lockedBuffer{}}
+	k := &kakel{w: w, t: w.t, name: name, home: home, done: make(chan struct{}), log: &lockedBuffer{}, http: http.DefaultClient}
 	addrFile := filepath.Join(home, fmt.Sprintf("e2e-%d.addr", w.n))
 	k.cmd = exec.Command(w.exe, args...)
 	k.cmd.Dir = home
 	k.cmd.Env = append(env, "KAKEL_E2E="+addrFile)
 	k.cmd.Stdout, k.cmd.Stderr = k.log, k.log
-	if err := k.cmd.Start(); err != nil {
+	if w.on != nil {
+		k.http = &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, network, addr string) (c net.Conn, err error) {
+			err = w.run(home, func() error {
+				c, err = (&net.Dialer{}).DialContext(ctx, network, addr)
+				return err
+			})
+			return c, err
+		}}}
+	}
+	if err := w.run(home, k.cmd.Start); err != nil {
 		w.t.Fatal(err)
 	}
 	go func() {
@@ -443,13 +522,23 @@ func (k *kakel) ended() {
 	}
 }
 
+// saySlow logs a wait for what since began that took over two seconds: what
+// a long test spends its time on.
+func saySlow(t *testing.T, began time.Time, what string) {
+	t.Helper()
+	if took := time.Since(began); took > 2*time.Second {
+		t.Logf("waited %.1fs for %s", took.Seconds(), what)
+	}
+}
+
 // await waits until why says nothing is wrong, for as long as a step
 // may take, and fails with the last thing it said.
 func (k *kakel) await(what string, why func() string) {
 	k.t.Helper()
-	last := ""
+	last, began := "", time.Now()
 	for end := time.Now().Add(longest); ; {
 		if last = why(); last == "" {
+			saySlow(k.t, began, k.name+": "+what)
 			return
 		}
 		if time.Now().After(end) {
@@ -484,7 +573,7 @@ func (k *kakel) call(method, path string, in, out any) error {
 	if err != nil {
 		return err
 	}
-	res, err := http.DefaultClient.Do(req)
+	res, err := k.http.Do(req)
 	if err != nil {
 		return err
 	}
@@ -599,6 +688,35 @@ func starting(role, prefix string) match {
 	return func(n node) bool { return n.shown() && n.Role == role && strings.HasPrefix(n.Name, prefix) }
 }
 
+// inside is a node m picks that stands within box, as a button on one
+// card of several with the same buttons.
+func inside(m match, box node) match {
+	b := box.Bounds
+	return func(n node) bool {
+		return m(n) && n.Bounds.Min.X >= b.Min.X && n.Bounds.Min.Y >= b.Min.Y &&
+			n.Bounds.Max.X <= b.Max.X && n.Bounds.Max.Y <= b.Max.Y
+	}
+}
+
+// onCard is the node m picks on the card name of several with the same
+// buttons, wherever the card stands by then: cards move as others grow or go.
+// It is asked of a window's nodes in their order, from the first.
+func onCard(name string, m match) match {
+	card := -1
+	return func(n node) bool {
+		if n.Depth <= card {
+			card = -1
+		}
+		if card < 0 {
+			if named("group", name)(n) {
+				card = n.Depth
+			}
+			return false
+		}
+		return m(n)
+	}
+}
+
 // find waits for window id to show a node m picks, and returns it, the
 // i-th where several do.
 func (k *kakel) find(id, what string, m match) node {
@@ -685,12 +803,94 @@ const tall = 32
 // clickAt clicks in window id at the middle of n, or of its top row.
 func (k *kakel) clickAt(id string, n node) {
 	k.t.Helper()
-	x, y := (n.Bounds.Min.X+n.Bounds.Max.X)/2, (n.Bounds.Min.Y+n.Bounds.Max.Y)/2
+	x, y := n.clicked()
+	k.uncover(id, x, y)
+	k.clickPoint(id, x, y)
+}
+
+// clicked is where a click on n goes: its middle, or that of its top row.
+func (n node) clicked() (x, y float32) {
 	if n.Bounds.Max.Y-n.Bounds.Min.Y > tall {
 		// A box with more under it, as One-time links has: its box.
-		x, y = n.Bounds.Min.X+tall/2, n.Bounds.Min.Y+tall/2
+		return n.Bounds.Min.X + tall/2, n.Bounds.Min.Y + tall/2
 	}
-	k.clickPoint(id, x, y)
+	return (n.Bounds.Min.X + n.Bounds.Max.X) / 2, (n.Bounds.Min.Y + n.Bounds.Max.Y) / 2
+}
+
+// noticesSettle is how long nothing has to lie over what is clicked once a
+// notice was closed: the older ones glide down into its place, and one there
+// was no room for comes back.
+const noticesSettle = 700 * time.Millisecond
+
+// uncover clicks away each notice that lies over x, y in window id, as a
+// person does who wants what is under it. A click there would only close
+// the notice, and the button under it would seem to do nothing. It reports
+// whether it clicked any away.
+func (k *kakel) uncover(id string, x, y float32) bool {
+	k.t.Helper()
+	// One clicked fades out for a moment, and a second click would go to
+	// what is under it.
+	clicked := map[string]time.Time{}
+	var clearSince time.Time
+	k.await("no notice over what is clicked", func() string {
+		nodes, err := k.read(id)
+		if err != nil {
+			return err.Error()
+		}
+		at, ok := noticeOver(nodes, k.state().Noticed, x, y)
+		if !ok {
+			if clearSince.IsZero() {
+				clearSince = time.Now()
+			}
+			if len(clicked) > 0 && time.Since(clearSince) < noticesSettle {
+				return "the notices are still moving"
+			}
+			return ""
+		}
+		clearSince = time.Time{}
+		if time.Since(clicked[at.Name]) < 2*time.Second {
+			return fmt.Sprintf("%s is on its way out", at)
+		}
+		clicked[at.Name] = time.Now()
+		k.t.Logf("%s: the notice %q lies over what is clicked, and is clicked away first", k.name, at.Name)
+		// One that says something failed goes only by its Close button.
+		for _, n := range nodes {
+			if n.Role == "button" && n.Name == "Close" && n.shown() && n.Bounds.Min.X > at.Bounds.Min.X &&
+				n.Bounds.Min.Y < at.Bounds.Max.Y && n.Bounds.Max.Y > at.Bounds.Min.Y {
+				at = n
+				break
+			}
+		}
+		k.clickPoint(id, (at.Bounds.Min.X+at.Bounds.Max.X)/2, (at.Bounds.Min.Y+at.Bounds.Max.Y)/2)
+		return fmt.Sprintf("%s is over (%v, %v)", at, x, y)
+	})
+	return len(clicked) > 0
+}
+
+// noticeOver is the title of the notice, of those noticed, that lies over
+// x, y. A notice is a card at the right of the window: its title, with its
+// words right under it.
+func noticeOver(nodes []node, noticed []string, x, y float32) (node, bool) {
+	// What a card has around its words: its icon at the left, its
+	// edge, and how far it goes at the most.
+	const beside, around, wide = 44, 20, 360
+	for i, n := range nodes {
+		if n.Role != "label" || n.Name == "" || !n.shown() {
+			continue
+		}
+		box := n.Bounds
+		said := slices.Contains(noticed, n.Name)
+		if i+1 < len(nodes) {
+			if b := nodes[i+1]; b.Role == "label" && b.Bounds.Min.X == box.Min.X && slices.Contains(noticed, n.Name+": "+b.Name) {
+				said = true
+				box.Max.Y = max(box.Max.Y, b.Bounds.Max.Y)
+			}
+		}
+		if said && x >= box.Min.X-beside && x < box.Min.X+wide && y >= box.Min.Y-around && y < box.Max.Y+around {
+			return n, true
+		}
+	}
+	return node{}, false
 }
 
 // clickPoint clicks in window id at x, y.
@@ -705,9 +905,20 @@ func (k *kakel) clickPoint(id string, x, y float32) {
 // into sight, and clicks it.
 func (k *kakel) click(id, what string, m match) node {
 	k.t.Helper()
-	n := k.reveal(id, what, m)
-	k.clickAt(id, n)
-	return n
+	for {
+		n := k.reveal(id, what, m)
+		x, y := n.clicked()
+		if k.uncover(id, x, y) {
+			if len(k.findAll(id, m)) == 0 {
+				// A notice itself, and closed
+				return n
+			}
+			// It may have moved meanwhile
+			continue
+		}
+		k.clickPoint(id, x, y)
+		return n
+	}
 }
 
 // reveal waits for window id to show the node m picks, and scrolls the
@@ -835,13 +1046,8 @@ type state struct {
 		On             bool
 		Panes          []string
 	} `json:"agents"`
-	Panes []struct {
-		ID, Title, Kind, Joined, Layout, Slot string
-		Machine                               string
-		Window                                int
-		Screen                                string
-	} `json:"panes"`
-	Asks []struct {
+	Panes []pane `json:"panes"`
+	Asks  []struct {
 		ID          uint64
 		Title, Text string
 	} `json:"asks"`
@@ -850,7 +1056,10 @@ type state struct {
 		Live      bool
 		Panes     []string
 	} `json:"joined"`
-	Notices []string          `json:"notices"`
+	Notices []string `json:"notices"`
+	// Noticed is every notice shown since the kakel started, title and
+	// body, where Notices are the toasts showing.
+	Noticed []string          `json:"noticed"`
 	Copied  string            `json:"copied"`
 	Layouts []string          `json:"layouts"`
 	Windows map[string]string `json:"windows"`
@@ -868,6 +1077,17 @@ type state struct {
 		Opens                    int
 	} `json:"kakels"`
 	SavedKakels []string `json:"savedKakels"`
+	// Network is the kakel's network, as #345's goal reads it.
+	Network netState `json:"network"`
+}
+
+// pane is a pane of a kakel.
+type pane struct {
+	ID, Title, Kind, Joined, Layout, Slot string
+	Machine                               string
+	Window                                int
+	Screen                                string
+	Ended, Reconnecting                   bool
 }
 
 // item is a thing a share gives.

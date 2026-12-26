@@ -9,6 +9,7 @@ import (
 	"github.com/marrasen/gunim/access"
 	"github.com/marrasen/gunim/geom"
 	"github.com/marrasen/gunim/icon"
+	gi "github.com/marrasen/gunim/input"
 	"github.com/marrasen/gunim/paint"
 )
 
@@ -128,6 +129,9 @@ func TestANoticesButtonsSendTheirIntents(t *testing.T) {
 	for len(lastWindow.Client().Intents()) > 0 {
 		<-lastWindow.Client().Intents()
 	}
+	// The pointer moves to the button, as a hand does: a toast that came under a pointer that stood still takes no
+	// press from it for a moment.
+	lastWindow.Input(gi.PointerMove{Pos: button("Restart Now"), Time: time.Now()})
 	clickAt(button("Restart Now"))
 	if in, ok := nextIntent(t).(app.RestartIntoUpdate); !ok {
 		t.Fatalf("Restart Now sent %#v", in)
@@ -140,6 +144,9 @@ func TestANoticesButtonsSendTheirIntents(t *testing.T) {
 	st.Notices = append(st.Notices, ready(3, "v9.9.10"))
 	publish(st)
 	frames(time.Second)
+	// The pointer moves to the button, as a hand does: a toast that came under a pointer that stood still takes no
+	// press from it for a moment.
+	lastWindow.Input(gi.PointerMove{Pos: button("What's New"), Time: time.Now()})
 	clickAt(button("What's New"))
 	if in, ok := nextIntent(t).(app.ShowReadyUpdate); !ok {
 		t.Fatalf("What's New sent %#v", in)

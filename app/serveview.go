@@ -134,10 +134,16 @@ func (a *app) applyServedSizes() {
 // to a scoped client only of its own panes.
 //
 // Worked out only while somebody is connected: it runs on every change
-// the program publishes. A kakel arriving is told what was said last,
-// and then, as it is counted in, how the window stands now.
+// the program publishes. With nobody connected, how the panes stood is
+// forgotten: a kakel arriving looks its windows up in what it is told
+// first, so it hears nothing of them until it is counted in.
 func (a *app) tellServedView() {
 	if len(a.serving.clients) == 0 && len(a.shares.clients) == 0 {
+		for _, srv := range []*serve.Server{a.serving.server, a.shares.server} {
+			if srv != nil {
+				srv.ForgetLayout()
+			}
+		}
 		return
 	}
 	focus := ""
@@ -168,19 +174,31 @@ func (a *app) servedLayout() []serve.WindowLayout {
 		offered[p.ID] = servedKind(p.Kind) != ""
 	}
 	keep := func(id string) bool { return offered[id] && !a.serving.leaving[id] }
+	a.nameWindows()
 	out := []serve.WindowLayout{}
 	for _, w := range a.wins {
 		win := a.layout.Window(w.id)
 		if w.gone || win == nil {
 			continue
 		}
+		// A name the user gave it is for their own kakels, and guests hear its layout's.
+		guests := a.layoutName(w.fromLayout)
+		title := w.name
+		if title == "" {
+			title = guests
+		}
+		name := w.called
+		if w.mirror != nil {
+			title, name = guests, ""
+		}
 		out = append(out, serve.WindowLayout{
 			Window: w.id,
 			Root:   serve.Pruned(servedNode(win.Root), keep),
 			Room:   serve.Size{W: w.dock.W, H: w.dock.H},
 			Cell:   serve.Size{W: w.cell.W, H: w.cell.H},
-			Title:  a.layoutName(w.fromLayout),
-			By:     w.arrangedBy,
+			Title:  title, GuestTitle: guests,
+			Name: name, Mirror: w.mirror != nil,
+			By: w.arrangedBy,
 		})
 	}
 	return out

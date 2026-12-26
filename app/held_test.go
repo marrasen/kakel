@@ -138,14 +138,20 @@ func TestTheServersWindowsComeBack(t *testing.T) {
 	}
 	a.handle(PaneToNewWindow{Pane: a.st.Panes[1].ID})
 	waitFor(t, a, "the pane's window", func() bool { return len(a.liveWins()) == 2 })
+	a.handle(RenameWindow{Window: a.liveWins()[1].id, Name: "logs"})
 	a.publish()
-	want := tabsOf(t, a)
+	want, first := tabsOf(t, a), a.liveWins()[0].called
 	a.closeAll()
 
 	b := heldApp(t, c)
 	waitFor(t, b, "the second window", func() bool { return len(b.liveWins()) == 2 && len(b.st.Panes) == 2 })
 	if got := tabsOf(t, b); got != want {
 		t.Fatalf("started again, the tabs are\n%s\nnot\n%s", got, want)
+	}
+	// Called as they were, so another kakel finds them.
+	b.publish()
+	if w := b.liveWins(); w[0].called != first || w[1].called != "logs" || w[1].name != "logs" || w[0].name != "" {
+		t.Fatalf("started again, the windows are called %q and %q, not %q and logs", w[0].called, w[1].called, first)
 	}
 }
 
@@ -354,5 +360,90 @@ func TestClosingAHeldPaneEndsItsShell(t *testing.T) {
 		if time.Now().After(end) {
 			t.Fatalf("closed, the shell is kept: %+v", heldBy(t, c))
 		}
+	}
+}
+
+// kakel -serve stopped by SIGINT or SIGTERM, as the network test's step 8 stops it, leaves every shell to the holder,
+// though its windows close before kakel hears the signal: the headless driver hears it too, and closes them (#381). It
+// stops as it does when it hears the signal first, its panes left as they are, so a kakel watching them does not hear
+// them end. Started again, it finds the same shells, in the windows they were in.
+func TestAWindowTheDriverClosesStopsKakelAndKeepsTheShells(t *testing.T) {
+	c := holderFor(t)
+	a := heldApp(t, c)
+	first := a.st.Panes[0].ID
+	a.terminal(first).Paste("X=kept-$$\r")
+	line, want := saysAnswer("first")
+	a.terminal(first).Paste(line + "\r")
+	waitFor(t, a, "the shell to answer", func() bool { return strings.Contains(a.terminal(first).Text(), want) })
+	// A second window, as the desktop opened one on the server
+	if err := a.openTerminal(Placement{}); err != nil {
+		t.Fatal(err)
+	}
+	a.handle(PaneToNewWindow{Pane: a.st.Panes[1].ID})
+	waitFor(t, a, "the pane's window", func() bool { return len(a.liveWins()) == 2 })
+	a.publish()
+	tabs := tabsOf(t, a)
+
+	// The driver closes the first window, the signal not heard yet: as the run does
+	if !a.closedByDriver(a.cur) {
+		t.Fatal("a window closed by the driver is taken for one closed in kakel")
+	}
+	if err := a.stoppedFromOutside(); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.st.Panes) != 2 || slices.ContainsFunc(a.st.Panes, func(p Pane) bool { return p.Ended }) {
+		t.Fatalf("stopped, kakel's panes are %+v", a.st.Panes)
+	}
+	// The process ends, its connections to the holder with it
+	a.letHeldGo()
+	if shells := heldBy(t, c); len(shells) != 2 || shells[0].Ended || shells[1].Ended {
+		t.Fatalf("stopped, the holder keeps %+v", shells)
+	}
+
+	var said bytes.Buffer
+	log.SetOutput(&said)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	b := heldApp(t, c)
+	waitFor(t, b, "both windows", func() bool { return len(b.liveWins()) == 2 && len(b.st.Panes) == 2 })
+	if got := tabsOf(t, b); got != tabs {
+		t.Fatalf("started again, the tabs are\n%s\nnot\n%s", got, tabs)
+	}
+	if strings.Contains(said.String(), "no longer keeps") {
+		t.Fatalf("started again, a tab was left out: %s", said.String())
+	}
+	// The holder sends the screen again after the pane is there
+	i := -1
+	waitFor(t, b, "a pane with the screen it had", func() bool {
+		i = slices.IndexFunc(b.st.Panes, func(p Pane) bool { return strings.Contains(b.terminal(p.ID).Text(), want) })
+		return i >= 0
+	})
+	id := b.st.Panes[i].ID
+	b.terminal(id).Paste("echo again-$X\r")
+	waitFor(t, b, "the same shell to answer", func() bool {
+		return regexp.MustCompile(`again-kept-\d+`).MatchString(b.terminal(id).Text())
+	})
+}
+
+// A window kakel lets go, or one closing as kakel leaves, or in a kakel with no holder, is not taken for the driver
+// stopping kakel.
+func TestOnlyAWindowKakelDidNotCloseIsTheDrivers(t *testing.T) {
+	c := holderFor(t)
+	a := heldApp(t, c)
+	if err := a.openTerminal(Placement{}); err != nil {
+		t.Fatal(err)
+	}
+	a.handle(PaneToNewWindow{Pane: a.st.Panes[1].ID})
+	waitFor(t, a, "the pane's window", func() bool { return len(a.liveWins()) == 2 })
+	second := a.liveWins()[1]
+	a.letWindowGo(second)
+	if a.closedByDriver(second) {
+		t.Fatal("a window kakel let go is taken for the driver's")
+	}
+	a.leave()
+	if a.closedByDriver(a.cur) {
+		t.Fatal("a window closing as kakel leaves is taken for the driver's")
+	}
+	if b := newApp(gunimtest.New(t, geom.Sz(400, 300), nil).Client(), screen.NewShells()); b.closedByDriver(b.cur) {
+		t.Fatal("a window of a kakel with no holder is taken for the driver's")
 	}
 }

@@ -278,6 +278,8 @@ func TestAScopedClientIsRefusedEverythingElse(t *testing.T) {
 	defer cancel()
 	_, err = w.DialOn(ctx, "m1", "127.0.0.1:22")
 	refused("dial", err)
+	_, err = w.DialPort(ctx, "T3 Code", "")
+	refused("a port", err)
 	// Plain ssh's tunnel, direct-tcpip.
 	_, err = w.client.Dial("tcp", "127.0.0.1:22")
 	refused("direct-tcpip", err)

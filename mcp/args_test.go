@@ -24,18 +24,3 @@ func TestABadArgumentIsNamed(t *testing.T) {
 		}
 	}
 }
-
-func TestTheNewTextIsSmall(t *testing.T) {
-	tools, err := json.Marshal(toolList())
-	if err != nil {
-		t.Fatal(err)
-	}
-	total := 0
-	for _, tl := range toolList() {
-		total += len(tl.Description)
-		for _, f := range tl.InputSchema.Properties {
-			total += len(f.Description)
-		}
-	}
-	t.Logf("instructions %d chars, descriptions %d chars, tools/list %d chars", len(instructions), total, len(tools))
-}

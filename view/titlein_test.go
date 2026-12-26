@@ -22,6 +22,9 @@ func TestFilesOnAServerAreTitledByTheServer(t *testing.T) {
 		{app.Pane{Kind: app.KindTerminal, Machine: "w1", Title: "skylake 2"}, "skylake 2"},
 		{app.Pane{Kind: app.KindTerminal, Machine: "w1", On: "db", Title: "me@db: ~"}, "me@db: ~"},
 		{app.Pane{Kind: app.KindTerminal, Machine: "w1", On: "db", Title: "Terminal 3"}, "Terminal 3 on db"},
+		// Its kakel removed from the network, and gone from the list (#475).
+		{app.Pane{Kind: app.KindTerminal, Machine: "net:gone", Gone: "robin-desktop", Title: "bash"}, "bash on robin-desktop"},
+		{app.Pane{Kind: app.KindFileManager, Machine: "net:gone", Gone: "robin-desktop", Title: "Documents"}, "Documents on robin-desktop"},
 	} {
 		if got := titleIn(list, c.p); got != c.want {
 			t.Errorf("titleIn(%+v) = %q, want %q", c.p, got, c.want)

@@ -56,6 +56,12 @@ type Config struct {
 	// means the usual ~/.ssh/known_hosts.
 	KnownHosts []string
 
+	// SharedKeys are the host keys the user's kakels keep together, for
+	// a machine shared with them: a key one of them knows is taken with
+	// no question, a changed one is refused, and one learned here is
+	// kept for all. Nil for a machine of this kakel's own.
+	SharedKeys SharedHostKeys
+
 	// Identities lists private key files to try. Empty means the usual
 	// ~/.ssh/id_ed25519, id_ecdsa and id_rsa. A file named here that
 	// cannot be read or decrypted fails the connection; one of the
@@ -314,6 +320,11 @@ func connect(ctx context.Context, to reach, via *Conn, cfg Config) (*Conn, error
 		keys.retried = true
 		hostKey = keys.callback(ctx, cfg.Ask)
 	}
+	var shared []ssh.PublicKey
+	if cfg.SharedKeys != nil {
+		hostKey = sharedCheck(cfg.SharedKeys, hostKey)
+		shared = cfg.SharedKeys.Known(cfg.addr())
+	}
 
 	a, err := authMethods(ctx, cfg)
 	if err != nil {
@@ -335,7 +346,46 @@ func connect(ctx context.Context, to reach, via *Conn, cfg Config) (*Conn, error
 			return countedConn{Conn: c, moved: moved}, nil
 		}
 	}
-	client, dialErr := dial(ctx, to, addr, cfg.User, a.next, hostKey, bannerOf(ctx, cfg), cfg.Saying)
+	client, dialErr := dial(ctx, to, addr, cfg.User, a.next, hostKey, bannerOf(ctx, cfg), cfg.Saying, shared)
+	// Hung up on for too many keys refused, with keys still to offer: made
+	// again, with those, a bounded number of times. A password is not asked
+	// for while there are keys left.
+	// Once the keys are used up so, it is made again for the password, where
+	// the server takes one, within the same bound.
+	for again := 0; dialErr != nil && tooManyTries(dialErr) && ctx.Err() == nil && ask.reason() == nil; again++ {
+		keys, others := a.keysLeft(), a.othersLeft()
+		tried := a.triedCount()
+		if !keys && !others {
+			// Each key refused, and nothing else tried: the keys were
+			// refused. Where a password was tried too, what the server
+			// said is said as it is.
+			if !a.pastKeys {
+				dialErr = fmt.Errorf("%w: %w", errTooManyTries, dialErr)
+			}
+			break
+		}
+		if again == maxAgain {
+			if keys {
+				dialErr = keysLeftError(tried, dialErr)
+			}
+			break
+		}
+		if keys {
+			saySo(cfg.Saying, fmt.Sprintf("it hung up after refusing %d keys, so this connects again to offer the rest", tried))
+		} else {
+			saySo(cfg.Saying, fmt.Sprintf("it hung up after refusing %d keys, so this connects again for the other ways in", tried))
+		}
+		past := a.pastKeys
+		a.again()
+		client, dialErr = dial(ctx, to, addr, cfg.User, a.next, hostKey, bannerOf(ctx, cfg), cfg.Saying, shared)
+		if dialErr != nil && a.triedCount() == tried && a.pastKeys == past {
+			// Nothing new was tried: connecting again would do the same.
+			break
+		}
+	}
+	if dialErr == nil {
+		a.noteWorked()
+	}
 	if dialErr != nil {
 		a.close()
 		// What the user said, when they said anything: "the dialog was

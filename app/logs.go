@@ -171,7 +171,7 @@ func (a *app) watchDial(machine machines.ID) string {
 	}
 	a.next++
 	id := "p" + itoa(a.next)
-	a.addPane(Pane{ID: id, Title: "Connecting to " + a.machines.Name(machine), Machine: machine, Kind: KindLog},
+	a.addPane(Pane{ID: id, Title: connectingTitle(a.machines.Name(machine)), Machine: machine, Kind: KindLog},
 		screen.Open(a.machines.Get(machine).Log.Open(), a.palette, a.hooks(id)), Placement{})
 	return id
 }

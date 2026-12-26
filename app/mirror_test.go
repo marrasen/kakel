@@ -663,3 +663,29 @@ func TestALocalTabInASplitStaysATab(t *testing.T) {
 		t.Fatalf("the tab here moved: %s", dumpDock(b.layout.Window(win.id).Root))
 	}
 }
+
+// The card lists the tabs of each window kept there, and the panes here that show them.
+func TestTheCardListsWhatEachWindowThereHolds(t *testing.T) {
+	a, b, win, name := mirrored(t)
+	var sw ServerWindow
+	pumpPublished(t, a, b, "both tabs shown here listed", func() bool {
+		rw := b.st.Windows[0]
+		if rw.Name != name || len(rw.Windows) != 1 {
+			return false
+		}
+		sw = rw.Windows[0]
+		return len(sw.Panes) == 2
+	})
+	if want := tabsThere(a); !slices.Equal(sw.Tabs, want) {
+		t.Fatalf("the window lists the tabs %v, there it holds %v", sw.Tabs, want)
+	}
+	here := b.panesIn(win)
+	for _, p := range sw.Panes {
+		if !slices.ContainsFunc(here, func(h Pane) bool { return h.ID == p }) {
+			t.Fatalf("the window lists %s as shown here, and the window here holds %v", p, here)
+		}
+	}
+	if sw.Title != "Window 1" || !sw.Here {
+		t.Fatalf("the window is called %q, shown here %v", sw.Title, sw.Here)
+	}
+}

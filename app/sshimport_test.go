@@ -4,13 +4,15 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/marrasen/kakel/internal/testhome"
 )
 
 // The machines the SSH config names are saved, a route's server before
 // the machine reached through it; one saved already is left alone.
 func TestTheSSHConfigIsImported(t *testing.T) {
 	a, _ := dialApp(t)
-	conf := filepath.Join(t.TempDir(), "config")
+	conf := filepath.Join(testhome.Dir(t), "config")
 	if err := os.WriteFile(conf, []byte(`Host build
   HostName build.local
   ProxyJump jump
