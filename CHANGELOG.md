@@ -7,6 +7,13 @@ and the numbering follows [semantic versioning](https://semver.org/spec/v2.0.0.h
 While the major version is 0 the shape is still moving: a minor bump may
 change how something behaves.
 
+## Unreleased
+
+### Fixed
+
+- **Update**, **What's New**, **About** and the restart window show kakel's icon,
+  and take their colours from it. They showed a "k" on a blue tile.
+
 ## v0.12.2-beta.35
 
 ### Changed
