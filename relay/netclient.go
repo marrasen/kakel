@@ -58,6 +58,10 @@ type NetworkClient struct {
 	// what its addresses lead to, and, an admin, takes the phones' status (EventPhones). A
 	// relay too old to know either ignores it.
 	Phones bool
+	// Page adds page=1 to Phones: the kakel takes the knocks of the
+	// phone's page, at the address PageAddr (pagewords.go). A relay too old
+	// to know it ignores it, and knocks it for none.
+	Page bool
 	// Names names a kakel by its device ID, as a stream to it that breaks
 	// says (FarLostError); "" or a nil Names names none.
 	Names func(device string) string
@@ -409,11 +413,7 @@ func (c *NetworkClient) Control(ctx context.Context) (*NetControl, error) {
 	if err := c.setup(); err != nil {
 		return nil, err
 	}
-	door := netControl
-	if c.Phones {
-		door += "?phones=1&asks=1"
-	}
-	ws, err := c.dialer.open(ctx, c.wsTo(door), nil)
+	ws, err := c.dialer.open(ctx, c.wsTo(c.controlDoor()), nil)
 	if err != nil {
 		return nil, fmt.Errorf("hub %s: %w", c.where(), err)
 	}
@@ -421,6 +421,18 @@ func (c *NetworkClient) Control(ctx context.Context) (*NetControl, error) {
 	cctx, cancel := context.WithCancel(context.Background())
 	go keepUp(cctx, ws, nil)
 	return &NetControl{c: c, ws: ws, ctx: cctx, cancel: cancel}, nil
+}
+
+// controlDoor is the control socket's door, with what this kakel takes.
+func (c *NetworkClient) controlDoor() string {
+	door := netControl
+	if c.Phones {
+		door += "?phones=1&asks=1"
+		if c.Page {
+			door += "&page=1"
+		}
+	}
+	return door
 }
 
 // Next waits for the next event or knock.

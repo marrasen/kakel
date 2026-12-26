@@ -500,14 +500,29 @@ func (a *app) startServing(in StartServing) error {
 	}
 	// Only those who come by the Everything share's links are asked.
 	cfg.Ask = a.askAboutGuest
-	cfg.OnJoin = func(c *serve.Client) { post(func() { a.clientCame(c) }) }
-	cfg.OnGone = func(c *serve.Client, why error) { post(func() { a.clientWent(c, why) }) }
+	// The phones' browsers, by the door of their own (netpage.go). Nothing
+	// is paired yet: an unknown browser is refused as unpaired.
+	page := a.pageGate()
+	cfg.Phones, cfg.OnPhoneRefused = page, page.refused
+	cfg.OnJoin = func(c *serve.Client) {
+		if c.Phone() != "" {
+			page.joined(c)
+		}
+		post(func() { a.clientCame(c) })
+	}
+	cfg.OnGone = func(c *serve.Client, why error) {
+		if c.Phone() != "" {
+			page.gone(c)
+		}
+		post(func() { a.clientWent(c, why) })
+	}
 	cfg.OnStopped = func(err error) {
 		post(func() {
 			a.serving.server, a.serving.clients, a.serving.carried, a.serving.scoped, a.serving.ids = nil, nil, nil, nil, nil
 			a.serving.relay, a.serving.links, a.serving.view = nil, sharePlace{}, nil
 			a.net.way = nil
 			a.net.phones.setOn(false, settings.EverythingName+" stopped")
+			a.pageUnserve(false)
 			a.netPortsShut(true)
 			a.netLANGone()
 			// Keys lent go on being lent, by the network alone.
@@ -667,6 +682,7 @@ func (a *app) stopServing() error {
 	a.serving.relay, a.serving.links, a.serving.view = nil, sharePlace{}, nil
 	a.net.way = nil
 	a.net.phones.setOn(false, settings.EverythingName+" is off")
+	a.pageUnserve(false)
 	a.netPortsShut(true)
 	a.netAgentStop()
 	a.netLANGone()
@@ -774,6 +790,15 @@ func (a *app) clientCame(c *serve.Client) {
 		a.showServing()
 		return
 	}
+	if c.Phone() != "" {
+		// A phone's browser comes in each time its page comes into sight:
+		// shown among those connected, and said in the Window Log, a few
+		// times a minute at most, and with no notice each time.
+		pageSay(c.Phone(), "in", "network: %s is in, through the hub at %s; it can use this whole computer, as you",
+			a.clientListed(c), hubWhere(a.net.m, c.PhoneHub()))
+		a.showServing()
+		return
+	}
 	// A guest of a share, as one let in by a link coming back to their
 	// seat, goes by the name they gave, not their key's.
 	who := func() string {
@@ -849,6 +874,17 @@ func (a *app) clientWent(c *serve.Client, why error) {
 	a.serving.mu.Unlock()
 	if fl != nil {
 		fl.end()
+	}
+	if c.Phone() != "" {
+		// A phone that sleeps loses its connection: no problem of this
+		// computer's.
+		if why != nil && !serve.Ended(why) {
+			pageSay(c.Phone(), "out", "network: %s's connection ended: %v", a.clientListed(c), why)
+		} else {
+			pageSay(c.Phone(), "out", "network: %s left", a.clientListed(c))
+		}
+		a.showServing()
+		return
 	}
 	if why != nil && !serve.Ended(why) {
 		a.onceNamed([]string{a.clientKakel(c)}, func() { a.failed("Connection to "+a.clientCalled(c)+" lost", why.Error()) })

@@ -1,0 +1,254 @@
+package netmember
+
+import (
+	"crypto/ed25519"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/marrasen/kakel/network"
+)
+
+// pinPhone is a network with a laptop, a server, and the phone pixel, which
+// uses every computer with the PIN 123456.
+type pinPhone struct {
+	laptop, server *Member
+	admin          ed25519.PrivateKey
+	phone          string
+}
+
+func newPINPhone(t *testing.T) pinPhone {
+	t.Helper()
+	tr := startRelay(t)
+	laptop, _, admin := create(t, tr)
+	server := join(t, laptop, admin, network.RoleServer, "nas")
+	ctx := ctxOf(t)
+	homeWG(t, laptop, admin)
+	p, err := laptop.AddPhone(ctx, admin, network.NewID(), "pixel", wgPub(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := laptop.SetPhoneUse(ctx, admin, p.ID, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := laptop.SetPhonePIN(ctx, admin, p.ID, "123456"); err != nil {
+		t.Fatal(err)
+	}
+	syncOK(t, server)
+	return pinPhone{laptop: laptop, server: server, admin: admin, phone: p.ID}
+}
+
+// clockAt has pinNow say *at, for the rest of the test.
+func clockAt(t *testing.T, at *time.Time) {
+	t.Helper()
+	var mu sync.Mutex
+	pinNow = func() time.Time { mu.Lock(); defer mu.Unlock(); return *at }
+	t.Cleanup(func() { pinNow = time.Now })
+}
+
+// try is m.TryPhonePIN(id, pin), which must count.
+func try(t *testing.T, m *Member, id, pin string) PINTry {
+	t.Helper()
+	got, err := m.TryPhonePIN(id, pin)
+	if err != nil {
+		t.Fatalf("try %q: %v", pin, err)
+	}
+	return got
+}
+
+// Five wrong PINs, then a minute's wait, then five minutes, then half an hour,
+// and the tenth locks the phone. In a wait nothing is tried, the right PIN
+// neither. The laptop unlocks it, and the count starts again.
+func TestWrongPINsWaitAndLock(t *testing.T) {
+	p := newPINPhone(t)
+	now := time.Now()
+	clockAt(t, &now)
+	srv := p.server
+	if got := try(t, srv, p.phone, "123456"); !got.Right {
+		t.Fatalf("the right PIN: %+v", got)
+	}
+	for i := 1; i < PINTriesBeforeWait; i++ {
+		if got := try(t, srv, p.phone, "000000"); got.Right || got.Left != PINTriesBeforeWait-i || got.Wait != 0 || got.Locked {
+			t.Fatalf("wrong PIN %d: %+v", i, got)
+		}
+	}
+	// A right one starts the count again.
+	if got := try(t, srv, p.phone, "123456"); !got.Right {
+		t.Fatalf("the right PIN: %+v", got)
+	}
+	for i := 1; i < PINTriesBeforeWait; i++ {
+		try(t, srv, p.phone, "000000")
+	}
+	waits := []time.Duration{time.Minute, 5 * time.Minute, 30 * time.Minute, 30 * time.Minute, 30 * time.Minute}
+	for i, w := range waits {
+		got := try(t, srv, p.phone, "12345x")
+		if got.Wait != w || got.Locked || got.Right {
+			t.Fatalf("wrong PIN %d: %+v, want a wait of %v", PINTriesBeforeWait+i, got, w)
+		}
+		if got := try(t, srv, p.phone, "123456"); got.Right || got.Wait != w {
+			t.Fatalf("the right PIN in the wait: %+v", got)
+		}
+		now = now.Add(w - time.Second)
+		if got := try(t, srv, p.phone, "123456"); got.Right || got.Wait != time.Second {
+			t.Fatalf("a second before the wait is out: %+v", got)
+		}
+		now = now.Add(time.Second)
+	}
+	got := try(t, srv, p.phone, "000000")
+	if !got.Locked {
+		t.Fatalf("the tenth wrong PIN: %+v", got)
+	}
+	if !phoneLocked(t, srv, p.phone) {
+		t.Fatal("no lock was written")
+	}
+	if got := try(t, srv, p.phone, "123456"); !got.Locked || got.Right {
+		t.Fatalf("the right PIN, locked: %+v", got)
+	}
+	// Every computer reads the lock, and the laptop clears it.
+	syncOK(t, srv)
+	syncOK(t, p.laptop)
+	if got := try(t, p.laptop, p.phone, "123456"); !got.Locked {
+		t.Fatalf("the laptop let the PIN be tried: %+v", got)
+	}
+	if err := p.laptop.UnlockPhone(p.phone); err != nil {
+		t.Fatal(err)
+	}
+	syncOK(t, p.laptop)
+	syncOK(t, srv)
+	if got := try(t, srv, p.phone, "000000"); got.Locked || got.Left != PINTriesBeforeWait-1 {
+		t.Fatalf("unlocked: %+v", got)
+	}
+	if got := try(t, srv, p.phone, "123456"); !got.Right {
+		t.Fatalf("unlocked, the right PIN: %+v", got)
+	}
+}
+
+// Each computer counts for itself, over all of the phone's tries.
+func TestEachComputerCountsWrongPINs(t *testing.T) {
+	p := newPINPhone(t)
+	for range PINTriesBeforeWait {
+		try(t, p.server, p.phone, "000000")
+	}
+	if got := try(t, p.laptop, p.phone, "000000"); got.Left != PINTriesBeforeWait-1 {
+		t.Fatalf("the laptop counted the server's tries: %+v", got)
+	}
+	if got, err := p.server.PhonePIN(p.phone); err != nil || got.Wait != time.Minute {
+		t.Fatalf("on the server: %+v, %v", got, err)
+	}
+}
+
+// A restart is no way round a wait: the count is on the disk, raised before
+// the hash runs.
+func TestWrongPINsOutliveARestart(t *testing.T) {
+	p := newPINPhone(t)
+	for range PINTriesBeforeWait {
+		try(t, p.server, p.phone, "000000")
+	}
+	again, err := Open(p.server.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := try(t, again, p.phone, "123456"); got.Right || got.Wait == 0 {
+		t.Fatalf("after a restart: %+v", got)
+	}
+}
+
+// Tries side by side get no more than five past the count: each waits for the
+// one before it, and finds the wait it began.
+func TestWrongPINsSideBySide(t *testing.T) {
+	p := newPINPhone(t)
+	const many = 16
+	var wg sync.WaitGroup
+	results := make([]PINTry, many)
+	for i := range many {
+		wg.Go(func() {
+			got, err := p.server.TryPhonePIN(p.phone, "000000")
+			if err != nil {
+				t.Error(err)
+			}
+			results[i] = got
+		})
+	}
+	wg.Wait()
+	tried, waited := 0, 0
+	for _, r := range results {
+		switch {
+		case r.Right || r.Locked:
+			t.Fatalf("a try found %+v", r)
+		case r.Wait > 0 && r.Left == 0:
+			waited++
+		default:
+			tried++
+		}
+	}
+	// The fifth is counted and starts the wait; the others found it.
+	if tried != PINTriesBeforeWait-1 || waited != many-tried {
+		t.Fatalf("%d were tried and %d waited: %+v", tried, waited, results)
+	}
+	counts, err := p.server.readPINs()
+	if err != nil || counts[p.phone].Wrong != PINTriesBeforeWait {
+		t.Fatalf("counted %+v, %v", counts[p.phone], err)
+	}
+}
+
+// A new PIN starts the count again.
+func TestANewPINStartsTheCountAgain(t *testing.T) {
+	p := newPINPhone(t)
+	for range PINTriesBeforeWait {
+		try(t, p.server, p.phone, "000000")
+	}
+	if err := p.laptop.SetPhonePIN(ctxOf(t), p.admin, p.phone, "654321"); err != nil {
+		t.Fatal(err)
+	}
+	syncOK(t, p.server)
+	if got := try(t, p.server, p.phone, "123456"); got.Right || got.Left != PINTriesBeforeWait-1 {
+		t.Fatalf("the old PIN: %+v", got)
+	}
+	if got := try(t, p.server, p.phone, "654321"); !got.Right {
+		t.Fatalf("the new PIN: %+v", got)
+	}
+}
+
+// An empty PIN is no try, and a count that can't be read lets nothing be
+// tried. A damaged one is set aside.
+func TestWrongPINsThatCantBeRead(t *testing.T) {
+	p := newPINPhone(t)
+	for range 3 {
+		if got := try(t, p.server, p.phone, ""); got.Left != PINTriesBeforeWait {
+			t.Fatalf("an empty PIN: %+v", got)
+		}
+	}
+	path := filepath.Join(p.server.Dir, phonePINsFile)
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := p.server.TryPhonePIN(p.phone, "123456"); err == nil || got.Right {
+		t.Fatalf("with the count unread: %+v, %v", got, err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := try(t, p.server, p.phone, "123456"); !got.Right {
+		t.Fatalf("with a damaged count: %+v", got)
+	}
+	if _, err := os.Stat(path + ".damaged"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A phone with no PIN has none to try.
+func TestNoPINIsNoTry(t *testing.T) {
+	p := newPINPhone(t)
+	if err := p.laptop.AskPhonePIN(ctxOf(t), p.admin, p.phone, false); err != nil {
+		t.Fatal(err)
+	}
+	syncOK(t, p.server)
+	if got, err := p.server.TryPhonePIN(p.phone, "123456"); err == nil || got.Right {
+		t.Fatalf("with no PIN: %+v, %v", got, err)
+	}
+}

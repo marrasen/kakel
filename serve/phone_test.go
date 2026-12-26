@@ -1,0 +1,627 @@
+package serve
+
+import (
+	"context"
+	"errors"
+	"net"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+)
+
+// fakeGate is a PhoneGate of keys for phones through hubs, with one PIN for
+// them all: 5 wrong ones may be tried, and a word may refuse every browser
+// before its PIN.
+type fakeGate struct {
+	mu sync.Mutex
+	// keys are phone, hub and the key's wire bytes, joined by NUL.
+	keys   map[string]bool
+	pin    string
+	left   int
+	refuse string
+	// took are the keys that gave the PIN.
+	took map[string]bool
+	// asked and tried count the calls, pins the PINs tried.
+	asked, tried int
+	pins         []string
+	// asking, when set, is called with the count as Ask is about to let a
+	// browser in, under mu.
+	asking func(n int)
+}
+
+func newFakeGate(pin string) *fakeGate {
+	return &fakeGate{keys: map[string]bool{}, pin: pin, left: 5, took: map[string]bool{}}
+}
+
+func gateKey(phone, hub string, key []byte) string {
+	return phone + "\x00" + hub + "\x00" + string(key)
+}
+
+func (g *fakeGate) add(phone, hub string, key ssh.PublicKey) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.keys[gateKey(phone, hub, key.Marshal())] = true
+}
+
+func (g *fakeGate) drop(phone, hub string, key ssh.PublicKey) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	delete(g.keys, gateKey(phone, hub, key.Marshal()))
+}
+
+func (g *fakeGate) set(do func(g *fakeGate)) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	do(g)
+}
+
+func (g *fakeGate) counts() (asked, tried int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.asked, g.tried
+}
+
+func (g *fakeGate) Ask(phone, hub string, key []byte) (string, PhoneSays, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.asked++
+	if !g.keys[gateKey(phone, hub, key)] {
+		return "", PhoneSays{}, &PhoneRefusedError{Says: PhoneSays{Word: PhoneUnpaired}}
+	}
+	if g.refuse != "" {
+		return "", PhoneSays{}, &PhoneRefusedError{Says: PhoneSays{Word: g.refuse, N: 60}}
+	}
+	if g.pin == "" || g.took[string(key)] {
+		if g.asking != nil {
+			g.asking(g.asked)
+		}
+		return "pixel", PhoneSays{}, nil
+	}
+	return "pixel", PhoneSays{Word: PhonePIN, N: g.left}, nil
+}
+
+func (g *fakeGate) PIN(phone, hub string, key []byte, pin string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.pins = append(g.pins, pin)
+	if pin == "" {
+		return &PhoneRefusedError{Says: PhoneSays{Word: PhonePIN, N: g.left}}
+	}
+	g.tried++
+	if pin == g.pin {
+		g.took[string(key)] = true
+		return nil
+	}
+	g.left--
+	return &PhoneRefusedError{Says: PhoneSays{Word: PhonePIN, N: g.left}}
+}
+
+// fakePairer pairs while pairing is on, with the secret given.
+type fakePairer struct {
+	gate    *fakeGate
+	mu      sync.Mutex
+	pairing bool
+	secret  string
+}
+
+func (p *fakePairer) Pairing(phone, hub string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.pairing && phone == "pixel-id"
+}
+
+func (p *fakePairer) Pair(phone, hub string, key []byte, secret string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.pairing || secret != p.secret {
+		return &PhoneRefusedError{Says: PhoneSays{Word: PhonePair}}
+	}
+	pub, err := ssh.ParsePublicKey(key)
+	if err != nil {
+		return err
+	}
+	p.gate.add(phone, hub, pub)
+	p.gate.set(func(g *fakeGate) { g.took[string(key)] = true })
+	return nil
+}
+
+// phoneDoors is a server with every way in it has: its port, a relay's
+// listener, a plain way, the network's way with its host key, the network
+// alone, a share's code, its own door and its link door, and the phones'
+// door; the owner's key, a share's person, a kakel of the network, a
+// borrower, a link and the one-time claim. Of those only the phones' door
+// lets a phone's browser in.
+type phoneDoors struct {
+	srv                         *Server
+	gate                        *fakeGate
+	pairer                      *fakePairer
+	door                        *PhoneDoor
+	host                        ssh.Signer
+	owner, anna, kakel, borrows ssh.Signer
+	link                        ssh.Signer
+	// at are the addresses of the other doors, by name.
+	at      map[string]string
+	joined  chan *Client
+	claimed chan ssh.PublicKey
+}
+
+const testClaim = "ABCD-EFGH-JKMN"
+
+func servePhones(t *testing.T, pin string) *phoneDoors {
+	t.Helper()
+	host, err := HostKey(filepath.Join(t.TempDir(), "host_key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	netHost, err := HostKey(filepath.Join(t.TempDir(), "net_host_key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &phoneDoors{host: netHost, gate: newFakeGate(pin), at: map[string]string{}, joined: make(chan *Client, 16),
+		claimed: make(chan ssh.PublicKey, 4)}
+	p.pairer = &fakePairer{gate: p.gate}
+	var ownerLine, annaLine, borrowLine string
+	p.owner, ownerLine = aKey(t, "robin@laptop")
+	p.anna, annaLine = aKey(t, "anna@home")
+	p.kakel, _ = aKey(t, "")
+	p.borrows, borrowLine = aKey(t, "a server")
+	parse := func(line string) *Allowed {
+		a, err := ParseAllowed([]byte(line), "the test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	listen := func(name string) net.Listener {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.at[name] = ln.Addr().String()
+		return ln
+	}
+	kakelWire := string(p.kakel.PublicKey().Marshal())
+	srv, err := Listen(Config{
+		Addr: "127.0.0.1:0", Listeners: []net.Listener{listen("relay")}, HostKey: host, Allowed: parse(ownerLine),
+		// s2's code is off: a code lets any key in, whoever's it is.
+		Shares:  []Share{{ID: "s1", People: parse(annaLine)}, {ID: "s2"}},
+		OnError: func(error) {}, Claim: testClaim,
+		Claimed: func(key ssh.PublicKey) (string, error) { p.claimed <- key; return "claimed", nil },
+		Net: &NetPeer{
+			Of:    func(key []byte) bool { return string(key) == kakelWire },
+			Hello: func() (NetHello, bool) { return NetHello{Network: "n1"}, true },
+		},
+		Phones: p.gate, PhonePairs: p.pairer,
+		OnJoin: func(c *Client) { p.joined <- c },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = srv.Close() })
+	p.srv = srv
+	p.at["port"] = srv.Addr()
+	srv.SetBorrowers(parse(borrowLine))
+	for name, ln := range map[string]net.Listener{
+		"plain": listen("plain"), "network": WithHostKey(listen("network"), netHost),
+		"network alone": NetworkOnly(listen("network alone"), netHost), "code": CodeDoor(listen("code"), "s2", 0),
+		"share": ShareDoor(listen("share"), "s1"), "link door": LinkDoor(listen("link door"), "s1"),
+	} {
+		if _, err := srv.Serve(ln); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	p.door = NewPhoneDoor(netHost)
+	if _, err := srv.Serve(p.door); err != nil {
+		t.Fatal(err)
+	}
+	secret, err := srv.NewLink("s1", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.link, err = secret.Key(); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// dialPhone signs in through the phones' door as a browser with key of the
+// phone phone through hub, answering what is asked with secret.
+func (p *phoneDoors) dialPhone(t *testing.T, phone, hub string, key ssh.Signer, secret string) (*Window, []PhoneSays, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	var asked []PhoneSays
+	w, err := Dial(ctx, DialConfig{
+		Addr: "pixel's browser",
+		Reach: func(ctx context.Context) (net.Conn, error) {
+			a, b := tcpPair(t)
+			go func() { _ = p.door.Bring(ctx, b, phone, hub) }()
+			return a, nil
+		},
+		Keys:    []ssh.Signer{key},
+		HostKey: ssh.FixedHostKey(p.host.PublicKey()),
+		Phone: func(ask PhoneSays) (string, error) {
+			asked = append(asked, ask)
+			return secret, nil
+		},
+	})
+	if err == nil {
+		t.Cleanup(func() { _ = w.Close() })
+	}
+	return w, asked, err
+}
+
+// tcpPair is both ends of a connection on 127.0.0.1, as a hub's stream
+// carries one: unlike net.Pipe's, a write doesn't wait for the other end.
+func tcpPair(t *testing.T) (net.Conn, net.Conn) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	a, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = a.Close(); _ = b.Close() })
+	return a, b
+}
+
+// dialAt signs in at addr with key as user, and a password where there is
+// one.
+func dialAt(addr, user string, key ssh.Signer, password string) error {
+	auth := []ssh.AuthMethod{ssh.PublicKeys(key)}
+	if password != "" {
+		auth = append(auth, ssh.Password(password))
+	}
+	c, err := ssh.Dial("tcp", addr, &ssh.ClientConfig{User: user, Auth: auth, HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: 5 * time.Second})
+	if err == nil {
+		_ = c.Close()
+	}
+	return err
+}
+
+// refusedWith reports whether err is a refusal that says want.
+func refusedWith(err error, want PhoneSays) bool {
+	r, ok := errors.AsType[*PhoneRefusedError](err)
+	return ok && r.Says == want
+}
+
+// joinedPhone waits for the phone's browser to be in.
+func (p *phoneDoors) joinedPhone(t *testing.T) *Client {
+	t.Helper()
+	for {
+		select {
+		case c := <-p.joined:
+			if c.Phone() != "" {
+				return c
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("no phone's browser came in")
+		}
+	}
+}
+
+// A browser's key the gate knows gets in through the phones' door, by the
+// phone's name, and one it doesn't is refused as unpaired, in words a
+// program reads.
+func TestAPhonesBrowserSignsIn(t *testing.T) {
+	p := servePhones(t, "")
+	browser, _ := aKey(t, "")
+	if _, _, err := p.dialPhone(t, "pixel-id", "home", browser, ""); !refusedWith(err, PhoneSays{Word: PhoneUnpaired}) {
+		t.Fatalf("an unknown browser: %v", err)
+	}
+	p.gate.add("pixel-id", "home", browser.PublicKey())
+	// For another hub, or another phone, the key is unknown.
+	if _, _, err := p.dialPhone(t, "pixel-id", "picard", browser, ""); !refusedWith(err, PhoneSays{Word: PhoneUnpaired}) {
+		t.Fatalf("through another hub: %v", err)
+	}
+	if _, _, err := p.dialPhone(t, "other-id", "home", browser, ""); !refusedWith(err, PhoneSays{Word: PhoneUnpaired}) {
+		t.Fatalf("for another phone: %v", err)
+	}
+	w, asked, err := p.dialPhone(t, "pixel-id", "home", browser, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(asked) != 0 {
+		t.Fatalf("with no PIN, asked %v", asked)
+	}
+	c := p.joinedPhone(t)
+	if c.Name != "pixel" || c.Phone() != "pixel-id" || c.PhoneHub() != "home" || c.Scope() != nil || c.Share() != "" {
+		t.Fatalf("in as %q, phone %q through %q, scope %v, share %q", c.Name, c.Phone(), c.PhoneHub(), c.Scope(), c.Share())
+	}
+	// The network's own are not a phone's.
+	if ok, _, _ := w.client.SendRequest(reqNetwork, true, ssh.Marshal(netSaid{JSON: `{"network":"n1"}`})); ok {
+		t.Error("a phone's browser was told where this kakel stands in its network")
+	}
+	for _, kind := range []string{chanLend, chanPort} {
+		if ch, _, err := w.client.OpenChannel(kind, ssh.Marshal(portOn{Name: "T3 Code"})); err == nil {
+			_ = ch.Close()
+			t.Errorf("a phone's browser opened %s", kind)
+		} else if !strings.Contains(err.Error(), phoneOnly) {
+			t.Errorf("%s: %v", kind, err)
+		}
+	}
+}
+
+// The PIN follows the key, as part of the sign-in: nothing is let in before
+// it is right, a wrong one is refused with the tries left, and an empty
+// answer tries none. The gate's own refusals, as a wait or a lock, are said
+// before any PIN is asked for.
+func TestAPhonesPINIsPartOfSigningIn(t *testing.T) {
+	p := servePhones(t, "123456")
+	browser, _ := aKey(t, "")
+	p.gate.add("pixel-id", "home", browser.PublicKey())
+	_, asked, err := p.dialPhone(t, "pixel-id", "home", browser, "")
+	if !refusedWith(err, PhoneSays{Word: PhonePIN, N: 5}) || !slices.Equal(asked, []PhoneSays{{Word: PhonePIN, N: 5}}) {
+		t.Fatalf("no PIN given: %v, asked %v", err, asked)
+	}
+	_, asked, err = p.dialPhone(t, "pixel-id", "home", browser, "000000")
+	if !refusedWith(err, PhoneSays{Word: PhonePIN, N: 4}) || len(asked) != 1 {
+		t.Fatalf("a wrong PIN: %v, asked %v", err, asked)
+	}
+	if len(p.srv.Clients()) != 0 {
+		t.Fatal("a client is in before its PIN")
+	}
+	for _, word := range []string{PhoneWait, PhoneLocked} {
+		p.gate.set(func(g *fakeGate) { g.refuse = word })
+		_, tried := p.gate.counts()
+		_, asked, err := p.dialPhone(t, "pixel-id", "home", browser, "123456")
+		want := PhoneSays{Word: word}
+		if word == PhoneWait {
+			want.N = 60
+		}
+		if !refusedWith(err, want) || len(asked) != 0 {
+			t.Fatalf("%s: %v, asked %v", word, err, asked)
+		}
+		if _, now := p.gate.counts(); now != tried {
+			t.Fatalf("%s: a PIN was tried", word)
+		}
+	}
+	p.gate.set(func(g *fakeGate) { g.refuse = "" })
+	if _, _, err := p.dialPhone(t, "pixel-id", "home", browser, "123456"); err != nil {
+		t.Fatal(err)
+	}
+	p.joinedPhone(t)
+	// Taken, it isn't asked for again while the gate says so.
+	if _, asked, err := p.dialPhone(t, "pixel-id", "home", browser, "999999"); err != nil || len(asked) != 0 {
+		t.Fatalf("again: %v, asked %v", err, asked)
+	}
+}
+
+// The phone's keys open no other door, and the phones' door takes no key
+// of another list: not the owner's, a share's person's, a kakel's of the
+// network, a borrower's, a link's or the one-time claim's. The gate is asked
+// about the phones' door alone, and nothing of the others is spent there.
+func TestAPhonesKeysOpenNoOtherDoor(t *testing.T) {
+	p := servePhones(t, "")
+	browser, _ := aKey(t, "")
+	p.gate.add("pixel-id", "home", browser.PublicKey())
+	for name, addr := range p.at {
+		for _, user := range []string{WindowUser, ShareUser("s1"), ShareUser("s2"), "kakel", AgentsUser} {
+			if err := dialAt(addr, user, browser, ""); err == nil {
+				t.Errorf("the phone's key got in at %s, as %s", name, user)
+			}
+		}
+	}
+	if asked, _ := p.gate.counts(); asked != 0 {
+		t.Fatalf("the gate was asked %d times about the other doors", asked)
+	}
+	// Every other key the server knows works where it does, and not at the
+	// phones' door.
+	if err := dialAt(p.at["port"], WindowUser, p.owner, ""); err != nil {
+		t.Fatalf("the owner at the port: %v", err)
+	}
+	others := map[string]ssh.Signer{"the owner": p.owner, "a share's person": p.anna, "a kakel": p.kakel,
+		"a borrower": p.borrows, "a link": p.link}
+	for name, key := range others {
+		if _, _, err := p.dialPhone(t, "pixel-id", "home", key, testClaim); !refusedWith(err, PhoneSays{Word: PhoneUnpaired}) {
+			t.Errorf("%s at the phones' door: %v", name, err)
+		}
+	}
+	if !p.srv.Claiming() {
+		t.Error("the one-time claim was spent at the phones' door")
+	}
+	select {
+	case <-p.claimed:
+		t.Error("a key was kept by the claim at the phones' door")
+	default:
+	}
+	// The link is still good where it is for.
+	if err := dialAt(p.at["share"], ShareUser("s1"), p.link, ""); err != nil {
+		t.Errorf("the link, at its share's door, after: %v", err)
+	}
+}
+
+// RecheckPhones sends away the browsers the gate no longer lets in, and
+// leaves the rest, the user's own computers too, as they are. A new list of
+// allowed keys sends no phone away.
+func TestRecheckPhonesEndsWhatIsNoLongerLetIn(t *testing.T) {
+	p := servePhones(t, "")
+	one, _ := aKey(t, "")
+	two, _ := aKey(t, "")
+	p.gate.add("pixel-id", "home", one.PublicKey())
+	p.gate.add("pixel-id", "home", two.PublicKey())
+	w1, _, err := p.dialPhone(t, "pixel-id", "home", one, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w2, _, err := p.dialPhone(t, "pixel-id", "home", two, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.joinedPhone(t)
+	p.joinedPhone(t)
+	if err := dialAt(p.at["port"], WindowUser, p.owner, ""); err != nil {
+		t.Fatal(err)
+	}
+	p.srv.SetAllowed(p.srv.allowed.Load())
+	if got := p.srv.RecheckPhones(); len(got) != 0 {
+		t.Fatalf("nothing changed, and %d were sent away", len(got))
+	}
+	p.gate.drop("pixel-id", "home", one.PublicKey())
+	got := p.srv.RecheckPhones()
+	if len(got) != 1 || !refusedWith(got[0].Why, PhoneSays{Word: PhoneUnpaired}) {
+		t.Fatalf("sent away %+v", got)
+	}
+	_ = w1.Wait()
+	if w1.Going() != GoingKicked {
+		t.Errorf("the first was told %q", w1.Going())
+	}
+	// A PIN asked for now sends the other away too.
+	p.gate.set(func(g *fakeGate) { g.pin = "123456" })
+	if got := p.srv.RecheckPhones(); len(got) != 1 || !refusedWith(got[0].Why, PhoneSays{Word: PhonePIN, N: 5}) {
+		t.Fatalf("with a PIN asked for, sent away %+v", got)
+	}
+	_ = w2.Wait()
+	waitFor(t, "no phone's browser to be left", func() bool {
+		return !slices.ContainsFunc(p.srv.Clients(), func(c *Client) bool { return c.Phone() != "" })
+	})
+}
+
+// A browser the gate doesn't know signs in with the pairing secret while its
+// phone is being paired, and is unpaired otherwise.
+func TestAPhonePairsWithItsSecret(t *testing.T) {
+	p := servePhones(t, "123456")
+	browser, _ := aKey(t, "")
+	if _, asked, err := p.dialPhone(t, "pixel-id", "home", browser, "the secret"); !refusedWith(err, PhoneSays{Word: PhoneUnpaired}) || len(asked) != 0 {
+		t.Fatalf("not pairing: %v, asked %v", err, asked)
+	}
+	p.pairer.mu.Lock()
+	p.pairer.pairing, p.pairer.secret = true, "the secret"
+	p.pairer.mu.Unlock()
+	if _, asked, err := p.dialPhone(t, "pixel-id", "home", browser, "not it"); !refusedWith(err, PhoneSays{Word: PhonePair}) ||
+		!slices.Equal(asked, []PhoneSays{{Word: PhonePair}}) {
+		t.Fatalf("a wrong secret: %v, asked %v", err, asked)
+	}
+	if _, _, err := p.dialPhone(t, "other-id", "home", browser, "the secret"); !refusedWith(err, PhoneSays{Word: PhoneUnpaired}) {
+		t.Fatalf("another phone, not being paired: %v", err)
+	}
+	if _, _, err := p.dialPhone(t, "pixel-id", "home", browser, "the secret"); err != nil {
+		t.Fatal(err)
+	}
+	if c := p.joinedPhone(t); c.Phone() != "pixel-id" {
+		t.Fatalf("in as %q", c.Phone())
+	}
+	if _, tried := p.gate.counts(); tried != 0 {
+		t.Fatalf("a pairing tried %d PINs", tried)
+	}
+}
+
+// The phones' browsers part way through signing in are counted apart: a hub
+// that holds many keeps nobody else out.
+func TestPhonesSigningInKeepNobodyOut(t *testing.T) {
+	p := servePhones(t, "")
+	var held []net.Conn
+	for range phoneHandshakesAtOnce + 2 {
+		a, b := tcpPair(t)
+		held = append(held, a)
+		go func() { _ = p.door.Bring(t.Context(), b, "pixel-id", "home") }()
+	}
+	t.Cleanup(func() {
+		for _, c := range held {
+			_ = c.Close()
+		}
+	})
+	waitFor(t, "the phones' handshakes to fill", func() bool {
+		p.srv.mu.Lock()
+		defer p.srv.mu.Unlock()
+		return len(p.srv.arriving) == phoneHandshakesAtOnce
+	})
+	if err := dialAt(p.at["port"], WindowUser, p.owner, ""); err != nil {
+		t.Fatalf("the owner was kept out: %v", err)
+	}
+}
+
+// ParsePhoneSays reads what String wrote, and nothing else.
+func TestPhoneSaysOnTheWire(t *testing.T) {
+	for _, s := range []PhoneSays{{Word: PhonePIN, N: 3}, {Word: PhoneWait, N: 300}, {Word: PhoneLocked}, {Word: PhoneUnpaired}, {Word: PhonePair}} {
+		if got, ok := ParsePhoneSays(s.String()); !ok || got != s {
+			t.Errorf("%v read as %v, %v", s, got, ok)
+		}
+	}
+	for _, bad := range []string{"", "pin", "pin -1", "pin 03", "wait x", "locked 1", "pin 3 ", "nope"} {
+		if got, ok := ParsePhoneSays(bad); ok {
+			t.Errorf("%q read as %v", bad, got)
+		}
+	}
+}
+
+// A browser asked about just before a RecheckPhones is asked again before it
+// is let in: the key taken off as it signed in keeps it out.
+func TestARecheckAsABrowserSignsIn(t *testing.T) {
+	p := servePhones(t, "")
+	browser, _ := aKey(t, "")
+	p.gate.add("pixel-id", "home", browser.PublicKey())
+	p.gate.set(func(g *fakeGate) {
+		g.asking = func(n int) {
+			// The second Ask is the one as it is let in: a new roster
+			// takes the key off, and is checked, then.
+			if n == 2 {
+				g.keys = map[string]bool{}
+				p.srv.RecheckPhones()
+			}
+		}
+	})
+	_, _, err := p.dialPhone(t, "pixel-id", "home", browser, "")
+	if err == nil {
+		// The sign-in had passed: it is hung up on at once.
+		time.Sleep(50 * time.Millisecond)
+	}
+	if slices.ContainsFunc(p.srv.Clients(), func(c *Client) bool { return c.Phone() != "" }) {
+		t.Fatal("a browser whose key went as it signed in is in")
+	}
+	if asked, _ := p.gate.counts(); asked != 3 {
+		t.Fatalf("the gate was asked %d times, want 3", asked)
+	}
+}
+
+// Ending the phones' way sends every browser that came by it away, and the
+// user's own computers stay.
+func TestEndingThePhonesWay(t *testing.T) {
+	p := servePhones(t, "")
+	browser, _ := aKey(t, "")
+	p.gate.add("pixel-id", "home", browser.PublicKey())
+	door := NewPhoneDoor(p.host)
+	way, err := p.srv.Serve(door)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.door = door
+	w, _, err := p.dialPhone(t, "pixel-id", "home", browser, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.joinedPhone(t)
+	owner, err := ssh.Dial("tcp", p.at["port"], &ssh.ClientConfig{User: WindowUser, Auth: []ssh.AuthMethod{ssh.PublicKeys(p.owner)},
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = owner.Close() }()
+	if err := way.End(); err != nil {
+		t.Fatal(err)
+	}
+	_ = w.Wait()
+	if w.Going() != GoingStopped {
+		t.Errorf("the browser was told %q", w.Going())
+	}
+	waitFor(t, "the owner alone to be in", func() bool {
+		cs := p.srv.Clients()
+		return len(cs) == 1 && cs[0].Phone() == ""
+	})
+	_, end := tcpPair(t)
+	if err := door.Bring(t.Context(), end, "pixel-id", "home"); !errors.Is(err, ErrDoorClosed) {
+		t.Errorf("a door whose way ended took a stream: %v", err)
+	}
+}

@@ -673,6 +673,11 @@ func (a *app) netOwnStore(own *[]netmember.Port) {
 // on this goroutine, which starts no more goroutines than the limits say.
 // behind closes once what the relay told of before the knock is handled.
 func (a *app) phoneKnocked(ctx context.Context, m *netmember.Member, c *relay.NetworkClient, ticket, phone, addr string, behind <-chan struct{}) {
+	if addr == relay.PageAddr {
+		// The phone's page, at the computer's door of its own.
+		a.pageKnocked(ctx, m, pageHub{knock: c, addr: c.Addr, pin: c.Pin}, ticket, phone, behind)
+		return
+	}
 	s := &a.net.phones
 	if !s.takeKnock(c.Addr) {
 		if s.takeRefusal(c.Addr) {

@@ -136,7 +136,7 @@ func TestKakelOnThePhone(t *testing.T) {
 	}
 	syncOK(t, server)
 	syncOK(t, laptop)
-	if !laptop.PhoneLocked(p.ID) || !server.PhoneLocked(p.ID) {
+	if !phoneLocked(t, laptop, p.ID) || !phoneLocked(t, server, p.ID) {
 		t.Fatal("the lock isn't read")
 	}
 	if err := laptop.UnlockPhone(p.ID); err != nil {
@@ -144,7 +144,7 @@ func TestKakelOnThePhone(t *testing.T) {
 	}
 	syncOK(t, laptop)
 	syncOK(t, server)
-	if laptop.PhoneLocked(p.ID) || server.PhoneLocked(p.ID) {
+	if phoneLocked(t, laptop, p.ID) || phoneLocked(t, server, p.ID) {
 		t.Fatal("unlocked, and still locked")
 	}
 	// A lock after it holds; a new PIN ends it.
@@ -153,13 +153,13 @@ func TestKakelOnThePhone(t *testing.T) {
 	}
 	syncOK(t, server)
 	syncOK(t, laptop)
-	if !laptop.PhoneLocked(p.ID) {
+	if !phoneLocked(t, laptop, p.ID) {
 		t.Fatal("a second lock was cleared by the unlock before it")
 	}
 	if err := laptop.SetPhonePIN(ctx, admin, p.ID, "123456"); err != nil {
 		t.Fatal(err)
 	}
-	if laptop.PhoneLocked(p.ID) {
+	if phoneLocked(t, laptop, p.ID) {
 		t.Fatal("a new PIN left the lock")
 	}
 
@@ -209,4 +209,14 @@ func TestKakelOnThePhone(t *testing.T) {
 	if got, _ := rosterOf(t, laptop).Phone(p.ID); got.Kakel != nil || !bytes.Equal(got.WireGuard, p.WireGuard) {
 		t.Fatalf("the phone is %+v", got)
 	}
+}
+
+// phoneLocked is m.PhoneLocked(id), which must read what it needs.
+func phoneLocked(t *testing.T, m *Member, id string) bool {
+	t.Helper()
+	locked, err := m.PhoneLocked(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return locked
 }
