@@ -22,8 +22,8 @@ import (
 // phone (LockPhone), until a laptop or desktop unlocks it or a new PIN is
 // chosen.
 //
-// The count is raised, and on the disk, before the slow hash runs, and only
-// one hash runs at once for a phone. So tries side by side wait their turn,
+// The count is raised, and on the disk with the wait it brings, before the
+// slow hash runs, and only one hash runs at once for a phone. So tries side by side wait their turn,
 // and each finds the count the one before it left. The counts are kept in the
 // network's folder: kakel restarted, or killed while it hashed, goes on from
 // where it was, and its waits with it. A file that can't be read refuses every
@@ -65,6 +65,8 @@ type PINTry struct {
 	Left int
 	// Wait is how long until another PIN may be tried, 0 for none.
 	Wait time.Duration
+	// Tried says the PIN was hashed: it was right, or one more wrong one.
+	Tried bool
 	// Locked says the phone is locked: no PIN is tried until a laptop or
 	// desktop unlocks it, or gives it a new PIN.
 	Locked bool
@@ -91,6 +93,14 @@ const pinTurnWait = 10 * time.Second
 // pinTurns hold one place for each phone of each network's folder: a try
 // takes it for as long as it runs.
 var pinTurns sync.Map
+
+// pinCounted is called as a try is counted, before its hash, for a test to
+// stop it there as a kakel killed then is: false stops it with
+// errPINStopped. Nil goes on.
+var pinCounted func() bool
+
+// errPINStopped is a try stopped by pinCounted.
+var errPINStopped = errors.New("the try was stopped before its hash")
 
 // pinNow is the time, for a test to move on.
 var pinNow = time.Now
@@ -146,6 +156,9 @@ type pinState struct {
 	pin    network.PhonePIN
 	locked bool
 	count  pinCount
+	// capped says the count's wait was longer than the longest, as after
+	// the wall clock went back, and was cut to it: to be written.
+	capped bool
 }
 
 // pinState reads where the phone id's PIN stands, with counts as read. A new
@@ -171,7 +184,13 @@ func (m *Member) pinState(id string, counts map[string]pinCount) (pinState, erro
 	if !bytes.Equal(c.Salt, k.PIN.Salt) || c.Lock != "" && slices.Contains(cleared, c.Lock) {
 		c = pinCount{Salt: k.PIN.Salt}
 	}
-	return pinState{r: r, pin: *k.PIN, locked: locked, count: c}, nil
+	// The end of a wait is the wall clock's: one set back never makes it
+	// longer than the longest there is.
+	capped := false
+	if most := pinNow().Add(PINWaitAfter(PINTriesBeforeLock)).UnixMilli(); c.Until > most {
+		c.Until, capped = most, true
+	}
+	return pinState{r: r, pin: *k.PIN, locked: locked, count: c, capped: capped}, nil
 }
 
 // answer is what st says to a try, before it is hashed: locked, a wait, or
@@ -199,6 +218,23 @@ func (m *Member) PhonePIN(id string) (PINTry, error) {
 	if err != nil {
 		return PINTry{}, err
 	}
+	if st.capped {
+		// Written cut, so it ends.
+		err := m.locked(func() error {
+			counts, err := m.readPINs()
+			if err != nil {
+				return err
+			}
+			if st, err = m.pinState(id, counts); err != nil || !st.capped {
+				return err
+			}
+			counts[id] = st.count
+			return m.writePINs(st.r, counts)
+		})
+		if err != nil {
+			return PINTry{}, err
+		}
+	}
 	return st.answer(pinNow()), nil
 }
 
@@ -219,8 +255,9 @@ func (m *Member) TryPhonePIN(id, pin string) (PINTry, error) {
 	if pin == "" {
 		return m.PhonePIN(id)
 	}
-	// Checked and raised under the folder's lock, before the hash: a kakel
-	// stopped while it hashed has counted the try.
+	// Checked and raised under the folder's lock, before the hash, with the
+	// wait it brings if it is wrong: a kakel stopped while it hashed has
+	// counted the try, and waits.
 	var st pinState
 	var early *PINTry
 	err := m.locked(func() error {
@@ -233,9 +270,16 @@ func (m *Member) TryPhonePIN(id, pin string) (PINTry, error) {
 		}
 		if a := st.answer(pinNow()); a.Locked || a.Wait > 0 {
 			early = &a
+			if st.capped {
+				counts[id] = st.count
+				return m.writePINs(st.r, counts)
+			}
 			return nil
 		}
 		st.count.Wrong++
+		if w := PINWaitAfter(st.count.Wrong); w > 0 && st.count.Wrong < PINTriesBeforeLock {
+			st.count.Until = pinNow().Add(w).UnixMilli()
+		}
 		counts[id] = st.count
 		return m.writePINs(st.r, counts)
 	})
@@ -249,8 +293,12 @@ func (m *Member) TryPhonePIN(id, pin string) (PINTry, error) {
 		}
 		return *early, nil
 	}
+	if pinCounted != nil && !pinCounted() {
+		return PINTry{}, errPINStopped
+	}
 	right := CheckPIN(pin) == nil && st.pin.Matches(id, pin)
 	var count pinCount
+	none := false
 	err = m.locked(func() error {
 		counts, err := m.readPINs()
 		if err != nil {
@@ -263,17 +311,16 @@ func (m *Member) TryPhonePIN(id, pin string) (PINTry, error) {
 		if !bytes.Equal(now.pin.Salt, st.pin.Salt) {
 			// A new PIN came while this one was hashed: it starts again,
 			// and this try is none, whatever it found.
-			count, right = now.count, false
+			count, right, none = now.count, false, true
 			return nil
 		}
 		count = now.count
-		if right {
-			count = pinCount{Salt: st.pin.Salt}
-			delete(counts, id)
-		} else if w := PINWaitAfter(count.Wrong); w > 0 && count.Wrong < PINTriesBeforeLock {
-			count.Until = pinNow().Add(w).UnixMilli()
-			counts[id] = count
+		if !right {
+			// Counted, and its wait written, before the hash.
+			return nil
 		}
+		count = pinCount{Salt: st.pin.Salt}
+		delete(counts, id)
 		return m.writePINs(now.r, counts)
 	})
 	if err != nil {
@@ -283,11 +330,15 @@ func (m *Member) TryPhonePIN(id, pin string) (PINTry, error) {
 	}
 	switch {
 	case right:
-		return PINTry{Right: true}, nil
+		return PINTry{Right: true, Tried: true}, nil
 	case count.Wrong >= PINTriesBeforeLock:
-		return m.pinLock(id), nil
+		got := m.pinLock(id)
+		got.Tried = true
+		return got, nil
 	}
-	return pinState{pin: st.pin, count: count}.answer(pinNow()), nil
+	got := pinState{pin: st.pin, count: count}.answer(pinNow())
+	got.Tried = !none
+	return got, nil
 }
 
 // pinLock locks the phone id after ten wrong PINs, and notes the lock with the

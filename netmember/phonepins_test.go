@@ -2,6 +2,7 @@ package netmember
 
 import (
 	"crypto/ed25519"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
@@ -250,5 +251,82 @@ func TestNoPINIsNoTry(t *testing.T) {
 	syncOK(t, p.server)
 	if got, err := p.server.TryPhonePIN(p.phone, "123456"); err == nil || got.Right {
 		t.Fatalf("with no PIN: %+v, %v", got, err)
+	}
+}
+
+// A kakel stopped while it hashes the fifth wrong PIN has written its wait
+// already: started again, the right PIN is told to wait too.
+func TestAStopMidHashKeepsTheWait(t *testing.T) {
+	p := newPINPhone(t)
+	for range PINTriesBeforeWait - 1 {
+		try(t, p.server, p.phone, "000000")
+	}
+	// Stopped after the count is written, before the hash.
+	pinCounted = func() bool { return false }
+	t.Cleanup(func() { pinCounted = nil })
+	if _, err := p.server.TryPhonePIN(p.phone, "000000"); !errors.Is(err, errPINStopped) {
+		t.Fatalf("the stopped try: %v", err)
+	}
+	pinCounted = nil
+	again, err := Open(p.server.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := try(t, again, p.phone, "123456"); got.Right || got.Wait != time.Minute {
+		t.Fatalf("after a restart: %+v", got)
+	}
+}
+
+// A wait read from the file is never longer than the longest there is, so a
+// clock set far back can't stretch it.
+func TestAWaitIsNeverLongerThanTheLongest(t *testing.T) {
+	p := newPINPhone(t)
+	for range PINTriesBeforeWait {
+		try(t, p.server, p.phone, "000000")
+	}
+	now := time.Now()
+	clockAt(t, &now)
+	// As if the clock went back a day after the wait was written.
+	err := p.server.locked(func() error {
+		counts, err := p.server.readPINs()
+		if err != nil {
+			return err
+		}
+		c := counts[p.phone]
+		c.Until = now.Add(24 * time.Hour).UnixMilli()
+		counts[p.phone] = c
+		r, err := p.server.Roster()
+		if err != nil {
+			return err
+		}
+		return p.server.writePINs(r, counts)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := p.server.PhonePIN(p.phone)
+	if err != nil || got.Wait != PINWaitAfter(PINTriesBeforeLock) {
+		t.Fatalf("the wait: %+v, %v", got, err)
+	}
+	now = now.Add(PINWaitAfter(PINTriesBeforeLock))
+	if got := try(t, p.server, p.phone, "123456"); !got.Right {
+		t.Fatalf("after the longest wait: %+v", got)
+	}
+}
+
+// Only a PIN that was hashed says it was tried: one that waits, or an empty
+// one, wasn't.
+func TestOnlyAHashedPINWasTried(t *testing.T) {
+	p := newPINPhone(t)
+	if got := try(t, p.server, p.phone, ""); got.Tried {
+		t.Fatalf("an empty PIN: %+v", got)
+	}
+	for range PINTriesBeforeWait {
+		if got := try(t, p.server, p.phone, "000000"); !got.Tried || got.Right {
+			t.Fatalf("a wrong PIN: %+v", got)
+		}
+	}
+	if got := try(t, p.server, p.phone, "000000"); got.Tried || got.Wait == 0 {
+		t.Fatalf("in the wait: %+v", got)
 	}
 }

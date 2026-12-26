@@ -1,6 +1,7 @@
 package serve
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -386,11 +388,90 @@ func (s *Server) phoneIn(c *Client, d door) (old *Client, ok bool, err error) {
 	return nil, false, errors.New("serve: the phone's settings kept changing as it signed in")
 }
 
-// phoneOnly is the answer a phone's browser gets for what only the network's
-// kakels ask.
+// phoneOnly is the answer a phone's browser gets for what it may not open or
+// ask here.
 const phoneOnly = "a phone's browser doesn't do that here"
 
-// phoneMayNot reports whether c is a phone's browser, which may not have the
-// network's own: its roster, keys lent or carried, agent shares, and its
-// offered ports.
-func phoneMayNot(c *Client) bool { return c != nil && c.Phone.ID != "" }
+// phoneChannels and phoneRequests are what a phone's browser may open and
+// ask: what the user's own other computer may, as the phone acts as you. Not
+// the network's own (its roster, keys lent or carried, agent shares, offered
+// ports), not this kakel's SSH agent, and not a share's. What isn't here is
+// refused, so a channel or request added later is closed to phones until it
+// is opened to them on purpose.
+var (
+	phoneChannels = map[string]bool{
+		chanControl: true, SessionChannel: true, AttachInChannel: true, SessionOnChannel: true,
+		SessionInChannel: true, SessionWindowChannel: true, chanFiles: true, chanScreens: true,
+		chanClipboard: true, chanLog: true, chanDirect: true, chanDial: true,
+	}
+	phoneRequests = map[string]bool{
+		reqTunnels: true, reqDisconnect: true, reqStartAgain: true, reqStartAgainConnected: true,
+	}
+)
+
+// phoneAliveEvery is how often a phone's browser is asked for a sign of life,
+// and phoneAliveWithin how long it has to give one: a phone that lost its
+// network leaves a connection nobody else ends.
+const (
+	phoneAliveEvery  = 30 * time.Second
+	phoneAliveWithin = 30 * time.Second
+)
+
+// reqAlive asks for a sign of life. It is OpenSSH's, which every SSH client
+// answers, yes or no, as Dial's does.
+const reqAlive = "keepalive@openssh.com"
+
+// phoneAlive asks the phone's browser c for a sign of life now and then
+// while ctx lasts, and sends it away when it gives none in time.
+func (s *Server) phoneAlive(ctx context.Context, c *Client) {
+	every := cmp.Or(s.cfg.PhoneAliveEvery, phoneAliveEvery)
+	within := cmp.Or(s.cfg.PhoneAliveWithin, phoneAliveWithin)
+	tick := time.NewTicker(every)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+		answered := make(chan error, 1)
+		go func() {
+			_, _, err := c.conn.SendRequest(reqAlive, true, nil)
+			answered <- err
+		}()
+		wait := time.NewTimer(within)
+		select {
+		case <-ctx.Done():
+			wait.Stop()
+			return
+		case err := <-answered:
+			wait.Stop()
+			if err != nil {
+				return
+			}
+			c.alive.mu.Lock()
+			c.alive.heard = time.Now()
+			c.alive.mu.Unlock()
+		case <-wait.C:
+			// Gone silent: its time since it was last heard from counts
+			// as out of sight (PhoneHeard).
+			c.alive.mu.Lock()
+			c.alive.silent = true
+			c.alive.mu.Unlock()
+			s.mu.Lock()
+			s.sendingAwayLocked(c, GoingKicked)
+			s.mu.Unlock()
+			_ = c.Close()
+			return
+		}
+	}
+}
+
+// PhoneHeard is when the phone's browser c last gave a sign of life, and
+// whether it was sent away for giving none in time. It is zero for any other
+// client.
+func (c *Client) PhoneHeard() (heard time.Time, silent bool) {
+	c.alive.mu.Lock()
+	defer c.alive.mu.Unlock()
+	return c.alive.heard, c.alive.silent
+}

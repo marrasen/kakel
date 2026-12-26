@@ -291,6 +291,11 @@ type Config struct {
 	// away at the gate, for the Window Log, from a goroutine of the
 	// server's. No secret is in it.
 	OnPhoneRefused func(phone, hub string, err error)
+	// PhoneAliveEvery is how often a phone's browser is asked for a sign of
+	// life, and PhoneAliveWithin how long it has to give one before it is
+	// sent away: phoneAliveEvery and phoneAliveWithin when zero. A test
+	// sets them short.
+	PhoneAliveEvery, PhoneAliveWithin time.Duration
 
 	// AskFor and AskAwayFor are how long a question stands, and how long
 	// a caller asked about is kept while away: the constants of those
@@ -392,6 +397,13 @@ type Client struct {
 	// about it, as it was let in: see phone.go. Phone says which phone.
 	phoneHub string
 	phoneGen uint64
+	// alive is when a phone's browser last gave a sign of life, and
+	// whether it was sent away for giving none: see phoneAlive.
+	alive struct {
+		mu     sync.Mutex
+		heard  time.Time
+		silent bool
+	}
 
 	// way is the Way they came in by, nil for a listener the server
 	// started with.
@@ -823,6 +835,11 @@ func (s *Server) handshake(nc net.Conn, way *Way) {
 		// rather than queued: nobody here has authenticated, and a
 		// queue is what a stranger with a loop would be filling.
 		_ = nc.Close()
+		if _, phone := nc.(*phoneConn); phone {
+			s.onRefused(fmt.Errorf("serve: %s was turned away, %d of the phones' browsers are already signing in",
+				nc.RemoteAddr(), phoneHandshakesAtOnce))
+			return
+		}
 		s.onRefused(fmt.Errorf(
 			"serve: %s was turned away, %d callers are already connecting",
 			nc.RemoteAddr(), handshakesAtOnce))
@@ -1030,6 +1047,8 @@ func (s *Server) handshake(nc net.Conn, way *Way) {
 		// for, whose browser's key the gate found, by the name the gate
 		// gave. Nothing the page says goes in it.
 		c.Phone, c.phoneHub, c.offers, c.borrow = Phone{ID: phone.phone, Name: d.name}, phone.hub, false, false
+		// Heard from as it signs in: see phoneAlive.
+		c.alive.heard = time.Now()
 		var err error
 		if old, ok, err = s.phoneIn(c, d); err != nil {
 			if s.cfg.OnPhoneRefused != nil {
@@ -1093,6 +1112,9 @@ func (s *Server) handshake(nc net.Conn, way *Way) {
 		defer close(served)
 		s.serveChannels(live, c, chans)
 	}()
+	if c.Phone.ID != "" {
+		go s.phoneAlive(live, c)
+	}
 
 	why := conn.Wait()
 	finished()
@@ -1280,6 +1302,13 @@ func (s *Server) answerRequests(c *Client, reqs <-chan *ssh.Request) {
 			}
 			continue
 		}
+		if c.Phone.ID != "" && !phoneRequests[req.Type] {
+			// A phone's browser asks only what it may (phoneRequests).
+			if req.WantReply {
+				_ = req.Reply(false, []byte(phoneOnly))
+			}
+			continue
+		}
 		if req.Type == reqShareOf {
 			// Asked by a share's client, to come back to it by name.
 			if req.WantReply {
@@ -1306,18 +1335,16 @@ func (s *Server) answerRequests(c *Client, reqs <-chan *ssh.Request) {
 			}
 			continue
 		}
-		// A phone's browser is none of the network's kakels: what only
-		// they ask goes on to be refused below.
-		if c.scopeOf() == nil && !phoneMayNot(c) && s.answerNetwork(c, req) {
+		if c.scopeOf() == nil && s.answerNetwork(c, req) {
 			continue
 		}
 		if c.scopeOf() == nil && s.answerAgent(c, req) {
 			continue
 		}
-		if c.scopeOf() == nil && !phoneMayNot(c) && s.answerCarry(c, req) {
+		if c.scopeOf() == nil && s.answerCarry(c, req) {
 			continue
 		}
-		if c.scopeOf() == nil && !phoneMayNot(c) && s.answerAgentShares(c, req) {
+		if c.scopeOf() == nil && s.answerAgentShares(c, req) {
 			continue
 		}
 		if c.scopeOf() != nil {
