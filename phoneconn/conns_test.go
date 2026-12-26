@@ -196,7 +196,7 @@ func TestTheConnectionsAreTriedAsThePageComesBack(t *testing.T) {
 	cut()
 	start := time.Now()
 	p.Sight(true)
-	v = p.await(func(v View) string {
+	p.await(func(v View) string {
 		c, _ := of(v, "laptop-id")
 		if c.State.Kind != Open || c.Window == first.Window {
 			return "waiting for a new connection"
@@ -251,16 +251,21 @@ func TestTheHubsReasonsAreStates(t *testing.T) {
 	h.set(nil, ids...)
 	p := openPage(t, h, Config{Key: key})
 	p.awaitKinds(want)
-	time.Sleep(time.Second)
+	// Counted over two seconds from here, however long reaching them took:
+	// with waits of 50 ms doubling up to 400, that is from 1 to 10 tries.
+	_, before := h.counts()
+	time.Sleep(2 * time.Second)
 	_, reached := h.counts()
 	for _, id := range []string{"not-allowed-id", "old-id", "a-newer-hubs-word-id"} {
 		if reached[id] != 1 {
 			t.Errorf("%s was tried %d times by itself", id, reached[id])
 		}
 	}
-	for _, id := range []string{"busy-id", "behind-id", "everything-off-id"} {
-		if n := reached[id]; n < 3 || n > 9 {
-			t.Errorf("%s was tried %d times in a second", id, n)
+	// offline-id is offline as the hub closes its stream, while its list
+	// says online: it waits between tries too.
+	for _, id := range []string{"busy-id", "behind-id", "everything-off-id", "offline-id"} {
+		if n := reached[id] - before[id]; n < 1 || n > 10 {
+			t.Errorf("%s was tried %d times in two seconds", id, n)
 		}
 	}
 	// Into sight again, the one that refused is tried once more.

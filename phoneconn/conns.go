@@ -484,9 +484,6 @@ func (c *Conns) dueLocked(m *comp, now time.Time) (time.Time, bool) {
 	case !m.listed.Page:
 		c.setLocked(m, State{Kind: Old, Seen: m.listed.Seen})
 		return time.Time{}, false
-	case m.state.Kind == Offline:
-		// Online now: at once.
-		return now, true
 	case m.state.Kind == Wait:
 		if m.state.Until.After(now) && !m.again {
 			return m.state.Until, false

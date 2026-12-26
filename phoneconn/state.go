@@ -121,10 +121,11 @@ func (s State) Seconds(now time.Time) int {
 }
 
 // tried says whether the Kind is a refusal the computer is tried again
-// after by itself, with a wait between.
+// after by itself, with a wait between. Offline is, where the hub closed the
+// stream as offline while its list still says online.
 func (k Kind) tried() bool {
 	switch k {
-	case Lost, Busy, Behind, EverythingOff:
+	case Lost, Busy, Behind, EverythingOff, Offline:
 		return true
 	}
 	return false
