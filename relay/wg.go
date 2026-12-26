@@ -126,14 +126,17 @@ type relayWG struct {
 	// or open there (wgcarry.go), and carryMu keeps them.
 	carryMu sync.Mutex
 	carries map[*wgCarry]struct{}
-	// carriesTo counts them by kakel, by device ID.
-	carriesTo map[string]int
+	// carriesTo counts them by kakel, by device ID; pagesBy counts those of
+	// kakel's page by phone, and pagesTo by kakel.
+	carriesTo        map[string]int
+	pagesBy, pagesTo map[string]int
 	// dns counts the name server's answers for the log (wgdns.go).
 	dns dnsCounts
 	// forwards are the names being looked up outside the map now.
 	forwards dnsForwards
-	// pages serves the relay's own pages to phones (wgpage.go).
-	pages *wgPages
+	// pages serves the relay's own pages to phones (wgpage.go), and
+	// kakelPages kakel's page (wgkakel.go).
+	pages, kakelPages *wgPages
 	// asks are the start page's questions to the kakels (wgpage.go).
 	asks wgAsks
 	// hub is QUIC for the kakels on the same port, nil without it
@@ -183,8 +186,8 @@ func (s *NetworkServer) startWireGuard(listen string, door *hubDoor) (netip.Addr
 	}
 	w := &relayWG{pub: pub, logf: s.logf, stop: make(chan struct{}), peers: map[[32]byte]wgPeer{},
 		tests: map[[32]byte]*wgTest{}, testLife: wgTestLife, retryAfter: wgRetryAfter}
-	w.pages = newWGPages(s)
-	w.stack, err = NewWGStack(WGStackConfig{Self: tunnelSelf, Range: tunnelRange, TCP: s.wgTCP, Logf: s.logf,
+	w.pages, w.kakelPages = newWGPages(s, false), newWGPages(s, true)
+	w.stack, err = NewWGStack(WGStackConfig{Self: tunnelSelf, Range: tunnelRange, Also: []netip.Prefix{kakelRange}, TCP: s.wgTCP, Logf: s.logf,
 		PhoneConns: WGPhoneConns, PhoneBigConns: WGPhoneBigConns, PhoneRate: WGPhoneRate, PhoneBurst: WGPhoneBurst, DNSRate: WGDNSRate})
 	if err != nil {
 		return netip.AddrPort{}, err
@@ -305,6 +308,7 @@ func (w *relayWG) close() {
 		// Closing the device closes its stack too.
 		w.dev.Close()
 		w.pages.close()
+		w.kakelPages.close()
 	})
 }
 

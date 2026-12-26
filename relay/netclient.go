@@ -58,6 +58,9 @@ type NetworkClient struct {
 	// what its addresses lead to, and, an admin, takes the phones' status (EventPhones). A
 	// relay too old to know either ignores it.
 	Phones bool
+	// alsoSays is more of the control socket's query, after phones=1, as
+	// "&page=1": what a test has a kakel say.
+	alsoSays string
 	// Names names a kakel by its device ID, as a stream to it that breaks
 	// says (FarLostError); "" or a nil Names names none.
 	Names func(device string) string
@@ -411,7 +414,7 @@ func (c *NetworkClient) Control(ctx context.Context) (*NetControl, error) {
 	}
 	door := netControl
 	if c.Phones {
-		door += "?phones=1&asks=1"
+		door += "?phones=1&asks=1" + c.alsoSays
 	}
 	ws, err := c.dialer.open(ctx, c.wsTo(door), nil)
 	if err != nil {

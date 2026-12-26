@@ -84,7 +84,9 @@ type NetEvent struct {
 	From  string `json:"from,omitempty"`
 	// Phone and Addr are a phone's knock: the phone's ID in the roster,
 	// and the address in the tunnel it opened, as 10.98.99.2:3773. Only
-	// a control socket opened with phones=1 gets one.
+	// a control socket opened with phones=1 gets one. Addr is PageAddr for
+	// a stream of kakel's page on the phone, which only a control socket
+	// opened with page=1 too gets.
 	Phone string `json:"phone,omitempty"`
 	Addr  string `json:"addr,omitempty"`
 	// Copies says the kakel From wants the stream for copying files: it is
@@ -362,6 +364,12 @@ type NetworkServer struct {
 	// lastSeen is when each kakel's control socket last left, by device
 	// ID, for the phones' offline page (wgpage.go).
 	lastSeen map[string]time.Time
+	// pageSaid is whether each kakel's control socket said page=1 as it
+	// last opened, by device ID: kakel's page on a phone says so of one
+	// that is offline too (wgkakel.go).
+	pageSaid map[string]bool
+	// clients are the web clients for kakel's page (pagebundle.go).
+	clients pageClients
 	// quiet are the kakels whose connections are all quiet, by device ID: they
 	// are told as offline (hubserve.go).
 	quiet map[string]bool
@@ -387,6 +395,9 @@ type control struct {
 	// asks says the kakel opened it with asks=1: it answers at which
 	// ports it offers what its addresses lead to (NetEvent.Ask).
 	asks bool
+	// page says the kakel opened it with page=1, beside phones=1: it takes
+	// the knocks of kakel's page on a phone, with the address PageAddr.
+	page bool
 	// proof says the proof that it was removed is the last it is sent, as
 	// set before it is turned out.
 	proof bool
@@ -514,7 +525,8 @@ func NewNetworkServer(dir string) (*NetworkServer, error) {
 		heavy: make(chan struct{}, mostHeavy), heavyBy: map[string]int{}, pullBytes: mostPullBytes,
 		rosters: rs, records: recs, owner: owner, keys: keys,
 		controls: map[string]*control{}, invites: map[string]*netInvite{}, spent: map[string]spentInvite{},
-		live: map[*liveConn]struct{}{}, paced: map[string]time.Time{}, lastSeen: map[string]time.Time{}}
+		live: map[*liveConn]struct{}{}, paced: map[string]time.Time{}, lastSeen: map[string]time.Time{},
+		pageSaid: map[string]bool{}}
 	// A relay that stopped after keeping a roster that pins its next
 	// certificate, but before moving to it, moves now: else it would
 	// answer on a certificate the roster no longer pins, and find no
@@ -870,7 +882,7 @@ func (s *NetworkServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if pushes(door, r.Method) && !s.waitHold(w, r, c) {
 		return
 	}
-	if door == netRoster || door == netRecords || door == netTold {
+	if door == netRoster || door == netRecords || door == netTold || door == netBundle && r.Method == http.MethodPut {
 		who := hex.EncodeToString(c.key)
 		if !s.heavyStart(w, who) {
 			return
@@ -904,6 +916,8 @@ func (s *NetworkServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.serveWGTest(w, r, c)
 	case netWGProbe:
 		s.serveWGProbe(w, r, c)
+	case netBundle:
+		s.serveBundle(w, r, c, arg)
 	default:
 		http.NotFound(w, r)
 	}
@@ -1005,12 +1019,13 @@ func (s *NetworkServer) serveControl(w http.ResponseWriter, r *http.Request, c c
 		most = WGKnocksPerKakel
 	}
 	ctl := &control{h: newHost(id, id, "", mostWaiting, most), events: make(chan []byte, mostEvents), phones: phones,
-		asks: phones && r.URL.Query().Get("asks") == "1"}
+		asks: phones && r.URL.Query().Get("asks") == "1", page: phones && r.URL.Query().Get("page") == "1"}
 	s.mu.Lock()
 	if old := s.controls[id]; old != nil {
 		s.turnOutLocked(old, registeredAgain)
 	}
 	s.controls[id] = ctl
+	s.pageSaid[id] = ctl.page
 	s.sendLocked(ctl, NetEvent{Event: EventRoster, Roster: s.rosters.newest().Version})
 	s.sendLocked(ctl, NetEvent{Event: EventRecords, Records: s.records.seq})
 	if lan, udp := s.lanLocked(); len(lan)+len(udp) > 0 {

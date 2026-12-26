@@ -145,8 +145,12 @@ type WGStackConfig struct {
 	// the only address the stack holds as its own; DNS is served on it.
 	Self netip.Addr
 	// Range is the phones' range of addresses, 10.98.99.0/24. A TCP
-	// connection to an address outside it is reset without asking TCP.
+	// connection to an address outside it and outside Also is reset
+	// without asking TCP.
 	Range netip.Prefix
+	// Also are more ranges TCP is asked about: the hubs' own addresses for
+	// kakel's page, 10.98.100.0/24.
+	Also []netip.Prefix
 	// MTU is the tunnel's; 0 means WGMTU.
 	MTU int
 	// MaxConns is how many connections may be open at once; 0 means
@@ -452,7 +456,7 @@ func (s *WGStack) forward(r *tcp.ForwarderRequest) {
 		ctx:  ctx,
 	}
 	defer req.Reset()
-	if s.cfg.TCP == nil || !s.cfg.Range.Contains(req.To.Addr()) {
+	if s.cfg.TCP == nil || !s.asked(req.To.Addr()) {
 		return
 	}
 	from := req.From.Addr()
@@ -497,6 +501,12 @@ func (s *WGStack) forward(r *tcp.ForwarderRequest) {
 	stop := context.AfterFunc(ctx, req.Reset)
 	defer stop()
 	s.cfg.TCP(req)
+}
+
+// asked reports whether TCP is asked about a connection to a: one in Range
+// or Also.
+func (s *WGStack) asked(a netip.Addr) bool {
+	return s.cfg.Range.Contains(a) || slices.ContainsFunc(s.cfg.Also, func(p netip.Prefix) bool { return p.Contains(a) })
 }
 
 // decide marks the request decided, false when it already was.

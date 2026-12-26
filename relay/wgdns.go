@@ -51,11 +51,12 @@ const (
 )
 
 // wgTunnel holds every address of the tunnel: the phones', the
-// services' and the test peers' ranges, and the spare /24 beside them.
-// No outside name may point into it: a page on the internet could
-// otherwise have the phone's browser read a service here as its own (DNS
+// services' and the test peers' ranges, the hubs' own addresses for kakel's
+// page (network.KakelRange), and the spare ones beside them. No outside
+// name may point into it: a page on the internet could otherwise have the
+// phone's browser read a service here, or kakel's page, as its own (DNS
 // rebinding).
-var wgTunnel = netip.MustParsePrefix("10.98.96.0/22")
+var wgTunnel = netip.MustParsePrefix("10.98.96.0/21")
 
 // localZones are the names only a local network answers: those set aside
 // for one, as .local, .internal and .home.arpa (RFC 6761, 6762, 8375 and

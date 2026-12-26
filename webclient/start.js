@@ -23,6 +23,22 @@
   // for when the relay is busy.
   var stillFor = 60000, waits = 10;
 
+  // The hashes of the files the client is loaded from, by name, when the
+  // page names them (kakel's page on a phone, relay/pagebundle.go): each is
+  // checked before it runs. A browser hands over a file it checks only
+  // once all of it came, so how far it has come can't be shown then.
+  var sums = {};
+  var sumsMeta = document.querySelector('meta[name="kakel-files"]');
+  if (sumsMeta) {
+    try { sums = JSON.parse(sumsMeta.content) || {}; } catch (e) { sums = {}; }
+    if (sums["client.wasm"]) {
+      // Nothing moves until all of it came: the hub's own limit on a
+      // download is the one there is.
+      size = 0;
+      stillFor = 20 * 60000;
+    }
+  }
+
   // What is said. retry is what the button does, when there is one.
   var old = { title: "This browser is too old", text: "Update it, or open the link in a current Chrome, Edge, Firefox or Safari." };
   var cannot = { title: "This browser can't run kakel", text: "Open the link in a current Chrome, Edge, Firefox or Safari." };
@@ -135,6 +151,7 @@
       if (window.Go) { done(); return; }
       var s = document.createElement("script");
       s.src = "wasm_exec.js";
+      if (sums["wasm_exec.js"]) s.integrity = sums["wasm_exec.js"];
       s.onload = function () { if (window.Go) done(); else not(problem(old, "wasm_exec.js did not run")); };
       s.onerror = function () { s.remove(); not(problem(lost, "wasm_exec.js did not arrive")); };
       document.head.appendChild(s);
@@ -150,7 +167,9 @@
       timer = setTimeout(function () { if (quit) quit.abort(); }, stillFor);
     }
     moved();
-    return fetch("client.wasm", quit ? { signal: quit.signal } : {}).then(function (r) {
+    var how = quit ? { signal: quit.signal } : {};
+    if (sums["client.wasm"]) how.integrity = sums["client.wasm"];
+    return fetch("client.wasm", how).then(function (r) {
       if (r.status === 503 && asked < waits) {
         // The relay has only just started, or is sending it to many.
         asked++;

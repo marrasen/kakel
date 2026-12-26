@@ -107,7 +107,10 @@ func (l *pageListener) Close() error {
 
 func (l *pageListener) Addr() net.Addr { return &net.TCPAddr{IP: tunnelSelf.AsSlice(), Port: 80} }
 
-func newWGPages(s *NetworkServer) *wgPages {
+// newWGPages is a page server. slow is for kakel's page (wgkakel.go): it
+// sends a large client over mobile data, and holds WebSockets open, so
+// each request sets its own limits. The start page's are 10 seconds.
+func newWGPages(s *NetworkServer, slow bool) *wgPages {
 	p := &wgPages{s: s, ln: &pageListener{conns: make(chan *pageConn, wgPagesQueue), done: make(chan struct{})}}
 	p.srv = &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -127,6 +130,9 @@ func newWGPages(s *NetworkServer) *wgPages {
 		IdleTimeout:       time.Minute,
 		MaxHeaderBytes:    8 << 10,
 		ErrorLog:          log.New(io.Discard, "", 0),
+	}
+	if slow {
+		p.srv.ReadTimeout, p.srv.WriteTimeout = 0, 0
 	}
 	return p
 }
@@ -280,6 +286,12 @@ label { flex-basis: 100%; font-weight: 600; }
 input { flex: 1 1 14rem; min-width: 0; font: inherit; padding: 10px 12px; border-radius: 8px;
   border: 1px solid var(--line); background: var(--card); color: var(--fg); }
 button { font: inherit; padding: 10px 18px; border-radius: 8px; border: 0; background: var(--link); color: var(--bg); }
+/* Open kakel: the page's one button, as tall as a finger needs. */
+p.kakel { margin: 16px 0; }
+p.kakel > a.open { display: inline-block; padding: 12px 24px; margin: 0; border-radius: 8px; background: var(--link);
+  color: var(--bg); font-weight: 600; text-decoration: none; transition: filter 0.15s ease-out; }
+p.kakel > a.open:hover, p.kakel > a.open:focus-visible { filter: brightness(1.1); }
+@media (prefers-reduced-motion: reduce) { p.kakel > a.open { transition: none; } }
 #fix-out:not(:empty) { margin-top: 12px; padding: 12px; border-radius: 8px; background: var(--card);
   border: 1px solid var(--line); }
 /* Each answer grows in, also one that takes another's place. */
@@ -507,6 +519,9 @@ type startData struct {
 	Style template.CSS
 	// Script is the fix-a-link box's.
 	Script template.JS
+	// Kakel is the link to kakel's page on this hub, for a phone it shows
+	// it to, "" for any other (wgkakel.go).
+	Kakel string
 }
 
 var startTemplate = template.Must(template.New("start").Funcs(pageFuncs).Parse(`<!doctype html>
@@ -521,7 +536,8 @@ var startTemplate = template.Must(template.New("start").Funcs(pageFuncs).Parse(`
 <body>
 <main>
 <h1>You're in through {{text .Relay}}</h1>
-<p class="muted">These are the services this phone can open. A green dot means its kakel is on this hub now.</p>
+{{if .Kakel}}<p class="kakel"><a class="open" href="{{.Kakel}}">Open kakel</a></p>
+{{end}}<p class="muted">These are the services this phone can open. A green dot means its kakel is on this hub now.</p>
 <h2 id="services">Services</h2>
 {{if .Rows}}<ul class="services" aria-labelledby="services">
 {{range .Rows}}<li data-state="{{.State}}" data-addr="{{.Addr}}" data-port="{{.PortNum}}" data-name="{{.Port}}"{{if .DNS}} data-dns="{{.DNS}}"{{end}} data-carried="{{if .Carried}}1{{else}}0{{end}}" data-web="{{if .SSH}}0{{else}}1{{end}}"{{if .Offered}} data-offered="{{.Offered}}"{{end}}>
@@ -843,6 +859,7 @@ func (s *NetworkServer) serveStart(wg *relayWG, from netip.Addr, phone, who stri
 		offered := s.startPorts(r.Context(), wg, from, phone, who)
 		s.mu.Lock()
 		d := s.startPageLocked(wg.pub, offered)
+		d.Kakel = s.kakelLinkLocked(phone)
 		s.mu.Unlock()
 		var b bytes.Buffer
 		if err := startTemplate.Execute(&b, d); err != nil {
