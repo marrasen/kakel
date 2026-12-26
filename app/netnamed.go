@@ -153,6 +153,10 @@ func (a *app) clientKakel(c *serve.Client) string {
 
 // clientCalled is what client c is called now: a kakel of the network as on its card, and any other by its key.
 func (a *app) clientCalled(c *serve.Client) string {
+	if c.Phone.ID != "" && a.net.m != nil {
+		// A phone's browser, by the phone's name as known now.
+		return phoneName(a.net.m, c.Phone.ID)
+	}
 	if id := a.clientKakel(c); id != "" {
 		return oneLine(a.kakelCalled(id))
 	}
@@ -161,6 +165,9 @@ func (a *app) clientCalled(c *serve.Client) string {
 
 // clientListed is clientCalled for a list, or at the start of a sentence.
 func (a *app) clientListed(c *serve.Client) string {
+	if c.Phone.ID != "" && a.net.m != nil {
+		return phoneName(a.net.m, c.Phone.ID)
+	}
 	if id := a.clientKakel(c); id != "" {
 		return oneLine(a.kakelListed(id))
 	}
@@ -169,7 +176,7 @@ func (a *app) clientListed(c *serve.Client) string {
 
 // clientFrom is where client c came from, for a person: one through the network's hub has no address of its own.
 func (a *app) clientFrom(c *serve.Client) string {
-	if c.Key() != nil && c.Addr == deviceOfKey(c.Key()) {
+	if c.Phone.ID != "" || c.Key() != nil && c.Addr == deviceOfKey(c.Key()) {
 		return "your network"
 	}
 	return c.Addr

@@ -71,6 +71,10 @@ func (s *Server) serveChannels(ctx context.Context, c *Client, chans <-chan ssh.
 			_ = nch.Reject(ssh.Prohibited, onlyBorrows)
 			continue
 		}
+		if c.Phone.ID != "" && !phoneChannels[nch.ChannelType()] {
+			_ = nch.Reject(ssh.Prohibited, phoneOnly)
+			continue
+		}
 		if !s.mayOpen(c) {
 			_ = nch.Reject(ssh.ResourceShortage, "that is more than this kakel opens for one guest")
 			continue

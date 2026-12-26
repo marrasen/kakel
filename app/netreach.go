@@ -101,6 +101,9 @@ func (a *app) netServe() {
 		return
 	}
 	a.net.way = way
+	if a.net.pageWay, err = a.pageGate().serve(srv, host); err != nil {
+		log.Printf("network: take the phones' page: %v", err)
+	}
 	a.net.phones.setOn(true, "")
 	a.netPortsShut(false)
 	a.netLANApply()
@@ -113,6 +116,7 @@ func (a *app) netUnserve() {
 	a.netAgentStop()
 	a.net.door.Close()
 	a.net.phones.setOn(false, "this kakel no longer serves its network")
+	a.pageUnserve(true)
 	if a.net.way != nil {
 		_ = a.net.way.End()
 		a.net.way = nil
@@ -279,6 +283,8 @@ func (a *app) netKnows(r *network.Roster, names map[string]string) {
 	if a.net.m != nil {
 		a.sheetLooked(a.net.m)
 		a.net.phones.follow(a.net.m.Told().Device, a.net.m.Roster)
+		// A sync may bring a lock as well as a roster.
+		a.pageGate().follow()
 		a.phoneRecords(a.net.m)
 		if changed {
 			a.phonesChanged(was)
@@ -429,6 +435,8 @@ func (a *app) netStay(ctx context.Context, m *netmember.Member, st *netStayHere)
 		// ports it offers them (phoneAsked), and, an admin, takes the
 		// phones' status.
 		c.Phones = true
+		// And the knocks of the phones' page (netpage.go).
+		c.Page = true
 		return c
 	}
 	var open atomic.Bool

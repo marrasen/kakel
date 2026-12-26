@@ -281,6 +281,22 @@ type Config struct {
 	// ClaimWasted is called once wrong tries have spent the claim, from a goroutine of the server's.
 	ClaimWasted func()
 
+	// Phones lets in the browsers of phones that come by a PhoneDoor
+	// (phone.go), and nobody else: nil lets none in. PhonePairs is the
+	// pairing secret's end of their sign-in; while it is nil, nothing is
+	// paired, and a key the gate doesn't know is refused as PhoneUnpaired.
+	Phones     PhoneGate
+	PhonePairs PhonePairer
+	// OnPhoneRefused is told why a phone's browser through hub was turned
+	// away at the gate, for the Window Log, from a goroutine of the
+	// server's. No secret is in it.
+	OnPhoneRefused func(phone, hub string, err error)
+	// PhoneAliveEvery is how often a phone's browser is asked for a sign of
+	// life, and PhoneAliveWithin how long it has to give one before it is
+	// sent away: phoneAliveEvery and phoneAliveWithin when zero. A test
+	// sets them short.
+	PhoneAliveEvery, PhoneAliveWithin time.Duration
+
 	// AskFor and AskAwayFor are how long a question stands, and how long
 	// a caller asked about is kept while away: the constants of those
 	// names when zero. A test sets them short.
@@ -376,6 +392,19 @@ type Client struct {
 	// heads are heads of the network going over in parts: see netheads.go.
 	heads headsHere
 
+	// phoneHub is the hub a phone's browser came through, "" for any other
+	// client, and phoneGen the Server's phoneGen as the gate was last asked
+	// about it, as it was let in: see phone.go. Phone says which phone.
+	phoneHub string
+	phoneGen uint64
+	// alive is when a phone's browser last gave a sign of life, and
+	// whether it was sent away for giving none: see phoneAlive.
+	alive struct {
+		mu     sync.Mutex
+		heard  time.Time
+		silent bool
+	}
+
 	// way is the Way they came in by, nil for a listener the server
 	// started with.
 	way *Way
@@ -436,7 +465,8 @@ func (s *Server) SetAllowed(a *Allowed) []*Client {
 	for _, c := range s.clients {
 		// A share's client came in by the share, which says who stays,
 		// and a borrower by SetBorrowers.
-		if c.seat == nil && !c.borrow && !c.AllowedBy(a) {
+		// A phone's browser by the gate (RecheckPhones).
+		if c.seat == nil && !c.borrow && c.Phone.ID == "" && !c.AllowedBy(a) {
 			// Its reason noted under the lock, so a Close at the same
 			// moment tells it this and not that the server stopped.
 			s.sendingAwayLocked(c, GoingKicked)
@@ -482,6 +512,9 @@ type Server struct {
 	// claim is the one-time claim not yet spent, "" for none, and claimTries the wrong ones tried. Under mu.
 	claim      string
 	claimTries int
+	// phoneGen counts the RecheckPhones begun, under mu: a phone's browser
+	// asked about before one is asked again (phoneIn).
+	phoneGen uint64
 
 	mu      sync.Mutex
 	clients []*Client
@@ -802,6 +835,11 @@ func (s *Server) handshake(nc net.Conn, way *Way) {
 		// rather than queued: nobody here has authenticated, and a
 		// queue is what a stranger with a loop would be filling.
 		_ = nc.Close()
+		if _, phone := nc.(*phoneConn); phone {
+			s.onRefused(fmt.Errorf("serve: %s was turned away, %d of the phones' browsers are already signing in",
+				nc.RemoteAddr(), phoneHandshakesAtOnce))
+			return
+		}
 		s.onRefused(fmt.Errorf(
 			"serve: %s was turned away, %d callers are already connecting",
 			nc.RemoteAddr(), handshakesAtOnce))
@@ -818,6 +856,7 @@ func (s *Server) handshake(nc net.Conn, way *Way) {
 	_, onPort := nc.(portConn)
 	code := codeWayOf(nc)
 	raw := nc
+	phone, isPhone := nc.(*phoneConn)
 	// Only a link's caller may be a kakel of package guest's, and only
 	// over a LinkDoor is it listened for: any other caller's bytes go
 	// straight to SSH.
@@ -947,6 +986,12 @@ func (s *Server) handshake(nc net.Conn, way *Way) {
 			return perms, nil
 		},
 	}
+	if isPhone {
+		// A door of its own, which reads no list of the others: see
+		// phone.go.
+		cfg.PublicKeyCallback, cfg.VerifiedPublicKeyCallback = nil, nil
+		s.phoneAuth(phone, cfg)
+	}
 	// A network's own listener shows the network's host key, which the
 	// roster pins.
 	cfg.AddHostKey(s.hostKeyFor(raw))
@@ -995,7 +1040,25 @@ func (s *Server) handshake(nc net.Conn, way *Way) {
 	c := &Client{Name: d.name, Addr: conn.RemoteAddr().String(), User: conn.User(), At: time.Now(), conn: conn, key: signed,
 		other: versionOf(conn.ClientVersion()), way: way, borrow: d.borrow,
 		offers: conn.User() == AgentsUser && d.share == "" && !d.borrow}
-	old, ok := s.add(c, d)
+	var old *Client
+	ok := false
+	if isPhone {
+		// Which phone is the sign-in's alone: the phone the knock was
+		// for, whose browser's key the gate found, by the name the gate
+		// gave. Nothing the page says goes in it.
+		c.Phone, c.phoneHub, c.offers, c.borrow = Phone{ID: phone.phone, Name: d.name}, phone.hub, false, false
+		// Heard from as it signs in: see phoneAlive.
+		c.alive.heard = time.Now()
+		var err error
+		if old, ok, err = s.phoneIn(c, d); err != nil {
+			if s.cfg.OnPhoneRefused != nil {
+				s.cfg.OnPhoneRefused(c.Phone.ID, c.phoneHub, err)
+			}
+			s.onRefused(fmt.Errorf("serve: %s could not connect: %w", nc.RemoteAddr(), err))
+		}
+	} else {
+		old, ok = s.add(c, d)
+	}
 	release()
 	if old != nil {
 		s.sendAway(old, GoingReplaced)
@@ -1049,6 +1112,9 @@ func (s *Server) handshake(nc net.Conn, way *Way) {
 		defer close(served)
 		s.serveChannels(live, c, chans)
 	}()
+	if c.Phone.ID != "" {
+		go s.phoneAlive(live, c)
+	}
 
 	why := conn.Wait()
 	finished()
@@ -1086,10 +1152,21 @@ const (
 func (s *Server) arrived(nc net.Conn) arrival {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// The phones' browsers are counted apart, and so are the others.
+	_, phone := nc.(*phoneConn)
+	n, most := 0, handshakesAtOnce
+	if phone {
+		most = phoneHandshakesAtOnce
+	}
+	for have := range s.arriving {
+		if _, p := have.(*phoneConn); p == phone {
+			n++
+		}
+	}
 	switch {
 	case s.closed:
 		return arrivedClosed
-	case len(s.arriving) >= handshakesAtOnce:
+	case n >= most:
 		return arrivedBusy
 	}
 	s.arriving[nc] = struct{}{}
@@ -1150,6 +1227,12 @@ func (s *Server) add(c *Client, d door) (old *Client, ok bool) {
 		if old != nil {
 			// Noted under the lock, as SetAllowed does.
 			s.sendingAwayLocked(old, GoingReplaced)
+		}
+	} else if c.Phone.ID != "" {
+		// A phone's browser the gate let in, unless a RecheckPhones began
+		// since it was asked (phoneIn).
+		if c.phoneGen != s.phoneGen {
+			return nil, false
 		}
 	} else if c.borrow {
 		// The same for a borrower, under the lock SetBorrowers takes.
@@ -1216,6 +1299,13 @@ func (s *Server) answerRequests(c *Client, reqs <-chan *ssh.Request) {
 		if !s.mayAsk(c) {
 			if req.WantReply {
 				_ = req.Reply(false, nil)
+			}
+			continue
+		}
+		if c.Phone.ID != "" && !phoneRequests[req.Type] {
+			// A phone's browser asks only what it may (phoneRequests).
+			if req.WantReply {
+				_ = req.Reply(false, []byte(phoneOnly))
 			}
 			continue
 		}
