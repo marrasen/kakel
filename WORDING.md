@@ -287,9 +287,7 @@ own keys are replaced with *Replace this kakel's keys…*. A network is
 **home** (*This network is home*, under *Direct at home*), and a
 connection is *direct* or through the hub's name.
 
-The keys sections are named for what they give: *Your keys on your
-servers*, with *Add key* and *Write again*, and a tick *Let \<server\>
-sign in with its own key* per shared machine; *Lend your keys*, with
+The keys sections are named for what they give: *Lend your keys*, with
 *Off*, *Ask each time* and *Without asking*; *Carry keys to your
 computers*, with a tick *Carry \<key\> to \<kakel\>*. The lend question is
 *Lend your key to \<kakel\>?*, with *Allow*, *Allow anywhere for 10

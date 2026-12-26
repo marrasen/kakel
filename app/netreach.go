@@ -292,7 +292,6 @@ func (a *app) netKnows(r *network.Roster, names map[string]string) {
 		// more at once.
 		a.netBorrowers()
 		a.netServe()
-		a.netAuthDue()
 		a.netAgentPrune()
 		// A relay added to the roster gets a control socket, and one
 		// taken off it loses this kakel's.

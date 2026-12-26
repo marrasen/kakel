@@ -27,45 +27,6 @@ func TestAPortProblemKeepsItsWordsAsItFolds(t *testing.T) {
 	}
 }
 
-// Add key keeps a pasted line until the key is listed, so a bad paste is
-// still there to fix when the toast says what is wrong; listed, the field
-// empties.
-func TestAddKeyKeepsTheLineUntilItIsListed(t *testing.T) {
-	n := newNetKeys()
-	st := app.NetworkState{In: true, Admin: true}
-	n.show(st, nil)
-	bad := "ssh-ed25519 AAAA-not-a-key me@laptop"
-	n.line.SetText(bad, nil)
-	if in, ok := n.add.OnClick(nil).(app.NetworkAddKey); !ok || in.Line != bad {
-		t.Fatalf("Add key sent %#v", in)
-	}
-	n.show(st, nil)
-	if got := n.line.Text(); got != bad {
-		t.Fatalf("after a bad key the field holds %q", got)
-	}
-	good := "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIm3xMZvMDnHpyP3HF0dUqGNdUQyVVeYI1PF3ZyNb5Cm me@laptop"
-	n.line.SetText(good, nil)
-	n.add.OnClick(nil)
-	n.show(st, nil)
-	if got := n.line.Text(); got != good {
-		t.Fatalf("before the key is listed the field holds %q", got)
-	}
-	st.Keys.Listed = []app.NetListedKey{{Line: good, Fingerprint: app.KeyPrint(good), Comment: "me@laptop", Type: "ssh-ed25519"}}
-	if st.Keys.Listed[0].Fingerprint == "" {
-		t.Fatal("the good key has no fingerprint")
-	}
-	n.show(st, nil)
-	if got := n.line.Text(); got != "" {
-		t.Fatalf("the key listed, the field still holds %q", got)
-	}
-	// A key pasted that is listed already, with no Add key, stays put.
-	n.line.SetText(good, nil)
-	n.show(st, nil)
-	if got := n.line.Text(); got != good {
-		t.Fatalf("a listed key pasted with no Add key was cleared: %q", got)
-	}
-}
-
 // The same problem twice flashes the form's line the second time, so a
 // second failed click is seen; the first time it shows, and another form's
 // problem, don't flash.

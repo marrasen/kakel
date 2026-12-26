@@ -157,64 +157,40 @@ func TestShotsNetworkPorts(t *testing.T) {
 	moving("mine-gone")
 }
 
-// TestShotsNetworkKeys writes the key sections of Settings › Network
-// (#356), and frames of them moving: a key growing into the list, the
-// shared machines saying how their keys stand as that fades from
-// writing to written or failed, a server kakel's tick growing in, and
-// the Forward agent tick in a kakel's menu. Run with KAKEL_SHOTS and
-// DISPLAY set, as TestShots is.
-func TestShotsNetworkKeys(t *testing.T) {
+// TestShotsOldKeys writes the section that takes an earlier kakel's keys off the
+// shared machines, still and as it moves. It runs with KAKEL_SHOTS and DISPLAY
+// set, as TestShots is.
+func TestShotsOldKeys(t *testing.T) {
 	dir := os.Getenv("KAKEL_SHOTS")
 	if dir == "" {
 		t.Skip("KAKEL_SHOTS names no folder to write the screenshots to")
 	}
 	shot := func(name string) {
-		gunimtest.WritePNG(t, filepath.Join(dir, "keys-"+name+".png"), gunimtest.Pixels(t, lastWindow))
+		gunimtest.WritePNG(t, filepath.Join(dir, "oldkeys-"+name+".png"), gunimtest.Pixels(t, lastWindow))
 	}
-	moving := func(name string) {
-		for i := 1; i <= movingFrames; i += 3 {
-			frames(3)
-			shot(name + "-" + frameName(i))
-		}
-		settle()
-		shot(name)
-	}
-	// Tall, so the key sections at the foot of the page show.
-	_, _, publish := windowStageOf(t, geom.Sz(1000, 2300))
+	_, _, publish := windowStageOf(t, geom.Sz(1000, 1900))
 	st := app.State{Panes: []app.Pane{{ID: "p1", Kind: app.KindSettings, Title: "Settings"}}, Layout: boxLayout(&app.Box{Pane: "p1"}),
 		Focus: "p1", SettingsTab: app.SettingsTabNetwork, SettingsAsked: 1}
 	st.Network = app.NetworkState{In: true, ID: "n1", Name: "Home", Role: "admin", Admin: true, Fingerprint: "SHA256:Lp7…",
-		KeysKept: "in the system keyring", Relay: "home.example.net:7443",
-		Reached: true, Devices: []app.NetDevice{
-			{ID: "d1", Name: "desktop", Role: "admin", Fingerprint: "SHA256:Lp7xQ2…", This: true, Online: true}},
-		Relays: []app.NetRelay{{Address: "home.example.net:7443", Fingerprint: "SHA256:mSpdUgWJFCZfN7RyHDwUnfZY1Sv2zgT3YPtyhmjZgjk",
-			Reached: true, Sync: "Synced", SyncTone: "synced"}}}
-	picard := app.NetKeysMachine{ID: "net-m1", Name: "picard", State: "writing", Says: "Writing your keys…"}
-	st.Network.Keys = app.NetKeys{Machines: []app.NetKeysMachine{picard}}
+		Reached: true, Devices: []app.NetDevice{{ID: "d1", Name: "desktop", Role: "admin", This: true, Online: true}}}
 	publish(st)
 	settle()
-	shot("writing")
-	picard.State, picard.Says, picard.When = "written", "Your keys are on it", time.Now()
-	st.Network.Keys.Machines = []app.NetKeysMachine{picard}
+	shot("none")
+	st.Network.Keys.Old = []app.NetOldKeys{{ID: "m1", Name: "build", Says: "Not looked at"}, {ID: "m2", Name: "nas", Says: "Not looked at"}, {ID: "m3", Name: "web", Says: "Not looked at"}}
 	publish(st)
-	moving("written")
-	st.Network.Keys.Listed = []app.NetListedKey{{Line: "ssh-ed25519 AAAA robin@phone", Fingerprint: "SHA256:q1Xb9…", Comment: "robin@phone", Type: "ssh-ed25519"}}
+	for i := 1; i <= 7; i += 2 {
+		frames(2)
+		shot("in-" + frameName(i))
+	}
+	settle()
+	shot("listed")
+	st.Network.Keys.Old = []app.NetOldKeys{
+		{ID: "m1", Name: "build", State: "off", Says: "Took kakel's keys out of /home/robin/.ssh/authorized_keys", When: time.Now()},
+		{ID: "m2", Name: "nas", State: "failed", Says: "Couldn't take kakel's keys off: dial tcp: no route to host."},
+		{ID: "m3", Name: "web", State: "working", Says: "Signing in to look for kakel's keys…"}}
 	publish(st)
-	moving("listed")
-	// A server kakel joins: its tick grows in under each machine.
-	st.Network.Devices = append(st.Network.Devices, app.NetDevice{ID: "d2", Name: "nas", Role: "server", Online: true})
-	st.Network.Keys.Servers = []app.NetDevice{{ID: "d2", Name: "nas", Role: "server"}}
-	publish(st)
-	moving("server")
-	picard.Servers = []string{"d2"}
-	nyli := app.NetKeysMachine{ID: "net-m2", Name: "nyli", State: "failed", When: time.Now(),
-		Says: "Couldn't put your keys on it: it can't be reached: dial tcp: lookup nyli: no such host. kakel tries again by itself."}
-	st.Network.Keys.Machines = []app.NetKeysMachine{nyli, picard}
-	publish(st)
-	moving("failed")
-	nyli.State, nyli.When = "asks", time.Time{}
-	nyli.Says = "Your keys aren't on it yet. Sign in once, and kakel puts them there."
-	st.Network.Keys.Machines = []app.NetKeysMachine{nyli, picard}
-	publish(st)
-	moving("sign-in")
+	frames(3)
+	shot("fading")
+	settle()
+	shot("done")
 }

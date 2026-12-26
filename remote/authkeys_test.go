@@ -1,12 +1,13 @@
 package remote
 
 import (
-	"crypto/ed25519"
-	"crypto/rand"
 	"errors"
 	"fmt"
+	"io/fs"
+	"log"
 	"net"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -16,9 +17,6 @@ import (
 	"time"
 
 	"github.com/pkg/sftp"
-	"golang.org/x/crypto/ssh"
-
-	"github.com/marrasen/kakel/internal/sshtest"
 )
 
 // sftpOn is an SFTP client on a server whose home folder is home.
@@ -38,17 +36,17 @@ func sftpOn(t *testing.T, home string) *sftp.Client {
 	return c
 }
 
-// withBlock is b.WithBlock(old), which must not fail.
-func withBlock(t *testing.T, b AuthBlock, old []byte) []byte {
+// withBlock is b.withBlock(old), which must not fail.
+func withBlock(t *testing.T, b authBlock, old []byte) []byte {
 	t.Helper()
-	got, err := b.WithBlock(old)
+	got, err := b.withBlock(old)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return got
 }
 
-var block = AuthBlock{Network: "n1", Name: "Home", Lines: []string{
+var block = authBlock{network: "n1", name: "Home", lines: []string{
 	"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOqYLvL0QOBpn1xRmq7qhP9qWnYCi1l8k6s3oBzVbJ9d kakel:laptop",
 }}
 
@@ -60,7 +58,7 @@ func TestTheBlockKeepsTheUsersLines(t *testing.T) {
 	if !strings.HasPrefix(got, own) {
 		t.Fatalf("the user's lines changed:\n%q", got)
 	}
-	if !strings.Contains(got, block.Lines[0]+"\r\n") {
+	if !strings.Contains(got, block.lines[0]+"\r\n") {
 		t.Fatalf("the block's lines don't take the file's line ends:\n%q", got)
 	}
 	// Written again: the same file.
@@ -70,20 +68,20 @@ func TestTheBlockKeepsTheUsersLines(t *testing.T) {
 	// The user adds a line after it; a new block keeps it.
 	after := got + "ssh-ed25519 AAAA mine@new\r\n"
 	two := block
-	two.Lines = append([]string{"ssh-ed25519 AAAAother kakel:desktop"}, block.Lines...)
+	two.lines = append([]string{"ssh-ed25519 AAAAother kakel:desktop"}, block.lines...)
 	next := string(withBlock(t, two, []byte(after)))
 	if !strings.HasPrefix(next, own) || !strings.HasSuffix(next, "mine@new\r\n") || !strings.Contains(next, "kakel:desktop") {
 		t.Fatalf("a new block:\n%q", next)
 	}
 	// No lines: the block goes, and the user's lines stay.
-	none := AuthBlock{Network: "n1"}
+	none := authBlock{network: "n1"}
 	if left := string(withBlock(t, none, []byte(next))); left != own+"ssh-ed25519 AAAA mine@new\r\n" {
 		t.Fatalf("without lines, left %q", left)
 	}
 	// Another network's block is left alone.
-	other := AuthBlock{Network: "n2", Lines: []string{"ssh-ed25519 AAAAx kakel:far"}}
+	other := authBlock{network: "n2", lines: []string{"ssh-ed25519 AAAAx kakel:far"}}
 	both := withBlock(t, other, []byte(got))
-	if !strings.Contains(string(both), block.Lines[0]) || !strings.Contains(string(both), "kakel:far") {
+	if !strings.Contains(string(both), block.lines[0]) || !strings.Contains(string(both), "kakel:far") {
 		t.Fatalf("two networks:\n%q", both)
 	}
 }
@@ -95,16 +93,16 @@ func TestTheBlockIsWrittenOverSFTP(t *testing.T) {
 	admins := ownAdmins(t)
 	home := t.TempDir()
 	c := sftpOn(t, home)
-	changed, note, err := WriteAuthorizedKeys(c, block)
+	changed, note, err := writeAuthorizedKeys(c, block)
 	if err != nil || note != "" || len(changed) != onWindows(1) {
 		t.Fatalf("first write: %v %q %v", changed, note, err)
 	}
 	file := filepath.Join(home, ".ssh", "authorized_keys")
 	raw, err := os.ReadFile(file)
-	if err != nil || !strings.Contains(string(raw), block.Lines[0]) {
+	if err != nil || !strings.Contains(string(raw), block.lines[0]) {
 		t.Fatalf("authorized_keys holds %q, %v", raw, err)
 	}
-	if raw, err := os.ReadFile(admins); runtime.GOOS == "windows" && (err != nil || !strings.Contains(string(raw), block.Lines[0])) {
+	if raw, err := os.ReadFile(admins); runtime.GOOS == "windows" && (err != nil || !strings.Contains(string(raw), block.lines[0])) {
 		t.Fatalf("administrators_authorized_keys holds %q, %v", raw, err)
 	}
 	// Windows has no permission bits for Go to read.
@@ -114,42 +112,15 @@ func TestTheBlockIsWrittenOverSFTP(t *testing.T) {
 	if left, _ := filepath.Glob(file + ".kakel-*"); len(left) > 0 {
 		t.Errorf("the file written beside it is left: %v", left)
 	}
-	changed, _, err = WriteAuthorizedKeys(c, block)
+	changed, _, err = writeAuthorizedKeys(c, block)
 	if err != nil || len(changed) != 0 {
 		t.Fatalf("second write changed %v, %v", changed, err)
 	}
 	// A kakel removed: its line goes.
-	changed, _, err = WriteAuthorizedKeys(c, AuthBlock{Network: "n1"})
+	changed, _, err = writeAuthorizedKeys(c, authBlock{network: "n1"})
 	raw, _ = os.ReadFile(file)
 	if err != nil || len(changed) != onWindows(1) || strings.Contains(string(raw), "kakel:laptop") {
 		t.Fatalf("after removing: %v %v %q", changed, err, raw)
-	}
-}
-
-// A machine shared with your kakels is offered this kakel's device key
-// before any other, and one that takes it signs in with no other.
-func TestTheDeviceKeyIsOfferedFirst(t *testing.T) {
-	s := sshtest.New(t)
-	path := sshtest.WriteKey(t)
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	device, err := ssh.NewSignerFromKey(priv)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.Accept(ssh.FingerprintSHA256(device.PublicKey()))
-	cfg := keyConfig(t, s, path)
-	cfg.First = device
-	c, err := Connect(t.Context(), cfg)
-	if err != nil {
-		t.Fatalf("Connect: %v", err)
-	}
-	_ = c.Close()
-	got := s.Offered()
-	if len(got) != 1 || got[0] != ssh.FingerprintSHA256(device.PublicKey()) {
-		t.Fatalf("offered %v, want the device key alone", got)
 	}
 }
 
@@ -160,12 +131,12 @@ func TestABlockWithNoEndIsLeftAlone(t *testing.T) {
 	own := "ssh-rsa AAAA mine@old\n"
 	written := string(withBlock(t, block, []byte(own)))
 	spaced := strings.Replace(written, block.end(), "  "+block.end()+" \t", 1) + "ssh-ed25519 AAAA mine@after\n"
-	got := string(withBlock(t, AuthBlock{Network: "n1"}, []byte(spaced)))
+	got := string(withBlock(t, authBlock{network: "n1"}, []byte(spaced)))
 	if got != own+"ssh-ed25519 AAAA mine@after\n" {
 		t.Fatalf("with spaces around the end line, left %q", got)
 	}
 	cut := strings.Replace(written, block.end()+"\n", "", 1) + "ssh-ed25519 AAAA mine@after\n"
-	if _, err := block.WithBlock([]byte(cut)); !errors.Is(err, ErrNoBlockEnd) {
+	if _, err := block.withBlock([]byte(cut)); !errors.Is(err, ErrNoBlockEnd) {
 		t.Fatalf("with no end line, err = %v, want ErrNoBlockEnd", err)
 	}
 	home := t.TempDir()
@@ -176,7 +147,7 @@ func TestABlockWithNoEndIsLeftAlone(t *testing.T) {
 	if err := os.WriteFile(file, []byte(cut), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := WriteAuthorizedKeys(sftpOn(t, home), AuthBlock{Network: "n1"}); !errors.Is(err, ErrNoBlockEnd) {
+	if _, _, err := writeAuthorizedKeys(sftpOn(t, home), authBlock{network: "n1"}); !errors.Is(err, ErrNoBlockEnd) {
 		t.Fatalf("over SFTP, err = %v, want ErrNoBlockEnd", err)
 	}
 	if raw, _ := os.ReadFile(file); string(raw) != cut {
@@ -196,7 +167,7 @@ func TestALargeFileIsLeftAlone(t *testing.T) {
 	if err := os.WriteFile(file, []byte(big), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := WriteAuthorizedKeys(sftpOn(t, home), block); err == nil || !strings.Contains(err.Error(), "larger than") {
+	if _, _, err := writeAuthorizedKeys(sftpOn(t, home), block); err == nil || !strings.Contains(err.Error(), "larger than") {
 		t.Fatalf("err = %v, want one saying it is too large", err)
 	}
 	if raw, _ := os.ReadFile(file); string(raw) != big {
@@ -226,8 +197,8 @@ func TestTwoWritersAtOnceKeepTheFile(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				b := block
-				b.Lines = []string{fmt.Sprintf("ssh-ed25519 AAAA%d%d kakel:writer", round, i)}
-				_, _, errs[i] = WriteAuthorizedKeys(c, b)
+				b.lines = []string{fmt.Sprintf("ssh-ed25519 AAAA%d%d kakel:writer", round, i)}
+				_, _, errs[i] = writeAuthorizedKeys(c, b)
 			}()
 		}
 		wg.Wait()
@@ -277,7 +248,7 @@ func TestLinksAndInPlace(t *testing.T) {
 		t.Fatal(err)
 	}
 	before, _ := os.Stat(real)
-	if _, err := writeBlock(c, sftpPath(real), AuthBlock{Network: "n1"}, true); err != nil {
+	if _, err := writeBlock(c, sftpPath(real), authBlock{network: "n1"}, true); err != nil {
 		t.Fatal(err)
 	}
 	after, _ := os.Stat(real)
@@ -316,7 +287,7 @@ func TestTwoWritersInPlaceKeepTheUsersLines(t *testing.T) {
 				b := block
 				// Lengths differ round to round, so the file both grows
 				// and shrinks in place.
-				b.Lines = []string{fmt.Sprintf("ssh-ed25519 AAAA%s%d kakel:writer", strings.Repeat("x", (round*7+i*13)%40), i)}
+				b.lines = []string{fmt.Sprintf("ssh-ed25519 AAAA%s%d kakel:writer", strings.Repeat("x", (round*7+i*13)%40), i)}
 				_, errs[i] = writeBlock(c, sftpPath(file), b, true)
 			}()
 		}
@@ -502,8 +473,8 @@ func TestASlowHolderWritesNothingAndLeavesTheNewLock(t *testing.T) {
 	}
 	t.Cleanup(func() { beforeAuthWrite = nil })
 	bA, bB := block, block
-	bA.Lines = []string{"ssh-ed25519 AAAAslow kakel:slow"}
-	bB.Lines = []string{"ssh-ed25519 AAAAnew kakel:new"}
+	bA.lines = []string{"ssh-ed25519 AAAAslow kakel:slow"}
+	bB.lines = []string{"ssh-ed25519 AAAAnew kakel:new"}
 	var errA, errB error
 	var wg sync.WaitGroup
 	wg.Add(2)
@@ -566,7 +537,7 @@ func TestThreeWritersWithAStaleLock(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				b := block
-				b.Lines = []string{fmt.Sprintf("ssh-ed25519 AAAA%s%d kakel:writer", strings.Repeat("y", (round*5+i*11)%30), i)}
+				b.lines = []string{fmt.Sprintf("ssh-ed25519 AAAA%s%d kakel:writer", strings.Repeat("y", (round*5+i*11)%30), i)}
 				_, errs[i] = writeBlock(c, sftpPath(file), b, true)
 			}()
 		}
@@ -601,7 +572,7 @@ func TestAWriteInPlaceCutShortKeepsNoRemovedKey(t *testing.T) {
 	file := filepath.Join(home, "authorized_keys")
 	own := "ssh-rsa AAAA mine@old\n"
 	two := block
-	two.Lines = append(slices.Clone(block.Lines), "ssh-ed25519 AAAAremovedkeyremovedkeyremovedkey kakel:removed")
+	two.lines = append(slices.Clone(block.lines), "ssh-ed25519 AAAAremovedkeyremovedkeyremovedkey kakel:removed")
 	if err := os.WriteFile(file, withBlock(t, two, []byte(own)), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -638,7 +609,7 @@ func TestAWriteInPlaceCutShortKeepsNoRemovedKey(t *testing.T) {
 // stay.
 func TestALeftoverTailIsKakels(t *testing.T) {
 	b, e := block.begin(), block.end()
-	k := block.Lines[0]
+	k := block.lines[0]
 	for _, tc := range []struct{ name, in, want string }{
 		{"tail and end", "u1\n" + b + "\n" + k + "\n" + e + "\nssh-ed25519 AAAAremoved kakel:gone\n" + e + "\nu2\n",
 			"u1\n" + b + "\n" + k + "\n" + e + "\nu2\n"},
@@ -678,4 +649,100 @@ func TestUnlockRemovesOnlyItsOwnLock(t *testing.T) {
 	if tok, err := os.ReadFile(file + lockSuffix); err != nil || string(tok) != "someone-else\n" {
 		t.Fatalf("unlock touched another kakel's lock: %q, %v", tok, err)
 	}
+}
+
+// Taking kakel's keys off leaves every other line as it was, says what another
+// network's kakel has there, and touches nothing where there are none.
+func TestKakelsKeysComeOffAndNothingElse(t *testing.T) {
+	ownAdmins(t)
+	home := t.TempDir()
+	c := sftpOn(t, home)
+	if got, err := RemoveAuthKeys(c, "n1"); err != nil || len(got.Files) != 0 {
+		t.Fatalf("with no .ssh: %+v, %v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".ssh")); err == nil {
+		t.Fatal("it made .ssh")
+	}
+	own := "# mine\nssh-ed25519 AAAA robin@laptop\n"
+	other := authBlock{network: "n2", name: "Work", lines: []string{"ssh-ed25519 AAAAx kakel:far"}}
+	kept := string(withBlock(t, other, []byte(own)))
+	file := filepath.Join(home, ".ssh", "authorized_keys")
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, withBlock(t, block, []byte(kept)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := RemoveAuthKeys(c, "n1")
+	if err != nil || len(got.Files) != 1 || !slices.Equal(got.Others, []string{"Work"}) {
+		t.Fatalf("%+v, %v", got, err)
+	}
+	if raw, _ := os.ReadFile(file); string(raw) != kept {
+		t.Fatalf("left %q, want %q", raw, kept)
+	}
+	before, _ := os.Stat(filepath.Dir(file))
+	got, err = RemoveAuthKeys(c, "n1")
+	after, _ := os.Stat(filepath.Dir(file))
+	if err != nil || len(got.Files) != 0 || !before.ModTime().Equal(after.ModTime()) {
+		t.Fatalf("a second time: %+v, %v", got, err)
+	}
+	// With no end line, where kakel's lines end can't be told: left alone.
+	cut := own + block.begin() + "\n" + block.lines[0] + "\nssh-ed25519 AAAA robin@desktop\n"
+	if err := os.WriteFile(file, []byte(cut), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RemoveAuthKeys(c, "n1"); !errors.Is(err, ErrNoBlockEnd) {
+		t.Fatalf("with no end line: %v", err)
+	}
+	if raw, _ := os.ReadFile(file); string(raw) != cut {
+		t.Fatalf("with no end line, it left %q", raw)
+	}
+}
+
+// writeAuthorizedKeys is what kakel beta.31 to beta.33 did: it writes b into ~/.ssh/authorized_keys on the
+// machine c is connected to. On a Unix machine the file is written
+// beside it, under a name of its own, and moved over it, so a reader
+// never sees half of it. On Windows it is written in place, so the
+// file keeps its permissions: Windows OpenSSH refuses a file whose
+// permissions changed. There it writes administrators_authorized_keys
+// too, which Windows OpenSSH reads in place of the user's own file for
+// an administrator; where that can't be written, the note says so. It
+// returns the files it changed: none when each held b already.
+func writeAuthorizedKeys(c *sftp.Client, b authBlock) (changed []string, note string, err error) {
+	home, err := c.Getwd()
+	if err != nil {
+		return nil, "", fmt.Errorf("find the home folder: %w", err)
+	}
+	m := windowsHome.FindStringSubmatch(home)
+	inPlace := m != nil
+	dir := path.Join(home, ".ssh")
+	if _, err := c.Stat(dir); errors.Is(err, fs.ErrNotExist) {
+		if err := c.Mkdir(dir); err != nil {
+			return nil, "", fmt.Errorf("make %s: %w", dir, err)
+		}
+		if !inPlace {
+			if err := c.Chmod(dir, 0o700); err != nil {
+				log.Printf("remote: keep %s private: %v", dir, err)
+			}
+		}
+	}
+	file := path.Join(dir, "authorized_keys")
+	did, err := writeBlock(c, file, b, inPlace)
+	if err != nil {
+		return nil, "", err
+	}
+	if did {
+		changed = append(changed, file)
+	}
+	if m != nil {
+		admins := adminsAuthKeys(m[1])
+		did, err := writeBlock(c, admins, b, true)
+		switch {
+		case err != nil:
+			note = "administrators_authorized_keys couldn't be written (" + err.Error() + "): if this account is an administrator, Windows reads only that file, so add the keys there by hand"
+		case did:
+			changed = append(changed, admins)
+		}
+	}
+	return changed, note, nil
 }

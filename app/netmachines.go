@@ -131,6 +131,9 @@ type hereMachine struct {
 	// Shell is the profile its new terminal runs here, "" for the
 	// account's own shell.
 	Shell string `json:"shell,omitempty"`
+	// KeysOff is when kakel's keys were taken off it, or not found there, in
+	// Unix seconds, 0 for never (NetworkKeysOff).
+	KeysOff int64 `json:"keysOff,omitempty"`
 }
 
 // hereFile is here.json, in the network's folder: what this kakel alone
@@ -404,21 +407,6 @@ func (a *app) netTakeShared(m *netmember.Member, snap sharedSnap) {
 	if snap.skipped != a.netsh.skipped && snap.skipped > 0 {
 		log.Printf("network: %d shared records couldn't be opened here, and are left out", snap.skipped)
 	}
-	// Machines whose record went, as they were, for an admin kakel to
-	// take its block off. Not when a record couldn't be opened: that
-	// one may be among them, and still shared.
-	var gone []remote.Host
-	if a.netsh.read && snap.skipped == 0 && a.netAdmin() {
-		in := map[string]bool{}
-		for _, sm := range snap.machines {
-			in[sm.ID] = true
-		}
-		for id, sm := range a.netsh.machines {
-			if !in[id] && !a.net.keys.clearing[machines.ID(id)] {
-				gone = append(gone, a.sharedHost(sm))
-			}
-		}
-	}
 	a.netsh.skipped = snap.skipped
 	a.netsh.here = snap.here
 	a.netshReady()
@@ -433,10 +421,6 @@ func (a *app) netTakeShared(m *netmember.Member, snap sharedSnap) {
 	keys := snap.keys
 	a.netsh.keys.Store(&keys)
 	a.net.keys.auth = snap.auth
-	a.netAuthDue()
-	for _, h := range gone {
-		a.netAuthGone(h, a.net.keys.machines[machines.ID(h.ID)])
-	}
 	a.putSharedInBook()
 	a.netsh.read = true
 	a.netTakeShown(snap)
@@ -610,70 +594,28 @@ func (w sharedWriter) PutShared(h remote.Host) error {
 	return nil
 }
 
-// RemoveShared implements remote.SharedWriter. kakel's block comes off
-// the machine first, reached under its ID while it is still there to
-// connect to, so a kakel lost later keeps no key on it. Where it can't
-// be reached the machine is still removed, and the user told kakel's
-// keys may still be on it.
+// RemoveShared implements remote.SharedWriter. The machine itself is left as
+// it is.
 func (w sharedWriter) RemoveShared(h remote.Host) error {
 	a := w.a
-	if _, ok := a.netsh.machines[h.ID]; !ok {
+	sm, ok := a.netsh.machines[h.ID]
+	if !ok {
 		return fmt.Errorf("%q is no longer shared with your computers", h.Name)
 	}
 	if !a.netAdmin() {
 		return errSharedByAdmin
 	}
-	id := machines.ID(h.ID)
-	if a.net.keys.clearing[id] {
-		return nil
-	}
-	if a.net.keys.clearing == nil {
-		a.net.keys.clearing = map[machines.ID]bool{}
-	}
-	a.net.keys.clearing[id] = true
-	finish := func(err error) {
-		delete(a.net.keys.clearing, id)
-		delete(a.net.keys.machines, id)
-		if err != nil {
-			a.failed("Removed "+h.Name+", but kakel's keys may still be on it",
-				"kakel couldn't take your network's keys off "+h.Name+" in "+strconv.Itoa(authClearTries)+" tries: "+err.Error()+". "+handDelete)
+	delete(a.netsh.machines, h.ID)
+	if _, kept := a.netsh.here.Machines[h.ID]; kept {
+		delete(a.netsh.here.Machines, h.ID)
+		if err := a.saveHere(); err != nil {
+			log.Printf("network: forget the key files of %s: %v", h.Name, err)
 		}
-		sm, ok := a.netsh.machines[h.ID]
-		if !ok {
-			return
-		}
-		delete(a.netsh.machines, h.ID)
-		if _, kept := a.netsh.here.Machines[h.ID]; kept {
-			delete(a.netsh.here.Machines, h.ID)
-			if err := a.saveHere(); err != nil {
-				log.Printf("network: forget the key files of %s: %v", h.Name, err)
-			}
-		}
-		a.netWrite("remove "+h.Name, func(m *netmember.Member) error {
-			return m.DeleteShared(sm.Rec, network.KindMachine)
-		})
 	}
-	// A twin, another shared machine on the same server and user, keeps
-	// the same authorized_keys: its block stays.
-	if a.sharedTwin(h, h.ID) {
-		log.Printf("network: %s shares its server and user with another shared machine, so kakel's block stays there", h.Name)
-		finish(nil)
-		return nil
-	}
-	a.netAuthClearOn(id, h.Name, a.net.keys.machines[id], nil, finish)
+	a.netWrite("remove "+h.Name, func(m *netmember.Member) error {
+		return m.DeleteShared(sm.Rec, network.KindMachine)
+	})
 	return nil
-}
-
-// sharedTwin reports whether a shared machine other than the one with
-// ID skip has h's server, user and port: then it signs in with the same
-// authorized_keys, which keeps kakel's block for it.
-func (a *app) sharedTwin(h remote.Host, skip string) bool {
-	for _, sm := range a.netsh.machines {
-		if sm.ID != skip && sameMachine(a.sharedHost(sm), h) {
-			return true
-		}
-	}
-	return false
 }
 
 // netWriteMachine writes sm's record, saying what in a failure.
@@ -770,12 +712,6 @@ func (a *app) hostConfig(h remote.Host) remote.Config {
 	cfg := h.Config()
 	if remote.IsShared(h.ID) && a.net.cur.Load() != nil {
 		cfg.SharedKeys = sharedKeysOf{a}
-		// Its own key first where kakel's block there holds it, and
-		// only there, so a machine that doesn't hold it isn't asked one
-		// key more against its limit of tries.
-		if a.netKeyOn(h.ID) {
-			cfg.First = a.deviceSigner()
-		}
 	}
 	if _, _, ok := machines.ID(h.ID).Shown(); ok {
 		a.hostConfigShown(h, &cfg)
@@ -1583,17 +1519,8 @@ func (a *app) keepMachineHere(id machines.ID) error {
 	a.netWrite("stop sharing "+h.Name, func(m *netmember.Member) error {
 		return m.DeleteShared(sm.Rec, network.KindMachine)
 	})
-	// kakel no longer keeps the network's keys there: its block goes,
-	// reached under the ID it is kept by now.
-	w := a.net.keys.machines[id]
-	delete(a.net.keys.machines, id)
-	if a.sharedTwin(h, sm.ID) {
-		log.Printf("network: %s shares its server and user with another shared machine, so kakel's block stays there", h.Name)
-	} else {
-		a.netAuthClear(machines.ID(saved.ID), h.Name, w)
-	}
 	a.reloadAfterMove()
-	a.worked("Kept "+h.Name+" on this computer only", "Your other computers no longer list it, and kakel takes your network's keys off it.", "")
+	a.worked("Kept "+h.Name+" on this computer only", "Your other computers no longer list it.", "")
 	return nil
 }
 
@@ -1932,7 +1859,7 @@ func (a *app) offerToShare(join bool) {
 		ticked[i] = true
 	}
 	text := "These machines are kept on this computer only. Each one ticked is shared with every kakel in " + netName(a.net.info) +
-		", with its folder and profiles. Key files and passwords stay on this kakel."
+		", with its folder and profiles. Key files and passwords stay on this kakel. Nothing is changed on the machines."
 	if len(mergeOrder) > 0 {
 		text += " A machine merged takes the shared one's place here, with what this kakel keeps for it."
 	}

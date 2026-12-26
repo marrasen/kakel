@@ -448,18 +448,6 @@ func authMethods(ctx context.Context, cfg Config) (*auth, error) {
 			"private keys that need one: %d", len(plain), len(locked)))
 	}
 
-	// This kakel's own key in the user's network, first, for a machine
-	// shared with their kakels: kakel keeps it in authorized_keys there.
-	if cfg.First != nil {
-		first := cfg.First
-		a.ladder = append(a.ladder, rung{method: methodPublicKey, what: "this kakel's key in your network", build: func() ssh.AuthMethod {
-			return ssh.PublicKeysCallback(func() ([]ssh.Signer, error) {
-				saySo(cfg.Saying, "offering this kakel's key in your network, "+ssh.FingerprintSHA256(first.PublicKey()))
-				return a.offer([]ssh.Signer{first}), nil
-			})
-		}})
-	}
-
 	// A nil ring holds nothing, which is how NoRing leaves the keys
 	// already unlocked out without leaving out the key files.
 	ring := cfg.Ring

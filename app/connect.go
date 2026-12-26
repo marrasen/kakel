@@ -510,7 +510,6 @@ func (a *app) connectThen(in ConnectTo, then func(error)) error {
 			a.serverBack(name, in.back != nil)
 			a.openAutoTunnels(name)
 			a.filesBack(name)
-			a.netAuthConnected(name)
 			if then != nil {
 				then(nil)
 			}
