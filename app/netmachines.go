@@ -1151,11 +1151,14 @@ func (a *app) shareOrWait(ids []machines.ID) {
 	var now, later []machines.ID
 	for _, id := range ids {
 		var used inUse
+		var kakel remote.KakelNotShared
 		switch _, err := a.toShare([]machines.ID{id}); {
 		case err == nil:
 			now = append(now, id)
 		case errors.As(err, &used):
 			later = append(later, id)
+		case errors.As(err, &kakel):
+			a.kakelNotShared(id, kakel.Name)
 		default:
 			a.failed("Couldn't share "+a.machines.Name(id), err.Error()+". To try again, choose Share with your computers in its gear in Machines.")
 		}
@@ -1169,6 +1172,19 @@ func (a *app) shareOrWait(ids []machines.ID) {
 	if err := a.shareMachines(now); err != nil {
 		a.failed("Couldn't share your machines", err.Error())
 	}
+}
+
+// kakelNotShared says that the machine id isn't shared because kakel, itself
+// or what it is reached through, is another kakel, and how that one joins.
+func (a *app) kakelNotShared(id machines.ID, kakel string) {
+	body := kakel + " is another kakel, so it joins your network itself. "
+	if name := a.machines.Name(id); name != kakel {
+		body = name + " is reached through " + kakel + ", which is another kakel. That one joins your network itself. "
+	}
+	a.post(Notice{Kind: NoticeFailed, Title: "Couldn't share " + a.machines.Name(id),
+		Body: body + "If it isn't in your network yet, choose Add a computer… here. " +
+			"Then open Settings › Network on " + kakel + ", choose Join a network and paste the line you get here.",
+		Buttons: []NoticeButton{{Label: "Add a computer…", On: NetworkAddComputer{}}}})
 }
 
 // waitToShare has the machines ids, in use now, shared once they aren't, also

@@ -2660,6 +2660,11 @@ machines change, so a kakel added signs in at once and a kakel removed
 loses its line at once. **Write again** writes it to every shared
 machine now. A machine no longer shared has the block taken off.
 
+kakel connects to a machine by itself for this, and shows nothing of it in
+Machines. A machine it can't reach is tried again after 5 minutes, then after
+15 minutes, an hour, and every 6 hours. One that asks for something isn't
+tried again by itself. Connecting to a machine yourself writes the block too.
+
 On a Windows server, kakel writes the block to the user's own file, and
 to `C:\ProgramData\ssh\administrators_authorized_keys` too: Windows
 OpenSSH reads only that file for an administrator. If that file can't

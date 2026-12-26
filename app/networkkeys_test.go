@@ -552,3 +552,100 @@ func TestKeysWaitForOneSignIn(t *testing.T) {
 	}
 	waitFor(t, a, "the connection closed again", func() bool { return a.machines.Get(row().ID).Conn == nil })
 }
+
+// Writing the keys by itself, kakel connects without a word: the machine's
+// card never says it connects, nothing asks, and no tunnel of its own opens.
+func TestKeysAreWrittenOnAQuietConnection(t *testing.T) {
+	quickAuth(t)
+	t.Setenv("SSH_AUTH_SOCK", "")
+	a := sharingApp(t, startNetLaptop(t).m, testhome.Dir(t))
+	t.Cleanup(a.hangUp)
+	s := sshtest.New(t)
+	// The server's files are this computer's own: none is ever reached.
+	s.RefuseSFTP()
+	host, port := s.Host()
+	must(t, a.book.Put(remote.Host{Name: "picard", Address: host, Port: port, User: "tester"}, ""))
+	h, _ := a.book.Lookup("picard")
+	id := machines.ID(h.ID)
+	a.st.Saved = a.book.Hosts()
+	nothingToAsk(t, a, id)
+
+	var failed error
+	over := false
+	authReach(a, id, remote.AuthBlock{}, func(_ []string, _ string, err error) { failed, over = err, true })
+	waitFor(t, a, "the write over", func() bool {
+		if m := a.machines.Get(id); m.Dialing != nil || m.Conn != nil {
+			t.Fatal("the card shows a connection the user didn't ask for")
+		}
+		if len(a.st.Asks) != 0 {
+			t.Fatalf("it asks: %+v", a.st.Asks)
+		}
+		return over
+	})
+	// It got in: what failed is the SFTP after that.
+	if failed == nil || strings.Contains(failed.Error(), "can't be reached") || errors.Is(failed, errNoAsking) {
+		t.Errorf("the write ended with %v", failed)
+	}
+}
+
+// A machine that can't be reached is tried less and less often, and one that
+// needs the user not at all.
+func TestKeysAreTriedLessAndLessOften(t *testing.T) {
+	for failed, want := range map[int]time.Duration{1: 5 * time.Minute, 2: 15 * time.Minute, 3: time.Hour, 4: 6 * time.Hour, 50: 6 * time.Hour} {
+		if got := (&authWrite{failed: failed}).wait(); got != want {
+			t.Errorf("after %d failures it waits %v, want %v", failed, got, want)
+		}
+	}
+	quickAuth(t)
+	was := authRetry
+	authRetry = 20 * time.Millisecond
+	t.Cleanup(func() { authRetry = was })
+	tries := map[string]int{}
+	l := startNetLaptop(t)
+	a := sharingApp(t, l.m, testhome.Dir(t))
+	authReachTest = func(a *app, id machines.ID, _ remote.AuthBlock, done func([]string, string, error)) {
+		name := a.machines.Name(id)
+		tries[name]++
+		if name == "asks" {
+			done(nil, "", errNoAsking)
+			return
+		}
+		done(nil, "", errors.New("it is off"))
+	}
+	t.Cleanup(func() { authReachTest = nil })
+	asks, off := shareNamed(t, a, "asks"), shareNamed(t, a, "off")
+	// The third try comes only from the timer for the longer wait.
+	waitFor(t, a, "a third try", func() bool { return tries["off"] >= 3 })
+	settled := tries["asks"]
+	waitFor(t, a, "a fourth try", func() bool { return tries["off"] >= 4 })
+	if tries["asks"] != settled {
+		t.Errorf("the one that asks was tried again: %d times, was %d", tries["asks"], settled)
+	}
+	if w := a.net.keys.machines[machines.ID(asks.ID)]; w == nil || !w.asks {
+		t.Errorf("the one that asks: %+v", w)
+	}
+	if w := a.net.keys.machines[machines.ID(off.ID)]; w == nil || w.failed < 4 {
+		t.Errorf("the one that is off: %+v", w)
+	}
+}
+
+// Sharing another kakel says how it joins instead, with a button for it.
+func TestSharingAKakelSaysHowItJoins(t *testing.T) {
+	quickAuth(t)
+	recordAuth(t)
+	l := startNetLaptop(t)
+	a := sharingApp(t, l.m, testhome.Dir(t))
+	must(t, a.book.Put(remote.Host{Name: "Nine", Address: "nine.example", Window: true}, ""))
+	h, _ := a.book.Lookup("Nine")
+	a.st.Saved = a.book.Hosts()
+	a.handle(ShareMachine{Machine: machines.ID(h.ID)})
+	if len(a.st.Notices) == 0 {
+		t.Fatal("it says nothing")
+	}
+	n := a.st.Notices[len(a.st.Notices)-1]
+	if n.Title != "Couldn't share Nine" || !strings.Contains(n.Body, "Join a network") || len(n.Buttons) != 1 {
+		t.Fatalf("the notice says %+v", n)
+	}
+	a.handle(n.Buttons[0].On)
+	waitFor(t, a, "an invite to give it", func() bool { return a.st.Network.Invite.Link != "" })
+}

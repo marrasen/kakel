@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"log"
 	"maps"
+	"math"
+	"net"
 	"slices"
 	"strconv"
 	"strings"
@@ -166,6 +168,26 @@ type authWrite struct {
 	note        string
 	// asks says that err is a sign-in that needs the user.
 	asks bool
+	// failed counts the writes that failed since one last worked.
+	failed int
+}
+
+// wait is how long after a write that failed the next is tried: longer each
+// time, as a machine that is off, or away with the network it is on, isn't
+// back in five minutes. One that needs the user is not tried by itself: it is
+// written as the user connects to it.
+func (w *authWrite) wait() time.Duration {
+	switch {
+	case w.asks:
+		return math.MaxInt64
+	case w.failed <= 1:
+		return authRetry
+	case w.failed == 2:
+		return 3 * authRetry
+	case w.failed == 3:
+		return 12 * authRetry
+	}
+	return 72 * authRetry
 }
 
 // authDelay is how long after a change the keys are written, so a burst
@@ -190,7 +212,7 @@ func (a *app) handleNetworkKeys(in any) bool {
 		a.netTickServer(in.Machine, in.Device, in.On)
 	case NetworkWriteKeys:
 		for _, w := range a.net.keys.machines {
-			w.sum, w.tried = "", ""
+			w.sum, w.tried, w.failed = "", "", 0
 		}
 		a.netAuthWrite()
 	case NetworkKeysSignIn:
@@ -219,16 +241,17 @@ func (a *app) netKeysSignIn(id machines.ID) {
 		if err != nil || c == nil || w == nil {
 			return
 		}
-		closes := func() {
+		var closes func()
+		closes = func() {
+			if w.busy {
+				w.after = append(w.after, closes)
+				return
+			}
 			if a.machines.Get(id).Conn == c && !a.panesOn(id) {
 				_ = a.disconnect(id)
 			}
 		}
-		if !w.busy {
-			closes()
-			return
-		}
-		w.after = append(w.after, closes)
+		closes()
 	}); err != nil {
 		a.failed("Couldn't sign in to "+a.machines.Name(id), err.Error())
 	}
@@ -239,7 +262,16 @@ func (a *app) netKeysSignIn(id machines.ID) {
 func (a *app) netAuthConnected(id machines.ID) {
 	w := a.net.keys.machines[id]
 	sm, ok := a.netsh.machines[string(id)]
-	if !ok || w == nil || w.err == "" || w.busy || a.net.keys.clearing[id] || !a.netAdmin() || a.net.roster == nil {
+	if ok && w != nil && w.busy {
+		// It may be failing on a connection of its own just now.
+		w.after = append(w.after, func() {
+			if a.machines.Get(id).Conn != nil {
+				a.netAuthConnected(id)
+			}
+		})
+		return
+	}
+	if !ok || w == nil || w.err == "" || a.net.keys.clearing[id] || !a.netAdmin() || a.net.roster == nil {
 		return
 	}
 	lines := a.netAuthLines(sm)
@@ -719,7 +751,7 @@ func (a *app) netAuthWrite() {
 		if sum == w.sum && w.err == "" {
 			continue
 		}
-		if w.err != "" && w.tried == sum && time.Since(w.when) < authRetry {
+		if w.err != "" && w.tried == sum && time.Since(w.when) < w.wait() {
 			// Failed with these lines a moment ago: tried again by
 			// the retry, not by every sync.
 			continue
@@ -731,6 +763,7 @@ func (a *app) netAuthWrite() {
 		}
 		a.netAuthWriteOne(sm, lines, w)
 	}
+	a.netAuthRetry()
 	a.showNetwork()
 }
 
@@ -760,10 +793,11 @@ func (a *app) netAuthWriteOne(sm sharedMachine, lines []string, w *authWrite) {
 		if err != nil {
 			w.err, w.note = err.Error(), ""
 			w.asks = errors.Is(err, errNoAsking)
+			w.failed++
 			log.Printf("network: couldn't put your keys on %s: %v", name, err)
 			a.netAuthRetry()
 		} else {
-			w.err, w.note, w.sum = "", note, sumLines(lines)
+			w.err, w.note, w.sum, w.asks, w.failed = "", note, sumLines(lines), false, 0
 			for _, f := range changed {
 				log.Printf("network: wrote your keys to %s on %s: %d lines in kakel's block", f, name, len(lines))
 			}
@@ -893,48 +927,116 @@ func (a *app) netAuthBack(h remote.Host) bool {
 var authReachTest func(a *app, id machines.ID, block remote.AuthBlock, done func(changed []string, note string, err error))
 
 // authReach writes block to the machine id: on its connection, or one
-// made for it, asking nothing, and closed again. done is called on the
+// made for this alone, asking nothing and shown nowhere, and closed again. done is called on the
 // program's goroutine.
 func authReach(a *app, id machines.ID, block remote.AuthBlock, done func(changed []string, note string, err error)) {
 	if authReachTest != nil {
 		authReachTest(a, id, block, done)
 		return
 	}
-	write := func(c *remote.Conn, made bool) {
-		ctx, cancel := context.WithTimeout(a.ctx, time.Minute)
+	if c, ok, err := a.connOf(id); ok && err == nil {
 		go func() {
+			ctx, cancel := context.WithTimeout(a.ctx, time.Minute)
 			defer cancel()
 			changed, note, err := writeAuthOn(ctx, c, block)
-			a.toLoop(func() {
-				if made && a.machines.Get(id).Conn == c && !a.panesOn(id) {
-					_ = a.disconnect(id)
-				}
-				done(changed, note, err)
-			})
+			a.toLoop(func() { done(changed, note, err) })
 		}()
-	}
-	if c, ok, err := a.connOf(id); ok && err == nil {
-		write(c, false)
 		return
 	}
-	err := a.connectThen(ConnectTo{Server: id, Only: true, NoAsk: true, Quiet: true, InPlace: true}, func(err error) {
+	if a.machines.Get(id).Dialing != nil {
+		// Its keys are written once the user is in: see netAuthConnected.
+		done(nil, "", errors.New("it is being connected to now"))
+		return
+	}
+	dial, err := a.authDial(id)
+	if err != nil {
+		done(nil, "", err)
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.WithValue(a.ctx, noAsking{}, true), time.Minute)
+		defer cancel()
+		c, closes, err := dial(ctx)
 		if err != nil {
 			if !errors.Is(err, errNoAsking) {
 				err = fmt.Errorf("it can't be reached: %w", err)
 			}
-			done(nil, "", err)
+			a.toLoop(func() { done(nil, "", err) })
 			return
 		}
-		c, ok, err := a.connOf(id)
-		if !ok || err != nil {
-			done(nil, "", errors.Join(errors.New("its connection went"), err))
-			return
-		}
-		write(c, true)
-	})
-	if err != nil {
-		done(nil, "", err)
+		changed, note, err := writeAuthOn(ctx, c, block)
+		closes()
+		a.toLoop(func() { done(changed, note, err) })
+	}()
+}
+
+// authDial makes ready to connect to the machine id for the keys alone. The
+// connection is no other's: the user asked for none, so its card shows
+// nothing, no pane, tunnel or window opens on it, and nothing that waits for
+// the machine is told. dial makes it, off the program's goroutine, from the
+// nearest jump host that is connected, and closes closes it and the jump
+// hosts it signed in to. A machine behind a kakel that isn't connected to
+// can't be reached so, and fails.
+func (a *app) authDial(id machines.ID) (dial func(ctx context.Context) (c *remote.Conn, closes func(), err error), err error) {
+	if a.book == nil {
+		return nil, errors.New("the server list could not be read")
 	}
+	hosts, err := a.book.RouteID(string(id))
+	if err != nil {
+		return nil, err
+	}
+	var (
+		hops   []remote.Config
+		names  []machines.ID
+		shown  []string
+		first  func(ctx context.Context, addr string) (net.Conn, error)
+		behind = -1
+	)
+	for k, h := range hosts {
+		cfg := a.hostConfig(h)
+		// Nothing runs over it but the write.
+		cfg.ForwardAgent = false
+		cfg.Ask = newAsker(a, id).keeping(&signIns{})
+		hops, names, shown = append(hops, cfg), append(names, machines.ID(h.ID)), append(shown, a.machines.Name(machines.ID(h.ID)))
+		if !h.Window {
+			continue
+		}
+		if k == len(hosts)-1 {
+			return nil, errors.New("it is a kakel, which keeps no keys")
+		}
+		w := a.machines.Get(machines.ID(h.ID)).Window
+		if w == nil {
+			return nil, fmt.Errorf("it is reached through %s, which isn't connected now", shown[k])
+		}
+		behind = k
+		first = func(ctx context.Context, addr string) (net.Conn, error) { return w.Serve.DialOn(ctx, "", addr) }
+		if host, ok := a.shownDial(machines.ID(hosts[k+1].ID)); ok {
+			first = func(ctx context.Context, _ string) (net.Conn, error) { return w.Serve.DialOn(ctx, host, "") }
+		}
+	}
+	start, from := a.machines.HopConnected(names, hops)
+	if behind >= 0 && from <= behind {
+		start, from = nil, behind+1
+	}
+	// Held, so it doesn't close under this as what else goes through it goes.
+	a.machines.Hold(start)
+	return func(ctx context.Context) (*remote.Conn, func(), error) {
+		c, made, err := machines.DialFromBy(ctx, start, from, hops, shown, first)
+		closes := func() {
+			if err == nil && c != start {
+				_ = c.Close()
+			}
+			for _, h := range slices.Backward(made) {
+				_ = h.Close()
+			}
+			a.toLoop(func() { a.machines.Release(start) })
+		}
+		if err != nil {
+			closes()
+			return nil, nil, err
+		}
+		return c, closes, nil
+	}, nil
 }
 
 // authReachGone writes block to h, a machine no longer in the server
@@ -988,12 +1090,24 @@ func (a *app) panesOn(id machines.ID) bool {
 	return false
 }
 
-// netAuthRetry tries the machines that failed again in a while.
+// netAuthRetry tries the machines that failed again, each when its wait is
+// over: see authWrite.wait.
 func (a *app) netAuthRetry() {
 	if a.net.keys.retry != nil {
 		a.net.keys.retry.Stop()
+		a.net.keys.retry = nil
 	}
-	a.net.keys.retry = time.AfterFunc(authRetry, func() { a.toLoop(a.netAuthWrite) })
+	next := time.Duration(math.MaxInt64)
+	for id, w := range a.net.keys.machines {
+		if w.err == "" || w.asks || w.busy || a.net.keys.clearing[id] {
+			continue
+		}
+		next = min(next, max(0, w.wait()-time.Since(w.when)))
+	}
+	if next == math.MaxInt64 {
+		return
+	}
+	a.net.keys.retry = time.AfterFunc(next, func() { a.toLoop(a.netAuthWrite) })
 }
 
 // writeAuthOn writes the block to the machine c is connected to, over
