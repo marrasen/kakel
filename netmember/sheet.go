@@ -1044,6 +1044,8 @@ func (n News) undone(after *network.Roster, shown map[string]bool) (what string,
 		return "no secrets " + n.Device.ID, in
 	case NewsOther:
 		return "other", true
+	case NewsPhoneUse, NewsPhoneBrowsers, NewsPhoneBrowsersOff, NewsPhonePIN, NewsPhonePINOff, NewsKakelHub, NewsKakelHubOff:
+		return n.kakelUndone(after)
 	case NewsPhones, NewsPhonesOff, NewsPhoneKeys:
 		for _, id := range n.Phones {
 			_, in := after.Phone(id)

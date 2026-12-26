@@ -1799,6 +1799,8 @@ var kindWords = map[string]string{
 	network.KindPort:          "the port",
 	network.KindPhone:         "the phone",
 	network.KindPhoneSettings: "the phone settings",
+	network.KindPhoneLock:     "the phone's lock",
+	network.KindPhoneUnlock:   "the phone's unlock",
 	network.KindSecret:        "the synced secret",
 }
 

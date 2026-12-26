@@ -210,8 +210,12 @@ func otherNews(was, now *network.Roster, say func(kind NewsKind, fill func(n *Ne
 }
 
 // samePhone reports whether a and b, one phone before and after, are the same
-// in full. Its tunnel address is in its codes, as its key is.
-func samePhone(a, b network.Phone) bool { return sameJSON(a, b) }
+// in full, what it may use in its browser aside (kakelNews). Its tunnel address
+// is in its codes, as its key is.
+func samePhone(a, b network.Phone) bool {
+	a.Kakel, b.Kakel = nil, nil
+	return sameJSON(a, b)
+}
 
 func sameJSON(a, b any) bool {
 	x, xerr := json.Marshal(a)

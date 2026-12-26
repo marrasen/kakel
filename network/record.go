@@ -47,11 +47,11 @@ const (
 
 func sharedKind(k string) bool {
 	return k == KindMachine || k == KindFolder || k == KindHostKey || k == KindAuthKeys ||
-		k == KindPhone || k == KindPhoneSettings || k == KindSheet || k == KindSecret
+		k == KindPhone || k == KindPhoneSettings || k == KindSheet || k == KindSecret || k == KindPhoneUnlock
 }
 
 func ownKind(k string) bool {
-	return k == KindDevice || k == KindDeviceMachine || k == KindLentKey || k == KindPort
+	return k == KindDevice || k == KindDeviceMachine || k == KindLentKey || k == KindPort || k == KindPhoneLock
 }
 
 // Record errors.

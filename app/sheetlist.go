@@ -562,6 +562,20 @@ func (a *app) lostWord(n netmember.News) string {
 		return capital(wordsAnd(phones)) + " " + was + " removed" + then + "Remove " + wordsAnd(phones) + " again."
 	case netmember.NewsPhoneKeys:
 		return capital(wordsAnd(phones)) + " got new codes" + then + "Make new codes again."
+	case netmember.NewsPhoneUse:
+		return "What " + wordsAnd(phones) + " may use in its browser was changed" + then + "Choose it again."
+	case netmember.NewsPhoneBrowsers:
+		return "A browser was paired with " + wordsAnd(phones) + then + "Pair it again."
+	case netmember.NewsPhoneBrowsersOff:
+		return "A browser of " + wordsAnd(phones) + " was removed" + then + "Remove it again."
+	case netmember.NewsPhonePIN:
+		return capital(wordsAnd(phones)) + "'s PIN was changed" + then + "Choose it again."
+	case netmember.NewsPhonePINOff:
+		return capital(wordsAnd(phones)) + "'s PIN was turned off" + then + "Turn it off again."
+	case netmember.NewsKakelHub:
+		return a.hubCalledFirst(n.Hub) + " was ticked to show kakel on your phones" + then + "Tick it again."
+	case netmember.NewsKakelHubOff:
+		return a.hubCalledFirst(n.Hub) + " stopped showing kakel on your phones" + then + "Untick it again."
 	case netmember.NewsAddrs, netmember.NewsAddrsOff, netmember.NewsAddrsChanged:
 		var addrs []string
 		for _, pa := range n.Addrs {

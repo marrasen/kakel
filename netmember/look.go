@@ -644,6 +644,16 @@ func (m *Member) pastOf(held []network.SignedRoster, rs []*network.Roster) past 
 				if !top.PhoneNames && lately && !by.ByCode {
 					out.off = append(out.off, SheetRow{ID: namesRowID, Kind: SheetNames, Off: by})
 				}
+			case NewsPhoneUse, NewsPhoneBrowsers, NewsPhoneBrowsersOff, NewsPhonePIN, NewsPhonePINOff:
+				for _, id := range n.Phones {
+					if !n.Follows {
+						out.changed[id] = by
+					}
+				}
+			case NewsKakelHub, NewsKakelHubOff:
+				if !n.Follows && len(n.Hub.Pin) > 0 {
+					out.changed[string(n.Hub.Pin)] = by
+				}
 			case NewsPhones, NewsPhonesOff, NewsPhoneKeys:
 				for _, id := range n.Phones {
 					switch n.Kind {

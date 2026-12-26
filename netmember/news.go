@@ -3,6 +3,7 @@ package netmember
 import (
 	"bytes"
 	"crypto/ed25519"
+	"net/netip"
 	"slices"
 
 	"github.com/marrasen/kakel/network"
@@ -56,6 +57,22 @@ const (
 	// NewsOther is something that this kakel doesn't know, as a newer one wrote
 	// it.
 	NewsOther
+	// NewsPhoneUse is a phone that may use other computers in its browser
+	// now, or none, or that may open kakel there at all: Phones, and Use as it
+	// is now, nil for none (newskakel.go).
+	NewsPhoneUse
+	// NewsPhoneBrowsers is browsers paired with a phone, and
+	// NewsPhoneBrowsersOff such removed: Phones, and Browsers.
+	NewsPhoneBrowsers
+	NewsPhoneBrowsersOff
+	// NewsPhonePIN is a phone's PIN set, changed or cleared, and
+	// NewsPhonePINOff one that asks for no PIN now: Phones, and Use.
+	NewsPhonePIN
+	NewsPhonePINOff
+	// NewsKakelHub is a hub that shows kakel on the phones now, at
+	// KakelAddr, and NewsKakelHubOff one that no longer does: Hub.
+	NewsKakelHub
+	NewsKakelHubOff
 )
 
 // News is one thing a version did that touches the user. An admin key alone
@@ -76,6 +93,12 @@ type News struct {
 	Vault  []byte
 	// Addrs are the phones' addresses it is about, and AddrsWas what each was.
 	Addrs, AddrsWas []network.PhoneAddr
+	// Use is what the phone may use in its browser now, nil for nothing,
+	// and Browsers the browsers' keys it is about.
+	Use      *network.PhoneKakel
+	Browsers []network.PhoneBrowser
+	// KakelAddr is where the hub shows kakel.
+	KakelAddr netip.Addr
 	// Follows says that it only goes with another change of the same version,
 	// which is told: it is for the log.
 	Follows bool
@@ -309,6 +332,7 @@ func news(was, now, from *network.Roster, signer ed25519.PublicKey, same map[str
 		}
 	}
 	addrsNews(was, now, len(network.HubEdits(was, now)) > 0, say)
+	kakelNews(was, now, say)
 	secretsNews(was, now, old, fresh, say)
 	told := len(out) > 0
 	otherNews(was, now, say)
