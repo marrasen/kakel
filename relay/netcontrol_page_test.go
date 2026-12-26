@@ -6,9 +6,9 @@ import (
 	"testing"
 )
 
-// A kakel that takes the page's knocks says page=1 beside phones=1, and a
-// hub that doesn't know it opens the control socket all the same: this one
-// reads phones=1 and asks=1 from it, and nothing else.
+// A kakel that takes the page's knocks says page=1 beside phones=1, and the
+// hub takes it as such. A hub of before page=1 read the query by its names
+// alone, and opened the socket all the same.
 func TestAControlSocketSaysPage(t *testing.T) {
 	for _, c := range []struct {
 		phones, page bool
@@ -44,7 +44,7 @@ func TestAControlSocketSaysPage(t *testing.T) {
 		t.Fatalf("the hub said %+v, %v", e, err)
 	}
 	waitFor(t, func() bool { return laptop() != nil })
-	if got := laptop(); !got.phones || !got.asks {
-		t.Fatalf("the hub took phones %v, asks %v", got.phones, got.asks)
+	if got := laptop(); !got.phones || !got.asks || !got.page {
+		t.Fatalf("the hub took phones %v, asks %v, page %v", got.phones, got.asks, got.page)
 	}
 }

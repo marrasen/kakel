@@ -327,6 +327,13 @@ func putHub(next *network.Roster, old string, rl network.Relay) error {
 		}
 	}
 	next.Relays[i] = rl
+	// The same kakel's hub with a new certificate is plainly the hub the
+	// user ticked to show kakel on the phones: it keeps its tick and its
+	// address. A hub moved to another computer is another machine, which
+	// nobody ticked, and starts unticked.
+	if was.Hub != nil && was.Hub.Device != "" && was.Hub.Device == rl.Hub.Device {
+		next.CarryKakelHub(was.Address, rl.Address)
+	}
 	return nil
 }
 

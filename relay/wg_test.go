@@ -166,6 +166,8 @@ type testPhone struct {
 	priv, pub  [32]byte
 	addr       netip.Addr
 	configAddr netip.Addr
+	// also is more for its code's AllowedIPs, as ", 10.98.100.1/32".
+	also string
 }
 
 func newTestPhone(t *testing.T, addr string) testPhone {
@@ -190,7 +192,7 @@ PublicKey = %s
 Endpoint = %s
 AllowedIPs = %s
 PersistentKeepalive = 25
-`, base64.StdEncoding.EncodeToString(p.priv[:]), p.configAddr, base64.StdEncoding.EncodeToString(n.key[:]), n.bound, network.ServicesRange)
+`, base64.StdEncoding.EncodeToString(p.priv[:]), p.configAddr, base64.StdEncoding.EncodeToString(n.key[:]), n.bound, network.ServicesRange+p.also)
 }
 
 // up turns the phone's tunnel on.

@@ -347,7 +347,8 @@ func TestDNSForwards(t *testing.T) {
 
 // wgTunnel holds each range the tunnel uses.
 func TestWGTunnelHoldsItsRanges(t *testing.T) {
-	for _, r := range []netip.Prefix{netip.MustParsePrefix(network.PhonesRange), netip.MustParsePrefix(network.ServicesRange), wgTestRange} {
+	for _, r := range []netip.Prefix{netip.MustParsePrefix(network.PhonesRange), netip.MustParsePrefix(network.ServicesRange), wgTestRange,
+		netip.MustParsePrefix(network.KakelRange)} {
 		if !wgTunnel.Contains(r.Addr()) || r.Bits() < wgTunnel.Bits() {
 			t.Errorf("%s is outside %s: an outside name could point into it", r, wgTunnel)
 		}

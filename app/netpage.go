@@ -34,12 +34,24 @@ import (
 // The checks run again at every roster and every sync, and as Everything goes
 // off: what they no longer let in is sent away at once (pageFollow).
 
-// The words a knock for the page is refused with, as the hub knows them
-// (relay.PageClosing).
+// The words a knock for the page is refused with, beside phoneNotIn,
+// phoneEverythingOff and phoneBusy, as the hub knows them (relay's
+// pageReason). The hub knocks only for what its own roster allows, so it
+// takes a phone not in, not listed, or a hub not shown as this computer
+// being behind.
 const (
-	pageBehind     phoneWhy = relay.RefusePageBehind
-	pageNotAllowed phoneWhy = relay.RefusePageNotAllowed
-	pageOld        phoneWhy = relay.RefusePageOld
+	// pageNotListed: the phone's entry hasn't kakel, or not this computer.
+	pageNotListed phoneWhy = relay.RefusePageNotListed
+	// pageHubNot: the hub that knocked isn't ticked to show kakel here, or
+	// this roster hasn't it.
+	pageHubNot phoneWhy = relay.RefusePageHub
+	// pageOff: this computer lets no phone in to kakel now, as while it
+	// serves nothing, or can't read its roster.
+	pageOff phoneWhy = relay.RefusePageOff
+	// pageOld: a newer kakel wrote the phone's entry, and this one can't
+	// read it. The hub has no word of its own for it, and tells the page
+	// not-allowed; it tells it old by its own roster first.
+	pageOld phoneWhy = "a newer kakel wrote what that phone may use; update kakel on this computer"
 )
 
 // pageRemembers is how long after a browser was last in this computer takes
@@ -54,12 +66,12 @@ const pageRemembers = 15 * time.Minute
 func pageAllowed(r *network.Roster, self, phone, hub string, on bool) (network.PhoneKakel, network.KakelHub, phoneWhy) {
 	none, noHub := network.PhoneKakel{}, network.KakelHub{}
 	if r == nil {
-		return none, noHub, pageBehind
+		return none, noHub, pageOff
 	}
 	// 1. The phone, with kakel, and this computer among those it uses.
 	i := slices.IndexFunc(r.LivePhones(), func(p network.Phone) bool { return p.ID == phone })
 	if i < 0 {
-		return none, noHub, pageBehind
+		return none, noHub, phoneNotIn
 	}
 	if k := r.LivePhones()[i].Kakel; k != nil && !k.Read() {
 		return none, noHub, pageOld
@@ -67,15 +79,15 @@ func pageAllowed(r *network.Roster, self, phone, hub string, on bool) (network.P
 	k, ok := r.PhoneKakelOf(phone)
 	if !ok {
 		// The hub's roster gave it kakel: this one has yet to.
-		return none, noHub, pageBehind
+		return none, noHub, pageNotListed
 	}
 	if !k.Uses(self) {
-		return none, noHub, pageNotAllowed
+		return none, noHub, pageNotListed
 	}
 	// 2. The hub, ticked to show kakel.
 	addr, ok := r.KakelHubOf(hub)
 	if !ok {
-		return none, noHub, pageBehind
+		return none, noHub, pageHubNot
 	}
 	// 3. Everything on: this computer lets its owner's other computers in.
 	if !on {
@@ -89,7 +101,7 @@ func pageAllowed(r *network.Roster, self, phone, hub string, on bool) (network.P
 // the relay's Address in r, or why not.
 func pageCheck(r *network.Roster, self string, pin []byte, on bool, phone string) (string, phoneWhy) {
 	if r == nil {
-		return "", pageBehind
+		return "", pageOff
 	}
 	rl := phoneRelayBy(r, pin, nil)
 	if rl == nil {
@@ -97,10 +109,10 @@ func pageCheck(r *network.Roster, self string, pin []byte, on bool, phone string
 		// replaced and before this kakel heard. The phone's own no, where
 		// it has one, says more.
 		_, _, why := pageAllowed(r, self, phone, "", on)
-		if why == pageNotAllowed || why == pageOld {
+		if why == phoneNotIn || why == pageNotListed || why == pageOld {
 			return "", why
 		}
-		return "", pageBehind
+		return "", pageHubNot
 	}
 	_, _, why := pageAllowed(r, self, phone, rl.Address, on)
 	return rl.Address, why
@@ -447,19 +459,19 @@ func (a *app) pageKnock(ctx context.Context, m *netmember.Member, h pageHub, tic
 	check := func() (string, phoneWhy) {
 		r, err := m.Roster()
 		if err != nil {
-			return "", pageBehind
+			return "", pageOff
 		}
 		return pageCheck(r, m.Told().Device, h.pin, a.net.phones.isOn(), phone)
 	}
 	synced := waitClosed(kctx, behind, knockWaits)
 	hub, why := check()
-	if !synced && (why == pageBehind || why == pageNotAllowed) {
+	if !synced && (why == phoneNotIn || why == pageNotListed || why == pageHubNot) {
 		// The sync the hub told of may bring the phone, or the tick.
 		waitClosed(kctx, behind, phoneRosterWaits)
 		hub, why = check()
 	}
 	if why == "" && a.net.page.door.Load() == nil {
-		why = phoneEverythingOff
+		why = pageOff
 	}
 	if why != "" {
 		a.pageRefuse(kctx, m, h, ticket, phone, why)
@@ -482,7 +494,7 @@ func (a *app) pageRefuse(ctx context.Context, m *netmember.Member, h pageHub, ti
 	// A phone this kakel doesn't know is the hub's word: a hub making up
 	// phones gets one line, not one a knock.
 	key := phoneLogKey{who: phone, addr: relay.PageAddr, why: string(why)}
-	if why == pageBehind || why == phoneBusy {
+	if why == phoneNotIn || why == pageHubNot || why == phoneBusy {
 		key = phoneLogKey{who: "relay " + h.addr, addr: relay.PageAddr, why: string(why)}
 	}
 	if phoneLog.say(key, time.Now()) {

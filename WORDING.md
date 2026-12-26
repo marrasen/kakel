@@ -1033,6 +1033,8 @@ and end in a full stop where they stand alone:
 
 - *You're in through \<hub\>*, or *this hub*. *These are the services
   this phone can open. A green dot means its kakel is on this hub now.*
+- **Open kakel**, above them, on a hub that shows kakel to this phone. It
+  opens kakel's page, at the hub's own address, as `http://10.98.100.1`.
 - **Services**, each with *Ready*, *Only through \<hub\>*, *No hub
   carries it now*, *Its kakel isn't on this hub now* or *Its kakel is
   too old for phones*. With none: *Nothing is mapped for phones yet. Add a
@@ -1093,6 +1095,13 @@ and end in a full stop where they stand alone:
 Every such page ends *Reload this page to try again.* and the link *All
 your services*. A page asked for by a name that isn't the tunnel's says
 *That address isn't served here.*
+
+**kakel's page on the phone**, at the hub's own address. A hub with no web
+client to show: *kakel can't open here*, *This hub has no web client to
+open kakel with.* *Update kakel on the hub to a released version.* A
+request after the hub stopped showing kakel to the phone: *This hub
+doesn't show kakel to this phone now.* A stream another page opened:
+*kakel's page opens its own streams only.*
 
 ## Command titles
 

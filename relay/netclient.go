@@ -59,9 +59,12 @@ type NetworkClient struct {
 	// relay too old to know either ignores it.
 	Phones bool
 	// Page adds page=1 to Phones: the kakel takes the knocks of the
-	// phone's page, at the address PageAddr (pagewords.go). A relay too old
+	// phone's page, at the address PageAddr (wgkakel.go). A relay too old
 	// to know it ignores it, and knocks it for none.
 	Page bool
+	// alsoSays is more of the control socket's query, after phones=1 and
+	// page=1: what a test has a kakel say.
+	alsoSays string
 	// Names names a kakel by its device ID, as a stream to it that breaks
 	// says (FarLostError); "" or a nil Names names none.
 	Names func(device string) string
@@ -431,6 +434,7 @@ func (c *NetworkClient) controlDoor() string {
 		if c.Page {
 			door += "&page=1"
 		}
+		door += c.alsoSays
 	}
 	return door
 }

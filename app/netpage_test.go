@@ -23,7 +23,6 @@ import (
 	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/network"
-	"github.com/marrasen/kakel/relay"
 	"github.com/marrasen/kakel/serve"
 )
 
@@ -60,14 +59,14 @@ func TestPageCheck(t *testing.T) {
 		phone string
 		want  phoneWhy
 	}{
-		"a phone not in the roster":      {phone: network.NewID(), want: pageBehind},
-		"a phone without kakel":          {r: func(r *network.Roster) { r.Phones[0].Kakel = nil }, want: pageBehind},
-		"another computer only":          {r: func(r *network.Roster) { r.Phones[0].Kakel.Devices = []string{p.other} }, want: pageNotAllowed},
-		"no computer":                    {r: func(r *network.Roster) { r.Phones[0].Kakel.Devices = nil }, want: pageNotAllowed},
-		"a hub not in the roster":        {pin: p.fake, want: pageBehind},
-		"a hub not in it, phone refused": {pin: p.fake, r: func(r *network.Roster) { r.Phones[0].Kakel.Devices = nil }, want: pageNotAllowed},
-		"a hub unticked":                 {pin: p.picard, want: pageBehind},
-		"a hub never ticked":             {pin: p.old, want: pageBehind},
+		"a phone not in the roster":      {phone: network.NewID(), want: phoneNotIn},
+		"a phone without kakel":          {r: func(r *network.Roster) { r.Phones[0].Kakel = nil }, want: pageNotListed},
+		"another computer only":          {r: func(r *network.Roster) { r.Phones[0].Kakel.Devices = []string{p.other} }, want: pageNotListed},
+		"no computer":                    {r: func(r *network.Roster) { r.Phones[0].Kakel.Devices = nil }, want: pageNotListed},
+		"a hub not in the roster":        {pin: p.fake, want: pageHubNot},
+		"a hub not in it, phone refused": {pin: p.fake, r: func(r *network.Roster) { r.Phones[0].Kakel.Devices = nil }, want: pageNotListed},
+		"a hub unticked":                 {pin: p.picard, want: pageHubNot},
+		"a hub never ticked":             {pin: p.old, want: pageHubNot},
 		"Everything off":                 {on: false, want: phoneEverythingOff},
 	} {
 		next := p.r.Next()
@@ -87,13 +86,6 @@ func TestPageCheck(t *testing.T) {
 		on := c.on || name != "Everything off"
 		if _, why := check(r, pin, on, phone); why != c.want {
 			t.Errorf("%s: %q, want %q", name, why, c.want)
-		}
-	}
-	// What the hub closes with, for each.
-	for why, reason := range map[phoneWhy]string{pageBehind: relay.PageBehind, pageNotAllowed: relay.PageNotAllowed, pageOld: relay.PageOld,
-		phoneEverythingOff: relay.PageEverythingOff, phoneBusy: relay.PageBusy} {
-		if got := relay.PageClosing(string(why)); got != reason {
-			t.Errorf("%q closes as %q, want %q", why, got, reason)
 		}
 	}
 }
@@ -458,7 +450,7 @@ func TestThePhonesPageAtTheComputersDoor(t *testing.T) {
 	}
 	pt.ends(t, w, "this computer unticked", serve.GoingKicked)
 	pt.caughtUp(t)
-	if _, why := pt.knock(t); why != string(pageNotAllowed) {
+	if _, why := pt.knock(t); why != string(pageNotListed) {
 		t.Fatalf("knocked, unticked: %q", why)
 	}
 	if err := l.m.SetPhoneUse(ctx, l.admin, phone, true, nil); err != nil {
@@ -475,7 +467,7 @@ func TestThePhonesPageAtTheComputersDoor(t *testing.T) {
 	}
 	pt.ends(t, w, "the hub unticked", serve.GoingKicked)
 	pt.caughtUp(t)
-	if _, why := pt.knock(t); why != string(pageBehind) {
+	if _, why := pt.knock(t); why != string(pageHubNot) {
 		t.Fatalf("knocked through an unticked hub: %q", why)
 	}
 	if _, err := l.m.TickKakelHub(ctx, l.admin, pt.hub, true); err != nil {
@@ -532,7 +524,7 @@ func TestThePhonesPageAtTheComputersDoor(t *testing.T) {
 	}
 	pt.ends(t, w, "the phone removed", serve.GoingKicked)
 	pt.caughtUp(t)
-	if _, why := pt.knock(t); why != string(pageBehind) {
+	if _, why := pt.knock(t); why != string(phoneNotIn) {
 		t.Fatalf("knocked for a removed phone: %q", why)
 	}
 
@@ -622,4 +614,62 @@ func (pt *pageTest) wrongPIN(t *testing.T, host ssh.PublicKey) error {
 		return errors.New("a wrong PIN got in")
 	}
 	return err
+}
+
+// A terminal the page opens through the door goes in that phone's own hidden
+// window here, the one the roster names it by: serve says which phone from
+// the sign-in, and the page finds it again by it.
+func TestATerminalThroughThePhonesDoorIsInItsWindow(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("the relay must run as a normal user")
+	}
+	pt := newPageTest(t)
+	if err := pt.l.m.AskPhonePIN(t.Context(), pt.l.admin, pt.phone, false); err != nil {
+		t.Fatal(err)
+	}
+	pt.caughtUp(t)
+	shown, hidden := countWindows(t, pt.srv)
+	front := pt.srv.cur
+	w, _, err := pt.dial(t, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pt.in(t, 1)
+	// named comes on a goroutine of the session's, as it is said.
+	opened, named := make(chan error, 1), make(chan string, 1)
+	go func() {
+		sess, err := w.Open(80, 24, func(at serve.Attached) { named <- at.ID })
+		if err == nil {
+			t.Cleanup(func() { _ = sess.Close() })
+		}
+		opened <- err
+	}()
+	var err2 error
+	id := ""
+	waitAll(t, "the page's terminal to open", func() bool {
+		select {
+		case err2 = <-opened:
+			opened = nil
+		case id = <-named:
+		default:
+		}
+		return opened == nil && (err2 != nil || id != "")
+	}, pt.srv)
+	if err2 != nil {
+		t.Fatal(err2)
+	}
+	var win *ownWin
+	waitAll(t, "the terminal in a window", func() bool {
+		win = pt.srv.ownerOf(id)
+		return id != "" && pt.srv.opening == 0 && win != nil && !win.gone
+	}, pt.srv)
+	if want := (serve.Phone{ID: pt.phone, Name: "pixel"}); win == front || !win.hidden || win.phone != want || *hidden != 1 || *shown != 0 {
+		t.Fatalf("it opened in window %d, hidden %v, for %+v, after %d windows opened hidden and %d shown", win.id, win.hidden, win.phone, *hidden, *shown)
+	}
+	// What is open is said as the window draws, which nothing does here.
+	pt.srv.publish()
+	waitAll(t, "the page to hear whose window it is in", func() bool {
+		o, ok := w.OpenNamed(id)
+		return ok && o.Phone == pt.phone
+	}, pt.srv)
 }

@@ -98,6 +98,9 @@ type bundleFile struct {
 	hash string
 	// gzipped says data is gzipped.
 	gzipped bool
+	// sri is the SHA-256 of what a browser reads of it, unpacked, as
+	// Subresource Integrity writes it: "sha256-" and base64.
+	sri string
 }
 
 // BundleHash is what a bundle's zip is known by.
@@ -297,15 +300,19 @@ func fileOf(name string, data []byte) (*bundleFile, error) {
 	}
 	f := &bundleFile{kind: kind, data: data, hash: BundleHash(data), gzipped: gzipped}
 	if !gzipped {
+		sum := sha256.Sum256(data)
+		f.sri = "sha256-" + base64.StdEncoding.EncodeToString(sum[:])
 		return f, nil
 	}
 	// Unpacked once here, so a browser is not sent what it cannot unpack
 	// or what has no end.
 	var unpacked int64
+	plain := sha256.New()
 	zr, err := gzip.NewReader(bytes.NewReader(data))
 	if err == nil {
-		unpacked, err = io.Copy(io.Discard, io.LimitReader(zr, maxUnpacked+1))
+		unpacked, err = io.Copy(plain, io.LimitReader(zr, maxUnpacked+1))
 	}
+	f.sri = "sha256-" + base64.StdEncoding.EncodeToString(plain.Sum(nil))
 	switch {
 	case err != nil:
 		return nil, fmt.Errorf("the web client's %s: %w", name, err)

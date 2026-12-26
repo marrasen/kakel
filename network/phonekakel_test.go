@@ -377,3 +377,40 @@ func TestWhoWritesALock(t *testing.T) {
 		t.Errorf("a desktop clearing locks: %v", err)
 	}
 }
+
+// A hub put in its own place with a new certificate keeps its tick and its
+// address, and its phones' keys keep working through it.
+func TestAHubKeepsItsKakelAddressAcrossANewEntry(t *testing.T) {
+	n, r, pixel, _ := kakelTestNet(t)
+	home := r.Relays[0].Address
+	key := browserKey(t)
+	_, r = next(t, r, n.adminA, func(r *Roster) {
+		r.Phones[0].Kakel = &PhoneKakel{All: true, NoPIN: true,
+			Keys: []PhoneBrowser{{Hub: kakelAddr("10.98.100.1"), Key: key, Browser: "Firefox", At: 1}}}
+	})
+	const moved = "hub-0a0b0c0d.kakel.invalid:1"
+	_, r = next(t, r, n.adminA, func(r *Roster) {
+		r.Relays[0].Address = moved
+		if !r.CarryKakelHub(home, moved) {
+			t.Error("the entry wasn't carried")
+		}
+		if r.CarryKakelHub(home, moved) {
+			t.Error("carried twice")
+		}
+	})
+	if a, ok := r.KakelHubOf(moved); !ok || a != kakelAddr("10.98.100.1") {
+		t.Errorf("the hub in its new entry: %v %v", a, ok)
+	}
+	if _, ok := r.KakelHubEntry(home); ok {
+		t.Error("the old address still has an entry")
+	}
+	if k, _ := r.PhoneKakelOf(pixel); len(k.KeysFor(kakelAddr("10.98.100.1"))) != 1 {
+		t.Errorf("the browser's key after the move: %+v", k.Keys)
+	}
+	// One that has its own entry keeps it.
+	r2 := r.Next()
+	r2.KakelHubs = append(r2.KakelHubs, KakelHub{Hub: "other:1", Addr: kakelAddr("10.98.100.2")})
+	if r2.CarryKakelHub(moved, "other:1") {
+		t.Error("an entry was carried onto a hub that has one")
+	}
+}
