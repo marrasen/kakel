@@ -52,9 +52,9 @@ func (a *app) phoneForRead(m *netmember.Member) {
 	a.net.phoneFor = phoneForHere{}
 	note, err := m.PhoneFor()
 	if err != nil {
-		why := capital(err.Error()) + ". kakel can't take back by itself what it offered for a phone that wasn't added. " +
+		why := capital(err.Error()) + ". kakel can't take back by itself what it shared for a phone that wasn't added. " +
 			"Look under What your phones can open and Programs this computer shares, and take away what you don't want phones to open."
-		a.failed("Check your phone addresses", why)
+		a.failed("Check what your phones can open", why)
 		return
 	}
 	a.net.phoneFor.note, a.net.phoneFor.read = note, note != nil
@@ -159,7 +159,7 @@ func (a *app) phoneForUndo(add *phoneAdding) {
 			return
 		}
 		if portErr != nil {
-			a.failed("Couldn't stop offering "+offer.Name, capital(portErr.Error())+". Take it away under Programs this computer shares.")
+			a.failed("Couldn't stop sharing "+offer.Name, capital(portErr.Error())+". Take it away under Programs this computer shares.")
 		}
 		if err == nil || here.note == nil {
 			return
@@ -235,7 +235,7 @@ func (a *app) phoneForTake(done func(portErr, err error)) {
 		here.taking = false
 		if took {
 			a.netOwnStore(&own)
-			log.Printf("network: this kakel no longer offers %s at %s: the phone it was for wasn't added", note.Offer.Name, note.Offer.Where())
+			log.Printf("network: this kakel no longer shares %s at %s: the phone it was for wasn't added", note.Offer.Name, note.Offer.Where())
 		}
 		a.phoneRosterNow(m)
 		if err == nil && portErr == nil {

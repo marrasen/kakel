@@ -566,7 +566,7 @@ func TestTheKakelRowsInSettingsHaveTheCardsMenu(t *testing.T) {
 			rows[r.name.Text] = r
 		}
 	})
-	me, desk, nas := rows["laptop · this kakel"], rows["desktop-win"], rows["nas"]
+	me, desk, nas := rows["laptop · this computer"], rows["desktop-win"], rows["nas"]
 	if me == nil || desk == nil || nas == nil {
 		t.Fatalf("the rows are %v", slices.Collect(maps.Keys(rows)))
 	}

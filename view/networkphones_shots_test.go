@@ -321,7 +321,7 @@ func TestShotsPhoneFirst(t *testing.T) {
 	show("4-code-and-at-home-arrives")
 	add.Step, add.At = 2, 3
 	add.Code = app.NetPhoneCode{Text: testPhoneCode("192.168.1.20"), Relay: "home", Tunnel: "home-at-home", Carries: []string{"T3 Code on laptop"},
-		Home: "At home this phone may not reach home by its public name, so it gets a code of its own for home. Turn this tunnel on at home, and home when you are out."}
+		Home: "This second code is for when you are at home. Turn it on there, and home when you are out."}
 	show("5-code-at-home")
 	add.Code.Reached, add.Steps[3].Done = true, true
 	show("6-tick-at-home")

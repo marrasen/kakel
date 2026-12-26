@@ -337,7 +337,7 @@ func TestPhoneStreamsEnd(t *testing.T) {
 	s.keep(rest)
 	ended(t3, "T3 Code withdrawn")
 	goesOn(ssh, "T3 Code withdrawn")
-	if said.count("ended pixel's stream", "T3 Code", "no longer offers") != 1 {
+	if said.count("ended pixel's stream", "T3 Code", "no longer shares") != 1 {
 		t.Fatalf("the Window Log didn't say T3 Code's stream ended:\n%s", said.String())
 	}
 	// SSH moved to another address: its stream ends too.
@@ -829,7 +829,7 @@ func TestAPhoneReachesAnOfferedPort(t *testing.T) {
 	// is refused.
 	open := held()
 	offer(netmember.Port{Name: "LAN", SOCKS: true})
-	ends(open, "no longer offers T3 Code")
+	ends(open, "no longer shares T3 Code")
 	refused(t3At, phoneNotOffered)
 	offer(netmember.Port{Name: "T3 Code", Addr: t3}, netmember.Port{Name: "LAN", SOCKS: true})
 	reaches("T3 Code offered again")

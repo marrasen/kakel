@@ -155,7 +155,7 @@ func TestAddAPhoneAddress(t *testing.T) {
 		return len(rs) == 2 && rs[0].Address == picard && rs[1].WireGuard == NetWGWaits
 	})
 	m = a.st.Network.PhoneMap
-	if m.Carriers[0].On || m.Carriers[1].On || !strings.Contains(m.Default, "No hub carries new addresses now") {
+	if m.Carriers[0].On || m.Carriers[1].On || !strings.Contains(m.Default, "through no hub now") {
 		t.Fatalf("with home back, new addresses: %q %+v", m.Default, m.Carriers)
 	}
 	if r := m.Rows[0]; !r.Relays[0].On || r.Relays[1].On || len(a.net.roster.PhoneAddrs[0].Via) != 1 {
@@ -232,7 +232,7 @@ func TestAPhoneAddressChangedOnTwoKakels(t *testing.T) {
 	row := a.st.Network.PhoneMap.Rows[0]
 	a.handle(NetworkAddrDelete{Key: row.Key})
 	p.settled(t)
-	p.refused(t, row.Form(), "nother kakel changed the phone addresses meanwhile")
+	p.refused(t, row.Form(), "nother kakel changed what phones can open meanwhile")
 	if rows := a.st.Network.PhoneMap.Rows; len(rows) != 2 {
 		t.Fatalf("the rows are %+v", rows)
 	}
@@ -518,7 +518,7 @@ func TestAPortNoLongerOfferedGetsNoAddress(t *testing.T) {
 	p.a.handle(NetworkOffer{Ports: []netmember.Port{{Name: "Other", Addr: "127.0.0.1:1"}}})
 	waitFor(t, p.a, "T3 Code to go", func() bool { return (*p.a.net.ports.own.Load())[0].Name == "Other" })
 	p.add("10.98.99.2:3773", p.addr)
-	p.refused(t, NetFormAddrAdd, "no longer offers T3 Code: pick another port")
+	p.refused(t, NetFormAddrAdd, "no longer shares T3 Code: pick another port")
 }
 
 // Names off, the relays are told none: the roster holds no name, the page
@@ -652,7 +652,7 @@ func TestAPhoneAddressSaysWhyItDoesntAnswer(t *testing.T) {
 		t.Fatalf("with nothing wrong: %q", s)
 	}
 	a.net.ports.offered = map[string][]netmember.Port{other: {{Name: "Other", Addr: "127.0.0.1:1"}}}
-	if s := says(); !strings.Contains(s, "no longer offers T3 Code") {
+	if s := says(); !strings.Contains(s, "no longer shares T3 Code") {
 		t.Fatalf("no longer offered: %q", s)
 	}
 	a.net.reached = false

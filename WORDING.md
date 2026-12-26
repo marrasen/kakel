@@ -294,7 +294,7 @@ sign in with its own key* per shared machine; *Lend your keys*, with
 computers*, with a tick *Carry \<key\> to \<kakel\>*. The lend question is
 *Lend your key to \<kakel\>?*, with *Allow*, *Allow anywhere for 10
 minutes* and *Refuse*. A kakel card's ⋯ menu has the tick *Forward
-agent*. A port is *offered* (*Offer*, *Stop offering*) and *turned on*
+agent*. A program is *shared* (*Share*, *Stop sharing*) and *turned on*
 on another kakel, with *Open at start*.
 
 A **layout** is one window saved to open again: its splits, tabs and the
@@ -537,12 +537,14 @@ as it is. Only at the start of a sentence does it get a capital, as
 
 **Settings › Network › Phones**:
 
-- *No phone is in your network yet.* *Phones reach chosen services on your
-  computers through the WireGuard app, with no kakel on the phone.*
-- *Each phone has a key of its own, and you can remove it here. Every
-  phone reaches the same addresses: those under What your phones can open below.*
-- On a server: *A laptop or desktop in the network adds phones. This kakel
-  only lists them.*
+- *No phone is in your network yet.* *A phone gets into
+  your network with the WireGuard app, and opens the programs you picked.
+  It needs no kakel.*
+- *Each phone has a key of its own, and you can remove it here. All
+  your phones can open the same programs: those under What your phones can
+  open below.*
+- On a server: *A laptop or desktop in the network adds phones. This
+  computer only lists them.*
 - A phone's line: *through \<hub\> · handshake 40 s ago* while
   connected, *\<hub\> · 3 h ago* after, else *never
   connected*, *hasn't used its new key yet*, *waiting for \<hub\> to say
@@ -568,29 +570,32 @@ as it is. Only at the start of a sentence does it get a capital, as
   14:03:05*. With the date where it wasn't today: *on 16 Dec 2026 at
   14:02:10*. It says where the phone was, and no more: a move is ordinary.
 
-**Add a phone**, what it is for. Asked first while no phone address is
-set up, as the step *For*:
+**Add a phone**, what it opens. Asked first while the phones can open
+nothing, as the step *Programs*. The word *port* is explained where it is
+asked for, and the page says it isn't the router's:
 
-- *What is it for?* *A phone opens web pages and SSH on your computers.
-  Pick what:* A tick for each port a kakel offers, *\<port\> on
-  \<kakel\>*, with where it answers under it, for SSH *SSH, at
-  \<address\>: the phone opens it with an SSH app*. With nothing picked:
-  *The phone opens nothing until you add an address.* With no port: *None of
-  your computers offers a port yet. Type one of this computer's below, or
-  add addresses later under What your phones can open.*
-- *One more, on this computer*, field *Port, as 8080*, and under it *Your
-  other computers can turn this port on, and all your phones can open it.* It
-  is offered to your computers as *Port \<number\>*, with *Offering port
-  \<number\> to your computers…* The port of this computer's SSH is offered
-  as *SSH*, once it answers: *Looking for this computer's SSH server…*,
-  with the trouble *Share this computer's SSH* has. Trouble: *"\<typed\>"
-  is not a port: type its number, as 8080*; *"\<typed\>" is not on this
-  computer: type the number of a port here, as 8080. A port of another
-  computer is offered by the kakel there*; *Couldn't offer Port \<number\>
-  to your computers*.
+- *What should the phone be able to open?* *The phone gets into your
+  network by itself. It can then open the programs that you pick here: web
+  pages that run on your computers, and SSH with an SSH app.* A tick for
+  each program shared, *\<program\> on \<computer\>*, with *At
+  \<address\> there* under it, for SSH with *The phone needs an SSH app for
+  it.* With nothing picked: *With nothing picked, the phone still gets into
+  your network. It has nothing to open there until you add a program, in
+  Settings › Network under What your phones can open.*
+- *Another program on this computer*, field *The program's port number, as
+  8080*. Under it: *Each program that others can reach has a port, a number:
+  often 22 for SSH, and 8080 or 3000 for a web page. This isn't the port you
+  opened in your router. Your other computers and all your phones can open
+  the program too.* It is shared as *Port \<number\>*, with *Sharing port
+  \<number\> with your computers…* The port of this computer's SSH is
+  shared as *SSH*, once it answers: *Looking for this computer's SSH
+  server…*, with the trouble *Share this computer's SSH* has.
+- *The program is on another computer* folds out how to share it there.
+- The step with the code is *Code* where there is one hub, and has the
+  hub's name where there are more; the second code of a hub is *At home*.
 - Buttons: *Next* and *Cancel*. The name's step then has *Back*.
 - As the phone is added: *Asking every hub…*, *Giving the phone its
-  addresses…* Trouble: *\<Kakel\> no longer offers \<port\>: pick
+  addresses…* Trouble: *\<Kakel\> no longer shares \<port\>: pick
   another*; *Every address for phones is taken*.
 - When the phone isn't added after all, what this page offered and gave
   an address goes again: *Taking back what the phone was to open…*
@@ -832,7 +837,8 @@ desktop: nobody can show the codes once \<kakel\> is gone.* For several,
 - *Each address a phone can open, and the port of a kakel it leads to.
   Phones reach these and nothing else.*
 - *Phones can open nothing on your computers yet.* *None of your computers
-  offers a port yet. Offer one under Programs this computer shares.*
+  shares a program yet. Share one under Programs this computer shares, and
+  then pick it here.*
 - On a server: *Only a laptop or desktop holding the network's admin key
   changes the phone addresses.*
 - *Carried by*, before the hubs as buttons: *\<Hub\> carries \<port\>:
@@ -850,10 +856,10 @@ desktop: nobody can show the codes once \<kakel\> is gone.* For several,
   server you rent, think twice for anything but SSH.*
 - *\<Hub\> starts carrying \<port\>…* and *\<Hub\> stops carrying
   \<port\>…*
-- *Phones open new programs through \<hubs\>.* *Pick the hubs that carry
-  new addresses.* *Saving which hubs carry new addresses…* *No hub
-  carries new addresses now: the one that did was removed from the
-  network. Pick one.*
+- *Phones open new programs through \<hubs\>.* *Pick the hubs that
+  phones open new programs through.* *Saving which hubs carry new addresses…* *Phones
+  open new programs through no hub now: the one that was picked is out of
+  the network. Pick one.*
 - An address's ⋯ menu (*More for \<address\>, \<port\> on \<kakel\>*):
   *Copy link* or *Copy ssh command*, *Name…* and *Delete*. *Link copied*:
   *\<link\> opens on a phone while its tunnel is on.* *Command copied*:
@@ -862,7 +868,7 @@ desktop: nobody can show the codes once \<kakel\> is gone.* For several,
 What keeps phones from opening an address, under it:
 
 - *\<Kakel\> is offline now, so this doesn't answer.*
-- *\<Kakel\> no longer offers \<port\>. Offer it there again, or delete
+- *\<Kakel\> no longer shares \<port\>. Offer it there again, or delete
   this address.*
 - *Everything is off on this kakel, so this doesn't answer. Turn it on
   under Programs this computer shares.* or *Everything is off on \<kakel\>, so
@@ -1077,7 +1083,7 @@ and end in a full stop where they stand alone:
 - *its kakel is too old for phones.* *Update kakel on that computer.*
 - *its kakel has Everything off.* *Turn Everything on in that kakel, in
   Settings › Network.*
-- *its kakel no longer offers \<port\>.* *Offer it again on that kakel, in
+- *its kakel no longer shares \<port\>.* *Share it again on that computer, in
   Settings › Network › Programs this computer shares.*
 - *its kakel doesn't know this phone.* *Its kakel may not have the newest
   list of phones yet: try again in a moment. If this phone was removed

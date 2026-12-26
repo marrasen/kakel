@@ -40,7 +40,7 @@ func TestAListedKeyGoesToTheSharedMachines(t *testing.T) {
 	waitFor(t, a, "picard shared", func() bool { _, ok := sharedNamed(a, "picard"); return ok && a.netsh.writing == 0 })
 	sh, _ := sharedNamed(a, "picard")
 
-	const line = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOqYLvL0QOBpn1xRmq7qhP9qWnYCi1l8k6s3oBzVbJ9d marcus@phone"
+	const line = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOqYLvL0QOBpn1xRmq7qhP9qWnYCi1l8k6s3oBzVbJ9d robin@phone"
 	a.handle(NetworkAddKey{Line: line})
 	waitFor(t, a, "the key written", func() bool { return a.netsh.writing == 0 })
 	a.handle(NetworkAddKey{Line: "not a key"})

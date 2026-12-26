@@ -114,7 +114,7 @@ func (a *app) offerSSH() {
 // button, or in a toast when Settings closed meanwhile.
 func (a *app) offerSSHProblem(err error) {
 	if !slices.ContainsFunc(a.st.Panes, func(p Pane) bool { return p.Kind == KindSettings }) {
-		a.failed("Couldn't offer this computer's SSH", capital(err.Error())+".")
+		a.failed("Couldn't share this computer's SSH", capital(err.Error())+".")
 		return
 	}
 	a.netProblemOnly(NetFormOfferSSH, err)

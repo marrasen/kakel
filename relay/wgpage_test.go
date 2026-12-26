@@ -736,7 +736,7 @@ func TestWGOfflinePages(t *testing.T) {
 	// The kakel's own reasons.
 	for _, c := range []struct{ why, words string }{
 		{RefuseEverythingOff, "its kakel has Everything off."},
-		{RefuseNotOffered, "its kakel no longer offers T3 Code."},
+		{RefuseNotOffered, "its kakel no longer shares T3 Code."},
 		{RefusePhoneNotIn, "its kakel doesn't know this phone."},
 		{RefuseBusy, "its kakel is busy with other phones' connections."},
 		{"<b>made up</b>", "its kakel said no: &lt;b&gt;made up&lt;/b&gt;."},

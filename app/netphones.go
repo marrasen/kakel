@@ -584,7 +584,7 @@ func (s *phoneStreams) keep(own []netmember.Port) {
 	}
 	s.mu.Unlock()
 	for _, ps := range ending {
-		ps.end("this kakel no longer offers " + ps.port.Name + " as it did")
+		ps.end("this kakel no longer shares " + ps.port.Name + " as it did")
 	}
 }
 

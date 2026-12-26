@@ -93,7 +93,7 @@ func TestAPhoneReachingARelayIsSpoken(t *testing.T) {
 	_, _, publish := windowStageOf(t, geom.Sz(1000, 900))
 	st := phonesState()
 	steps := func(name, home, picard bool) []app.NetPhoneStep {
-		return []app.NetPhoneStep{{Label: "Name", Done: name}, {Label: "home", Done: home, Code: true}, {Label: "picard", Done: picard, Code: true}, {Label: "Start page"}}
+		return []app.NetPhoneStep{{Label: "Name", Done: name}, {Label: "home", Reaches: "home", Done: home, Code: true}, {Label: "picard", Reaches: "picard", Done: picard, Code: true}, {Label: "Start page"}}
 	}
 	said := func(want ...string) {
 		t.Helper()

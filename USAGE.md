@@ -2643,6 +2643,12 @@ The block holds:
   click **Add key**. A line that isn't a key stays in the field to fix;
 - the device key of each server kakel ticked for that machine.
 
+A machine that asks you something as you sign in, as a password, can't get
+the keys by itself. Its row says *Your keys aren't on it yet*. Click
+**Sign in…** there and answer once: kakel puts the keys there, and signs
+in without asking after that. Opening the machine from Machines does the
+same.
+
 Each shared machine has a row there, saying whether your keys are on
 it, and under it a tick for each server kakel: **Let \<server\> sign in
 with its own key**. Tick it only where that server needs to sign in: a
@@ -2947,9 +2953,9 @@ It opens at each start. Given or not, `-use-port` is the whole list of
 the ports it turned on: one it turned on and no longer names is turned
 off. Ports turned on in Settings are never touched.
 
-Offer a port in Settings › Network, under Programs this computer shares: a
+Share a program in Settings › Network, under Programs this computer shares: a
 name, as T3 Code, an address, as `127.0.0.1:3773` or `socks`, and
-**Offer**. **Stop offering** takes it back. On a server, give it to
+**Share**. **Stop sharing** takes it back. On a server, give it to
 `kakel -serve`, once for each port:
 
     kakel -serve -offer-port 'T3 Code=127.0.0.1:3773' -offer-port 'LAN=socks'
@@ -3030,16 +3036,16 @@ your computers go on as before. Add a phone shows it later, to change.
 
 Phones reach the phone addresses and nothing else. The list starts empty.
 
-1. Offer the port on the kakel that has it, under **Programs this computer shares**, or with `kakel -serve -offer-port`: see [Programs on your other computers](#programs-on-your-other-computers). A SOCKS port can't have a phone
+1. Share the program on the computer that has it, under **Programs this computer shares**, or with `kakel -serve -offer-port`: see [Programs on your other computers](#programs-on-your-other-computers). A SOCKS port can't have a phone
    address.
 2. Turn **Everything** on at that kakel: phones come in through it. While
    it is off, Programs this computer shares has a **Turn Everything on** button
    there. A kakel started with `-serve` has it on.
-3. Under **What your phones can open**, on a laptop or desktop, click **Add an
-   address…**.
-4. Pick the kakel and the port. kakel fills in a free address. You can
+3. Under **What your phones can open**, on a laptop or desktop, click **Add a
+   program…**.
+4. Pick the computer and the program. kakel fills in a free address. You can
    change it.
-5. Check the hubs after **Carried by**. A lit one carries the address.
+5. Check the hubs after **Through**. A lit one carries the address.
    A new address starts with your first hub alone.
 6. Click **Add**.
 
@@ -3057,7 +3063,7 @@ has **Copy link**, or **Copy ssh command** for SSH, **Name…** and
 kakel is offline, Everything is off there, or the port is no longer
 offered.
 
-**Carried by: which hubs may carry an address.** Click a hub to have
+**Through: which hubs may carry an address.** Click a hub to have
 it carry the address. kakel says first what that means, with **Allow** and
 **Cancel**. Think before you let a rented server carry T3 Code:
 
@@ -3074,15 +3080,21 @@ So let home carry T3 Code, and let picard carry SSH. Let picard carry T3
 Code only if you trust that server as you trust your own computer. The
 hub refuses an address it may not carry, and the kakel offering the port
 checks it again. **Phones open new programs through home.** says where a new
-one starts, and **Change…** beside it picks other hubs.
+one starts, and **Change…** beside it picks other hubs. The line shows
+once you have more than one hub.
 
 #### Add a phone
 
-While no phone address is set up, the page first asks what the phone is for.
-Tick the ports your computers offer, or type one more of this computer's. A
-port typed there is offered to your computers, so they can turn it on, and all
-your phones can open it. Every hub carries what you pick here. If the
-phone isn't added after all, kakel takes back what the page offered.
+While your phones can open nothing, the page first asks what the phone
+should be able to open. Tick the programs your computers share. For another
+program on this computer, type its port: the number the program itself
+answers at, often 22 for SSH, and 8080 or 3000 for a web page. It isn't the
+port you opened in your router. Your other computers and all your phones can
+open that program too. For a program on another computer, share it there
+first, under **Programs this computer shares**: it then shows here with a
+tick. You can also go on with nothing picked, and add programs later. Every
+hub carries what you pick here. If the phone isn't added after all, kakel
+takes back what the page shared.
 
 1. Settings › Network › Phones › **Add a phone…**. Type what you call it,
    as pixel. Meanwhile kakel tries each hub's tunnel and says how it

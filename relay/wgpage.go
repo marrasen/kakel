@@ -897,8 +897,8 @@ func whyPage(r *network.Roster, a network.PhoneAddr, own [32]byte, relayName, wh
 			d.Why = at + "its kakel has Everything off."
 			d.More = "Turn Everything on in that kakel, in Settings › Network."
 		case RefuseNotOffered:
-			d.Why = at + "its kakel no longer offers " + a.Port + "."
-			d.More = "Offer it again on that kakel, in Settings › Network › Programs this computer shares."
+			d.Why = at + "its kakel no longer shares " + a.Port + "."
+			d.More = "Share it again on that computer, in Settings › Network › Programs this computer shares."
 		case RefusePhoneNotIn:
 			d.Why = at + "its kakel doesn't know this phone."
 			d.More = "Its kakel may not have the newest list of phones yet: try again in a moment. If this phone was removed from the network, add it again."

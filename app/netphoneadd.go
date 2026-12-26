@@ -142,7 +142,7 @@ type NetPhoneStep struct {
 	Label string
 	// Reaches is the hub the step's code leads to, by name.
 	Reaches string
-	Done  bool
+	Done    bool
 	// Code says it is a code's step, ticked as the phone gets in.
 	Code bool
 }
@@ -1264,7 +1264,7 @@ func (a *app) phoneAddState() *NetPhoneAdd {
 	for _, s := range out.Steps[first:] {
 		hubs[s.Reaches] = true
 	}
-	if len(hubs) == 1 {
+	if len(hubs) == 1 && out.Steps[first].Label == out.Steps[first].Reaches {
 		// The hub's name says nothing where there is no other to tell it from.
 		out.Steps[first].Label = "Code"
 	}

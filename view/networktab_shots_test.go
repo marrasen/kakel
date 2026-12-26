@@ -180,7 +180,7 @@ func TestShotsNetworkKeys(t *testing.T) {
 		shot(name)
 	}
 	// Tall, so the key sections at the foot of the page show.
-	_, _, publish := windowStageOf(t, geom.Sz(1000, 1900))
+	_, _, publish := windowStageOf(t, geom.Sz(1000, 2300))
 	st := app.State{Panes: []app.Pane{{ID: "p1", Kind: app.KindSettings, Title: "Settings"}}, Layout: boxLayout(&app.Box{Pane: "p1"}),
 		Focus: "p1", SettingsTab: app.SettingsTabNetwork, SettingsAsked: 1}
 	st.Network = app.NetworkState{In: true, ID: "n1", Name: "Home", Role: "admin", Admin: true, Fingerprint: "SHA256:Lp7…",
@@ -198,7 +198,7 @@ func TestShotsNetworkKeys(t *testing.T) {
 	st.Network.Keys.Machines = []app.NetKeysMachine{picard}
 	publish(st)
 	moving("written")
-	st.Network.Keys.Listed = []app.NetListedKey{{Line: "ssh-ed25519 AAAA marcus@phone", Fingerprint: "SHA256:q1Xb9…", Comment: "marcus@phone", Type: "ssh-ed25519"}}
+	st.Network.Keys.Listed = []app.NetListedKey{{Line: "ssh-ed25519 AAAA robin@phone", Fingerprint: "SHA256:q1Xb9…", Comment: "robin@phone", Type: "ssh-ed25519"}}
 	publish(st)
 	moving("listed")
 	// A server kakel joins: its tick grows in under each machine.
