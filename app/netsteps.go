@@ -136,8 +136,14 @@ type NetSteps struct {
 	// Machines are the saved machines to share.
 	Machines []NetStepMachine
 	// Name says where the name typed leads, and NameOf which name that was.
+	// NameAt is the address on the internet it leads to, "" when it isn't
+	// known.
 	Name   NetPhoneLine
 	NameOf string
+	NameAt string
+	// HubHost is the name or address on the internet of a hub elsewhere, as
+	// typed or as in its line, "" when it has none.
+	HubHost string
 	// PortTaken says that another program has the hub's port now.
 	PortTaken bool
 	// Everything says that Everything is on already, so that the network's
@@ -234,6 +240,8 @@ type stepsHere struct {
 	// name is where the name nameOf leads, looked up for nameKey.
 	name            NetPhoneLine
 	nameOf, nameKey string
+	// nameAt is where nameOf was found to lead, nil until then.
+	nameAt []netip.Addr
 	// behind is what is left to do in a network just made, while Set up away
 	// from home is open over it.
 	behind *stepsKept
@@ -638,6 +646,28 @@ func (a *app) stepWrong(at string) error {
 	return nil
 }
 
+// elseHost is the name or address on the internet of the hub elsewhere in d: the
+// one typed, or the first in its line, "" for none.
+func elseHost(d NetDraft) string {
+	if host := strings.TrimSpace(d.ElseHost); host != "" {
+		return host
+	}
+	var hosts []string
+	if relay.IsHubLine(d.Line) {
+		if l, err := relay.ParseHubLine(d.Line); err == nil {
+			hosts = l.Hosts
+		}
+	} else if relay.IsClaimLine(d.Line) {
+		if l, err := relay.ParseClaimLine(d.Line); err == nil {
+			hosts = l.Hosts
+		}
+	}
+	if len(hosts) == 0 {
+		return ""
+	}
+	return hosts[0]
+}
+
 // stepHubWrong says what is wrong with the hub elsewhere in d.
 func stepHubWrong(d NetDraft) error {
 	in := elseCreate(d)
@@ -961,13 +991,26 @@ func (a *app) stepsLook() {
 		host, wan = strings.TrimSpace(s.Draft.Host), JudgeWAN(s.Draft.WAN, s.router, "")
 	case s.At == StepHub && s.Draft.Hub == HubElse:
 		host = strings.TrimSpace(s.Draft.ElseHost)
+	case s.At == StepRouter && s.Draft.Hub == HubElse && !s.away:
+		host, wan = elseHost(s.Draft), JudgeWAN(s.Draft.WAN, s.router, "")
 	}
+	// Nothing looks at the name of a hub elsewhere again, so nothing says so.
+	later := s.At == StepRouter
 	key := host + " " + wan.Addr.String()
 	if key == s.nameKey && (s.nameOf == host) {
 		return
 	}
-	s.nameKey, s.nameOf, s.name = key, host, typedHost(host, wan)
+	at := s.nameAt
+	if s.nameOf != host {
+		at = nil
+	}
+	s.nameKey, s.nameOf, s.nameAt, s.name = key, host, at, typedHost(host, wan)
 	if host == "" || s.name.Text != "" {
+		return
+	}
+	if len(at) > 0 && later {
+		// Only what the router shows was typed: the name leads where it did.
+		s.name = nameSays(host, at, nil, wan, later)
 		return
 	}
 	s.name = NetPhoneLine{Text: "Looking up " + host + "…"}
@@ -983,7 +1026,8 @@ func (a *app) stepsLook() {
 				// Asked again as it is typed or the step is shown again.
 				s.nameKey = ""
 			}
-			s.name = nameSays(host, at, err, wan, false)
+			s.nameAt = at
+			s.name = nameSays(host, at, err, wan, later)
 			a.showNetwork()
 		})
 	}()
@@ -1130,6 +1174,14 @@ func (a *app) stepsState() *NetSteps {
 	if s.Draft.Hub == HubElse {
 		to, port := elseForward(s.Draft.Line)
 		out.To, out.Port, out.ToThis = to, cmp.Or(port, plan.Port), false
+		out.HubHost = elseHost(s.Draft)
+	}
+	at4 := s.nameAt
+	if a, err := netip.ParseAddr(HomeHost(s.nameOf)); err == nil {
+		at4 = []netip.Addr{a}
+	}
+	if four := publicIn(at4, false); len(four) > 0 {
+		out.NameAt = four[0].String()
 	}
 	if s.Made == "" {
 		out.Machines = a.stepMachines()

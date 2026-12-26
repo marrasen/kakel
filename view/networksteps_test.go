@@ -354,6 +354,10 @@ func TestAHubOnAnotherComputer(t *testing.T) {
 		if says := textsIn(tab.steps.page.node); !strings.Contains(says, want) {
 			t.Errorf("for %s the command isn't %q", host, want)
 		}
+		// Without -hub-name, the page says how to get it, and what it is for.
+		if says, bare := strings.Contains(openTexts(tab.steps.page.node), "gets -hub-name with it"), !strings.Contains(want, "-hub-name"); says != bare {
+			t.Errorf("for %s, the page tells of -hub-name: %v, want %v", host, says, bare)
+		}
 	}
 	typeStep(tab, "The line, kakelhub1.…", "kakelhub1.x")
 	settle()
@@ -640,5 +644,37 @@ func TestThePortForwardWordsDontSayHome(t *testing.T) {
 				t.Errorf("full %v, %s: %q", full, stands, s)
 			}
 		}
+	}
+}
+
+// With a hub elsewhere that has a name, the router's step says where the name
+// leads, and one click says that the router shows that address. Skipping isn't
+// said to leave the network at home. A hub without a name has none of it.
+func TestTheRoutersStepWithANamedHubElsewhere(t *testing.T) {
+	st := stepsOf(app.StepRouter)
+	s := st.Network.Steps
+	s.ToThis, s.Draft.Hub, s.HubHost, s.NameOf, s.NameAt = false, app.HubElse, "home.example.com", "home.example.com", "8.8.4.4"
+	s.Name = app.NetPhoneLine{Text: "home.example.com leads to 8.8.4.4.", Tone: "good"}
+	tab, _ := stepsWindow(t, st)
+	says := openTexts(tab.steps.page.node)
+	if !strings.Contains(says, "home.example.com leads to 8.8.4.4.") || strings.Contains(says, "at home only") {
+		t.Errorf("the page says %s", says)
+	}
+	b := buttonIn(t, tab.steps.page.node, "My router shows 8.8.4.4")
+	if next := buttonIn(t, tab.steps.page.node, "Next"); !next.Disabled {
+		t.Error("Next goes on with nothing said of the router")
+	}
+	b.OnClick(lastUI)
+	settle()
+	if next := buttonIn(t, tab.steps.page.node, "Next"); next.Disabled || tab.steps.draft.WAN != "8.8.4.4" ||
+		stepField(tab, "Address, as 192.0.2.44").Text() != "8.8.4.4" {
+		t.Errorf("after the click, Next waits: %v, and the address is %q", next.Disabled, tab.steps.draft.WAN)
+	}
+
+	st = stepsOf(app.StepRouter)
+	st.Network.Steps.ToThis, st.Network.Steps.Draft.Hub = false, app.HubElse
+	tab, _ = stepsWindow(t, st)
+	if says := openTexts(tab.steps.page.node); !strings.Contains(says, "at home only") || strings.Contains(says, "leads to 8.8") {
+		t.Errorf("with no name, the page says %s", says)
 	}
 }

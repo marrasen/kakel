@@ -21,6 +21,7 @@ import (
 	"github.com/marrasen/kakel/internal/testport"
 	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/network"
+	"github.com/marrasen/kakel/relay"
 	"github.com/marrasen/kakel/remote"
 	"github.com/marrasen/kakel/secrets"
 	"github.com/marrasen/kakel/settings"
@@ -1004,4 +1005,46 @@ func noNewFolders(t *testing.T, root string) func() {
 	undo := func() { must(t, os.Chmod(at, 0o700)) }
 	t.Cleanup(undo)
 	return undo
+}
+
+// The name of a hub elsewhere, typed or in its line, is looked up in the
+// router's step too, and compared with what the router shows. It is looked up
+// once, however often the address changes.
+func TestTheRoutersStepKnowsTheHubsName(t *testing.T) {
+	line := func(hosts ...string) string {
+		return relay.ClaimLine{UDP: []string{"192.168.1.20:5432"}, Hosts: hosts, Port: 5432, Pin: make([]byte, 32), Door: make([]byte, relay.DoorKeyBytes), Token: "t"}.String()
+	}
+	if got := elseHost(NetDraft{Line: line("home.example.com")}); got != "home.example.com" {
+		t.Errorf("the line's name is %q", got)
+	}
+	if got := elseHost(NetDraft{Line: line("home.example.com"), ElseHost: " nas.example.com "}); got != "nas.example.com" {
+		t.Errorf("the name typed beside the line is %q", got)
+	}
+	a := stepsApp(t)
+	looks, look := 0, network.LookupHost
+	network.LookupHost = func(ctx context.Context, host string) ([]netip.Addr, error) {
+		looks++
+		return look(ctx, host)
+	}
+	a.handle(NetworkStepsOpen{})
+	next(a, same)
+	next(a, func(d *NetDraft) { d.Hub, d.Line = HubElse, line("home.example.com") })
+	wantStep(t, a, StepRouter)
+	at := func(wan, tone, text string) {
+		t.Helper()
+		a.handle(NetworkStepsNote{Draft: stepDraft(a, func(d *NetDraft) { d.WAN = wan })})
+		waitFor(t, a, text, func() bool {
+			s := a.st.Network.Steps
+			return s.HubHost == "home.example.com" && s.NameOf == s.HubHost && s.NameAt == "8.8.4.4" && s.Name.Tone == tone && strings.Contains(s.Name.Text, text)
+		})
+	}
+	at("", "good", "leads to 8.8.4.4.")
+	at("8.8.4.4", "good", "the address your router showed")
+	at("9.9.9.9", "unsure", "but your router showed 9.9.9.9")
+	if looks != 1 {
+		t.Errorf("the name was looked up %d times", looks)
+	}
+	if says := a.st.Network.Steps.Name.Text; strings.Contains(says, "looks again") {
+		t.Errorf("it promises what nothing does: %s", says)
+	}
 }
