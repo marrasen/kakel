@@ -106,6 +106,9 @@ type wgCarry struct {
 	who          string
 	phone        string
 	device, port string
+	// page says it is a stream of kakel's page (wgkakel.go), which the
+	// roster allows by other rules.
+	page bool
 
 	mu sync.Mutex
 	// cancel ends what it is at: the knock, and then the connection.
@@ -144,17 +147,28 @@ func (c *wgCarry) now(cancel context.CancelFunc) {
 // to c's kakel are at WGKakelConns, or all of them at WGMaxConns. This
 // is the only limit on the streams a kakel brings for phones, as each
 // answers a knock made for a carry kept here (mostLive).
+//
+// A stream of kakel's page is held to WGPagePerPhone and WGPagePerKakel
+// too.
 func (w *relayWG) keepCarry(c *wgCarry) bool {
 	w.carryMu.Lock()
 	defer w.carryMu.Unlock()
 	if len(w.carries) >= WGMaxConns || w.carriesTo[c.device] >= WGKakelConns {
 		return false
 	}
+	if c.page && (w.pagesBy[c.phone] >= WGPagePerPhone || w.pagesTo[c.device] >= WGPagePerKakel) {
+		return false
+	}
 	if w.carries == nil {
 		w.carries, w.carriesTo = map[*wgCarry]struct{}{}, map[string]int{}
+		w.pagesBy, w.pagesTo = map[string]int{}, map[string]int{}
 	}
 	w.carries[c] = struct{}{}
 	w.carriesTo[c.device]++
+	if c.page {
+		w.pagesBy[c.phone]++
+		w.pagesTo[c.device]++
+	}
 	return true
 }
 
@@ -167,6 +181,14 @@ func (w *relayWG) dropCarry(c *wgCarry) {
 	delete(w.carries, c)
 	if w.carriesTo[c.device]--; w.carriesTo[c.device] <= 0 {
 		delete(w.carriesTo, c.device)
+	}
+	if c.page {
+		if w.pagesBy[c.phone]--; w.pagesBy[c.phone] <= 0 {
+			delete(w.pagesBy, c.phone)
+		}
+		if w.pagesTo[c.device]--; w.pagesTo[c.device] <= 0 {
+			delete(w.pagesTo, c.device)
+		}
 	}
 }
 
@@ -189,17 +211,23 @@ func (s *NetworkServer) endCarries(w *relayWG) {
 // endIfRefused ends c when the newest roster no longer allows it, and says
 // so in the log.
 func (s *NetworkServer) endIfRefused(w *relayWG, c *wgCarry) {
-	s.mu.Lock()
-	rt := s.phoneMayLocked(c.from, c.to, w.pub)
-	s.mu.Unlock()
-	why := rt.why
-	switch {
-	case why != "":
-	case rt.phone.ID != c.phone:
-		why = wgNotAPhone
-	case rt.entry.Device != c.device || rt.entry.Port != c.port:
-		why = "that address leads elsewhere now"
-	default:
+	why := ""
+	if c.page {
+		why = s.pageRefusedNow(c)
+	} else {
+		s.mu.Lock()
+		rt := s.phoneMayLocked(c.from, c.to, w.pub)
+		s.mu.Unlock()
+		why = rt.why
+		switch {
+		case why != "":
+		case rt.phone.ID != c.phone:
+			why = wgNotAPhone
+		case rt.entry.Device != c.device || rt.entry.Port != c.port:
+			why = "that address leads elsewhere now"
+		}
+	}
+	if why == "" {
 		return
 	}
 	if c.isEnded() {
@@ -222,6 +250,10 @@ func (s *NetworkServer) wgPhone(req *WGRequest) {
 		return
 	}
 	from, to := req.From.Addr(), req.To
+	if kakelRange.Contains(to.Addr()) {
+		s.wgKakel(w, req)
+		return
+	}
 	s.mu.Lock()
 	rt := s.phoneRouteLocked(from, to, w.pub)
 	r := s.rosters.newest()

@@ -9,6 +9,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -1181,15 +1182,21 @@ func (a *app) phoneRelayName(addr string) string {
 }
 
 // phoneConfig is the WireGuard config of a phone with the private key
-// key, for the relay rl at endpoint: what its code holds.
-func phoneConfig(key string, p network.Phone, rl network.Relay, names bool, endpoint string) string {
+// key, for the relay rl at endpoint: what its code holds. kakel is the
+// hub's own address for kakel's page, when it shows it: that one address
+// goes into this hub's tunnel too, and into no other's.
+func phoneConfig(key string, p network.Phone, rl network.Relay, names bool, endpoint string, kakel netip.Addr) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "[Interface]\nPrivateKey = %s\nAddress = %s/32\n", key, p.Addr)
 	if names {
 		b.WriteString("DNS = 10.98.99.1\n")
 	}
+	allowed := network.ServicesRange
+	if kakel.IsValid() {
+		allowed += ", " + netip.PrefixFrom(kakel, 32).String()
+	}
 	fmt.Fprintf(&b, "MTU = 1280\n\n[Peer]\nPublicKey = %s\nEndpoint = %s\nAllowedIPs = %s\nPersistentKeepalive = 25\n",
-		base64.StdEncoding.EncodeToString(rl.WireGuard.Key), endpoint, network.ServicesRange)
+		base64.StdEncoding.EncodeToString(rl.WireGuard.Key), endpoint, allowed)
 	return b.String()
 }
 
@@ -1291,7 +1298,8 @@ func (a *app) phoneCode(add *phoneAdding, r *network.Roster) NetPhoneCode {
 		return NetPhoneCode{Relay: a.phoneRelayName(addr)}
 	}
 	rl, names := r.Relays[i], r.RelayNames()
-	c := NetPhoneCode{Text: HidePhoneText(phoneConfig(add.key.Text(), add.phone, rl, r.PhoneNames, endpoint)),
+	kakel, _ := r.KakelHubOf(rl.Address)
+	c := NetPhoneCode{Text: HidePhoneText(phoneConfig(add.key.Text(), add.phone, rl, r.PhoneNames, endpoint, kakel)),
 		Relay: names[i], Tunnel: r.TunnelNames()[i], Reached: add.reached[add.step]}
 	if at.home != "" {
 		c.Tunnel, c.Home = phoneHomeTunnels(r)[i], phoneHomeWords(names[i], c.Tunnel, at)

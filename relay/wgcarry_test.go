@@ -162,6 +162,13 @@ func (k *fakeKakel) timesAsked() int {
 // address knocked for: T3 Code or the echo.
 func (n *carryNet) kakel(m netMember, phones bool, at string) *fakeKakel {
 	n.t.Helper()
+	return n.kakelSaying(m, phones, at, "")
+}
+
+// kakelSaying is kakel, with also after phones=1 as its control socket
+// opens, as "&page=1".
+func (n *carryNet) kakelSaying(m netMember, phones bool, at, also string) *fakeKakel {
+	n.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	n.t.Cleanup(cancel)
 	k := &fakeKakel{stop: cancel}
@@ -172,7 +179,7 @@ func (n *carryNet) kakel(m netMember, phones bool, at string) *fakeKakel {
 			if at != "" {
 				addr = at
 			}
-			return &NetworkClient{Addr: addr, Pin: srv.Pin(), Key: m.key, Phones: phones}, nil
+			return &NetworkClient{Addr: addr, Pin: srv.Pin(), Key: m.key, Phones: phones, alsoSays: also}, nil
 		},
 		Opened: func(*NetworkClient) {
 			select {

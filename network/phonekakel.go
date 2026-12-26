@@ -37,9 +37,9 @@ import (
 // .254. Each ticked hub has one of its own, so that to the phone's browser
 // no two hubs are one site.
 //
-// It is beside PhonesRange and ServicesRange, and outside the range the
-// hub's name server keeps outside names from pointing into (wgTunnel in
-// relay/wgdns.go): the hub's part widens that as it answers here.
+// It is beside PhonesRange and ServicesRange, inside the range the hub's
+// name server keeps outside names from pointing into (wgTunnel in
+// relay/wgdns.go).
 const KakelRange = "10.98.100.0/24"
 
 var kakelNet = netip.MustParsePrefix(KakelRange)
@@ -349,6 +349,27 @@ func (r *Roster) KakelHubEntry(address string) (KakelHub, bool) {
 		}
 	}
 	return KakelHub{}, false
+}
+
+// CarryKakelHub moves the hub's address for the page from the relay at from
+// to the relay at to, in r, a roster being edited: for a hub put in its own
+// place with a new certificate, and so a new Address. Its tick and address
+// stay with it, and so do its phones' browser keys, which name the address.
+// It reports whether it moved one: not when from has no entry this kakel
+// can read, or to has one of its own already.
+func (r *Roster) CarryKakelHub(from, to string) bool {
+	if from == to || slices.ContainsFunc(r.KakelHubs, func(h KakelHub) bool { return h.Read() && h.Hub == to }) {
+		return false
+	}
+	i := slices.IndexFunc(r.KakelHubs, func(h KakelHub) bool { return h.Read() && h.Hub == from })
+	if i < 0 {
+		return false
+	}
+	// A copy: the roster being edited may share its list with another.
+	r.KakelHubs = slices.Clone(r.KakelHubs)
+	r.KakelHubs[i] = r.KakelHubs[i].clone()
+	r.KakelHubs[i].Hub = to
+	return true
 }
 
 // NextKakelAddr is the address a hub that never had one is given: the one

@@ -123,7 +123,6 @@ func clientPolicy(host string) string {
 // browser, and the rest is asked about each time.
 func serveFile(w http.ResponseWriter, r *http.Request, f *bundleFile, index bool) {
 	h := w.Header()
-	h.Set("Content-Type", f.kind)
 	if index {
 		h.Set("Cache-Control", "no-store")
 	} else {
@@ -135,6 +134,14 @@ func serveFile(w http.ResponseWriter, r *http.Request, f *bundleFile, index bool
 			return
 		}
 	}
+	sendFile(w, r, f)
+}
+
+// sendFile sends a file of a bundle, as Cache-Control says already: a
+// slow network has partWithin for each part of it, and fileWithin for all.
+func sendFile(w http.ResponseWriter, r *http.Request, f *bundleFile) {
+	h := w.Header()
+	h.Set("Content-Type", f.kind)
 	if f.gzipped {
 		h.Set("Vary", "Accept-Encoding")
 		// Never unpacked here, which would cost the relay more than it
