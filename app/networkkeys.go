@@ -22,6 +22,7 @@ import (
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/remote"
 	"github.com/marrasen/kakel/serve"
+	"github.com/marrasen/kakel/words"
 )
 
 // Your SSH agent across the user's network (#356): layer 3 of
@@ -178,14 +179,7 @@ func (a *app) netOldKeysNext() {
 			return
 		}
 		go func() {
-			ctx, cancel := context.WithTimeout(a.ctx, time.Minute)
-			defer cancel()
-			var gone remote.AuthKeysGone
-			f, err := c.Files(ctx)
-			if err == nil {
-				gone, err = removeAuthKeys(f, in)
-				_ = f.Close()
-			}
+			gone, err := a.takeOldKeysOff(c, name, in)
 			a.toLoop(func() {
 				if !had && a.machines.Get(id).Conn == c && !a.panesOn(id) {
 					// Connected for this alone.
@@ -204,10 +198,63 @@ func (a *app) netOldKeysNext() {
 	}
 }
 
+// takeOldKeysOff takes the keys of the network in off the machine called name,
+// over c, and those of any other kakel network there that the user says yes to:
+// they may be somebody else's. It runs off the program's goroutine.
+func (a *app) takeOldKeysOff(c *remote.Conn, name, in string) (remote.AuthKeysGone, error) {
+	remove := func(also ...string) (remote.AuthKeysGone, error) {
+		ctx, cancel := context.WithTimeout(a.ctx, time.Minute)
+		defer cancel()
+		f, err := c.Files(ctx)
+		if err != nil {
+			return remote.AuthKeysGone{}, err
+		}
+		defer func() { _ = f.Close() }()
+		return removeAuthKeys(f, in, also...)
+	}
+	gone, err := remove()
+	if err != nil {
+		return gone, err
+	}
+	var also []string
+	for _, o := range gone.Others {
+		if _, err := a.ask(a.ctx, askOtherKeys(name, o)); err == nil {
+			also = append(also, o.ID)
+		}
+	}
+	if len(also) == 0 {
+		return gone, nil
+	}
+	more, err := remove(also...)
+	if err != nil {
+		more.Others = gone.Others
+		more.Note = strings.Trim(gone.Note+"; the other network's keys couldn't be taken off: "+err.Error(), "; ")
+	}
+	for _, f := range gone.Files {
+		if !slices.Contains(more.Files, f) {
+			more.Files = append(more.Files, f)
+		}
+	}
+	return more, nil
+}
+
+// askOtherKeys asks whether to take the keys of the network o off the machine
+// called name.
+func askOtherKeys(name string, o remote.AuthNetwork) Ask {
+	whose := AskFact{Label: "Network", Name: o.Name}
+	if len(o.Computers) > 0 {
+		whose.Note = "Keys of " + words.And(o.Computers)
+	}
+	return Ask{Title: "Another network's keys on " + name, Icon: "key-round", Danger: true,
+		Text: "authorized_keys there also has keys an earlier kakel wrote for another network. Take them off only if that network was yours. " +
+			"They may be somebody else's, whose computers may then no longer sign in.",
+		Facts: []AskFact{whose}, Yes: "Take Off", No: "Leave Them"}
+}
+
 // removeAuthKeys is remote.RemoveAuthKeys on f. Tests stand in for it, as the
 // files of their server are this computer's.
-var removeAuthKeys = func(f *remote.Files, network string) (remote.AuthKeysGone, error) {
-	return remote.RemoveAuthKeys(f.Client(), network)
+var removeAuthKeys = func(f *remote.Files, network string, also ...string) (remote.AuthKeysGone, error) {
+	return remote.RemoveAuthKeys(f.Client(), network, also...)
 }
 
 // netKeysWent keeps and says what came of taking them off the machine id, for
@@ -226,7 +273,14 @@ func (a *app) netKeysWent(id machines.ID, name, in string, gone remote.AuthKeysG
 		says = "Took kakel's keys out of " + strings.Join(gone.Files, " and ")
 	}
 	if len(gone.Others) > 0 {
-		says += ". Lines of another kakel network stay there: " + strings.Join(gone.Others, ", ")
+		if len(gone.Files) == 0 {
+			says = "kakel had no keys of this network there"
+		}
+		var stay []string
+		for _, o := range gone.Others {
+			stay = append(stay, o.Name)
+		}
+		says += ". Keys of another kakel network stay there: " + strings.Join(stay, ", ")
 	}
 	log.Printf("network: %s: %s", name, says)
 	if gone.Note != "" {

@@ -13,9 +13,10 @@ import (
 	"github.com/marrasen/kakel/words"
 )
 
-// Files that come back. A file manager pane whose machine's connection drops has it made again by itself, as tunnels
-// that connect automatically do (reconnectserver.go), and reads its folder again once the files are open. Where
-// nothing is tried, as after Disconnect or a sign-in only the user can answer, F5 in the pane connects.
+// Files that come back. A file manager pane on a kakel of the user's own, whose connection is made again by itself,
+// reads its folder again once the files are open. So does one on a server that is connected to again for its tunnels
+// (reconnectserver.go). Otherwise nothing is tried, and F5 in the pane connects: kakel connects to a server only when
+// the user does, or ticked that it should.
 
 // filesWait reports whether a file manager pane shows files of the machine name, or of one reached through it.
 func (a *app) filesWait(name machines.ID) bool {

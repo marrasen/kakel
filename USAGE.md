@@ -2651,7 +2651,9 @@ machine by themselves. This one doesn't. To take them off:
    and asks what it needs, deletes its own lines from
    `~/.ssh/authorized_keys`, and says what it did. On a Windows server it
    looks in `C:\ProgramData\ssh\administrators_authorized_keys` too. Your own
-   lines stay.
+   lines stay. Where keys of another kakel network are there, as one you had
+   before, it names that network and its computers, and asks before it takes
+   them off.
 
 A machine you no longer share isn't in the list. Delete the lines by hand
 there: these two, and all between them.
@@ -3557,8 +3559,7 @@ to a plain SSH server. While it waits, it says Reconnecting.
 - Disconnect, Clear, and closing the waiting tunnel stop the tries.
 - If signing in needs you, for a password that isn't saved, say, kakel
   stops and says so. Connect to the server, and its tunnels open again.
-- A server with no such tunnel, and none of its files open, is not
-  connected to again.
+- A server with no such tunnel is not connected to again.
 
 kakel also connects to a saved SSH server with such a tunnel as it
 starts. The first try may ask for a password or a passphrase. If the
@@ -3566,11 +3567,12 @@ server isn't there yet, as when the VPN isn't up, kakel keeps trying as
 above, without asking again. Unticking Connect automatically, or
 forgetting the tunnel, stops the tries.
 
-**Files come back too.** A file browser open on a server or another kakel
-connects again by itself when the connection drops, in the same way, and
-shows its folder again. While it waits, it says Reconnecting. After
-Disconnect, or when signing in needs you, it stays off: press `F5` in it
-to connect again.
+**Files on another kakel come back too.** A file browser open on one of your
+kakels shows its folder again once the connection is back. While it waits,
+it says Reconnecting. A file browser on a server stays off when the
+connection drops: press `F5` in it to connect again. kakel doesn't sign in to
+a server by itself for files. With a tunnel there that connects
+automatically, the files come back with it.
 
 **The first kakel in.** On a new server no key may connect yet. So the
 link carries a one-time code after the `+`. The first kakel that
