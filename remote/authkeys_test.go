@@ -674,7 +674,7 @@ func TestKakelsKeysComeOffAndNothingElse(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := RemoveAuthKeys(c, "n1")
-	if err != nil || len(got.Files) != 1 || !slices.Equal(got.Others, []string{"Work"}) {
+	if err != nil || len(got.Files) != 1 || len(got.Others) != 1 || got.Others[0].ID != "n2" || got.Others[0].Name != "Work" || !slices.Equal(got.Others[0].Computers, []string{"far"}) {
 		t.Fatalf("%+v, %v", got, err)
 	}
 	if raw, _ := os.ReadFile(file); string(raw) != kept {
@@ -696,6 +696,40 @@ func TestKakelsKeysComeOffAndNothingElse(t *testing.T) {
 	}
 	if raw, _ := os.ReadFile(file); string(raw) != cut {
 		t.Fatalf("with no end line, it left %q", raw)
+	}
+}
+
+// Another network's keys, in the words beta.31 to beta.33 wrote, are named, and come off only when asked for by its ID.
+func TestAnotherNetworksKeysComeOffWhenAskedFor(t *testing.T) {
+	ownAdmins(t)
+	home := t.TempDir()
+	c := sftpOn(t, home)
+	file := filepath.Join(home, ".ssh", "authorized_keys")
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const own = "ssh-ed25519 AAAA robin@laptop\n"
+	const old = "# >>> kakel network n0: your kakels' keys for Home. kakel rewrites this block; add your own lines outside it.\n" +
+		"ssh-ed25519 AAAAy kakel:desk\nssh-ed25519 AAAAz kakel:laptop\n# <<< kakel network n0\n"
+	if err := os.WriteFile(file, []byte(own+old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := RemoveAuthKeys(c, "n1")
+	if err != nil || len(got.Files) != 0 || len(got.Others) != 1 {
+		t.Fatalf("%+v, %v", got, err)
+	}
+	if o := got.Others[0]; o.ID != "n0" || o.Name != "Home" || !slices.Equal(o.Computers, []string{"desk", "laptop"}) {
+		t.Fatalf("it names %+v", o)
+	}
+	if raw, _ := os.ReadFile(file); string(raw) != own+old {
+		t.Fatalf("not asked for, it left %q", raw)
+	}
+	got, err = RemoveAuthKeys(c, "n1", "n0")
+	if err != nil || len(got.Files) != 1 || len(got.Others) != 0 {
+		t.Fatalf("asked for: %+v, %v", got, err)
+	}
+	if raw, _ := os.ReadFile(file); string(raw) != own {
+		t.Fatalf("asked for, it left %q", raw)
 	}
 }
 

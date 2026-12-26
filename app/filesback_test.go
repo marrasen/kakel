@@ -3,6 +3,7 @@ package app
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/marrasen/gunim"
 	"github.com/marrasen/gunim/filemanager"
@@ -27,9 +28,9 @@ func pressF5(a *app, id string) {
 	a.toFilePane(gunim.Envelope{From: gunim.ID(FilePaneViews(id) + "/browser"), Intent: filemanager.Command{Name: filemanager.CmdRefresh}})
 }
 
-// A server that drops with its files in a pane is connected to again by itself, and its files open again.
+// A server connected to again for its tunnels has the files in a pane open again too.
 func TestAFilePaneComesBackAfterItsServerDrops(t *testing.T) {
-	a, s, name := quickTunnelApp(t, false)
+	a, s, name := quickTunnelApp(t, true)
 	_, fm := filePaneOf(t, a, name, func(what string, ok func() bool) { t.Helper(); waitFor(t, a, what, ok) })
 	for range 2 {
 		s.CloseClients()
@@ -44,6 +45,36 @@ func TestAFilePaneComesBackAfterItsServerDrops(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+}
+
+// staysGone runs a for a while, and fails should the server name be connected to with nobody asking for it.
+func staysGone(t *testing.T, a *app, name machines.ID) {
+	t.Helper()
+	// Longer than the first waits of a connection made again
+	for end := time.Now().Add(2 * time.Second); time.Now().Before(end); {
+		select {
+		case f := <-a.events:
+			f()
+		case <-time.After(10 * time.Millisecond):
+		}
+		if m := a.machines.Get(name); m.Conn != nil || m.Dialing != nil || a.rejoins[name] != nil {
+			t.Fatal("kakel connects to the server by itself")
+		}
+	}
+}
+
+// A server that drops with only its files in a pane is not connected to until the user presses F5, which the pane says.
+func TestFilesAloneNeverHaveAServerConnectedTo(t *testing.T) {
+	a, s, name := quickTunnelApp(t, false)
+	id, fm := filePaneOf(t, a, name, func(what string, ok func() bool) { t.Helper(); waitFor(t, a, what, ok) })
+	s.CloseClients()
+	waitFor(t, a, "the connection to go", func() bool { return !fm.live() && a.machines.Get(name).Conn == nil })
+	staysGone(t, a, name)
+	if _, err := fm.Stat("/"); err == nil || !strings.Contains(err.Error(), "Press F5") {
+		t.Fatalf("the files say %v", err)
+	}
+	pressF5(a, id)
+	waitFor(t, a, "the files to come back", fm.live)
 }
 
 // Disconnected on purpose, the files stay gone, the pane says that F5 connects, and F5 does.
@@ -63,19 +94,18 @@ func TestF5ConnectsAFilePaneAgain(t *testing.T) {
 	}
 }
 
-// A server with its files in a pane that stops answering is connected to again, with no tunnel to need it.
-func TestAFilePanesServerThatStopsAnsweringIsConnectedToAgain(t *testing.T) {
+// A server with its files in a pane that stops answering has its connection closed, so the pane says so and F5 connects.
+func TestAFilePanesServerThatStopsAnsweringIsLetGoOf(t *testing.T) {
 	wasWait := pingWait
 	pingWait = 0
 	t.Cleanup(func() { pingWait = wasWait })
 	a, _, name := quickTunnelApp(t, false)
-	_, fm := filePaneOf(t, a, name, func(what string, ok func() bool) { t.Helper(); waitFor(t, a, what, ok) })
-	conn := a.machines.Get(name).Conn
-	a.unanswered(name, conn)
-	waitFor(t, a, "the files over another connection", func() bool {
-		c := a.machines.Get(name).Conn
-		return c != nil && c != conn && fm.live()
-	})
+	id, fm := filePaneOf(t, a, name, func(what string, ok func() bool) { t.Helper(); waitFor(t, a, what, ok) })
+	a.unanswered(name, a.machines.Get(name).Conn)
+	waitFor(t, a, "the connection to go", func() bool { return !fm.live() && a.machines.Get(name).Conn == nil })
+	staysGone(t, a, name)
+	pressF5(a, id)
+	waitFor(t, a, "the files to come back", fm.live)
 }
 
 // The files of a machine reached through a kakel wait for that kakel's connection.
@@ -97,10 +127,11 @@ func TestFilesBeyondAKakelWaitForItsConnection(t *testing.T) {
 	delete(a.rejoins, "desk")
 }
 
-// F5 while the next try is a while off connects at once, and closing the pane stops the tries.
+// F5 while the next try for the tunnels is a while off connects at once, and closing the tunnel stops the tries, the pane
+// saying so.
 func TestAWaitingFilePane(t *testing.T) {
 	slowRejoins(t)
-	a, s, name := quickTunnelApp(t, false)
+	a, s, name := quickTunnelApp(t, true)
 	id, fm := filePaneOf(t, a, name, func(what string, ok func() bool) { t.Helper(); waitFor(t, a, what, ok) })
 	drop := func() {
 		t.Helper()
@@ -117,8 +148,10 @@ func TestAWaitingFilePane(t *testing.T) {
 		t.Fatal("connected again, it still tries to")
 	}
 	drop()
-	a.closePane(id)
-	waitFor(t, a, "the tries to stop with the pane", func() bool { return a.rejoins[name] == nil })
+	a.handle(CloseTunnel{ID: a.st.Tunnels[0].ID})
+	if _, err := fm.Stat("/"); a.rejoins[name] != nil || err == nil || !strings.Contains(err.Error(), "Press F5") {
+		t.Fatalf("with the tunnel closed, the files say %v and the rejoin is %+v", err, a.rejoins[name])
+	}
 }
 
 // The files of a kakel of the user's own come back with its connection.

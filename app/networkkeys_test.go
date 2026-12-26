@@ -229,7 +229,7 @@ func TestOldKeysComeOffOnTheButton(t *testing.T) {
 	t.Cleanup(func() { removeAuthKeys = was })
 	var asked []string
 	fail := true
-	removeAuthKeys = func(_ *remote.Files, network string) (remote.AuthKeysGone, error) {
+	removeAuthKeys = func(_ *remote.Files, network string, _ ...string) (remote.AuthKeysGone, error) {
 		asked = append(asked, network)
 		if fail {
 			fail = false
@@ -292,5 +292,67 @@ func TestOldKeysComeOffOnTheButton(t *testing.T) {
 	a.net.keys.old = nil
 	if r := rows(); len(r) != 0 {
 		t.Errorf("all done, it still lists %+v", r)
+	}
+}
+
+// Another kakel network's keys on a machine are taken off only on a yes, which says whose they are.
+func TestAnotherNetworksKeysAreAskedAbout(t *testing.T) {
+	t.Setenv("SSH_AUTH_SOCK", "")
+	was := removeAuthKeys
+	t.Cleanup(func() { removeAuthKeys = was })
+	other := remote.AuthNetwork{ID: "n0", Name: "Cabin", Computers: []string{"desk", "laptop"}}
+	var also []string
+	removeAuthKeys = func(_ *remote.Files, _ string, and ...string) (remote.AuthKeysGone, error) {
+		if len(and) == 0 {
+			return remote.AuthKeysGone{Others: []remote.AuthNetwork{other}}, nil
+		}
+		also = append(also, and...)
+		return remote.AuthKeysGone{Files: []string{"/home/robin/.ssh/authorized_keys"}}, nil
+	}
+	l := startNetLaptop(t)
+	a := sharingApp(t, l.m, testhome.Dir(t))
+	t.Cleanup(a.hangUp)
+	host, port := sshtest.New(t).Host()
+	must(t, a.book.Put(remote.Host{Name: "one", Address: host, Port: port, User: "tester"}, ""))
+	h, _ := a.book.Lookup("one")
+	a.st.Saved = a.book.Hosts()
+	a.handle(ShareMachine{Machine: machines.ID(h.ID)})
+	waitFor(t, a, "it shared", func() bool { _, ok := sharedNamed(a, "one"); return ok && a.netsh.writing == 0 && a.netsh.read })
+	row := func() NetOldKeys { return a.netKeysState().Old[0] }
+	press := func(yes bool) {
+		t.Helper()
+		asked := false
+		a.handle(NetworkKeysOff{Machines: []machines.ID{row().ID}})
+		waitFor(t, a, "it done", func() bool {
+			for _, q := range slices.Clone(a.st.Asks) {
+				ans := AskAnswered{ID: q.ID, Yes: true}
+				if len(q.Prompts) > 0 {
+					ans.Answers = []string{sshtest.Password}
+				}
+				if strings.HasPrefix(q.Title, "Another network's keys") {
+					asked, ans.Yes = true, yes
+					if f := q.Facts[0]; f.Name != "Cabin" || !strings.Contains(f.Note, "desk and laptop") {
+						t.Errorf("it asks about %+v", f)
+					}
+				}
+				a.handle(ans)
+			}
+			if row().State == "failed" {
+				t.Fatal(row().Says)
+			}
+			return row().State == "off"
+		})
+		waitFor(t, a, "it disconnected again", func() bool { return a.machines.Get(row().ID).Conn == nil })
+		if !asked {
+			t.Fatal("it didn't ask")
+		}
+	}
+	press(false)
+	if len(also) != 0 || !strings.Contains(row().Says, "Cabin") || !strings.Contains(row().Says, "stay there") {
+		t.Fatalf("on a no, it took off %v and says %q", also, row().Says)
+	}
+	press(true)
+	if !slices.Equal(also, []string{"n0"}) || !strings.HasPrefix(row().Says, "Took kakel's keys out of") {
+		t.Fatalf("on a yes, it took off %v and says %q", also, row().Says)
 	}
 }

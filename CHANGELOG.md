@@ -7,6 +7,21 @@ and the numbering follows [semantic versioning](https://semver.org/spec/v2.0.0.h
 While the major version is 0 the shape is still moving: a minor bump may
 change how something behaves.
 
+## Unreleased
+
+### Changed
+
+- **Files on a server no longer connect again by themselves.** When the
+  connection drops, press `F5` to connect. kakel signs in to a server only when
+  you do, or where you ticked that it should, as with a tunnel's **Connect
+  automatically**. Files on your own kakels still come back by themselves.
+
+### Fixed
+
+- **Take kakel's keys off your machines** said nothing about keys of another
+  kakel network on a machine, as one you had before. It now names that network
+  and its computers, and asks before it takes them off.
+
 ## v0.12.2-beta.34
 
 **kakel no longer puts keys on your machines.** Earlier betas connected to each

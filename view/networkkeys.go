@@ -34,9 +34,10 @@ func newOldKeysSection() *oldKeysSection {
 	s.all.Why = "kakel's keys are off all of them, or on their way off."
 	s.all.OnClick = func(*gunim.UI) gunim.Intent { return app.NetworkKeysOff{Machines: s.left} }
 	s.fold = widget.NewFold(section("Take kakel's keys off your machines",
-		"Earlier betas put your computers' keys on each machine you share, without asking. This kakel doesn't. "+
+		"Earlier betas put your computers' keys on the machines you share, where they could sign in, without asking. This kakel doesn't. "+
 			"Update kakel on all your laptops and desktops first: an older one can put them back. "+
-			"Then press the button for a machine. kakel signs in there, and deletes only its own lines from authorized_keys.",
+			"Then press the button for a machine. kakel signs in there, and deletes only its own lines from authorized_keys. "+
+			"It asks before it deletes another kakel network's.",
 		s.list, buttons(s.all)), false)
 	return s
 }

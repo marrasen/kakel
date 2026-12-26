@@ -522,7 +522,6 @@ func signInWords(err error) string {
 // reconnected from.
 func (a *app) rejoinStuck(name machines.ID, r *rejoin, err error) {
 	r.halt()
-	tunnels := a.tunnelsWait(name)
 	a.tunnelsNotBack(name)
 	defer a.tellFilePanes(name)
 	if r.server {
@@ -532,15 +531,11 @@ func (a *app) rejoinStuck(name machines.ID, r *rejoin, err error) {
 			a.failed("Couldn't connect to "+a.machines.Name(name), signInWords(err)+" Connect to it to open its tunnels.")
 			return
 		}
-		how := " Connect to it to open its tunnels again."
-		if !tunnels {
-			how = " Press F5 in its files to sign in."
-		}
 		if a.filesDialing(name) {
 			// F5 was pressed already, and asks now
 			return
 		}
-		a.failed("Couldn't reconnect to "+a.machines.Name(name), signInWords(err)+how)
+		a.failed("Couldn't reconnect to "+a.machines.Name(name), signInWords(err)+" Connect to it to open its tunnels again.")
 		return
 	}
 	r.stuck = true

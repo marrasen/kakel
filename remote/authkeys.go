@@ -145,52 +145,56 @@ var adminsAuthKeys = func(drive string) string {
 	return "/" + drive + ":/ProgramData/ssh/administrators_authorized_keys"
 }
 
+// AuthNetwork is another kakel network with lines in authorized_keys: its ID,
+// its name, and the computers whose keys they are.
+type AuthNetwork struct {
+	ID, Name  string
+	Computers []string
+}
+
 // AuthKeysGone is what RemoveAuthKeys did.
 type AuthKeysGone struct {
 	// Files are the files it took kakel's lines out of, none where there
 	// were none.
 	Files []string
-	// Others are the names of other kakel networks with lines there, which
-	// stay: they may be somebody else's.
-	Others []string
+	// Others are the other kakel networks with lines there, which stay: they
+	// may be somebody else's.
+	Others []AuthNetwork
 	// Note says what couldn't be looked at, "" for nothing.
 	Note string
 }
 
-// RemoveAuthKeys takes the lines kakel wrote for network out of
-// authorized_keys on the machine c is connected to, for the user signed in, and
+// RemoveAuthKeys takes the lines kakel wrote for network, and for each of also,
+// out of authorized_keys on the machine c is connected to, for the user signed in, and
 // on Windows out of the administrators' file. Every other line stays as it is,
 // and where there are none it writes nothing at all.
-func RemoveAuthKeys(c *sftp.Client, network string) (AuthKeysGone, error) {
+func RemoveAuthKeys(c *sftp.Client, network string, also ...string) (AuthKeysGone, error) {
 	var out AuthKeysGone
 	home, err := c.Getwd()
 	if err != nil {
 		return out, fmt.Errorf("find the home folder: %w", err)
 	}
-	b := authBlock{network: network}
+	networks := append([]string{network}, also...)
 	m := windowsHome.FindStringSubmatch(home)
 	remove := func(name string) error {
 		old, _, err := readAuthKeys(c, name)
 		if err != nil {
 			return err
 		}
-		for _, l := range bytes.Split(old, []byte("\n")) {
-			of := blockStart.FindSubmatch(bytes.TrimSpace(l))
-			if of == nil || string(of[1]) == network {
+		out.Others = otherNetworks(out.Others, old, networks)
+		for _, n := range networks {
+			if !bytes.Contains(old, []byte("kakel network "+n)) {
 				continue
 			}
-			if name := string(of[2]); !slices.Contains(out.Others, name) {
-				out.Others = append(out.Others, name)
+			did, err := writeBlock(c, name, authBlock{network: n}, m != nil)
+			if err != nil {
+				return err
+			}
+			if did && !slices.Contains(out.Files, name) {
+				out.Files = append(out.Files, name)
 			}
 		}
-		if !bytes.Contains(old, []byte("kakel network "+network)) {
-			return nil
-		}
-		did, err := writeBlock(c, name, b, m != nil)
-		if did && err == nil {
-			out.Files = append(out.Files, name)
-		}
-		return err
+		return nil
 	}
 	if err := remove(path.Join(home, ".ssh", "authorized_keys")); err != nil {
 		return out, err
@@ -203,8 +207,40 @@ func RemoveAuthKeys(c *sftp.Client, network string) (AuthKeysGone, error) {
 	return out, nil
 }
 
-// blockStart is a block's start line: the network's ID and its name.
-var blockStart = regexp.MustCompile(`^# >>> kakel network ([^:]+): your computers' keys for (.*)\. kakel rewrites this block`)
+// blockStart is a block's start line: the network's ID and its name. beta.31 to
+// beta.33, the ones that wrote blocks, say kakels.
+var blockStart = regexp.MustCompile(`^# >>> kakel network ([^:]+): your (?:computers|kakels)' keys for (.*)\. kakel rewrites this block`)
+
+// otherNetworks adds to have the networks with a block in file, other than
+// those in not, each with its computers, as the comments of its keys name them.
+func otherNetworks(have []AuthNetwork, file []byte, not []string) []AuthNetwork {
+	at := -1
+	for _, l := range bytes.Split(file, []byte("\n")) {
+		l = bytes.TrimSpace(l)
+		if of := blockStart.FindSubmatch(l); of != nil {
+			at = -1
+			id := string(of[1])
+			if slices.Contains(not, id) {
+				continue
+			}
+			if at = slices.IndexFunc(have, func(n AuthNetwork) bool { return n.ID == id }); at < 0 {
+				at = len(have)
+				have = append(have, AuthNetwork{ID: id, Name: string(of[2])})
+			}
+			continue
+		}
+		if bytes.HasPrefix(l, []byte("# <<< kakel network ")) {
+			at = -1
+		}
+		if at < 0 {
+			continue
+		}
+		if _, name, ok := bytes.Cut(l, []byte(" kakel:")); ok && !slices.Contains(have[at].Computers, string(name)) {
+			have[at].Computers = append(have[at].Computers, string(name))
+		}
+	}
+	return have
+}
 
 // writeBlock puts b into the file at name, and reports whether it
 // changed it. A link is followed, and the file it names written. With
