@@ -1231,17 +1231,23 @@ func (t *Term) SetAlong(on bool, u *gunim.UI) {
 // there, asks the program to hand over the image that may be there
 // instead. A clipboard holding both is text: copying from a browser
 // leaves both, and the words are what was meant.
+//
+// Where the program can't read the clipboard, as on a page served without
+// HTTPS, a field opens over the window to paste into with the system's own
+// menu, and the text goes to the terminal as the user pastes it there
+// (gunim's UI.Paste).
 func (t *Term) PasteClipboard(u *gunim.UI) {
-	s, err := u.ReadClipboard()
-	switch {
-	case err != nil:
-		// Said, rather than taken for a clipboard with nothing on it.
-		t.unreadable(err, u)
-	case s != "":
-		t.offer(s, u)
-	case t.OnPasteImage != nil:
-		t.OnPasteImage(u)
-	}
+	u.Paste(func(s string, err error, u *gunim.UI) {
+		switch {
+		case err != nil:
+			// Said, rather than taken for a clipboard with nothing on it.
+			t.unreadable(err, u)
+		case s != "":
+			t.offer(s, u)
+		case t.OnPasteImage != nil:
+			t.OnPasteImage(u)
+		}
+	})
 }
 
 // unreadable says the clipboard could not be read.

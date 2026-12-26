@@ -212,10 +212,29 @@ func TestFieldCaretStepsByCluster(t *testing.T) {
 
 func TestFieldPasteTakesOneLine(t *testing.T) {
 	f := newTestField(40)
-	f.ReadClipboard = func() string { return "one\ntwo" }
+	f.Paste = func(got func(string)) { got("one\ntwo") }
 	keyTo(t, f, press(input.KeyV, input.ModCtrl))
 	if f.Text() != "one" {
 		t.Fatalf("text = %q, want the first line only", f.Text())
+	}
+}
+
+// Where the clipboard can't be read, as on a page served without HTTPS, the
+// text comes once the user has pasted it into a field of gunim's: the key is
+// the field's at once, and the text goes in when it comes.
+func TestFieldPasteThatComesLater(t *testing.T) {
+	f := newTestField(40)
+	var later func(string)
+	f.Paste = func(got func(string)) { later = got }
+	if !keyTo(t, f, press(input.KeyV, input.ModCtrl)) {
+		t.Fatal("the paste key went past the field")
+	}
+	if f.Text() != "" || later == nil {
+		t.Fatalf("text = %q before anything was pasted", f.Text())
+	}
+	later("pasted\nnot this")
+	if f.Text() != "pasted" {
+		t.Fatalf("text = %q, want the first line of what came", f.Text())
 	}
 }
 
@@ -240,7 +259,7 @@ func TestFieldWithoutClipboardLetsPasteThrough(t *testing.T) {
 // text, so AltGr+V must compose its character rather than pasting.
 func TestFieldAltGrDoesNotPaste(t *testing.T) {
 	f := newTestField(40)
-	f.ReadClipboard = func() string { return "clipboard" }
+	f.Paste = func(got func(string)) { got("clipboard") }
 
 	took, _ := f.HandleKey(press(input.KeyV, input.ModCtrl|input.ModAlt))
 	if took {

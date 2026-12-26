@@ -483,12 +483,15 @@ func (v *paneView) keyed(e gi.Event, u *gunim.UI) bool {
 				case id != "edit.paste":
 					return w.shortcut(e, u)
 				}
-				s, err := u.ReadClipboard()
-				if err != nil {
-					v.unreadable(err, u)
-				} else if s != "" {
-					v.pasted(s, u)
-				}
+				// Through a field of its own on a page served without
+				// HTTPS, where the page can't read the clipboard.
+				u.Paste(func(s string, err error, u *gunim.UI) {
+					if err != nil {
+						v.unreadable(err, u)
+					} else if s != "" {
+						v.pasted(s, u)
+					}
+				})
 				return true
 			}
 		}
