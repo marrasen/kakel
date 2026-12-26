@@ -640,7 +640,13 @@ func (a *app) serveConfig() serve.Config {
 		},
 		// Where a guest is, and what it shows, rings the panes: told
 		// on the next publish, which any event brings.
-		OnSaid: func(*serve.Client) { post(func() {}) },
+		OnSaid: func(c *serve.Client) {
+			if c.Phone.ID != "" {
+				// In sight or out of it: the PIN's 15 minutes run out of it.
+				a.pageGate().said(c)
+			}
+			post(func() {})
+		},
 		OnLetIn: func(c *serve.Client, asked bool) {
 			post(func() {
 				// Let in, the share keeps the name they saw.

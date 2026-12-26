@@ -4,9 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"net"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -149,6 +154,16 @@ type phoneDoors struct {
 	at      map[string]string
 	joined  chan *Client
 	claimed chan ssh.PublicKey
+	// errs are what the server said went wrong.
+	errsMu sync.Mutex
+	errs   []string
+}
+
+// said reports whether the server said something went wrong with words in it.
+func (p *phoneDoors) said(words string) bool {
+	p.errsMu.Lock()
+	defer p.errsMu.Unlock()
+	return slices.ContainsFunc(p.errs, func(e string) bool { return strings.Contains(e, words) })
 }
 
 const testClaim = "ABCD-EFGH-JKMN"
@@ -191,7 +206,7 @@ func servePhones(t *testing.T, pin string) *phoneDoors {
 		Addr: "127.0.0.1:0", Listeners: []net.Listener{listen("relay")}, HostKey: host, Allowed: parse(ownerLine),
 		// s2's code is off: a code lets any key in, whoever's it is.
 		Shares:  []Share{{ID: "s1", People: parse(annaLine)}, {ID: "s2"}},
-		OnError: func(error) {}, Claim: testClaim,
+		OnError: func(err error) { p.errsMu.Lock(); p.errs = append(p.errs, err.Error()); p.errsMu.Unlock() }, Claim: testClaim,
 		Claimed: func(key ssh.PublicKey) (string, error) { p.claimed <- key; return "claimed", nil },
 		Net: &NetPeer{
 			Of:    func(key []byte) bool { return string(key) == kakelWire },
@@ -524,7 +539,7 @@ func TestAPhonePairsWithItsSecret(t *testing.T) {
 func TestPhonesSigningInKeepNobodyOut(t *testing.T) {
 	p := servePhones(t, "")
 	var held []net.Conn
-	for range phoneHandshakesAtOnce + 2 {
+	for range phoneHandshakesAtOnce + 1 {
 		a, b := tcpPair(t)
 		held = append(held, a)
 		go func() { _ = p.door.Bring(t.Context(), b, "pixel-id", "home") }()
@@ -541,6 +556,11 @@ func TestPhonesSigningInKeepNobodyOut(t *testing.T) {
 	})
 	if err := dialAt(p.at["port"], WindowUser, p.owner, ""); err != nil {
 		t.Fatalf("the owner was kept out: %v", err)
+	}
+	// The one past them was turned away, said with the phones' limit.
+	waitFor(t, "the one past them to be turned away", func() bool { return p.said("was turned away") })
+	if want := fmt.Sprintf("%d of the phones' browsers are already signing in", phoneHandshakesAtOnce); !p.said(want) {
+		t.Fatalf("said %q, not %q", p.errs, want)
 	}
 }
 
@@ -674,5 +694,128 @@ func TestOnlyAWholeClientHearsWhosePhonesWindowAPaneIsIn(t *testing.T) {
 	}
 	if err := json.Unmarshal(raw, &older); err != nil || len(older.Open) != 2 || older.Open[0].Label != "one" {
 		t.Fatalf("an older build reads %+v: %v", older, err)
+	}
+}
+
+// phoneMay is what a phone's browser may open and ask here, for every
+// channel and request type serve has: what the user's own other computer
+// may, but the network's kakels' own, the SSH agent and the shares'.
+var phoneMay = map[string]bool{
+	chanControl: true, SessionChannel: true, AttachInChannel: true, SessionOnChannel: true, SessionInChannel: true,
+	SessionWindowChannel: true, chanFiles: true, chanScreens: true, chanClipboard: true, chanLog: true,
+	chanDirect: true, chanDial: true,
+	chanLend: false, chanPort: false, chanAgent: false, chanAgentShare: false,
+
+	reqTunnels: true, reqDisconnect: true, reqStartAgain: true, reqStartAgainConnected: true,
+	reqAgent: false, reqNoAgent: false, reqAgentShares: false, reqCarry: false,
+	reqNetwork: false, reqNetworkHeads: false, reqNetworkRosters: false,
+	reqShareOf: false, reqKeep: false, reqKeepLasting: false, reqName: false, reqLeave: false,
+	// What goes on a channel, or from the served window, and never as a
+	// request of the connection's own.
+	reqArrange: false, reqEnd: false, reqRename: false, reqIn: false, reqShown: false, reqFocus: false,
+	reqLayout: false, reqTheme: false, reqSizeBy: false, reqWait: false, reqShareView: false, reqTook: false,
+	reqOpened: false, reqCloseThere: false, reqWindowChange: false, reqExitStatus: false, reqExitSignal: false,
+	reqPing: false, reqAlive: false,
+}
+
+// serveTypes are the names of serve's channel and request types, read from
+// its source: each constant whose name begins with chan or req, or ends with
+// Channel, and is a string.
+func serveTypes(t *testing.T) map[string]string {
+	t.Helper()
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]string{}
+	fset := token.NewFileSet()
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(fset, f, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range file.Decls {
+			g, ok := d.(*ast.GenDecl)
+			if !ok || g.Tok != token.CONST {
+				continue
+			}
+			for _, spec := range g.Specs {
+				v := spec.(*ast.ValueSpec)
+				for i, name := range v.Names {
+					n := name.Name
+					if !strings.HasPrefix(n, "chan") && !strings.HasPrefix(n, "req") && !strings.HasSuffix(n, "Channel") {
+						continue
+					}
+					if i >= len(v.Values) {
+						continue
+					}
+					lit, ok := v.Values[i].(*ast.BasicLit)
+					if !ok || lit.Kind != token.STRING {
+						continue
+					}
+					s, err := strconv.Unquote(lit.Value)
+					if err != nil {
+						t.Fatal(err)
+					}
+					out[n] = s
+				}
+			}
+		}
+	}
+	return out
+}
+
+// What a phone's browser may open and ask is a list of what it may: every
+// other channel and request is refused, one added later too, until somebody
+// opens it to phones on purpose.
+func TestAPhoneMayOnlyWhatItIsLetDo(t *testing.T) {
+	types := serveTypes(t)
+	isChannel := map[string]bool{}
+	for name, kind := range types {
+		if _, ok := phoneMay[kind]; !ok {
+			t.Errorf("%s (%q) is new: say in phoneMay whether a phone's browser may use it", name, kind)
+		}
+		isChannel[kind] = !strings.HasPrefix(name, "req")
+	}
+	if t.Failed() {
+		return
+	}
+	p := servePhones(t, "")
+	browser, _ := aKey(t, "")
+	p.gate.add("pixel-id", "home", browser.PublicKey())
+	w, _, err := p.dialPhone(t, "pixel-id", "home", browser, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.joinedPhone(t)
+	for kind, may := range phoneMay {
+		if isChannel[kind] {
+			ch, _, err := w.client.OpenChannel(kind, nil)
+			if err == nil {
+				_ = ch.Close()
+			}
+			var refused *ssh.OpenChannelError
+			if denied := errors.As(err, &refused) && refused.Message == phoneOnly; denied == may {
+				t.Errorf("the channel %q: %v, and a phone may: %v", kind, err, may)
+			}
+			continue
+		}
+		_, said, err := w.client.SendRequest(kind, true, nil)
+		if err != nil {
+			t.Fatalf("ask %q: %v", kind, err)
+		}
+		if denied := string(said) == phoneOnly; denied == may {
+			t.Errorf("the request %q: %q, and a phone may: %v", kind, said, may)
+		}
+	}
+	// One that serve doesn't know is no more a phone's.
+	if _, said, err := w.client.SendRequest("new@kakel", true, nil); err != nil || string(said) != phoneOnly {
+		t.Errorf("a request serve doesn't know: %q, %v", said, err)
+	}
+	if _, _, err := w.client.OpenChannel("new@kakel", nil); err == nil || !strings.Contains(err.Error(), phoneOnly) {
+		t.Errorf("a channel serve doesn't know: %v", err)
 	}
 }

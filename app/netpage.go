@@ -54,10 +54,37 @@ const (
 	pageOld phoneWhy = "a newer kakel wrote what that phone may use; update kakel on this computer"
 )
 
-// pageRemembers is how long after a browser was last in this computer takes
-// it in again without its PIN: a browser is taken for out of sight once its
-// last connection here ended, and a connection open for it as in sight.
+// pageRemembers is how long a browser that gave its PIN is taken in again
+// without it once it is out of sight: from when its last connection here in
+// sight said it went out of sight, ended, or went silent (as it was last
+// heard from). Coming into sight again within it stops the clock. Run out
+// while connections of it are open, they are ended, so coming back asks for
+// the PIN.
 const pageRemembers = 15 * time.Minute
+
+// pageSweepEvery is the longest the door goes between looks at the browsers
+// out of sight with connections still open: so the 15 minutes run out on
+// the wall clock too, within it, after this computer slept.
+var pageSweepEvery = 30 * time.Second
+
+// pageClockBack is how far the wall clock may go back before the time out of
+// sight is taken as run out: a clock set back says nothing of how long it
+// was.
+const pageClockBack = 5 * time.Second
+
+// pageStamp is a moment on both of this computer's clocks: Go's monotonic
+// one, which stands still while a Linux computer sleeps, and the wall clock.
+type pageStamp struct{ mono, wall time.Time }
+
+// stampAt is t on both clocks.
+func stampAt(t time.Time) pageStamp { return pageStamp{mono: t, wall: t.Round(0)} }
+
+// over reports whether d has passed from s to now on either clock, or the
+// wall clock went back by more than a moment.
+func (s pageStamp) over(now pageStamp, d time.Duration) bool {
+	wall := now.wall.Sub(s.wall)
+	return now.mono.Sub(s.mono) >= d || wall >= d || wall < -pageClockBack
+}
 
 // pageAllowed runs the roster's checks for the phone phone through the relay
 // at hub, its Address in r, on the kakel self, with on whether Everything is
@@ -121,12 +148,39 @@ func pageCheck(r *network.Roster, self string, pin []byte, on bool, phone string
 // pageBrowser is one browser of a phone, by its key's wire bytes.
 type pageBrowser struct{ phone, key string }
 
-// pageTook is when this computer last took a browser's PIN: open counts its
-// connections in, and left is when the last ended, or when the PIN was taken.
+// pageTook is a browser's PIN this computer took, by its salt: its
+// connections in, each with whether it is in sight, and when the browser went
+// out of sight, nil while it is in sight.
 type pageTook struct {
-	salt []byte
-	open int
-	left time.Time
+	salt  []byte
+	conns map[*serve.Client]bool
+	away  *pageStamp
+}
+
+// inSight reports whether a connection of t's is in sight.
+func (t *pageTook) inSight() bool {
+	for _, in := range t.conns {
+		if in {
+			return true
+		}
+	}
+	return false
+}
+
+// settle notes, after a connection of t's came, went or said where it is,
+// whether t is out of sight now, as of at when it went.
+func (t *pageTook) settle(at pageStamp) {
+	switch {
+	case t.inSight():
+		t.away = nil
+	case t.away == nil || at.mono.Before(t.away.mono):
+		t.away = &at
+	}
+}
+
+// forgotten reports whether t is no longer taken without the PIN at now.
+func (t *pageTook) forgotten(now pageStamp) bool {
+	return t.away != nil && t.away.over(now, pageRemembers)
 }
 
 // pageDoor is the computer's end of the phones' page: serve's gate
@@ -147,44 +201,88 @@ type pageDoor struct {
 	took map[pageBrowser]*pageTook
 	// in are the browsers in now, each as it counts in took.
 	in map[*serve.Client]pageBrowser
-	// now is the time, for a test to move on.
-	now func() time.Time
+	// watching says a sweep is due, and forgot are the connections of
+	// browsers whose time out of sight ran out, until they are ended.
+	watching bool
+	forgot   map[*serve.Client]bool
+	// now is the time, for a test to move on; sightOf and heardOf say where
+	// a connection is, as serve has it, and after runs f in d, for a test
+	// to stand in for.
+	now     func() pageStamp
+	sightOf func(c *serve.Client) bool
+	heardOf func(c *serve.Client) (time.Time, bool)
+	after   func(d time.Duration, f func())
+	// ending ends what the checks no longer let in: follow, or a test's.
+	ending func()
 }
 
-func (g *pageDoor) clock() time.Time {
+func (g *pageDoor) clock() pageStamp {
 	if g.now != nil {
 		return g.now()
 	}
-	return time.Now()
+	return stampAt(time.Now())
 }
 
-// remembered reports whether the browser b gave the PIN whose salt is salt
-// within pageRemembers of now, counting the time it has been in as none.
-func (g *pageDoor) remembered(b pageBrowser, salt []byte, now time.Time) bool {
+// inSight reports whether the connection c is in sight: until it says it
+// shows no pane, it is.
+func (g *pageDoor) inSight(c *serve.Client) bool {
+	if g.sightOf != nil {
+		return g.sightOf(c)
+	}
+	shown, known := c.Shown()
+	return !known || len(shown) > 0
+}
+
+// left is when c, gone, was last in sight: now, or when it was last heard
+// from if it went silent.
+func (g *pageDoor) left(c *serve.Client, now pageStamp) pageStamp {
+	heardOf := (*serve.Client).PhoneHeard
+	if g.heardOf != nil {
+		heardOf = g.heardOf
+	}
+	if heard, silent := heardOf(c); silent && !heard.IsZero() {
+		at := stampAt(heard)
+		if g.now != nil {
+			// A test's clock: as far before its now as heard is before
+			// the computer's.
+			back := time.Since(heard)
+			at = pageStamp{mono: now.mono.Add(-back), wall: now.wall.Add(-back)}
+		}
+		return at
+	}
+	return now
+}
+
+// remembered reports whether the browser b gave the PIN whose salt is salt,
+// and has been out of sight for less than pageRemembers at now.
+func (g *pageDoor) remembered(b pageBrowser, salt []byte, now pageStamp) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	t := g.took[b]
-	return t != nil && bytes.Equal(t.salt, salt) && (t.open > 0 || now.Sub(t.left) < pageRemembers)
+	return t != nil && bytes.Equal(t.salt, salt) && !t.forgotten(now)
 }
 
 // remember notes that the browser b gave the PIN whose salt is salt, now.
-func (g *pageDoor) remember(b pageBrowser, salt []byte, now time.Time) {
+func (g *pageDoor) remember(b pageBrowser, salt []byte, now pageStamp) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.took == nil {
 		g.took = map[pageBrowser]*pageTook{}
 	}
 	for k, t := range g.took {
-		if t.open == 0 && now.Sub(t.left) >= pageRemembers {
+		if len(t.conns) == 0 && t.forgotten(now) {
 			delete(g.took, k)
 		}
 	}
 	t := g.took[b]
 	if t == nil || !bytes.Equal(t.salt, salt) {
-		t = &pageTook{salt: bytes.Clone(salt)}
+		t = &pageTook{salt: bytes.Clone(salt), conns: map[*serve.Client]bool{}}
 		g.took[b] = t
 	}
-	t.left = now
+	// Given now, in front: the clock starts again, from here when no
+	// connection of it is in sight yet, as before the one it gave it on.
+	t.away = nil
+	t.settle(now)
 }
 
 // joined notes that the browser c is in, as serve says it.
@@ -193,11 +291,23 @@ func (g *pageDoor) joined(c *serve.Client) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if t := g.took[b]; t != nil {
-		t.open++
 		if g.in == nil {
 			g.in = map[*serve.Client]pageBrowser{}
 		}
 		g.in[c] = b
+		t.conns[c] = g.inSight(c)
+		g.settleLocked(b, t, g.clock())
+	}
+}
+
+// said notes where the browser c is now, as it said: in sight, or not.
+func (g *pageDoor) said(c *serve.Client) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	b, ok := g.in[c]
+	if t := g.took[b]; ok && t != nil {
+		t.conns[c] = g.inSight(c)
+		g.settleLocked(b, t, g.clock())
 	}
 }
 
@@ -205,17 +315,96 @@ func (g *pageDoor) joined(c *serve.Client) {
 func (g *pageDoor) gone(c *serve.Client) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	delete(g.forgot, c)
 	b, ok := g.in[c]
 	if !ok {
 		return
 	}
 	delete(g.in, c)
 	if t := g.took[b]; t != nil {
-		t.open--
-		if t.open == 0 {
-			t.left = g.clock()
+		delete(t.conns, c)
+		g.settleLocked(b, t, g.left(c, g.clock()))
+	}
+}
+
+// settleLocked settles t, the browser b's, as of at, and has its time out of
+// sight watched while connections of it are open. One whose time ran out is
+// forgotten for good, whatever it says now.
+func (g *pageDoor) settleLocked(b pageBrowser, t *pageTook, at pageStamp) {
+	if t.forgotten(g.clock()) {
+		g.forgetLocked(b, t)
+		return
+	}
+	t.settle(at)
+	if t.away != nil && len(t.conns) > 0 && !g.watching {
+		g.watching = true
+		g.later(g.sweepIn(g.clock()), g.sweep)
+	}
+}
+
+func (g *pageDoor) later(d time.Duration, f func()) {
+	if g.after != nil {
+		g.after(d, f)
+		return
+	}
+	time.AfterFunc(d, f)
+}
+
+// sweepIn is how long until the next sweep at now: when the soonest time out
+// of sight runs out on the monotonic clock, and pageSweepEvery at most, for
+// the wall clock's sake. Under g.mu.
+func (g *pageDoor) sweepIn(now pageStamp) time.Duration {
+	in := pageSweepEvery
+	for _, t := range g.took {
+		if t.away != nil && len(t.conns) > 0 {
+			in = min(in, max(0, pageRemembers-now.mono.Sub(t.away.mono)))
 		}
 	}
+	return in
+}
+
+// forgetLocked forgets the PIN the browser b gave, t, and notes its
+// connections as ended for being out of sight, for the Window Log.
+func (g *pageDoor) forgetLocked(b pageBrowser, t *pageTook) {
+	delete(g.took, b)
+	for c := range t.conns {
+		if g.forgot == nil {
+			g.forgot = map[*serve.Client]bool{}
+		}
+		g.forgot[c] = true
+	}
+}
+
+// sweep ends the connections of browsers out of sight for pageRemembers, and
+// watches on while others are out of sight with connections open.
+func (g *pageDoor) sweep() {
+	g.mu.Lock()
+	g.watching = false
+	now := g.clock()
+	over, more := false, false
+	for b, t := range g.took {
+		switch {
+		case t.away == nil:
+		case t.forgotten(now):
+			over = over || len(t.conns) > 0
+			g.forgetLocked(b, t)
+		case len(t.conns) > 0:
+			more = true
+		}
+	}
+	if more {
+		g.watching = true
+		g.later(g.sweepIn(now), g.sweep)
+	}
+	ending := g.ending
+	g.mu.Unlock()
+	if !over {
+		return
+	}
+	if ending == nil {
+		ending = g.follow
+	}
+	ending()
 }
 
 // pageAsk is what Ask found: the phone's name, what to ask for, the PIN's
@@ -317,7 +506,8 @@ func (g *pageDoor) PIN(phone, hub string, key []byte, pin string) error {
 		return nil
 	}
 	says := pinSays(st)
-	if pin != "" {
+	if st.Tried {
+		// A PIN that was hashed: one that waited, or wasn't given, is none.
 		pageSay(phone, "pin", "network: a wrong PIN for %s, from %s through the hub at %s: %s (like ones are left out for a minute)",
 			phoneCalled(m, phone), a.browser, hubWhere(m, hub), says)
 	}
@@ -335,7 +525,7 @@ func (g *pageDoor) refused(phone, hub string, err error) {
 	if r, ok := errors.AsType[*serve.PhoneRefusedError](err); m == nil || ok && r.Says.Word == serve.PhonePIN {
 		return
 	}
-	pageSay(phone, "refused "+err.Error(), "network: refused %s's browser through the hub at %s: %v (like ones are left out for a minute)",
+	pageSay(phone, "refused "+pageWord(err, false), "network: refused %s's browser through the hub at %s: %v (like ones are left out for a minute)",
 		phoneCalled(m, phone), hubWhere(m, hub), err)
 }
 
@@ -352,7 +542,15 @@ func (g *pageDoor) follow() {
 		if m != nil {
 			who = phoneCalled(m, e.Client.Phone.ID)
 		}
-		pageSay(e.Client.Phone.ID, "ended "+e.Why.Error(), "network: ended %s's connection through the hub at %s: %v", who, hubWhere(m, e.Client.PhoneHub()), e.Why)
+		g.mu.Lock()
+		away := g.forgot[e.Client]
+		delete(g.forgot, e.Client)
+		g.mu.Unlock()
+		why := e.Why.Error()
+		if r, ok := errors.AsType[*serve.PhoneRefusedError](e.Why); ok && r.Says.Word == serve.PhonePIN && away {
+			why = "out of sight for 15 minutes, so its PIN is asked for again"
+		}
+		pageSay(e.Client.Phone.ID, "ended "+pageWord(e.Why, away), "network: ended %s's connection through the hub at %s: %s", who, hubWhere(m, e.Client.PhoneHub()), why)
 	}
 }
 
@@ -373,6 +571,19 @@ func (g *pageDoor) serve(srv *serve.Server, host ssh.Signer) (*serve.Way, error)
 func (g *pageDoor) unserve() {
 	g.door.Store(nil)
 	g.srv.Store(nil)
+}
+
+// pageWord is what a Window Log line of err is kept to once a minute by: the
+// word of a refusal, not the number it says, which changes each second of a
+// wait, nor any other error's text. away says it ended out of sight.
+func pageWord(err error, away bool) string {
+	if away {
+		return "out of sight"
+	}
+	if r, ok := errors.AsType[*serve.PhoneRefusedError](err); ok {
+		return r.Says.Word
+	}
+	return "other"
 }
 
 // pageSay says line in the Window Log, at most once a minute for the phone
