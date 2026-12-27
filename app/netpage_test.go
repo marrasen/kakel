@@ -919,17 +919,18 @@ func TestThePageOutOfSightAsksForThePINAgain(t *testing.T) {
 	if err := w.Shown(nil); err != nil {
 		t.Fatal(err)
 	}
+	// The PIN's clock hears of it a moment after serve does: moved on before
+	// then, it would count from the later time.
+	g, b := pt.srv.pageGate(), pageBrowser{pt.phone, string(pt.browser.PublicKey().Marshal())}
 	waitAll(t, "the page out of sight", func() bool {
-		for _, c := range pt.srv.serving.server.Clients() {
-			if shown, known := c.Shown(); c.Phone.ID != "" && known && len(shown) == 0 {
-				return true
-			}
-		}
-		return false
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		took := g.took[b]
+		return took != nil && took.away != nil
 	}, pt.srv)
 	pt.later(pageRemembers - time.Minute)
 	time.Sleep(10 * pageSweepEvery)
-	if w.Going() != "" || !pt.srv.pageGate().remembered(pageBrowser{pt.phone, string(pt.browser.PublicKey().Marshal())}, pinSalt(t, pt), pt.srv.pageGate().clock()) {
+	if w.Going() != "" || !g.remembered(b, pinSalt(t, pt), g.clock()) {
 		t.Fatalf("out of sight for 14 minutes: told %q", w.Going())
 	}
 	// Past them, it is ended by itself, and asked for the PIN as it comes.
