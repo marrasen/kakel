@@ -647,14 +647,14 @@ func (p *phones) openAddPhone() string {
 	np := p.networkPane(l, p.lw)
 	p.click(l, np, "#413", "Add a phone…", named("button", "Add a phone…"))
 	p.vaultIfAsked(l)
-	forPage := func(n node) bool { return n.shown() && n.Name == "What should the phone be able to open?" }
 	nameField := func(n node) bool { return n.shown() && n.Role == "text field" && n.Value == "phone" }
-	l.shows(np, func(n node) bool { return forPage(n) || nameField(n) }, longest)
-	if l.shows(np, forPage, 0) {
-		// With no phone address yet, the first step asks what the phone
-		// is for (#468). These steps give the addresses on their own.
-		p.click(l, np, "#468", "Next", func(n node) bool { return named("button", "Next")(n) && !n.Disabled })
-	}
+	// The first step asks which computers the phone may use (#601). These
+	// steps are of a phone for programs alone: None. With no phone address
+	// yet, Other programs asks what the phone is for (#468); these steps
+	// give the addresses on their own, so nothing is picked there.
+	p.needs(l, np, "#601", "the step Computers", func(n node) bool { return n.shown() && n.Name == "Which computers may this phone use?" })
+	p.click(l, np, "#601", "None", named("radio button", "None"))
+	p.click(l, np, "#601", "Next", func(n node) bool { return named("button", "Next")(n) && !n.Disabled })
 	p.needs(l, np, "#413", "the phone's name", nameField)
 	return np
 }

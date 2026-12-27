@@ -140,11 +140,11 @@ type computer struct {
 	// pairer pairs browsers while it is set to.
 	pairer *pairer
 	mu     sync.Mutex
-	name string
-	run  string
-	open []serve.Open
-	srv  *serve.Server
-	door *serve.PhoneDoor
+	name   string
+	run    string
+	open   []serve.Open
+	srv    *serve.Server
+	door   *serve.PhoneDoor
 	// sizes has each size a pane is set to, as "pane colsxrows".
 	sizes chan string
 }
