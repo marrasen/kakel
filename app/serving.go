@@ -20,6 +20,7 @@ import (
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/marrasen/kakel/internal/newfile"
 	"github.com/marrasen/kakel/internal/winattrs"
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/meter"
@@ -1685,7 +1686,7 @@ func (a *app) relayKept() (code, token string, err error) {
 	if err != nil {
 		return "", "", err
 	}
-	raw, err := os.ReadFile(path)
+	raw, err := newfile.ReadShared(path)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return "", "", err
 	}
@@ -1709,7 +1710,7 @@ func (a *app) keepRelayCode(code, token string) (string, string, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return "", "", err
 	}
-	if err := os.WriteFile(path, []byte(code+"\n"+token+"\n"), 0o600); err != nil {
+	if err := newfile.Replace(path, []byte(code+"\n"+token+"\n"), 0o600); err != nil {
 		return "", "", fmt.Errorf("keep the code on the relay: %w", err)
 	}
 	a.serving.code, a.serving.token = code, token

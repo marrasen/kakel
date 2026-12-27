@@ -9,7 +9,6 @@ import (
 	"math"
 	"net"
 	"net/netip"
-	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -20,6 +19,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/marrasen/kakel/internal/newfile"
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/network"
@@ -141,7 +141,7 @@ type netPath struct {
 // lanLoad reads lanFile in dir.
 func lanLoad(dir string) lanKept {
 	var k lanKept
-	if raw, err := os.ReadFile(filepath.Join(dir, lanFile)); err == nil {
+	if raw, err := newfile.ReadShared(filepath.Join(dir, lanFile)); err == nil {
 		if err := json.Unmarshal(raw, &k); err != nil {
 			log.Printf("network: %s: %v", lanFile, err)
 		}
@@ -149,13 +149,14 @@ func lanLoad(dir string) lanKept {
 	return k
 }
 
-// lanSave writes k to lanFile in dir.
+// lanSave writes k to lanFile in dir, whole: a crash leaves the old one or
+// the new one, and nobody reads half of it.
 func lanSave(dir string, k lanKept) error {
 	raw, err := json.MarshalIndent(k, "", "\t")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, lanFile), raw, 0o600)
+	return newfile.Replace(filepath.Join(dir, lanFile), raw, 0o600)
 }
 
 // why is how the network key is marked, "" for not at all.
