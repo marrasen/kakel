@@ -654,12 +654,12 @@ func TestPhonesSigningInKeepNobodyOut(t *testing.T) {
 
 // ParsePhoneSays reads what String wrote, and nothing else.
 func TestPhoneSaysOnTheWire(t *testing.T) {
-	for _, s := range []PhoneSays{{Word: PhonePIN, N: 3}, {Word: PhoneWait, N: 300}, {Word: PhoneLocked}, {Word: PhoneUnpaired}, {Word: PhonePair}, {Word: PhonePairPIN}} {
+	for _, s := range []PhoneSays{{Word: PhonePIN, N: 3}, {Word: PhoneWait, N: 300}, {Word: PhoneLocked}, {Word: PhoneUnpaired}, {Word: PhonePair}, {Word: PhonePairPIN}, {Word: PhoneFailed}} {
 		if got, ok := ParsePhoneSays(s.String()); !ok || got != s {
 			t.Errorf("%v read as %v, %v", s, got, ok)
 		}
 	}
-	for _, bad := range []string{"", "pin", "pin -1", "pin 03", "wait x", "locked 1", "pin 3 ", "nope"} {
+	for _, bad := range []string{"", "pin", "pin -1", "pin 03", "wait x", "locked 1", "failed 1", "pin 3 ", "nope"} {
 		if got, ok := ParsePhoneSays(bad); ok {
 			t.Errorf("%q read as %v", bad, got)
 		}

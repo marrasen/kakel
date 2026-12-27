@@ -75,6 +75,21 @@ func init() {
 				return nil, nil
 			})
 		}),
+		// focused is a promise of the role of the part that has the
+		// keyboard, as a screen reader names it, and its height in CSS
+		// pixels, or of null for none.
+		"focused": js.FuncOf(func(js.Value, []js.Value) any {
+			return promise(func() (any, error) {
+				tree, err := c.Access(context.Background())
+				if err != nil {
+					return nil, err
+				}
+				if n := focusedIn(tree.Root); n != nil {
+					return []any{n.Role.String(), n.Bounds.Size().H}, nil
+				}
+				return nil, nil
+			})
+		}),
 		// count is a promise of how many parts a screen reader calls name,
 		// with some room.
 		"count": js.FuncOf(func(_ js.Value, a []js.Value) any {
@@ -136,6 +151,19 @@ func named(n *access.Node, name string) *access.Node {
 	}
 	for _, k := range n.Children {
 		if got := named(k, name); got != nil {
+			return got
+		}
+	}
+	return nil
+}
+
+// focusedIn is the part under n that has the keyboard, nil for none.
+func focusedIn(n *access.Node) *access.Node {
+	if n.Focused {
+		return n
+	}
+	for _, k := range n.Children {
+		if got := focusedIn(k); got != nil {
 			return got
 		}
 	}

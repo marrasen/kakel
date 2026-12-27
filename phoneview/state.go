@@ -1,3 +1,7 @@
+// Package phoneview draws kakel's page on the phone: the PIN, the list of
+// the person's computers with their terminals, and a terminal. It takes
+// what phoneconn knows of the computers, and draws it with gunim's
+// widgets, each change moving to its new state.
 package phoneview
 
 import "time"

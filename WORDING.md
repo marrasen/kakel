@@ -1125,7 +1125,8 @@ A computer whose name the page doesn't know yet is *Computer 1a2b3c…*.
   connections. Trying again…*; *desk asks for the PIN.*; *desk asks for
   a PIN to be chosen.*; *This browser isn't paired with desk.*; *desk
   hasn't heard of this browser yet. It will in a minute.*; *desk refused
-  this code: it was used, or has expired.*; *Connection lost. Trying
+  this code: it was used, or has expired.*; *desk couldn't save the
+  pairing. Try again.*; *Connection lost. Trying
   again…*; *Not connected, as this phone has as many open as it may.*
   Its links: `Type the PIN`, `Retry`, `Connect`.
 - The hub: *The hub doesn't answer*, *kakel opens on the phone only while

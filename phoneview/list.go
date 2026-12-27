@@ -21,7 +21,6 @@ type listScreen struct {
 	hubFold, noteFold  *widget.Fold
 	// empty and under stand in the list while it has no cards.
 	empty, under *widget.Label
-	laid         bool
 }
 
 func newListScreen() *listScreen {

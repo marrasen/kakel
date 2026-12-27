@@ -51,6 +51,9 @@ const (
 	// PhoneUnpaired refuses a browser this computer doesn't know, or a phone
 	// with no PIN chosen where one is asked for: it pairs again.
 	PhoneUnpaired = "unpaired"
+	// PhoneFailed refuses a right pairing secret the computer couldn't
+	// save the pairing of. Nothing was counted: the browser may try again.
+	PhoneFailed = "failed"
 )
 
 // phoneChallenge names the keyboard-interactive challenge of a phone's
@@ -91,7 +94,7 @@ func ParsePhoneSays(line string) (PhoneSays, bool) {
 			return PhoneSays{}, false
 		}
 		return PhoneSays{Word: word, N: n}, true
-	case PhonePair, PhonePairPIN, PhoneLocked, PhoneUnpaired:
+	case PhonePair, PhonePairPIN, PhoneLocked, PhoneUnpaired, PhoneFailed:
 		if has {
 			return PhoneSays{}, false
 		}
@@ -118,6 +121,8 @@ func (e *PhoneRefusedError) Error() string {
 		return "serve: the pairing secret is missing"
 	case PhonePairPIN:
 		return "serve: the pairing secret is right, and a PIN of six digits is to be chosen with it"
+	case PhoneFailed:
+		return "serve: the pairing secret is right, and the computer couldn't save the pairing"
 	}
 	return "serve: the phone's sign-in was refused"
 }

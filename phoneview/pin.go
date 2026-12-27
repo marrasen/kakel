@@ -32,10 +32,6 @@ type pinScreen struct {
 	mode  PINMode
 }
 
-// pinWaits is how long the pad holds after a wrong PIN that has no wait:
-// as long as the dots shake.
-const pinWaits = 700 * time.Millisecond
-
 // pinRoom is the room round the pad's parts.
 var pinRoom = theme.Length("kakel.phone.pin.room", 20)
 
@@ -105,7 +101,9 @@ func (p *pinScreen) update(st State, u *gunim.UI) {
 		p.pad.SetWaiting(pin.Until.Sub(now), u)
 	case pin.Shake != p.shook:
 		p.shook = pin.Shake
-		p.pad.SetWaiting(pinWaits, u)
+		// A wrong PIN with no wait, or two chosen that differ: the dots
+		// shake, and the next digit is taken at once.
+		p.pad.Shake(u)
 	case pin.Until.IsZero() && !p.until.IsZero():
 		p.until = time.Time{}
 		p.pad.SetWaiting(0, u)

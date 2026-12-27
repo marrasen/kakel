@@ -186,6 +186,8 @@ func says(c phoneconn.Computer, name, phone string, now time.Time) string {
 		return "This browser isn't paired with " + name + "."
 	case phoneconn.ChoosePIN:
 		return name + " asks for a PIN to be chosen."
+	case phoneconn.Failed:
+		return name + " couldn't save the pairing. Try again."
 	case phoneconn.Lost:
 		return "Connection lost. Trying again…"
 	case phoneconn.Resting:

@@ -31,6 +31,9 @@ type Config struct {
 	// kept.
 	Secret     string
 	DropSecret func()
+	// Secrets has each pairing secret the address is given while the page
+	// is open, as the browser opens a code scanned in the same tab.
+	Secrets <-chan string
 	// Back has word as the browser's own Back is pressed, and OnTerminal
 	// is told as a terminal comes to fill the page, and goes: the browser
 	// is given a step of its history to go back from.
@@ -144,6 +147,9 @@ type flow struct {
 	// pairing says the PIN given is one chosen, as the browser pairs.
 	pairing bool
 	asked   bool
+	// askers are the computers that ask for the PIN, kept while they
+	// reconnect: a wait over, or a PIN given, reconnects them.
+	askers map[string]bool
 	// wrong counts the wrong PINs heard of, by computer, to shake the
 	// dots once for each.
 	wrong map[string]int
@@ -195,6 +201,8 @@ func (f *flow) run() error {
 			continue
 		case <-f.cfg.Back:
 			f.back(false)
+		case s := <-f.cfg.Secrets:
+			f.newSecret(s)
 		case e, ok := <-f.c.Intents():
 			if !ok {
 				return nil
@@ -293,6 +301,31 @@ func (f *flow) kindsOf(kinds ...phoneconn.Kind) map[string]bool {
 	return out
 }
 
+// newSecret pairs with s, a secret come to the address while the page is
+// open: a browser paired already chooses a new PIN with it too.
+func (f *flow) newSecret(s string) {
+	if s == "" || s == f.secret {
+		return
+	}
+	f.secret, f.dropped = s, false
+	f.differ, f.chosen = false, ""
+	f.conns.Pair(s)
+	if f.term != nil {
+		// The code is for the PIN: the list, and the PIN's screen, come
+		// first.
+		f.back(false)
+	}
+}
+
+// dropSecret takes the secret off the page's address, once: a copy of the
+// page on the home screen is better without it.
+func (f *flow) dropSecret() {
+	if f.secret != "" && !f.dropped && f.cfg.DropSecret != nil {
+		f.dropped = true
+		f.cfg.DropSecret()
+	}
+}
+
 // checkFor is how long a PIN given is waited on before the screen asks
 // again.
 const checkFor = 30 * time.Second
@@ -305,17 +338,18 @@ func (f *flow) make(now time.Time) {
 	for _, c := range v.Computers {
 		closed = closed || c.State.Kind == phoneconn.Unpaired && c.State.Wrong
 	}
-	if f.secret != "" && !f.dropped && (v.InWithout && !v.Paired || closed) && f.cfg.DropSecret != nil {
+	if v.InWithout && !v.Paired || closed {
 		// Paired before, or the step closed: nothing more needs the
-		// secret, and a copy of the page on the home screen is better
-		// without it.
-		f.dropped = true
-		f.cfg.DropSecret()
+		// secret.
+		f.dropSecret()
 	}
 	phone := v.Phone
 	var asking, choosing, open, unpaired, soon, used, busy int
 	if f.wrong == nil {
 		f.wrong = map[string]int{}
+	}
+	if f.askers == nil {
+		f.askers = map[string]bool{}
 	}
 	cards := make([]Card, 0, len(v.Computers))
 	for _, c := range v.Computers {
@@ -347,12 +381,19 @@ func (f *flow) make(now time.Time) {
 		case phoneconn.ChoosePIN:
 			choosing++
 			card.Dot = DotAsks
+		case phoneconn.Failed:
+			// The secret was right, and not saved there: nothing was
+			// counted, and the person tries again.
+			card.Dot = DotAsks
+			card.Link, card.LinkWords = LinkRetry, retryNow
 		case phoneconn.Unpaired:
 			switch {
 			case s.Soon:
 				soon++
 				card.Dot = DotBusy
-			case s.Wrong:
+			case s.Wrong, f.secret != "" && !v.Paired:
+				// Refused, or not asked for, as the step that took
+				// it has closed.
 				used++
 			}
 			unpaired++
@@ -363,6 +404,13 @@ func (f *flow) make(now time.Time) {
 			if s.Kind == phoneconn.Offline {
 				card.Link = LinkNone
 			}
+		}
+		switch s.Kind {
+		case phoneconn.AsksPIN, phoneconn.Wait, phoneconn.Locked:
+			f.askers[c.ID] = true
+		case phoneconn.Connecting:
+		default:
+			delete(f.askers, c.ID)
 		}
 		if s.Kind == phoneconn.AsksPIN && s.Wrong && f.wrong[c.ID] != s.Tries+1 {
 			// A wrong PIN heard of anew: the dots shake once.
@@ -408,7 +456,14 @@ func (f *flow) make(now time.Time) {
 			f.checking, f.pairing = nil, false
 		}
 	}
-	if asking == 0 {
+	for id := range f.askers {
+		if !slices.ContainsFunc(v.Computers, func(c phoneconn.Computer) bool { return c.ID == id }) {
+			delete(f.askers, id)
+		}
+	}
+	if len(f.askers) == 0 && f.checking == nil {
+		// Nothing asks for the PIN, nor reconnects to ask again, and none
+		// given is checked: the screen asked for is done.
 		f.asked = false
 	}
 	pairing := choosing > 0 || f.chosen != "" || f.pairing
@@ -438,13 +493,14 @@ func (f *flow) make(now time.Time) {
 	switch {
 	case pairing, f.checking != nil:
 		f.st.Screen = ScreenPIN
-	case asking > 0 && (open == 0 || f.asked):
+	case (asking > 0 || len(f.askers) > 0) && (open == 0 || f.asked):
 		f.st.Screen = ScreenPIN
 	case unpaired > 0 && soon == 0 && open == 0 && busy == 0:
 		f.st.Screen = ScreenUnpaired
 		f.st.Unpaired, f.st.UnpairedSays = unpairedTitle, unpairedSays(phone)
 		if used > 0 {
 			f.st.Unpaired, f.st.UnpairedSays = usedTitle, usedSays(phone)
+			f.dropSecret()
 		}
 	default:
 		f.st.Screen = ScreenList

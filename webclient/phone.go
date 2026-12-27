@@ -59,6 +59,7 @@ func showPhone(ctx context.Context, w *gunim.Window, th look.Themed) error {
 		Touch:      coarse(),
 		Secret:     pairingSecret(loc.Get("hash").String()),
 		DropSecret: dropHash,
+		Secrets:    watchHash(ctx),
 		Back:       back,
 		OnTerminal: terminalStep,
 		TextSize:   storedSize(phoneTextKey),
@@ -123,6 +124,29 @@ func watchBack(ctx context.Context) <-chan struct{} {
 	win.Call("addEventListener", "popstate", pop)
 	context.AfterFunc(ctx, func() { win.Call("removeEventListener", "popstate", pop) })
 	return back
+}
+
+// watchHash has on the channel it returns each pairing secret the page's
+// address is given while it is open, as the browser opens a code scanned in
+// the same tab, until ctx ends.
+func watchHash(ctx context.Context) <-chan string {
+	secrets := make(chan string, 1)
+	changed := js.FuncOf(func(js.Value, []js.Value) any {
+		s := pairingSecret(js.Global().Get("location").Get("hash").String())
+		if s == "" {
+			return nil
+		}
+		select {
+		case <-secrets:
+		default:
+		}
+		secrets <- s
+		return nil
+	})
+	win := js.Global()
+	win.Call("addEventListener", "hashchange", changed)
+	context.AfterFunc(ctx, func() { win.Call("removeEventListener", "hashchange", changed) })
+	return secrets
 }
 
 // storedSize is a size the browser keeps under key, 0 for none.

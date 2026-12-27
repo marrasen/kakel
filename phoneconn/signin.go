@@ -50,15 +50,22 @@ var errNoSecret = errors.New("the page has no pairing secret to give")
 
 // signIn has cfg answer what the computer asks for after the key with give,
 // which is the secret to give, "" for none. No PIN answers "", which tries
-// none; no pairing secret answers nothing, and the sign-in fails.
+// none; no pairing secret answers nothing, and the sign-in fails. But a
+// browser paired already is asked for the secret and a PIN chosen too,
+// while a pairing step is open at the computer: with no secret, the page
+// answers as if asked for the PIN, as the plan says.
 func signIn(cfg *serve.DialConfig, give func(asked) string) {
 	cfg.Phone = func(ask serve.PhoneSays) (string, error) {
 		switch ask.Word {
 		case serve.PhonePIN:
 			return give(asked{tries: ask.N}), nil
 		case serve.PhonePair, serve.PhonePairPIN:
-			if s := give(asked{pair: true, choose: ask.Word == serve.PhonePairPIN}); s != "" {
+			choose := ask.Word == serve.PhonePairPIN
+			if s := give(asked{pair: true, choose: choose}); s != "" {
 				return s, nil
+			}
+			if choose {
+				return give(asked{}), nil
 			}
 			return "", errNoSecret
 		}
@@ -80,6 +87,8 @@ func refusedBy(err error) (refusal, bool) {
 			return refusal{kind: Locked}, true
 		case serve.PhonePairPIN:
 			return refusal{kind: ChoosePIN}, true
+		case serve.PhoneFailed:
+			return refusal{kind: Failed}, true
 		}
 		// unpaired, pair (an empty answer, which the page never gives), and
 		// any word a newer computer has.

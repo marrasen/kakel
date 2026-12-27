@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -105,6 +104,8 @@ type computer struct {
 	wait   time.Time
 	secret string
 	choose bool
+	// fail has the next pairing fail, as the computer couldn't save it.
+	fail bool
 }
 
 // newComputer serves a computer named name, with terminals titled titles.
@@ -154,7 +155,7 @@ func (c *computer) start() {
 		if p == nil {
 			return nil, errors.New("no such terminal")
 		}
-		return taken(p), nil
+		return sessiontest.Hold(p), nil
 	}
 	var srv *serve.Server
 	srv, err = serve.Listen(serve.Config{
@@ -167,7 +168,7 @@ func (c *computer) start() {
 			p := c.progs[o.ID]
 			c.mu.Unlock()
 			go srv.Publish(c.snapshot())
-			return taken(p), serve.Attached{ID: o.ID, Host: o.Host, Kind: o.Kind}, nil
+			return sessiontest.Hold(p), serve.Attached{ID: o.ID, Host: o.Host, Kind: o.Kind}, nil
 		},
 		Phones: c, PhonePairs: c,
 	})
@@ -234,82 +235,14 @@ func (c *computer) prog(id string) *sessiontest.Echo {
 	return c.progs[id]
 }
 
-// takeOver is a terminal taken over from elsewhere: what its program
-// prints goes to the one who took it last, and it closes as they let go,
-// with the program running on, as a pane of kakel's.
-type takeOver struct {
-	prog *sessiontest.Echo
-	out  chan []byte
-	done chan struct{}
-	once sync.Once
-}
-
-// pumps are the programs whose output is passed on, to the one who took
-// each over last.
-var pumps sync.Map
-
-func taken(prog *sessiontest.Echo) *takeOver {
-	t := &takeOver{prog: prog, out: make(chan []byte, 64), done: make(chan struct{})}
-	cur, loaded := pumps.LoadOrStore(prog, &atomicView{})
-	v := cur.(*atomicView)
-	v.set(t)
-	if !loaded {
-		go func() {
-			buf := make([]byte, 4096)
-			for {
-				n, err := prog.Read(buf)
-				if err != nil {
-					return
-				}
-				if to := v.get(); to != nil {
-					select {
-					case to.out <- append([]byte(nil), buf[:n]...):
-					case <-to.done:
-					}
-				}
-			}
-		}()
-	}
-	return t
-}
-
-// atomicView is who took a program over last.
-type atomicView struct {
-	mu sync.Mutex
-	t  *takeOver
-}
-
-func (a *atomicView) set(t *takeOver) { a.mu.Lock(); a.t = t; a.mu.Unlock() }
-func (a *atomicView) get() *takeOver  { a.mu.Lock(); defer a.mu.Unlock(); return a.t }
-
-func (t *takeOver) Read(p []byte) (int, error) {
-	select {
-	case b := <-t.out:
-		return copy(p, b), nil
-	case <-t.done:
-		return 0, io.EOF
-	case <-t.prog.Done():
-		return 0, io.EOF
-	}
-}
-
-func (t *takeOver) Write(p []byte) (int, error) { return t.prog.Write(p) }
-func (t *takeOver) Resize(cols, rows int) error { return t.prog.Resize(cols, rows) }
-func (t *takeOver) Close() error                { t.once.Do(func() { close(t.done) }); return nil }
-func (t *takeOver) Wait() error {
-	select {
-	case <-t.done:
-	case <-t.prog.Done():
-	}
-	return nil
-}
-
 // Ask implements serve.PhoneGate.
 func (c *computer) Ask(phone, hub string, key []byte) (string, serve.PhoneSays, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	switch {
-	case !c.keys[string(key)]:
+	case !c.keys[string(key)], c.secret != "" && c.choose:
+		// While a step that chooses a PIN is open, a browser paired
+		// already pairs again too, as the plan says.
 		return "", serve.PhoneSays{}, &serve.PhoneRefusedError{Says: serve.PhoneSays{Word: serve.PhoneUnpaired}}
 	case c.left == 0:
 		return "", serve.PhoneSays{}, &serve.PhoneRefusedError{Says: serve.PhoneSays{Word: serve.PhoneLocked}}
@@ -367,6 +300,10 @@ func (c *computer) Pair(phone, hub string, key []byte, ask string, got serve.Pho
 	if ask == serve.PhonePairPIN && !serve.PhonePINRight(got.PIN) {
 		return &serve.PhoneRefusedError{Says: serve.PhoneSays{Word: serve.PhonePairPIN}}
 	}
+	if c.fail {
+		c.fail = false
+		return &serve.PhoneRefusedError{Says: serve.PhoneSays{Word: serve.PhoneFailed}}
+	}
 	c.keys[string(key)], c.took[string(key)] = true, true
 	if ask == serve.PhonePairPIN {
 		c.pin = got.PIN
@@ -388,6 +325,8 @@ type phone struct {
 	logs  []string
 	back  chan struct{}
 	done  chan struct{}
+	// secrets takes a secret come to the address while the page is open.
+	secrets chan string
 	// dropped says the secret was taken off the address.
 	dropped bool
 	name    string
@@ -424,7 +363,7 @@ func (p *phone) allow(pin string, comps ...*computer) {
 func (h *hub) open(t *testing.T, key ssh.Signer, dark bool, secret string, size geom.Size) *phone {
 	t.Helper()
 	th := themeOf(t, dark)
-	p := &phone{t: t, hub: h, key: key, back: make(chan struct{}, 1), done: make(chan struct{}), name: shotName(t, dark)}
+	p := &phone{t: t, hub: h, key: key, back: make(chan struct{}, 1), done: make(chan struct{}), secrets: make(chan string, 1), name: shotName(t, dark)}
 	conns, err := phoneconn.New(phoneconn.Config{Net: h, Hub: "hub.example", Key: key, Browser: "Firefox",
 		Logf: p.logf, Poll: 200 * time.Millisecond, First: 100 * time.Millisecond, Longest: time.Second})
 	if err != nil {
@@ -441,6 +380,7 @@ func (h *hub) open(t *testing.T, key ssh.Signer, dark bool, secret string, size 
 			Conns: conns, Theme: th, Touch: true, Secret: secret,
 			DropSecret: func() { p.mu.Lock(); p.dropped = true; p.mu.Unlock() },
 			Back:       p.back,
+			Secrets:    p.secrets,
 			OnTerminal: func(open bool) { p.mu.Lock(); p.terms = append(p.terms, open); p.mu.Unlock() },
 			Logf:       p.logf,
 			OnState:    func(st State) { p.mu.Lock(); p.st = st; p.mu.Unlock() },
@@ -518,6 +458,13 @@ func (p *phone) settle() { p.frames(90) }
 
 // await draws frames until the page shows what ok says, or fails.
 func (p *phone) await(what string, ok func(st State) bool) State {
+	defer func() {
+		if p.t.Failed() {
+			p.mu.Lock()
+			p.t.Log(strings.Join(p.logs, "\n"))
+			p.mu.Unlock()
+		}
+	}()
 	p.t.Helper()
 	for end := time.Now().Add(longest); time.Now().Before(end); {
 		if st := p.state(); ok(st) {

@@ -357,7 +357,7 @@ func (c *Conns) stillThere(w *serve.Window) {
 // would refuse again, and a PIN tried counts.
 func held(k Kind) bool {
 	switch k {
-	case Old, NotAllowed, AsksPIN, Locked, Unpaired, ChoosePIN, OtherVersion:
+	case Old, NotAllowed, AsksPIN, Locked, Unpaired, ChoosePIN, OtherVersion, Failed:
 		return true
 	}
 	return false
@@ -416,7 +416,9 @@ func (c *Conns) pinRightLocked() {
 }
 
 // Pair gives secret, the pairing secret, to each computer that asks for it,
-// once each.
+// once each. A new secret, as a code scanned while the page is open, signs
+// in again where the page is in or asked for the PIN already: a browser
+// paired already is asked for it too, to choose a new PIN.
 func (c *Conns) Pair(secret string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -424,6 +426,17 @@ func (c *Conns) Pair(secret string) {
 		c.pair = secret
 		for _, m := range c.comps {
 			m.pairWrong = false
+			if secret == "" {
+				continue
+			}
+			switch m.state.Kind {
+			case Open, AsksPIN, Wait, Locked, Failed:
+				if m.w != nil {
+					_ = m.w.Close()
+				}
+				m.again, m.tries = true, 0
+				m.state.Next = time.Now()
+			}
 		}
 	}
 	for _, m := range c.comps {
@@ -954,11 +967,25 @@ func (c *Conns) dial(ctx context.Context, cancel context.CancelFunc, m *comp, ge
 			}
 		case ChoosePIN:
 			why = "it took the pairing secret, and asks for a PIN to be chosen"
+			if !t.pairing {
+				// Asked for the secret, and answered as for the PIN, as
+				// the page has none: it is unpaired there.
+				st = State{Kind: Unpaired, Wrong: m.pairWrong}
+				why = "it asks for the pairing secret, and the page has none for it"
+				if m.pairWrong {
+					why = "it asks for the pairing secret, and refused the one the page has"
+				}
+				break
+			}
 			if t.chose {
 				// The PIN went, and wasn't taken: asked for again.
 				c.chosen = ""
 				why = "it took the pairing secret, and not the PIN chosen with it"
 			}
+		case Failed:
+			// The PIN chosen is kept for Retry, for as long as it is
+			// held at all.
+			why = "it took the pairing secret, and couldn't save the pairing"
 		}
 		c.failedLocked(m, st, why)
 		return

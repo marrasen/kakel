@@ -5,6 +5,7 @@ package relay
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/marrasen/kakel/e2e/wgphone"
 	"github.com/marrasen/kakel/internal/clientbuild"
+	"github.com/marrasen/kakel/internal/sessiontest"
 	"github.com/marrasen/kakel/internal/webtest"
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/serve"
@@ -235,11 +237,69 @@ type pageComputer struct {
 	// connection that ended went.
 	streams int
 	left    []string
+	// echo has the terminals' programs echo what is typed, as a shell
+	// does, in place of a flood; opened are its terminals then, and
+	// progs their programs.
+	echo   bool
+	opened []serve.Open
+	progs  map[string]*sessiontest.Echo
 }
 
-// flood is a pane whose program writes as fast as it may.
-func (c *pageComputer) flood(serve.Attached, int, int) (session.Session, error) {
-	return newFlood(), nil
+// snapshot is the terminals open there.
+func (c *pageComputer) snapshot() serve.Snapshot {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.echo {
+		return serve.Snapshot{Window: c.name, Run: "run-1", Open: []serve.Open{
+			{ID: "p1", Host: "Local", Kind: "terminal", Label: "~", Shell: true, State: "opened"}}}
+	}
+	return serve.Snapshot{Window: c.name, Run: "run-1", Open: append([]serve.Open(nil), c.opened...)}
+}
+
+// attach is a pane's program: a flood, or with echo the terminal's own.
+func (c *pageComputer) attach(want serve.Attached, _, _ int) (session.Session, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.echo {
+		return newFlood(), nil
+	}
+	if p := c.progs[want.ID]; p != nil {
+		return sessiontest.Hold(p), nil
+	}
+	return nil, errors.New("no such terminal")
+}
+
+// open opens a new terminal there, in the phone's window, with echo.
+func (c *pageComputer) open(int, int) (session.Session, serve.Attached, error) {
+	c.mu.Lock()
+	if !c.echo {
+		c.mu.Unlock()
+		return nil, serve.Attached{}, errors.New("nothing opens here")
+	}
+	o := c.addLocked("~", "pixel-id")
+	p, srv := c.progs[o.ID], c.srv
+	c.mu.Unlock()
+	go srv.Publish(c.snapshot())
+	return sessiontest.Hold(p), serve.Attached{ID: o.ID, Host: o.Host, Kind: o.Kind}, nil
+}
+
+// addLocked starts a terminal titled title, in the window of phone, ""
+// for none.
+func (c *pageComputer) addLocked(title, phone string) serve.Open {
+	if c.progs == nil {
+		c.progs = map[string]*sessiontest.Echo{}
+	}
+	o := serve.Open{ID: fmt.Sprintf("p%d", len(c.opened)+1), Host: "Local", Kind: "terminal", Label: title, Shell: true, State: "opened", Phone: phone}
+	c.opened = append(c.opened, o)
+	c.progs[o.ID] = sessiontest.NewEcho("this is "+title+" on "+c.name+"\r\n", "$ ")
+	return o
+}
+
+// prog is the program of the terminal id.
+func (c *pageComputer) prog(id string) *sessiontest.Echo {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.progs[id]
 }
 
 // gone is how each connection that ended went.
@@ -304,15 +364,12 @@ func (c *pageComputer) start() {
 	}
 	srv, err := serve.Listen(serve.Config{
 		Addr: "127.0.0.1:0", HostKey: c.host, Allowed: allowed, OnError: func(error) {},
-		Opens: func() serve.Snapshot {
-			return serve.Snapshot{Window: c.name, Run: "run-1", Open: []serve.Open{
-				{ID: "p1", Host: "Local", Kind: "terminal", Label: "~", Shell: true, State: "opened"}}}
-		},
-		Phones: c.gate,
+		Opens:  c.snapshot,
+		Phones: c.gate, PhonePairs: c.gate,
 		// A sign of life is asked for often, so a page that doesn't give
 		// one in time is sent away within the test.
 		PhoneAliveEvery: 300 * time.Millisecond, PhoneAliveWithin: 700 * time.Millisecond,
-		Attach: c.flood, Watch: c.flood,
+		Attach: c.attach, Watch: c.attach, Open: c.open,
 		Screens: func(*serve.Client, string) (serve.PaneSource, error) {
 			term, err := uiterm.New(uiterm.Config{Session: newFlood(), Size: ui.Size{Cols: 200, Rows: 60}})
 			if err != nil {
@@ -370,16 +427,33 @@ type pageGate struct {
 	keys map[string]bool
 	pin  string
 	took map[string]bool
+	// counted has wrong PINs counted, as kakel does, with left tries
+	// left: a wait after two, and the lock after four. Unset, every
+	// wrong PIN leaves five.
+	counted bool
+	left    int
+	wait    time.Time
+	// secret pairs a browser while it is set, choose with a PIN chosen.
+	secret string
+	choose bool
 }
 
 func (g *pageGate) Ask(phone, hub string, key []byte) (string, serve.PhoneSays, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	switch {
-	case !g.keys[string(key)]:
+	case !g.keys[string(key)], g.secret != "" && g.choose:
+		// While a step that chooses a PIN is open, a browser paired
+		// already pairs again too, as the plan says.
 		return "", serve.PhoneSays{}, &serve.PhoneRefusedError{Says: serve.PhoneSays{Word: serve.PhoneUnpaired}}
 	case g.pin == "" || g.took[string(key)]:
 		return "pixel", serve.PhoneSays{}, nil
+	case g.counted && g.left <= 0:
+		return "", serve.PhoneSays{}, &serve.PhoneRefusedError{Says: serve.PhoneSays{Word: serve.PhoneLocked}}
+	case g.counted && time.Now().Before(g.wait):
+		return "", serve.PhoneSays{}, &serve.PhoneRefusedError{Says: serve.PhoneSays{Word: serve.PhoneWait, N: int(time.Until(g.wait)/time.Second) + 1}}
+	case g.counted:
+		return "pixel", serve.PhoneSays{Word: serve.PhonePIN, N: g.left}, nil
 	}
 	return "pixel", serve.PhoneSays{Word: serve.PhonePIN, N: 5}, nil
 }
@@ -391,7 +465,53 @@ func (g *pageGate) PIN(phone, hub string, key []byte, pin string) error {
 		g.took[string(key)] = true
 		return nil
 	}
-	return &serve.PhoneRefusedError{Says: serve.PhoneSays{Word: serve.PhonePIN, N: 5}}
+	if !g.counted {
+		return &serve.PhoneRefusedError{Says: serve.PhoneSays{Word: serve.PhonePIN, N: 5}}
+	}
+	if pin != "" {
+		g.left--
+	}
+	switch {
+	case g.left <= 1:
+		g.left = 0
+		return &serve.PhoneRefusedError{Says: serve.PhoneSays{Word: serve.PhoneLocked}}
+	case g.left == 3 && pin != "":
+		g.wait = time.Now().Add(5 * time.Second)
+		return &serve.PhoneRefusedError{Says: serve.PhoneSays{Word: serve.PhoneWait, N: 5}}
+	}
+	return &serve.PhoneRefusedError{Says: serve.PhoneSays{Word: serve.PhonePIN, N: g.left}}
+}
+
+// Pairing implements serve.PhonePairer.
+func (g *pageGate) Pairing(phone, hub string) string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	switch {
+	case g.secret == "":
+		return ""
+	case g.choose:
+		return serve.PhonePairPIN
+	}
+	return serve.PhonePair
+}
+
+// Pair implements serve.PhonePairer: the secret pairs one browser.
+func (g *pageGate) Pair(phone, hub string, key []byte, ask string, got serve.PhonePairing) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.secret == "" || got.Secret != g.secret {
+		return &serve.PhoneRefusedError{Says: serve.PhoneSays{Word: serve.PhoneUnpaired}}
+	}
+	if ask == serve.PhonePairPIN && !serve.PhonePINRight(got.PIN) {
+		return &serve.PhoneRefusedError{Says: serve.PhoneSays{Word: serve.PhonePairPIN}}
+	}
+	g.keys[string(key)], g.took[string(key)] = true, true
+	if ask == serve.PhonePairPIN {
+		// A new PIN, and so no wrong ones counted, nor a lock.
+		g.pin, g.left, g.wait = got.PIN, 5, time.Time{}
+	}
+	g.secret = ""
+	return nil
 }
 
 // answer takes a knock for the page, and brings its stream to the server.

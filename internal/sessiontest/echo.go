@@ -20,6 +20,10 @@ type Echo struct {
 	once  sync.Once
 	sent  []byte
 	sizes [][2]int
+	// holder is who took it over last, and pumping says what it prints
+	// is passed on to them.
+	holder  *Held
+	pumping bool
 }
 
 // NewEcho is an Echo that prints first, and then prompt.
@@ -91,3 +95,77 @@ func (s *Echo) Size() (cols, rows int) {
 
 // Done is closed as the session is.
 func (s *Echo) Done() <-chan struct{} { return s.done }
+
+// Hold is e taken over from elsewhere, as a pane of kakel's is: what its
+// program prints goes to the one who took it last, and closing it lets
+// go of it, with the program running on.
+func Hold(e *Echo) *Held {
+	h := &Held{prog: e, out: make(chan []byte, 64), done: make(chan struct{})}
+	e.mu.Lock()
+	e.holder = h
+	pumping := e.pumping
+	e.pumping = true
+	e.mu.Unlock()
+	if !pumping {
+		go e.pump()
+	}
+	return h
+}
+
+// pump passes what s prints to the one who holds it last.
+func (s *Echo) pump() {
+	buf := make([]byte, 4096)
+	for {
+		n, err := s.Read(buf)
+		if err != nil {
+			return
+		}
+		s.mu.Lock()
+		to := s.holder
+		s.mu.Unlock()
+		if to == nil {
+			continue
+		}
+		select {
+		case to.out <- append([]byte(nil), buf[:n]...):
+		case <-to.done:
+		}
+	}
+}
+
+// Held is an Echo as one who took it over has it.
+type Held struct {
+	prog *Echo
+	out  chan []byte
+	done chan struct{}
+	once sync.Once
+}
+
+func (h *Held) Read(p []byte) (int, error) {
+	select {
+	case b := <-h.out:
+		return copy(p, b), nil
+	case <-h.done:
+		return 0, io.EOF
+	case <-h.prog.done:
+		return 0, io.EOF
+	}
+}
+
+func (h *Held) Write(p []byte) (int, error) { return h.prog.Write(p) }
+
+func (h *Held) Resize(cols, rows int) error { return h.prog.Resize(cols, rows) }
+
+// Close lets go of the program, which runs on.
+func (h *Held) Close() error {
+	h.once.Do(func() { close(h.done) })
+	return nil
+}
+
+func (h *Held) Wait() error {
+	select {
+	case <-h.done:
+	case <-h.prog.done:
+	}
+	return nil
+}

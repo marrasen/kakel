@@ -3,6 +3,7 @@
 package phoneconn
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -377,5 +378,44 @@ func TestARefusedPingIsAnAnswer(t *testing.T) {
 	time.Sleep(500 * time.Millisecond)
 	if now, _ := of(p.View(), "laptop-id"); now.Window != c.Window || now.State.Kind != Open {
 		t.Errorf("pinged, the laptop is %v, on a new connection: %v", now.State.Kind, now.Window != c.Window)
+	}
+}
+
+// A browser paired already is asked for the secret and a PIN chosen while
+// a pairing step is open: with no secret, the page answers as if asked for
+// the PIN, the PIN it holds or "". Asked for the secret alone, it has
+// nothing to answer.
+func TestAPairedBrowserWithNoSecretAnswersAsForThePIN(t *testing.T) {
+	for _, held := range []string{"135790", ""} {
+		var cfg serve.DialConfig
+		var asks []asked
+		signIn(&cfg, func(a asked) string {
+			asks = append(asks, a)
+			if a.pair {
+				return ""
+			}
+			return held
+		})
+		got, err := cfg.Phone(serve.PhoneSays{Word: serve.PhonePairPIN})
+		if err != nil || got != held {
+			t.Errorf("holding %q, it answered %q, %v", held, got, err)
+		}
+		if want := []asked{{pair: true, choose: true}, {}}; !slices.Equal(asks, want) {
+			t.Errorf("it asked %+v, not %+v", asks, want)
+		}
+	}
+	var cfg serve.DialConfig
+	signIn(&cfg, func(asked) string { return "" })
+	if _, err := cfg.Phone(serve.PhoneSays{Word: serve.PhonePair}); !errors.Is(err, errNoSecret) {
+		t.Errorf("asked for the secret alone, with none: %v", err)
+	}
+}
+
+// A right secret the computer couldn't save the pairing of is Failed, not
+// Unpaired: nothing was counted, and the page lets the person try again.
+func TestAPairingNotSavedIsFailed(t *testing.T) {
+	r, ok := refusedBy(&serve.PhoneRefusedError{Says: serve.PhoneSays{Word: serve.PhoneFailed}})
+	if !ok || r.kind != Failed {
+		t.Errorf("failed is read as %+v, %v", r, ok)
 	}
 }
