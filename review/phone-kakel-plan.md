@@ -148,7 +148,7 @@ and fills in as each computer answers.
 With WireGuard or the hub off, the browser shows its own error, and kakel can
 say nothing there. Step 4 and USAGE.md say: *kakel opens on the phone only
 while WireGuard is on and home is on. If the page doesn't load, open the
-WireGuard app and turn pixel on.*
+WireGuard app and turn home on.* The tunnel is named after the hub.
 
 A new phone: *Add it as a new phone, then remove the old one.*
 
