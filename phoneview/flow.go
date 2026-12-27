@@ -169,6 +169,8 @@ type flow struct {
 	shake    int
 	// differ says the two PINs chosen differed, until one is typed.
 	differ bool
+	// taken counts the PINs typed, for PIN.Taken.
+	taken int
 	// term is the terminal open, nil for none, and gen counts them.
 	term *liveTerm
 	gen  int
@@ -287,6 +289,7 @@ func (f *flow) intent(in gunim.Intent) {
 // typed takes a PIN typed: given to the computers that ask for it, or
 // chosen, twice, as the browser pairs.
 func (f *flow) typed(pin string) {
+	f.taken++
 	switch f.st.PIN.Mode {
 	case PINChoose:
 		if !serve.PhonePINRight(pin) {
@@ -507,7 +510,7 @@ func (f *flow) make(now time.Time) {
 	if !pairing {
 		f.differ = false
 	}
-	pin := PIN{Title: pinTitle(phone), Forgot: forgotSays(phone), Shake: f.shake, Back: open > 0}
+	pin := PIN{Title: pinTitle(phone), Forgot: forgotSays(phone), Shake: f.shake, Back: open > 0, Taken: f.taken}
 	switch {
 	case pairing:
 		pin.Mode, pin.Title, pin.Says, pin.Back = PINChoose, chooseTitle, chooseSays, false

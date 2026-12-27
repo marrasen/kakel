@@ -116,6 +116,11 @@ type PIN struct {
 	// Back says there is a list to go back to: a computer is open.
 	Back   bool
 	Forgot string
+	// Taken counts the PINs the page has taken from the pad. The pad
+	// clears itself as it hands one over, so a change of Mode that
+	// comes with one leaves the digits typed since, as a quick finger
+	// types the PIN again.
+	Taken int
 }
 
 // Term is the terminal open.

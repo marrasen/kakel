@@ -32,6 +32,8 @@ type pinScreen struct {
 	shook int
 	until time.Time
 	mode  PINMode
+	// taken is the PINs taken from the pad as last shown.
+	taken int
 }
 
 // pinRoom is the room round the pad's parts.
@@ -158,9 +160,14 @@ func (p *pinScreen) update(st State, u *gunim.UI) {
 		u.Invalidate()
 	}
 	if pin.Mode != p.mode {
+		// A new mode that comes of a PIN typed keeps what was typed since:
+		// the pad cleared itself as it handed the PIN over.
+		if pin.Taken == p.taken {
+			p.pad.Clear(u)
+		}
 		p.mode = pin.Mode
-		p.pad.Clear(u)
 	}
+	p.taken = pin.Taken
 	// Choosing, a PIN is forgotten by nobody yet: the link folds away.
 	p.forgotLink.SetOpen(pin.Mode == PINEnter, u)
 	if pin.Mode != PINEnter {

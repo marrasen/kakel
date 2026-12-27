@@ -8,6 +8,7 @@ import (
 
 	"github.com/marrasen/gunim"
 	"github.com/marrasen/gunim/gunimtest"
+	gi "github.com/marrasen/gunim/input"
 
 	"github.com/marrasen/kakel/guestview"
 	"github.com/marrasen/kakel/screen"
@@ -85,5 +86,44 @@ func TestTheListComesBack(t *testing.T) {
 			t.Log(dumpOf(s.win))
 			t.Errorf("after %d frames on another screen, the list isn't drawn", wait)
 		}
+	}
+}
+
+// tap taps what is called name, as a finger does.
+func (s *viewStage) tap(name string) {
+	s.t.Helper()
+	n, ok := findIn(s.win, name)
+	if !ok {
+		s.t.Fatalf("nothing named %q on the page:\n%s", name, dumpOf(s.win))
+	}
+	at := n.Bounds.Center()
+	s.win.Input(gi.PointerDown{Pos: at, Button: gi.ButtonPrimary, Clicks: 1, Touch: true, Time: time.Now()})
+	s.frames(2)
+	s.win.Input(gi.PointerUp{Pos: at, Button: gi.ButtonPrimary, Touch: true, Time: time.Now()})
+	s.frames(2)
+}
+
+// A digit typed as soon as a PIN is handed over, before the page asks for
+// it again, is kept: the pad cleared itself, and isn't cleared again. A
+// new mode that comes of something else clears it.
+func TestAQuickFingerKeepsItsDigit(t *testing.T) {
+	s := newViewStage(t, false, listed())
+	s.show(func(st *State) { st.Screen, st.PIN.Mode, st.PIN.Title = ScreenPIN, PINChoose, chooseTitle })
+	s.frames(90)
+	for _, d := range "1357902" {
+		s.tap(string(d))
+	}
+	if n := s.view.pin.pad.Len(); n != 1 {
+		t.Fatalf("after a PIN and one digit more, the pad holds %d", n)
+	}
+	s.show(func(st *State) { st.PIN.Mode, st.PIN.Title, st.PIN.Taken = PINAgain, againTitle, 1 })
+	s.frames(10)
+	if n := s.view.pin.pad.Len(); n != 1 {
+		t.Errorf("asked for the PIN again, the pad holds %d digits, not the 1 typed", n)
+	}
+	s.show(func(st *State) { st.PIN.Mode, st.PIN.Title = PINEnter, pinTitle("") })
+	s.frames(10)
+	if n := s.view.pin.pad.Len(); n != 0 {
+		t.Errorf("asked for another PIN, the pad holds %d digits", n)
 	}
 }
