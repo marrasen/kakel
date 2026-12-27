@@ -25,6 +25,7 @@ import (
 	gi "github.com/marrasen/gunim/input"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/marrasen/kakel/internal/build"
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/winkeys"
 )
@@ -38,7 +39,11 @@ import (
 // never built with the tag, so it has none of this.
 //
 // KAKEL_E2E_CLIENT names the web client's bundle to give a relay, as a
-// release has one in it.
+// release has one in it. Where a file beside it, with .sig after its
+// name, holds a signature of it, the kakel also gives it to a hub that
+// shows kakel's page on the phone, as a release gives its own, signed
+// (netGivePage): signed by a throwaway key of the test's, that its hubs
+// take in place of kakel's release key (relay.E2EReleaseKey).
 
 func init() {
 	startE2E, clientE2E = serveE2E, giveClientE2E
@@ -160,8 +165,9 @@ type e2eNetwork struct {
 	PhoneAddrs []e2ePhoneAddr `json:"phoneAddrs"`
 	PhoneNames bool           `json:"phoneNames"`
 	// Code is the exact text of the QR code the add-a-phone page, or
-	// Show the codes again, shows now: the WireGuard config, or the
-	// start page's link. "" while it shows none.
+	// Show the codes again, shows now: the WireGuard config, the start
+	// page's link, or kakel's page with the pairing secret. "" while it
+	// shows none.
 	Code string `json:"code"`
 	// HubPort is the UDP port of the hub this kakel runs, 0 while it
 	// runs none (#462).
@@ -303,8 +309,10 @@ type e2eJoined struct {
 
 // giveClientE2E gives kakel the web client KAKEL_E2E_CLIENT names, as a
 // release has its own built in: before the shares kept start, which put
-// it on their relays.
+// it on their relays. It sets the page door's clock for the tests too
+// (e2ePageClock), before any phone comes.
 func giveClientE2E(a *app) {
+	e2ePageClock(a)
 	path := os.Getenv("KAKEL_E2E_CLIENT")
 	if path == "" {
 		return
@@ -315,6 +323,21 @@ func giveClientE2E(a *app) {
 		return
 	}
 	a.shares.client = func() ([]byte, []byte, bool) { return zipped, nil, true }
+	sig, err := os.ReadFile(path + ".sig")
+	if errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	if err != nil {
+		log.Printf("e2e: the web client's signature: %v", err)
+		return
+	}
+	// A hub takes the web client of a released kakel only: the test gives
+	// the version a release would have stamped in, next to the client.
+	version := build.Version()
+	if v, err := os.ReadFile(path + ".version"); err == nil {
+		version = strings.TrimSpace(string(v))
+	}
+	a.net.pageBundle = func() ([]byte, []byte, string, bool) { return zipped, sig, version, true }
 }
 
 // serveE2E serves the tests, where KAKEL_E2E names a file to say where.

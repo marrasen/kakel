@@ -7,12 +7,15 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/netip"
 	"slices"
 	"strings"
 	"sync/atomic"
+	"time"
 
+	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/relay"
 )
@@ -31,9 +34,30 @@ import (
 //     the tests went since it was asked last.
 //   - {"op": "everything-off"}: Everything turned off, as its switch
 //     does, for a kakel -serve with no screen to click it on.
+//   - {"op": "page-later", "name": "16m"}: the clocks that time how long
+//     a phone's browser was out of sight (pageRemembers), and the waits
+//     after wrong PINs (netmember.E2ELater), run that much ahead of this
+//     computer's, as after that long a wait. The test of the goal of
+//     "kakel on the phone" proves the PIN is asked again with it, and
+//     reaches the lock after ten wrong PINs, where the time really waited
+//     would be too long a test.
+//   - {"op": "page-door"}: what the door of kakel's page remembers of
+//     each browser that gave its PIN, as lines: its connections, each in
+//     sight or not, and how long it has been out of sight by the clock
+//     page-later moves.
 
 // e2eHomeAt is the host the first relay's address is taken to have.
 var e2eHomeAt atomic.Pointer[e2eHome]
+
+// e2ePageLater is how far ahead of this computer's clocks the page's door
+// runs, as POST /phones's page-later sets it.
+var e2ePageLater atomic.Int64
+
+// e2ePageClock has a's page door run e2ePageLater ahead. It is set as kakel
+// starts, before any phone comes.
+func e2ePageClock(a *app) {
+	a.net.page.now = func() pageStamp { return stampAt(time.Now().Add(time.Duration(e2ePageLater.Load()))) }
+}
 
 // e2eHome is a relay's address, and the host it is taken to have.
 type e2eHome struct{ addr, host string }
@@ -87,6 +111,15 @@ func e2ePhonesRoutes(a *app, mux *http.ServeMux) {
 			relay.E2EProbes.Drop, relay.E2EProbes.Went = do.Name, nil
 			relay.E2EProbes.Unlock()
 			reply(w, went, nil)
+		case "page-later":
+			d, err := time.ParseDuration(do.Name)
+			if err == nil {
+				e2ePageLater.Store(int64(d))
+				netmember.E2ELater.Store(int64(d))
+			}
+			reply(w, nil, err)
+		case "page-door":
+			reply(w, a.net.page.e2eSays(), nil)
 		case "home-at":
 			_, err := onApp(a, func() (struct{}, error) {
 				if a.net.m == nil || a.net.roster == nil || len(a.net.roster.Relays) == 0 {
@@ -98,7 +131,7 @@ func e2ePhonesRoutes(a *app, mux *http.ServeMux) {
 			})
 			reply(w, nil, err)
 		default:
-			reply(w, nil, errors.New("POST /phones takes the ops home-at, probes and everything-off"))
+			reply(w, nil, errors.New("POST /phones takes the ops home-at, probes, page-later and everything-off"))
 		}
 	})
 }
@@ -129,5 +162,31 @@ func e2ePhonesOf(a *app, out *e2eNetwork) {
 	out.PhoneNames = r.PhoneNames
 	if add := a.phoneAddState(); add != nil {
 		out.Code = add.Code.Text.Text()
+		// The last step of a phone that opens kakel shows the browser's
+		// code, kakel's page with the pairing secret, where Code holds the
+		// start page's link.
+		if add.Pair != nil && add.Pair.Text.Text() != "" {
+			out.Code = add.Pair.Text.Text()
+		}
 	}
+}
+
+// e2eSays is what g remembers of each browser that gave its PIN, as lines.
+func (g *pageDoor) e2eSays() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	now := g.clock()
+	out := []string{fmt.Sprintf("watching %v, %d connections in", g.watching, len(g.in))}
+	for b, t := range g.took {
+		away := "in sight"
+		if t.away != nil {
+			away = "out of sight for " + now.mono.Sub(t.away.mono).Round(time.Second).String()
+		}
+		sights := []bool{}
+		for _, in := range t.conns {
+			sights = append(sights, in)
+		}
+		out = append(out, fmt.Sprintf("phone %s…: %s, connections in sight %v", network.IDPrefix(b.phone), away, sights))
+	}
+	return out
 }

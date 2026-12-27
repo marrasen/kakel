@@ -310,6 +310,11 @@ func (w *world) newComputer(name string) string {
 	return home
 }
 
+// releaseKeyEnv names the throwaway public key a test signed its web
+// client with, which the hubs of kakels built for the tests take in place
+// of kakel's release key (relay.E2EReleaseKey, of the tag e2e).
+const releaseKeyEnv = "KAKEL_E2E_RELEASE_KEY"
+
 // screenless is what a kakel on the computer at home starts with, with no display, as on a server.
 func (w *world) screenless(home string) []string {
 	return []string{
@@ -331,6 +336,9 @@ func (w *world) screenless(home string) []string {
 		// Each kakel named for its computer in a network, as laptop,
 		// where all share this computer's name.
 		"KAKEL_DEVICE_NAME=" + filepath.Base(home),
+		// The throwaway key a test signed its web client with, which its
+		// hubs take in place of kakel's release key; "" for none.
+		releaseKeyEnv + "=" + os.Getenv(releaseKeyEnv),
 	}
 }
 
