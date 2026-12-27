@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -90,33 +91,160 @@ func TestPageCheck(t *testing.T) {
 	}
 }
 
-// A browser's PIN is remembered for 15 minutes after it was last in, and
-// while it is in; a new PIN forgets it.
+// pageClock is a door's clocks for a test: each moves on by itself.
+type pageClock struct {
+	mono, wall time.Time
+}
+
+func (c *pageClock) now() pageStamp { return pageStamp{mono: c.mono, wall: c.wall} }
+
+// on moves both on by d.
+func (c *pageClock) on(d time.Duration) { c.mono, c.wall = c.mono.Add(d), c.wall.Add(d) }
+
+// testDoor is a door on clock, whose connections are in sight as sight says,
+// whose sweeps run when the test runs them, and whose endings are counted.
+func testDoor(clock *pageClock, sight map[*serve.Client]bool) (g *pageDoor, sweeps *[]func(), ended *int) {
+	sweeps, ended = new([]func()), new(int)
+	g = &pageDoor{now: clock.now,
+		sightOf: func(c *serve.Client) bool { return sight[c] },
+		heardOf: func(*serve.Client) (time.Time, bool) { return time.Time{}, false },
+		after:   func(_ time.Duration, f func()) { *sweeps = append(*sweeps, f) },
+		ending:  func() { *ended++ }}
+	return g, sweeps, ended
+}
+
+// sweep runs the sweeps due.
+func sweep(sweeps *[]func()) {
+	due := *sweeps
+	*sweeps = nil
+	for _, f := range due {
+		f()
+	}
+}
+
+// A PIN given is taken again without asking while the browser is in sight,
+// for an hour too, and for 15 minutes once it is out of sight, from when it
+// said so, left, or was last heard from. Back in sight, the clock stops. On
+// either clock, the monotonic one that stands still while the computer
+// sleeps or the wall clock, 15 minutes forget it; so does the wall clock set
+// back. Run out with a connection open, it is ended, by itself.
 func TestPagePINRemembered(t *testing.T) {
-	now := time.Now()
-	g := &pageDoor{now: func() time.Time { return now }}
+	start := time.Unix(1_800_000_000, 0)
+	clock := &pageClock{mono: start, wall: start}
+	sight := map[*serve.Client]bool{}
+	g, sweeps, ended := testDoor(clock, sight)
 	b := pageBrowser{"pixel", "key"}
 	salt, other := []byte("salt"), []byte("other")
-	if g.remembered(b, salt, now) {
+	if g.remembered(b, salt, clock.now()) {
 		t.Fatal("never given, remembered")
 	}
-	g.remember(b, salt, now)
-	if !g.remembered(b, salt, now.Add(pageRemembers-time.Second)) || g.remembered(b, salt, now.Add(pageRemembers)) {
-		t.Fatal("not remembered for 15 minutes from when it was given")
+	// Given, with no connection yet: the clock runs from then.
+	g.remember(b, salt, clock.now())
+	later := *clock
+	later.on(pageRemembers - time.Second)
+	if !g.remembered(b, salt, later.now()) || g.remembered(b, other, clock.now()) || g.remembered(pageBrowser{"pixel", "another key"}, salt, clock.now()) {
+		t.Fatal("not remembered for 15 minutes from when it was given, or for another PIN or browser")
 	}
-	if g.remembered(b, other, now) || g.remembered(pageBrowser{"pixel", "another key"}, salt, now) {
-		t.Fatal("remembered for another PIN, or another browser")
+	later.on(time.Second)
+	if g.remembered(b, salt, later.now()) {
+		t.Fatal("remembered 15 minutes after it was given, with nothing in sight")
 	}
+
+	// In sight for an hour: remembered.
 	c := &serve.Client{}
-	g.in = map[*serve.Client]pageBrowser{c: b}
-	g.took[b].open++
-	now = now.Add(time.Hour)
-	if !g.remembered(b, salt, now) {
-		t.Fatal("in for an hour, forgotten")
+	in := func(c *serve.Client) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		g.in = map[*serve.Client]pageBrowser{c: b}
+		g.took[b].conns[c] = sight[c]
+		g.settleLocked(b, g.took[b], clock.now())
+	}
+	sight[c] = true
+	in(c)
+	clock.on(time.Hour)
+	if !g.remembered(b, salt, clock.now()) || len(*sweeps) != 0 {
+		t.Fatalf("in sight for an hour: remembered %v, sweeps %d", g.remembered(b, salt, clock.now()), len(*sweeps))
+	}
+	// Out of sight: 14 minutes, then back in sight for an hour, then out
+	// again for 14: still remembered, as the clock stopped.
+	sight[c] = false
+	g.said(c)
+	clock.on(pageRemembers - time.Minute)
+	sweep(sweeps)
+	sight[c] = true
+	g.said(c)
+	clock.on(time.Hour)
+	sight[c] = false
+	g.said(c)
+	clock.on(pageRemembers - time.Minute)
+	sweep(sweeps)
+	if !g.remembered(b, salt, clock.now()) || *ended != 0 {
+		t.Fatalf("back in sight in time: remembered %v, ended %d", g.remembered(b, salt, clock.now()), *ended)
+	}
+	// Out of sight for 15 minutes: forgotten, and its connection ended by
+	// the sweep, with no roster; in sight again after, it stays forgotten.
+	clock.on(time.Minute)
+	if g.remembered(b, salt, clock.now()) {
+		t.Fatal("out of sight for 15 minutes, remembered")
+	}
+	sweep(sweeps)
+	if *ended != 1 || !g.forgot[c] {
+		t.Fatalf("out of sight for 15 minutes: ended %d times, noted %v", *ended, g.forgot[c])
+	}
+	sight[c] = true
+	g.said(c)
+	if g.remembered(b, salt, clock.now()) {
+		t.Fatal("forgotten, and remembered again as it came into sight")
 	}
 	g.gone(c)
-	if !g.remembered(b, salt, now.Add(pageRemembers-time.Second)) || g.remembered(b, salt, now.Add(pageRemembers)) {
-		t.Fatal("not remembered for 15 minutes from when it left")
+	if len(g.forgot) != 0 || len(*sweeps) != 0 {
+		t.Fatalf("gone, still noted %v, sweeps %d", g.forgot, len(*sweeps))
+	}
+
+	// Each clock alone runs it out: the monotonic one stood still in a
+	// sleep, the wall clock didn't, or the other way round; and the wall
+	// clock set back runs it out too.
+	for name, move := range map[string]func(){
+		"the wall clock alone":      func() { clock.wall = clock.wall.Add(pageRemembers) },
+		"the monotonic clock alone": func() { clock.mono = clock.mono.Add(pageRemembers) },
+		"the wall clock set back":   func() { clock.wall = clock.wall.Add(-time.Minute) },
+	} {
+		g.remember(b, salt, clock.now())
+		c := &serve.Client{}
+		sight[c] = false
+		in(c)
+		moved := *clock
+		move()
+		if g.remembered(b, salt, clock.now()) {
+			t.Errorf("%s moved on: remembered", name)
+		}
+		*clock = moved
+		before := *ended
+		move()
+		sweep(sweeps)
+		if *ended != before+1 {
+			t.Errorf("%s moved on: the connection wasn't ended", name)
+		}
+		g.gone(c)
+		*sweeps = nil
+	}
+	// A moment back is no reason.
+	g.remember(b, salt, clock.now())
+	clock.wall = clock.wall.Add(-time.Second)
+	if !g.remembered(b, salt, clock.now()) {
+		t.Error("the wall clock a second back: forgotten")
+	}
+
+	// Gone silent, it was out of sight from when it was last heard from.
+	g.remember(b, salt, clock.now())
+	c = &serve.Client{}
+	sight[c] = true
+	in(c)
+	g.heardOf = func(*serve.Client) (time.Time, bool) { return time.Now().Add(-time.Minute), true }
+	g.gone(c)
+	clock.on(pageRemembers - time.Minute + time.Second)
+	if g.remembered(b, salt, clock.now()) {
+		t.Error("silent a minute before it went, its minute wasn't counted out of sight")
 	}
 }
 
@@ -173,6 +301,8 @@ type pageTest struct {
 	browser ssh.Signer
 	pub     ed25519.PublicKey
 	said    *syncLog
+	// moved is how far later moved the door's clock on.
+	moved atomic.Int64
 }
 
 func newPageTest(t *testing.T) *pageTest {
@@ -576,6 +706,15 @@ func TestThePhonesPageWaitsAfterWrongPINs(t *testing.T) {
 	if _, asked, err := pt.dial(t, "123456"); !pageWaits(err) || len(asked) != 0 {
 		t.Fatalf("in the wait: %v, asked %v", err, asked)
 	}
+	// Refused in the wait again, a second later: the seconds it says
+	// changed, and the Window Log says it once a minute all the same.
+	g := pt.srv.pageGate()
+	for _, n := range []int{58, 57, 56} {
+		g.refused(pt.phone, pt.hub, &serve.PhoneRefusedError{Says: serve.PhoneSays{Word: serve.PhoneWait, N: n}})
+	}
+	if n := strings.Count(pt.said.String(), "network: refused pixel ("); n != 1 {
+		t.Errorf("a wait said %d times in a minute:\n%s", n, pt.said.String())
+	}
 }
 
 // pageWaits reports whether err says to wait, for a minute at most.
@@ -672,4 +811,88 @@ func TestATerminalThroughThePhonesDoorIsInItsWindow(t *testing.T) {
 		o, ok := w.OpenNamed(id)
 		return ok && o.Phone == pt.phone
 	}, pt.srv)
+}
+
+// later moves the door's clock on by d, on both of its clocks. The first
+// call has the door take the test's clock, before anything reads it.
+func (pt *pageTest) later(d time.Duration) {
+	g := pt.srv.pageGate()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.now == nil {
+		g.now = func() pageStamp { return stampAt(time.Now().Add(time.Duration(pt.moved.Load()))) }
+	}
+	pt.moved.Add(int64(d))
+}
+
+// pinSalt is the salt of the phone's PIN, as the server holds it.
+func pinSalt(t *testing.T, pt *pageTest) []byte {
+	t.Helper()
+	r, err := pt.srv.net.m.Roster()
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, ok := r.PhoneKakelOf(pt.phone)
+	if !ok || k.PIN == nil {
+		t.Fatal("the phone has no PIN")
+	}
+	return k.PIN.Salt
+}
+
+// The 15 minutes without a PIN run while the page is out of sight, not while
+// it shows: in sight for an hour, it is asked nothing. Out of sight for 15
+// minutes, its connection is ended by itself, with no roster or sync to
+// bring it about, and coming back asks for the PIN.
+func TestThePageOutOfSightAsksForThePINAgain(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("the relay must run as a normal user")
+	}
+	was := pageSweepEvery
+	pageSweepEvery = 20 * time.Millisecond
+	t.Cleanup(func() { pageSweepEvery = was })
+	pt := newPageTest(t)
+	if err := pt.l.m.SetPhonePIN(t.Context(), pt.l.admin, pt.phone, "123456"); err != nil {
+		t.Fatal(err)
+	}
+	pt.caughtUp(t)
+	pt.later(0)
+	w, _, err := pt.dial(t, "123456")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pt.in(t, 1)
+	pt.later(time.Hour)
+	again, asked, err := pt.dial(t, "")
+	if err != nil || len(asked) != 0 {
+		t.Fatalf("in sight for an hour: %v, asked %v", err, asked)
+	}
+	_ = again.Close()
+	pt.in(t, 1)
+
+	// Out of sight: within the 15 minutes, nothing is asked.
+	if err := w.Shown(nil); err != nil {
+		t.Fatal(err)
+	}
+	waitAll(t, "the page out of sight", func() bool {
+		for _, c := range pt.srv.serving.server.Clients() {
+			if shown, known := c.Shown(); c.Phone.ID != "" && known && len(shown) == 0 {
+				return true
+			}
+		}
+		return false
+	}, pt.srv)
+	pt.later(pageRemembers - time.Minute)
+	time.Sleep(10 * pageSweepEvery)
+	if w.Going() != "" || !pt.srv.pageGate().remembered(pageBrowser{pt.phone, string(pt.browser.PublicKey().Marshal())}, pinSalt(t, pt), pt.srv.pageGate().clock()) {
+		t.Fatalf("out of sight for 14 minutes: told %q", w.Going())
+	}
+	// Past them, it is ended by itself, and asked for the PIN as it comes.
+	pt.later(2 * time.Minute)
+	pt.ends(t, w, "the page out of sight for 15 minutes", serve.GoingKicked)
+	if _, asked, err := pt.dial(t, ""); !pageRefused(err, serve.PhoneSays{Word: serve.PhonePIN, N: 5}) || len(asked) != 1 {
+		t.Fatalf("back after 16 minutes out of sight: %v, asked %v", err, asked)
+	}
+	if !strings.Contains(pt.said.String(), "out of sight for 15 minutes") {
+		t.Errorf("the Window Log doesn't say why it ended:\n%s", pt.said.String())
+	}
 }

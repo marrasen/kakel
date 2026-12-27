@@ -245,6 +245,26 @@ Fixed before parts 4 to 7, so that they can be built side by side.
   was refused, in a form a program reads: `pin` with the tries left, `wait` with
   the seconds, `locked`, `unpaired`. The names are in `serve`, for both ends.
 
+- **Pairing** is a sign-in too. The code is `http://10.98.100.<n>/#<secret>`,
+  the secret being 16 random bytes in base64url without padding. A key that the
+  computer doesn't know, while that phone is being paired there through that
+  hub, is asked for `pair-pin` where a PIN is to be chosen, and for `pair` where
+  none is: the phone asks for no PIN, or a browser chose it already while the
+  step is open. The answer is JSON of at most 256 bytes: `{"secret": "…", "pin":
+  "<six digits, only for pair-pin>", "browser": "Firefox"}`. `browser` is only
+  shown to the user.
+  - A sign-in isn't held open while the person chooses: the page answers `""`,
+    which counts as no try, hangs up, asks for the PIN twice, and signs in again.
+  - A wrong secret is refused as `unpaired`. A right secret with no PIN, or one
+    that isn't six digits, is refused as `pair-pin` and isn't counted.
+  - The computer writes the key and the PIN's hash in one change of the roster.
+    The browser is then in, there, without being asked for the PIN.
+  - The other computers hear of it by the roster. So for two minutes after it
+    paired, the page tries one that says `unpaired` again, with waits between.
+  - The secret stays in the page's address, for a copy on the home screen. The
+    page takes it out once the computer says that the step has closed, or on
+    the first open where the browser is paired and no computer asks for it.
+
 ### The phone's own window
 
 A new terminal goes into a window on that computer named after the phone. It is

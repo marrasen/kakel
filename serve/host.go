@@ -71,7 +71,7 @@ func (s *Server) serveChannels(ctx context.Context, c *Client, chans <-chan ssh.
 			_ = nch.Reject(ssh.Prohibited, onlyBorrows)
 			continue
 		}
-		if phoneMayNot(c) && (nch.ChannelType() == chanLend || nch.ChannelType() == chanPort) {
+		if c.Phone.ID != "" && !phoneChannels[nch.ChannelType()] {
 			_ = nch.Reject(ssh.Prohibited, phoneOnly)
 			continue
 		}
