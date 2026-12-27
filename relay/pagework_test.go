@@ -214,7 +214,7 @@ func TestKakelsPageWorkedInChrome(t *testing.T) {
 // or dark, with first run before the page's own scripts.
 func phoneAt(t *testing.T, b *webtest.Browser, url string, dark bool, first string) *webtest.Page {
 	t.Helper()
-	p := b.Open(t, "about:blank", 360, 740, 2, first)
+	p := b.Open(t, "about:blank", 360, 740, 2, pointersSeen+first)
 	p.Call("Emulation.setTouchEmulationEnabled", map[string]any{"enabled": true, "maxTouchPoints": 5}, nil)
 	scheme := "light"
 	if dark {
@@ -226,6 +226,18 @@ func phoneAt(t *testing.T, b *webtest.Browser, url string, dark bool, first stri
 	p.Call("Page.navigate", map[string]any{"url": url}, nil)
 	return p
 }
+
+// pointersSeen keeps the last of the pointer events the browser gave the
+// page, for a tap lost to say what the browser did with it.
+const pointersSeen = `window.kakelPointers = [];
+for (const type of ["pointerdown", "pointerup", "pointercancel"]) {
+	addEventListener(type, e => {
+		kakelPointers.push(type + " " + e.pointerType + " " + Math.round(e.clientX) + "," + Math.round(e.clientY) +
+			" on " + (e.target.tagName || "?") + " at " + Math.round(e.timeStamp));
+		if (kakelPointers.length > 12) kakelPointers.shift();
+	}, true);
+}
+`
 
 // tapNamed taps with a finger what a screen reader calls name, once it
 // stands still.
@@ -287,10 +299,11 @@ func tapDigits(t *testing.T, p *webtest.Page, pin string) {
 			_ = p.TryEval(`kakelGuest.value("PIN")`, &got)
 		}
 		if got != want {
-			var view any
+			var view, seen any
 			_ = p.TryEval(`kakelPhone.view()`, &view)
+			_ = p.TryEval(`kakelPointers`, &seen)
 			workShot(t, p, "tap-lost")
-			t.Fatalf("tapping %q, digit %d of %q, the pad holds %q, not %q; the page shows %v", d, i+1, pin, got, want, view)
+			t.Fatalf("tapping %q, digit %d of %q, the pad holds %q, not %q; the page shows %v; the browser gave it %v", d, i+1, pin, got, want, view, seen)
 		}
 	}
 }
