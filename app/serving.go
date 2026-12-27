@@ -500,10 +500,11 @@ func (a *app) startServing(in StartServing) error {
 	}
 	// Only those who come by the Everything share's links are asked.
 	cfg.Ask = a.askAboutGuest
-	// The phones' browsers, by the door of their own (netpage.go). Nothing
-	// is paired yet: an unknown browser is refused as unpaired.
+	// The phones' browsers, by the door of their own (netpage.go). An
+	// unknown browser is refused as unpaired, unless the last step of Add a
+	// phone pairs it now (netphonepair.go).
 	page := a.pageGate()
-	cfg.Phones, cfg.OnPhoneRefused = page, page.refused
+	cfg.Phones, cfg.OnPhoneRefused, cfg.PhonePairs = page, page.refused, &a.net.pairs
 	cfg.OnJoin = func(c *serve.Client) {
 		if c.Phone.ID != "" {
 			page.joined(c)

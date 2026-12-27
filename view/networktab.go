@@ -452,6 +452,7 @@ func (t *networkTab) memberPage() gunim.Node {
 	t.relays = relays
 	phones := newPhoneList()
 	t.phones = phones
+	kakelHubs := newKakelHubs()
 	addrs := newPhoneAddrs(t.st)
 	t.addrs = addrs
 	role := widget.NewLabel("")
@@ -500,6 +501,7 @@ func (t *networkTab) memberPage() gunim.Node {
 		home.Disabled = !n.LAN.Private || n.LAN.Unknown || n.LAN.Unsupported
 		fork.show(n, u)
 		phones.show(n, u)
+		kakelHubs.show(n, u)
 		addrs.show(n, u)
 		ports.show(n, u)
 		lend.show(n, u)
@@ -533,7 +535,7 @@ func (t *networkTab) memberPage() gunim.Node {
 	// once follows: lending, the relays, and this kakel's keys.
 	parts := []gunim.Node{pageHead(title, nil), folded(state.node, hubElse.top, standing.node), foldsAt(fork.fold, split.fold, moved.fold), asks.node,
 		section("Your computers", "Each computer in the network, by the name it gave.", buttons(add), note.fold, list),
-		oldKeys.fold, secretsSync.fold, phones.node, foldsAt(hub.node, hubElse.fold, paper.fold)}
+		oldKeys.fold, secretsSync.fold, phones.node, kakelHubs.node, foldsAt(hub.node, hubElse.fold, paper.fold)}
 	parts = append(parts, ports.sections()...)
 	parts = append(parts, addrs.node,
 		section("Direct at home", "At home, your computers reach each other without the hub.", lanSays, home))

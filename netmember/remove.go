@@ -617,7 +617,7 @@ func (m *Member) tookOff(ctx context.Context, c *relay.NetworkClient, sr network
 			name = "phone " + network.IDPrefix(id)
 		}
 		p, _ := t.after.Phone(id)
-		if err := m.writePhone(id, name, p.WireGuard, t.after.PhoneNames); err != nil {
+		if err := m.writePhone(id, name, p.WireGuard, t.after.PhoneNames, nil); err != nil {
 			t.problem("%s has its new key, but its record doesn't say this kakel keeps it yet: %v.", name, err)
 		}
 	}

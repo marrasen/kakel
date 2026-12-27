@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/network"
@@ -253,7 +254,23 @@ func (a *app) phoneForState(add *phoneAdding) *NetPhoneFor {
 // computer's SSH does.
 func (a *app) phoneForNext(in NetworkPhoneFor) {
 	add := a.net.adding
-	if add == nil || !add.asksFor || add.forDone || add.step != 0 || a.net.busy != "" {
+	if add == nil || add.show || add.forDone || add.step != 0 || a.net.busy != "" {
+		return
+	}
+	if in.Use != "" {
+		add.use = phoneUse{kind: in.Use, only: slices.Clone(in.Only), pin: in.PIN}
+	}
+	if err := a.phoneUseCheck(add.use); err != nil {
+		a.netProblem("phone", err)
+		return
+	}
+	if add.edit {
+		a.phoneUseSave(add)
+		return
+	}
+	if !add.asksFor {
+		a.netProblem("phone", nil)
+		add.forPassed = true
 		return
 	}
 	add.forPicked, add.forOther = slices.Clone(in.Picked), strings.TrimSpace(in.Other)
@@ -303,6 +320,11 @@ func phoneOtherPort(typed string) (string, error) {
 		port = p
 	}
 	n, err := strconv.Atoi(port)
+	if err != nil && port == typed && strings.ContainsFunc(port, unicode.IsLetter) {
+		// As seen in use: the phone's name typed here (#601). It comes on
+		// the next step.
+		return "", fmt.Errorf("%q is a name: this field takes a program's port number, as 8080. The phone's name comes on the next step", typed)
+	}
 	if err != nil || n < 1 || n > 65535 {
 		return "", fmt.Errorf("%q is not a port: type its number, as 8080", typed)
 	}

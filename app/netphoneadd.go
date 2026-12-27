@@ -49,16 +49,21 @@ type (
 		Step int
 		Name string
 	}
-	// NetworkPhoneFor goes on from the step that asks what the phone is
-	// for to its name: Picked are the ports ticked, and Other a port of
-	// this computer typed, "" for none. Each gets an address for phones as
-	// the phone is added.
+	// NetworkPhoneFor goes on from the step Computers to the phone's
+	// name, or saves What it can use…: Use is which computers it may use
+	// (NetUseAll, NetUseOnly or NetUseNone), Only those ticked under Only
+	// these, by device ID, and PIN whether a PIN is asked for. Picked are
+	// the programs ticked, and Other a port of this computer typed, "" for
+	// none, where Other programs asks for them. Each gets an address for
+	// phones as the phone is added.
 	NetworkPhoneFor struct {
+		Use    string
+		Only   []string
+		PIN    bool
 		Picked []NetPhonePick
 		Other  string
 	}
-	// NetworkPhoneForBack goes back from the phone's name to what it is
-	// for.
+	// NetworkPhoneForBack goes back from the phone's name to Computers.
 	NetworkPhoneForBack struct{}
 	// NetworkPhoneDone closes Add a phone.
 	NetworkPhoneDone struct{}
@@ -92,6 +97,16 @@ type NetPhone struct {
 	Endpoint  string
 	NewKey    bool
 	Unheard   []string
+	// Uses says which computers it may use in its browser, as its row says
+	// it: "all your computers", "laptop and nas" or "programs only".
+	Uses string
+	// Kakel says it opens kakel in its browser. Then Unpaired says no
+	// browser of it is paired yet, or no PIN chosen where one is asked
+	// for; Locked that wrong PINs locked it; OldCode names the hubs whose
+	// address for kakel its WireGuard codes lack; and Old the computers it
+	// may use whose kakel is too old for that.
+	Kakel, Unpaired, Locked bool
+	OldCode, Old            []string
 }
 
 // What a NetRelay's WireGuard is, as its row says.
@@ -117,9 +132,21 @@ type NetPhoneAdd struct {
 	Step  int
 	Steps []NetPhoneStep
 	At    int
-	// For asks what the phone is for, on the first step, nil when it
-	// isn't asked: something is set up for phones already.
+	// Use asks which computers the phone may use, on the step Computers
+	// and in What it can use…, nil on the other steps. For asks what
+	// programs it is for, in Use's fold, nil when it isn't asked:
+	// something is set up for phones already.
+	Use *NetPhoneUse
 	For *NetPhoneFor
+	// Edit says the page is What it can use…, of a phone in the network.
+	Edit bool
+	// Pair is the last step, kakel on the phone, nil while it isn't
+	// shown, and for a phone that opens no kakel, whose last step is the
+	// start page.
+	Pair *NetPhonePair
+	// Kakel says the phone opens kakel in its browser: its code's step
+	// says to keep WireGuard on.
+	Kakel bool
 	// Name is the phone's, once it is added.
 	Name string
 	// Title is the page's, and Show says it shows the codes of a phone that
@@ -195,6 +222,9 @@ type NetPhoneCode struct {
 	// Home says what the code at home is for, "" for a code that works
 	// from anywhere.
 	Home string
+	// Again says the phone has scanned this code before, without the
+	// hub's address for kakel: its tunnel is to be deleted first.
+	Again bool
 }
 
 // NetPhoneText is the text of a phone's code, which holds its private
@@ -388,6 +418,24 @@ type phoneAdding struct {
 	title                   string
 	show, straight, rekeyed bool
 	known                   map[string]int64
+	// use is what the step Computers asks (netphoneuse.go), and edit says
+	// the page is What it can use… of the phone in the network.
+	use  phoneUse
+	edit bool
+	// kakelIn are the hubs' addresses for kakel that the codes shown send
+	// into their tunnels, and again the codes' steps shown again for one
+	// the phone scanned before without it.
+	kakelIn []netip.Addr
+	again   map[int]bool
+	// ticked are the hubs ticked to show kakel as the phone was added, by
+	// name: its last step says so.
+	ticked []string
+	// pair is the pairing of the last step, nil while none is open, and
+	// pairHub the hub its code goes through, by Address.
+	pair    *phonePair
+	pairHub string
+	// pairing says the secrets are being opened for the pairing.
+	pairing bool
 }
 
 // errPhoneNoTurn says a relay held as many tests as it may all along.
@@ -411,11 +459,21 @@ func (a *app) handleNetworkPhones(in any) bool {
 	case NetworkPhoneFor:
 		a.phoneForNext(in)
 	case NetworkPhoneForBack:
-		if add := a.net.adding; add != nil && add.asksFor && add.step == 0 && a.net.busy == "" && !add.forWorks {
+		if add := a.net.adding; add != nil && !add.show && !add.edit && add.step == 0 && a.net.busy == "" && !add.forWorks && !add.forDone {
 			add.forPassed = false
 			a.netProblem("phone", nil)
-			a.phoneForUndo(add)
+			if add.asksFor {
+				a.phoneForUndo(add)
+			}
 		}
+	case NetworkPhoneUse:
+		a.phoneUseOpen(in.ID)
+	case NetworkPhoneUnlock:
+		a.phoneUnlock(in.ID)
+	case NetworkKakelHub:
+		a.kakelHubTick(in.Relay, in.On)
+	case NetworkPhoneCodeAgain:
+		a.phoneCodeAgain()
 	case NetworkPhoneDone:
 		a.phoneDone()
 		a.phoneForSweep()
@@ -460,7 +518,7 @@ func (a *app) phoneAdd() {
 		ctx, cancel := context.WithCancel(a.net.ctx)
 		a.net.phoneAdds++
 		add := &phoneAdding{title: "Add a phone", seq: a.net.phoneAdds, ctx: ctx, cancel: cancel, turn: make(chan struct{}, 1),
-			reached: map[int]bool{}, known: map[string]int64{}, asksFor: a.phoneAsksFor()}
+			reached: map[int]bool{}, known: map[string]int64{}, asksFor: a.phoneAsksFor(), use: phoneUseStart()}
 		a.net.adding = add
 		a.netProblem("phone", nil)
 		a.phoneLook(add)
@@ -477,9 +535,11 @@ func (a *app) phoneDone() {
 	}
 	add.cancel()
 	a.net.adding = nil
-	if add.step == 0 && !add.forWorks {
+	a.phonePairEnd(add)
+	if add.step == 0 && !add.forWorks && !add.edit {
 		a.phoneForUndo(add)
 	}
+	a.phoneLeftUnpaired(add)
 	a.showNetwork()
 }
 
@@ -1068,6 +1128,7 @@ func (a *app) phoneMake(add *phoneAdding, name string) {
 		a.showNetwork()
 		var phone network.Phone
 		tried := false
+		with := a.phoneWith(add)
 		add.forWorks = true
 		a.netStep(func(ctx context.Context) error {
 			// A relay that can't take the change now would leave the
@@ -1080,7 +1141,7 @@ func (a *app) phoneMake(add *phoneAdding, name string) {
 			}
 			tried = true
 			var err error
-			if phone, err = m.AddPhone(ctx, admin, p.id, name, key.PublicKey().Bytes()); err != nil {
+			if phone, err = m.AddPhoneWith(ctx, admin, p.id, name, key.PublicKey().Bytes(), with); err != nil {
 				return err
 			}
 			return m.EveryRelayHolds(ctx)
@@ -1103,8 +1164,10 @@ func (a *app) phoneMake(add *phoneAdding, name string) {
 			a.phoneNotes()
 			a.phoneRosterNow(m)
 			log.Printf("network: added the phone %s, at %s", name, phone.Addr)
+			a.phoneTickedSaid(add, with)
 			go a.netRefresh(a.net.ctx, m, nil, 0)
 			add.phone, add.name, add.key, add.codes, add.step = phone, name, HidePhoneText(private), codes, 1
+			add.kakelIn = a.phoneCodesKakel(add)
 		})
 		return nil
 	})
@@ -1207,6 +1270,10 @@ func (a *app) phonesState() []NetPhone {
 		return nil
 	}
 	var out []NetPhone
+	var page map[string]bool
+	if a.net.m != nil {
+		page = a.net.m.PageKakels()
+	}
 	for _, p := range r.Phones {
 		b, known := a.net.phoneNames[p.ID]
 		n := NetPhone{ID: p.ID, Name: b.Name, Here: known && b.KeptBy == a.net.info.Device, Known: known, CutShort: a.phoneCutShort(p.ID)}
@@ -1222,6 +1289,7 @@ func (a *app) phonesState() []NetPhone {
 			}
 		}
 		a.phoneSeenState(&n, p)
+		a.phoneKakelState(&n, p, page)
 		out = append(out, n)
 	}
 	return out
@@ -1234,16 +1302,24 @@ func (a *app) phoneAddState() *NetPhoneAdd {
 	if add == nil || r == nil {
 		return nil
 	}
-	out := &NetPhoneAdd{Seq: add.seq, Step: add.step, Name: add.name, Title: add.title, Show: add.show, Steps: []NetPhoneStep{{Label: "Name", Done: add.step > 0}}}
+	out := &NetPhoneAdd{Seq: add.seq, Step: add.step, Name: add.name, Title: add.title, Show: add.show, Edit: add.edit, Kakel: a.phoneOpensKakel(add),
+		Steps: []NetPhoneStep{{Label: "Name", Done: add.step > 0}}}
+	if add.edit {
+		out.Steps = nil
+		out.Use = a.phoneUseState(add)
+		return out
+	}
 	if add.show {
 		out.Steps[0].Label = "Hubs"
-	}
-	if add.asksFor {
-		out.Steps = append([]NetPhoneStep{{Label: "Programs", Done: add.forPassed || add.forDone}}, out.Steps...)
+	} else {
+		out.Steps = append([]NetPhoneStep{{Label: "Computers", Done: add.forPassed || add.forDone}}, out.Steps...)
 		if add.forPassed || add.forDone {
 			out.At = 1
 		} else {
-			out.For = a.phoneForState(add)
+			out.Use = a.phoneUseState(add)
+			if add.asksFor {
+				out.For = a.phoneForState(add)
+			}
 		}
 	}
 	if add.step > 0 {
@@ -1275,9 +1351,16 @@ func (a *app) phoneAddState() *NetPhoneAdd {
 		// The hub's name says nothing where there is no other to tell it from.
 		out.Steps[first].Label = "Code"
 	}
-	out.Steps = append(out.Steps, NetPhoneStep{Label: "Start page"})
+	if out.Kakel {
+		out.Steps = append(out.Steps, NetPhoneStep{Label: "kakel on the phone"})
+	} else {
+		out.Steps = append(out.Steps, NetPhoneStep{Label: "Start page"})
+	}
 	if add.step > 0 {
 		out.Code = a.phoneCode(add, r)
+	}
+	if add.step > len(add.codes) && out.Kakel {
+		out.Pair = a.phonePairState(add)
 	}
 	return out
 }
@@ -1300,7 +1383,7 @@ func (a *app) phoneCode(add *phoneAdding, r *network.Roster) NetPhoneCode {
 	rl, names := r.Relays[i], r.RelayNames()
 	kakel, _ := r.KakelHubOf(rl.Address)
 	c := NetPhoneCode{Text: HidePhoneText(phoneConfig(add.key.Text(), add.phone, rl, r.PhoneNames, endpoint, kakel)),
-		Relay: names[i], Tunnel: r.TunnelNames()[i], Reached: add.reached[add.step]}
+		Relay: names[i], Tunnel: r.TunnelNames()[i], Reached: add.reached[add.step], Again: add.again[add.step]}
 	if at.home != "" {
 		c.Tunnel, c.Home = phoneHomeTunnels(r)[i], phoneHomeWords(names[i], c.Tunnel, at)
 	}

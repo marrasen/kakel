@@ -192,7 +192,7 @@ func TestAnOwedKakelWithNoRecordIDTakesOverTheRecordOnTheFolder(t *testing.T) {
 func TestTwoDeviceRecordsOfOneKakelAreSettledToOne(t *testing.T) {
 	h := newHubHome(t)
 	first := h.laptop.Told().DeviceRecord
-	body, err := json.Marshal(DeviceBody{Name: "laptop", LAN: []string{"127.0.0.10:4712"}, Network: "Home"})
+	body, err := json.Marshal(DeviceBody{Name: "laptop", LAN: []string{"127.0.0.10:4712"}, Network: "Home", Page: PageKakel})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -293,7 +293,7 @@ func TestNewAddressesOnTheOtherKakelKeepTheQuestion(t *testing.T) {
 func TestTwoKakelsOnTwoRecordsSettleOnOneAndStop(t *testing.T) {
 	h := newHubHome(t)
 	other := otherOnFolder(t, h)
-	body, err := json.Marshal(DeviceBody{Name: "laptop", LAN: []string{"127.0.0.10:4712"}, Network: "Home"})
+	body, err := json.Marshal(DeviceBody{Name: "laptop", LAN: []string{"127.0.0.10:4712"}, Network: "Home", Page: PageKakel})
 	if err != nil {
 		t.Fatal(err)
 	}

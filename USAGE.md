@@ -2991,7 +2991,9 @@ kakel first.
 ### Phones on your network
 
 A phone opens T3 Code, or any other port your computers offer, from mobile
-data or Wi-Fi. It needs no kakel and no Tailscale, just the **WireGuard**
+data or Wi-Fi, and kakel itself in its browser: your computers' terminals
+and files (see *kakel on the phone* below). It needs no app of kakel's and
+no Tailscale, just the **WireGuard**
 app from the Play Store or App Store. The phone's tunnel ends at one of
 your network hubs, and the hub carries each connection to the kakel
 that offers the port.
@@ -3081,7 +3083,19 @@ once you have more than one hub.
 
 #### Add a phone
 
-While your phones can open nothing, the page first asks what the phone
+The first step, **Computers**, asks which computers the phone may use with
+kakel in its browser: **All my computers** (also ones you add later), **Only
+these**, with a tick for each, or **None**. With a computer picked, **Ask
+for a PIN when kakel is opened on the phone** is ticked to begin with. With
+None the phone opens only programs, and the last step is the start page as
+before. **Other programs, such as T3 Code** folds out what the phone opens
+besides; it is open with None.
+
+The phone acts as you. From a computer it may use, it reaches your other
+computers as you can there, by SSH or otherwise: the ticks pick what kakel
+opens on the phone, not a wall around it.
+
+While your phones can open nothing, that fold asks what the phone
 should be able to open. Tick the programs your computers share. For another
 program on this computer, type its port: the number the program itself
 answers at, often 22 for SSH, and 8080 or 3000 for a web page. It isn't the
@@ -3124,6 +3138,45 @@ The code is the phone's key: show it to nobody else. It has no time limit.
 It is never on the clipboard, and kakel writes it to no file of its own.
 You can close the page before the last code: the phone stays in the
 network, and **Show the codes again…** has the rest.
+
+#### kakel on the phone
+
+With a computer picked, the last step of Add a phone is **kakel on the
+phone**: a code to scan with the phone's camera, not with WireGuard. It
+opens kakel in the phone's browser, which asks for a new PIN, twice. Then add
+the page to the home screen (iPhone: Share, then Add to Home Screen;
+Android: ⋮, then Add to Home screen) and open kakel from there. Each browser
+that pairs is listed with its time; four at most at once.
+
+Pair from a computer the phone may use, while the page is open. The code
+holds a secret that changes every 10 minutes and is gone once you close the
+page, and a few wrong tries make a new one. Before you scan, the page says
+what would keep kakel from opening: the hub can't reach this computer, or
+Everything is off.
+
+kakel opens only through a hub ticked under **Phones reach kakel through**,
+under the phones: whoever runs a ticked hub could use your computers
+through your phones. A hub on one of your laptops or desktops, or on a
+server of yours at home, is ticked as the first phone with kakel is added,
+and the page says so. One kakel can't tell is yours, as kakel-relay on a
+rented server, starts unticked: tick it on the last step or under the
+phones if it is yours. A phone that scanned its WireGuard code before its
+hub was ticked needs that code again: the page and the phone's row say so,
+and **Show** or **What it can use…** shows it.
+
+Each phone's row says what it may use, as *all your computers · via home ·
+2 min ago*, *laptop and nas*, or *programs only*. Its ⋯ menu has:
+
+- **What it can use…**: the same choices as the first step. Saving changes
+  them in one roster version and keeps the browsers paired. Where the phone
+  now needs a browser paired, a PIN chosen, or its WireGuard code again,
+  the codes show again.
+- **Show the codes again…**: both codes, and the second pairs another
+  browser and sets a new PIN.
+- **Unlock**, while the phone is locked after too many wrong PINs.
+
+A computer whose kakel is too old for the phone is named on the first step
+and on the phone's row: update kakel there.
 
 #### The start page
 

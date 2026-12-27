@@ -536,8 +536,8 @@ as it is. Only at the start of a sentence does it get a capital, as
 **Settings › Network › Phones**:
 
 - *No phone is in your network yet.* *A phone gets into
-  your network with the WireGuard app, and opens the programs you picked.
-  It needs no kakel.*
+  your network with the WireGuard app. It opens the programs you picked,
+  and kakel in its browser on the computers it may use.*
 - *Each phone has a key of its own, and you can remove it here. All
   your phones can open the same programs: those under What your phones can
   open below.*
@@ -551,14 +551,26 @@ as it is. Only at the start of a sentence does it get a capital, as
   connected* to a screen reader.
   On a server: *Its key is in this kakel's secrets*, *Its key is in
   \<kakel\>'s secrets* or *A phone in your network*.
+  On a laptop or desktop the line starts with what the phone may use, as
+  the plan draws it: *all your computers · via \<hub\> · 2 min ago*,
+  *laptop and nas · via \<hub\> · 3 h ago*, *programs only · …*, and
+  before it came in *all your computers · never connected*.
 - A phone's note: *codes lost: give it a new key*; *Its name hasn't
   reached this kakel yet*; *Adding it was cut short. kakel takes it off
   again once every hub answers and your secrets are unlocked.* Where the
   key is kept here it ends *…are unlocked, unless you choose Show the codes
   again… first*. A phone
-  whose name is unknown is *phone \<start of its ID\>*.
-- Its ⋯ menu (*More for \<phone\>*): *Rename…*, *Show the codes again…*,
-  *Give it a new key…* and *Remove from network…*. Where the codes can't
+  whose name is unknown is *phone \<start of its ID\>*. For kakel on the
+  phone, in this order: *Locked after too many wrong PINs. Choose Unlock
+  from its menu to let it try again* (trouble); *kakel isn't paired with
+  its browser yet. Choose Show the codes again… from its menu to pair it,
+  or Remove from network…* (trouble); *Its WireGuard code doesn't lead to
+  kakel through \<hubs\> yet. Choose What it can use… from its menu to
+  show it again* (trouble); *kakel on \<computers\> is too old to be used
+  from the phone: update it there.*
+- Its ⋯ menu (*More for \<phone\>*): *What it can use…*, *Rename…*,
+  *Show the codes again…*, *Give it a new key…*, *Unlock* while it is
+  locked, and *Remove from network…*. Where the codes can't
   be shown, that row says why: *\<phone\>'s codes are lost* or *\<phone\>'s
   codes are on \<kakel\>*.
 - *Add a phone…* opens the steps below.
@@ -567,6 +579,90 @@ as it is. Only at the start of a sentence does it get a capital, as
   from \<address\> at 14:02:10, then through \<hub\> from \<address\> at
   14:03:05*. With the date where it wasn't today: *on 16 Dec 2026 at
   14:02:10*. It says where the phone was, and no more: a move is ordinary.
+
+**kakel on the phone** (review/phone-kakel-plan.md). The phone acts as
+the user: the words never call a tick a wall.
+
+- The step *Computers*, first of Add a phone: *Which computers may this
+  phone use?* *The phone can open terminals and files on them, with all
+  the rights you have there.* Cards: *All my computers* / *Also ones you
+  add later.*; *Only these* / *The ones you tick below.*; *None* / *The
+  phone opens only the programs you pick below.* Under Only these: *The
+  phone acts as you. From a computer it may use, it reaches your other
+  computers as you can there, by SSH or otherwise: a tick picks what kakel
+  opens on the phone.*, then a tick for each computer, *\<name\> · this
+  computer* for this one, and under a computer too old *kakel there is too
+  old to be used from the phone: update it there.* Under All my computers,
+  where some are too old: *kakel on \<computers\> is too old to be used
+  from the phone: update it there.* Trouble: *Tick a computer under Only
+  these, or choose None.*
+- *PIN on the phone*, the tick *Ask for a PIN when kakel is opened on the
+  phone* / *So somebody who picks up the unlocked phone can't use your
+  computers.* Hidden with None.
+- The fold *Other programs, such as T3 Code*, open with None: *Other
+  programs are the same for all your phones.*, then the programs as below.
+  The field is *Port number of another program on this computer*, with
+  *A port number, as 8080*; a name typed there is refused as *"\<text\>" is
+  a name: this field takes a program's port number, as 8080. The phone's
+  name comes on the next step*. Where the programs were asked before: *Other
+  programs are the same for all your phones. They open \<programs\>. Change
+  them in Settings › Network under What your phones can open.* or *…They
+  open none yet: add one in Settings › Network under What your phones can
+  open.*
+- The last step is *kakel on the phone* where the phone uses a computer,
+  else *Start page* as before. *Now scan this with the phone's camera, not
+  with WireGuard.* Beside the code: *It opens kakel in the phone's
+  browser.*; *The phone asks there for a new PIN, twice.*, *The phone asks
+  for a PIN there, twice.*, once a browser chose it *Another browser of the
+  phone asks for the PIN the first one chose.*, or *It asks for no PIN: you
+  turned that off.*;
+  **Then add the page to the phone's home screen, and open kakel from there
+  from now on.**; *iPhone: tap Share, then Add to Home Screen.*; *Android:
+  tap ⋮, then Add to Home screen.* Each browser paired grows in: *\<browser\>
+  on \<phone\> paired at 14:05*. *Four browsers paired, the most at one
+  time. Show the codes again… pairs more.* Trouble: *Couldn't pair the
+  browser: \<why\>.* Under it: *kakel opens on the phone only while
+  WireGuard is on and \<hub\> is on. If the page doesn't load, open the
+  WireGuard app and turn \<phone\> on.*
+- What keeps it from pairing, said before the scan: *Your hub doesn't show
+  kakel on your phones yet. Tick it below to open kakel on \<phone\>.* (or
+  *No hub shows kakel on your phones yet. Tick one below…*), with the hubs'
+  ticks; *\<phone\> may not use this computer, so its browser can't pair
+  here. Pair it from a laptop or desktop it may use: open Settings › Network
+  there, find \<phone\> under Phones, and choose ⋯ › Show the codes
+  again….*; *\<phone\>'s WireGuard code is from before \<hub\> showed
+  kakel. Show it again, and scan it with WireGuard first.* with the button
+  *Show*; *\<Hub\> can't reach this computer now, so kakel won't open on the
+  phone until it can. Check that this computer is online.*; *Everything is
+  off on this computer, so kakel won't open on the phone. Turn it on in
+  Settings › Everything.* Where kakel ticked a hub as the phone was added:
+  *kakel ticked \<hub\> under Phones reach kakel through: your phones reach
+  kakel through it.*
+- Window Log: *shows the code that pairs \<phone\>'s browser, through
+  \<hub\>*; *paired \<browser\> on \<phone\>, through the hub at
+  \<address\>*; *couldn't pair \<browser\> on \<phone\>: \<why\>*;
+  *\<Hub\> shows kakel on your phones now, ticked as the first phone that
+  opens kakel was added*; closed with no browser paired: *\<phone\> is in
+  the network, and no browser of it is paired with kakel yet: choose Show
+  the codes again… from its menu to pair one, or Remove from network…*.
+  Never a secret or a PIN.
+- *What it can use…*, the page *What \<phone\> can use*: the step
+  Computers, *Which computers may \<phone\> use?*, None says *The phone
+  opens only the programs your phones open.*, and *Save*. Where its code
+  lacks a hub's address: *\<phone\>'s WireGuard code doesn't lead to kakel
+  through \<hubs\> yet. Saving shows its codes again, to scan.* Busy:
+  *Saving what \<phone\> can use…*; trouble *Couldn't change what \<phone\>
+  can use*, and *A newer kakel wrote what \<phone\> may use. Update kakel
+  here to change it.* Window Log: *\<phone\> may use \<what\> now*.
+- *Unlock*: busy *Unlocking \<phone\>…*, trouble *Couldn't unlock
+  \<phone\>*, Window Log *unlocked \<phone\>: its PIN may be tried again*.
+- **Phones reach kakel through**, under the phones: *Your phones reach your
+  computers through these. Whoever runs one could use your computers
+  through your phones, so tick only computers you own, not a rented
+  server.* A tick for each hub. Unticked, it says why: one kakel can't take
+  for the user's own, never ticked, *kakel can't tell it is a computer of
+  yours, so it starts unticked, as a rented server does.*; one unticked
+  before *Unticked, here or on another of your laptops and desktops.*
 
 **Add a phone**, what it opens. Asked first while the phones can open
 nothing, as the step *Programs*. The word *port* is explained where it is

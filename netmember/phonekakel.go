@@ -100,6 +100,43 @@ func (m *Member) SetPhoneUse(ctx context.Context, admin ed25519.PrivateKey, id s
 	})
 }
 
+// SetPhoneKakel sets what the phone id may use in its browser, and whether a
+// PIN is asked for, in one version signed with admin, as What it can use…
+// saves it: all, the computers of devices, or none of either. With none, a
+// phone that has no settings for kakel gets none, and one that has keeps its
+// browsers' keys and its PIN. A PIN turned off is taken off; turned on, one it
+// has stays.
+func (m *Member) SetPhoneKakel(ctx context.Context, admin ed25519.PrivateKey, id string, all bool, devices []string, ask bool) error {
+	if len(devices) > network.MostPhoneDevices {
+		return fmt.Errorf("a phone may use %d computers at most, not %d: choose all of them instead", network.MostPhoneDevices, len(devices))
+	}
+	var list []string
+	for _, d := range devices {
+		if !all && !slices.Contains(list, d) {
+			list = append(list, d)
+		}
+	}
+	return m.changeKakel(ctx, admin, id, func(next *network.Roster, k *network.PhoneKakel) (*network.PhoneKakel, bool, error) {
+		for _, d := range list {
+			if _, in := next.Device(d); !in {
+				return nil, false, fmt.Errorf("computer %s is not in the network any more", network.IDPrefix(d))
+			}
+		}
+		if k == nil {
+			if !all && len(list) == 0 {
+				return nil, false, nil
+			}
+			return &network.PhoneKakel{All: all, Devices: list, NoPIN: !ask}, true, nil
+		}
+		changed := k.All != all || !slices.Equal(k.Devices, list) || k.NoPIN == ask || !ask && k.PIN != nil
+		k.All, k.Devices, k.NoPIN = all, list, !ask
+		if !ask {
+			k.PIN = nil
+		}
+		return k, changed, nil
+	})
+}
+
 // StopPhoneKakel takes the phone id's settings for kakel off, signed with
 // admin: its browsers' keys and its PIN with them. It does what it did before
 // kakel opened in its browser.
@@ -114,6 +151,13 @@ func (m *Member) StopPhoneKakel(ctx context.Context, admin ed25519.PrivateKey, i
 // already, for any hub, is no error when it is the same, and refused when it
 // isn't.
 func (m *Member) AddPhoneBrowser(ctx context.Context, admin ed25519.PrivateKey, id string, b network.PhoneBrowser) error {
+	return m.PairPhoneBrowser(ctx, admin, id, b, "")
+}
+
+// PairPhoneBrowser is AddPhoneBrowser, and makes pin the phone's PIN in the
+// same change of the roster, as a browser that pairs chooses it: so no
+// computer ever holds the key without the PIN. "" leaves the PIN as it is.
+func (m *Member) PairPhoneBrowser(ctx context.Context, admin ed25519.PrivateKey, id string, b network.PhoneBrowser, pin string) error {
 	switch {
 	case len(b.Key) != ed25519.PublicKeySize:
 		return fmt.Errorf("a browser's key is %d bytes, not %d", ed25519.PublicKeySize, len(b.Key))
@@ -121,6 +165,15 @@ func (m *Member) AddPhoneBrowser(ctx context.Context, admin ed25519.PrivateKey, 
 		return fmt.Errorf("a browser's name is 1 to %d bytes, with no control characters", network.MostBrowserName)
 	case b.At <= 0:
 		return errors.New("say when the browser paired")
+	}
+	var hash *network.PhonePIN
+	if pin != "" {
+		if err := CheckPIN(pin); err != nil {
+			return err
+		}
+		// Slow on purpose: made once, not on each try of the version.
+		h := network.HashPIN(id, pin)
+		hash = &h
 	}
 	name := m.phoneCalled(id)
 	add := network.PhoneBrowser{Hub: b.Hub, Key: slices.Clone(b.Key), Browser: b.Browser, At: b.At}
@@ -131,9 +184,17 @@ func (m *Member) AddPhoneBrowser(ctx context.Context, admin ed25519.PrivateKey, 
 		if !slices.ContainsFunc(next.LiveKakelHubs(), func(h network.KakelHub) bool { return h.Addr == b.Hub }) {
 			return nil, false, errors.New("that hub doesn't show kakel on the phones: tick it under Phones reach kakel through")
 		}
+		changed := false
+		// Always a new salt, even for the PIN it had: a new pairing ends the
+		// phone's locks (LockPhone), which name the salt.
+		if hash != nil {
+			h := *hash
+			h.Hash, h.Salt = slices.Clone(hash.Hash), slices.Clone(hash.Salt)
+			k.PIN, k.NoPIN, changed = &h, false, true
+		}
 		if i := slices.IndexFunc(k.Keys, func(x network.PhoneBrowser) bool { return x.Read() && bytes.Equal(x.Key, b.Key) }); i >= 0 {
 			if k.Keys[i].Hub == b.Hub {
-				return k, false, nil
+				return k, changed, nil
 			}
 			return nil, false, fmt.Errorf("%s has that browser's key for another hub already", name)
 		}
@@ -230,40 +291,47 @@ func (m *Member) TickKakelHub(ctx context.Context, admin ed25519.PrivateKey, add
 		return netip.Addr{}, err
 	}
 	var at netip.Addr
-	_, err := m.changeRoster(ctx, admin, nil, func(next *network.Roster) (bool, error) {
-		at = netip.Addr{}
-		rl := slices.IndexFunc(next.Relays, func(x network.Relay) bool { return x.Address == address })
-		if rl < 0 {
-			return false, fmt.Errorf("the roster lists no hub at %s", network.Relay{Address: address}.Where())
-		}
-		i := slices.IndexFunc(next.KakelHubs, func(h network.KakelHub) bool { return h.Read() && h.Hub == address })
-		if i >= 0 {
-			h := &next.KakelHubs[i]
-			at = h.Addr
-			if h.Off == !on {
-				return false, nil
-			}
-			if on && !network.KakelAddrOK(h.Addr) {
-				return false, fmt.Errorf("the hub at %s has an address for kakel this kakel doesn't take: update kakel here", next.Relays[rl].Where())
-			}
-			h.Off = !on
-			return true, nil
-		}
-		if !on {
-			return false, nil
-		}
-		addr, ok := next.NextKakelAddr()
-		if !ok {
-			return false, fmt.Errorf("every address in %s was given to a hub already", network.KakelRange)
-		}
-		at = addr
-		next.KakelHubs = append(next.KakelHubs, network.KakelHub{Hub: address, Addr: addr})
-		return true, nil
+	_, err := m.changeRoster(ctx, admin, nil, func(next *network.Roster) (changed bool, err error) {
+		at, changed, err = tickHub(next, address, on)
+		return changed, err
 	})
 	if err != nil {
 		return netip.Addr{}, err
 	}
 	return at, nil
+}
+
+// tickHub ticks the hub at address in next, a roster being edited, or
+// unticks it, as TickKakelHub says. It returns its address for kakel, and
+// whether next changed.
+func tickHub(next *network.Roster, address string, on bool) (netip.Addr, bool, error) {
+	rl := slices.IndexFunc(next.Relays, func(x network.Relay) bool { return x.Address == address })
+	if rl < 0 {
+		return netip.Addr{}, false, fmt.Errorf("the roster lists no hub at %s", network.Relay{Address: address}.Where())
+	}
+	i := slices.IndexFunc(next.KakelHubs, func(h network.KakelHub) bool { return h.Read() && h.Hub == address })
+	if i >= 0 {
+		// A copy: the roster being edited may share its list with another.
+		next.KakelHubs = slices.Clone(next.KakelHubs)
+		h := &next.KakelHubs[i]
+		if h.Off == !on {
+			return h.Addr, false, nil
+		}
+		if on && !network.KakelAddrOK(h.Addr) {
+			return netip.Addr{}, false, fmt.Errorf("the hub at %s has an address for kakel this kakel doesn't take: update kakel here", next.Relays[rl].Where())
+		}
+		h.Off = !on
+		return h.Addr, true, nil
+	}
+	if !on {
+		return netip.Addr{}, false, nil
+	}
+	addr, ok := next.NextKakelAddr()
+	if !ok {
+		return netip.Addr{}, false, fmt.Errorf("every address in %s was given to a hub already", network.KakelRange)
+	}
+	next.KakelHubs = append(next.KakelHubs, network.KakelHub{Hub: address, Addr: addr})
+	return addr, true, nil
 }
 
 // PhoneKakel is the phone id's settings for kakel as readers take them

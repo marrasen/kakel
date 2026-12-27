@@ -161,7 +161,9 @@ func hubsKakelNews(was, now *network.Roster, say func(kind NewsKind, fill func(n
 	unread := func(r *network.Roster) []network.KakelHub {
 		return slices.DeleteFunc(slices.Clone(r.KakelHubs), network.KakelHub.Read)
 	}
-	other = !sameJSON(unread(was), unread(now))
+	// Entry by entry, not as one JSON: a list that had none is null in JSON,
+	// and one left with none an empty list, which aren't alike (#610).
+	other = !slices.EqualFunc(unread(was), unread(now), func(a, b network.KakelHub) bool { return sameJSON(a, b) })
 	var hubs []string
 	for _, r := range []*network.Roster{was, now} {
 		for _, h := range r.KakelHubs {

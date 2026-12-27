@@ -298,8 +298,9 @@ func TestShotsPhoneFirst(t *testing.T) {
 		Here:    app.NetPhoneLine{Text: "From this Wi-Fi, home can't be reached by its public name. The phone gets a second code, for use at home.", Tone: "unsure"}}
 	// The app knows of the code at home once the phone is added: its step
 	// comes with the first code.
-	steps := []app.NetPhoneStep{{Label: "Programs"}, {Label: "Name"}, {Label: "Code"}, {Label: "Start page"}}
+	steps := []app.NetPhoneStep{{Label: "Computers"}, {Label: "Name"}, {Label: "Code"}, {Label: "Start page"}}
 	add := app.NetPhoneAdd{Seq: 1, Title: "Add a phone", Steps: steps, Relays: []app.NetPhoneRelay{home},
+		Use: &app.NetPhoneUse{Use: app.NetUseNone, PIN: true, Computers: []app.NetPhoneComputer{{ID: "d1", Name: "laptop", Here: true}}},
 		For: &app.NetPhoneFor{Ports: []app.NetPhoneForPort{
 			{Kakel: "d1", Port: "T3 Code", Label: "T3 Code on laptop", Where: "127.0.0.1:3773"},
 			{Kakel: "d2", Port: "SSH", Label: "SSH on cabin", Where: "127.0.0.1:22", SSH: true}}}}
@@ -313,7 +314,7 @@ func TestShotsPhoneFirst(t *testing.T) {
 	show("1-for")
 	add.For.Ports = append(add.For.Ports, app.NetPhoneForPort{Kakel: "d3", Port: "Grafana", Label: "Grafana on desktop", Where: "127.0.0.1:3000"})
 	show("2-a-port-grows-in")
-	add.For, add.At, add.Steps[0].Done = nil, 1, true
+	add.Use, add.For, add.At, add.Steps[0].Done = nil, nil, 1, true
 	show("3-name")
 	add.Step, add.At, add.Name, add.Steps[1].Done = 1, 2, "pixel", true
 	add.Steps = []app.NetPhoneStep{add.Steps[0], add.Steps[1], {Label: "Code", Code: true}, {Label: "At home", Code: true}, {Label: "Start page"}}

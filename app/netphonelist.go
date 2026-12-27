@@ -660,6 +660,7 @@ func (a *app) phoneInOrder(add *phoneAdding) bool {
 // phoneShowCodes goes on from the first step of add to the first code.
 func (a *app) phoneShowCodes(add *phoneAdding) {
 	add.codes = add.codesOf(add.hasCode)
+	add.kakelIn = a.phoneCodesKakel(add)
 	if len(add.codes) > 0 {
 		add.step = 1
 		log.Printf("network: shows the codes of the phone %s", add.name)
@@ -667,15 +668,23 @@ func (a *app) phoneShowCodes(add *phoneAdding) {
 }
 
 // phoneStep goes on from a code of add to the next. After the last, the
-// phone's record says whether its codes have the names.
+// phone's record says whether its codes have the names, and which hubs'
+// addresses for kakel: a code shown again while the phone is added, after a
+// hub was ticked, changes that too.
 func (a *app) phoneStep(add *phoneAdding) {
 	add.step++
+	if add.step > len(add.codes) {
+		a.phonePairStart(add)
+	}
 	m, r := a.net.m, a.net.roster
-	if !add.show || add.step <= len(add.codes) || m == nil || r == nil || a.net.phoneNames[add.phone.ID].Names == r.PhoneNames {
+	if add.step <= len(add.codes) || m == nil || r == nil || !add.show && len(add.again) == 0 {
 		return
 	}
-	names := r.PhoneNames
-	a.netStep(func(context.Context) error { return m.PhoneCodesMade(add.phone.ID, names) }, func(err error) {
+	names, kakel := r.PhoneNames, add.kakelIn
+	if b := a.net.phoneNames[add.phone.ID]; b.Names == names && slices.Equal(b.Kakel, kakel) {
+		return
+	}
+	a.netStep(func(context.Context) error { return m.PhoneCodesMade(add.phone.ID, names, kakel) }, func(err error) {
 		if err != nil {
 			log.Printf("network: note that the codes of the phone %s were shown: %v", add.name, err)
 			return
