@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/marrasen/kakel/internal/netstack"
 	"golang.org/x/crypto/curve25519"
 	"golang.zx2c4.com/wireguard/conn"
 	"golang.zx2c4.com/wireguard/device"
-	"golang.zx2c4.com/wireguard/tun/netstack"
 )
 
 // keyPair is a WireGuard private key and its public key.

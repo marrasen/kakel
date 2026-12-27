@@ -24,10 +24,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/marrasen/kakel/internal/netstack"
 	"golang.zx2c4.com/wireguard/conn"
 	"golang.zx2c4.com/wireguard/device"
 	"golang.zx2c4.com/wireguard/tun"
-	"golang.zx2c4.com/wireguard/tun/netstack"
 )
 
 // Config is a phone's WireGuard config, as the QR code holds it.
