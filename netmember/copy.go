@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"log"
 	"maps"
-	"os"
 	"path/filepath"
 	"slices"
 	"time"
@@ -240,7 +239,7 @@ func (m *Member) BackupSaved() error {
 // says that the recovery sheet was replaced since, so only the old one opens
 // it.
 func (m *Member) LastBackup() (made BackupMade, old, ok bool) {
-	b, err := os.ReadFile(filepath.Join(m.Dir, backupFile))
+	b, err := readShared(filepath.Join(m.Dir, backupFile))
 	if err != nil || json.Unmarshal(b, &made) != nil || made.At.IsZero() {
 		return BackupMade{}, false, false
 	}
@@ -345,7 +344,7 @@ func (m *Member) SayOldSheet() bool {
 		return false
 	}
 	path := filepath.Join(m.Dir, sheetToldFile)
-	if was, err := os.ReadFile(path); err == nil && bytes.Equal(was, b) {
+	if was, err := readShared(path); err == nil && bytes.Equal(was, b) {
 		return false
 	}
 	if err := writeWhole(path, b); err != nil {

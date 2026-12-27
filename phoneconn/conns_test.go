@@ -207,6 +207,66 @@ func TestTheConnectionsAreTriedAsThePageComesBack(t *testing.T) {
 	}
 }
 
+// The hub stops answering, as when it ran on a computer that stopped: the
+// connections it carried may have gone with it, with nothing said. Each is
+// tried, and one that doesn't answer is taken for lost, not kept open until
+// the network says so.
+func TestAConnectionIsTriedAsTheHubStopsAnswering(t *testing.T) {
+	h := newHub(t)
+	key := browserKey(t)
+	newComputer(t, h, "laptop-id", "laptop", key.PublicKey())
+	var cut func()
+	h.reach["laptop-id"] = func(ctx context.Context) (net.Conn, error) {
+		far, err := h.comps["laptop-id"].bring(ctx)
+		if err != nil {
+			return nil, err
+		}
+		near, page := net.Pipe()
+		quiet := make(chan struct{})
+		go func() { _, _ = io.Copy(far, near) }()
+		go func() {
+			b := make([]byte, 32<<10)
+			for {
+				n, err := far.Read(b)
+				select {
+				case <-quiet:
+					// Gone with the hub: dropped, and never closed.
+					continue
+				default:
+				}
+				if err != nil {
+					_ = near.Close()
+					return
+				}
+				if _, err := near.Write(b[:n]); err != nil {
+					return
+				}
+			}
+		}()
+		cut = func() { close(quiet) }
+		h.reach["laptop-id"] = nil
+		return page, nil
+	}
+	h.set(nil, "laptop-id")
+	p := openPage(t, h, Config{Key: key, Asleep: 300 * time.Millisecond, Poll: 200 * time.Millisecond})
+	v := p.awaitKinds(map[string]Kind{"laptop-id": Open})
+	first, _ := of(v, "laptop-id")
+	cut()
+	h.mu.Lock()
+	h.listErr = errors.New("the hub didn't answer")
+	h.mu.Unlock()
+	start := time.Now()
+	p.await(func(v View) string {
+		if c, _ := of(v, "laptop-id"); c.Window == first.Window {
+			return "the connection is still taken for open"
+		}
+		return ""
+	})
+	if took := time.Since(start); took > 3*time.Second {
+		t.Errorf("the connection was taken for lost after %v", took)
+	}
+}
+
 // Out of sight, the page says it shows nothing, so the terminal gets the
 // computer's size back at once; back in sight, it shows what it did.
 func TestOutOfSightTheTerminalGetsItsSizeBack(t *testing.T) {

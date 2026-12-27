@@ -26,6 +26,7 @@ import (
 
 	"golang.zx2c4.com/wireguard/conn"
 	"golang.zx2c4.com/wireguard/device"
+	"golang.zx2c4.com/wireguard/tun"
 	"golang.zx2c4.com/wireguard/tun/netstack"
 )
 
@@ -181,6 +182,16 @@ func Up(text string) (*Phone, error) {
 	if err != nil {
 		return nil, err
 	}
+	dev, err := start(tun, c, ep)
+	if err != nil {
+		return nil, err
+	}
+	return &Phone{Config: c, dev: dev, net: tnet}, nil
+}
+
+// start runs WireGuard on tun with c, its endpoint resolved to ep, and
+// turns it on.
+func start(tun tun.Device, c Config, ep *net.UDPAddr) (*device.Device, error) {
 	dev := device.NewDevice(tun, conn.NewStdNetBind(), device.NewLogger(device.LogLevelError, "wgphone: "))
 	var uapi strings.Builder
 	fmt.Fprintf(&uapi, "private_key=%s\npublic_key=%s\nendpoint=%s\n",
@@ -199,7 +210,7 @@ func Up(text string) (*Phone, error) {
 		dev.Close()
 		return nil, err
 	}
-	return &Phone{Config: c, dev: dev, net: tnet}, nil
+	return dev, nil
 }
 
 // Close turns the tunnel off. Connections through it end.
@@ -234,8 +245,11 @@ func (p *Phone) LookupHost(ctx context.Context, name string) ([]string, error) {
 
 // Handshake is when the last handshake with the relay was, the zero time
 // when none has been.
-func (p *Phone) Handshake() (time.Time, error) {
-	s, err := p.dev.IpcGet()
+func (p *Phone) Handshake() (time.Time, error) { return handshake(p.dev) }
+
+// handshake is when dev's last handshake was, the zero time for none.
+func handshake(dev *device.Device) (time.Time, error) {
+	s, err := dev.IpcGet()
 	if err != nil {
 		return time.Time{}, err
 	}

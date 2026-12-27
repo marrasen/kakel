@@ -28,6 +28,13 @@ const E2ECarryAll = "e2e-carry-all"
 // when a router forwards no port.
 const E2ENoOutside = "e2e-no-outside"
 
+// E2EReleaseKey names the environment variable that gives a relay built
+// for the tests a key of the tests' own to take web clients signed with,
+// in place of kakel's release key: a throwaway, made by the test that
+// starts it, so that a hub shows kakel's page on the phone with a client
+// the test built.
+const E2EReleaseKey = "KAKEL_E2E_RELEASE_KEY"
+
 // E2ENames is the end of the public names the tests give their relays:
 // a probe of home.phones.test goes to 127.0.0.1. No real name ends so.
 const E2ENames = ".phones.test"
@@ -51,6 +58,9 @@ var e2eHole = sync.OnceValue(func() netip.AddrPort {
 })
 
 func init() {
+	if k := os.Getenv(E2EReleaseKey); k != "" {
+		releaseKey = k
+	}
 	probeAt = func(dir, host string, port uint16) (netip.AddrPort, bool) {
 		drop := false
 		if dir == "" {

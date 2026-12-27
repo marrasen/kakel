@@ -621,7 +621,7 @@ func (a *app) nothingShown(win *ownWin, l serve.WindowLayout, sw *machines.Windo
 		return
 	}
 	for _, far := range itemsOf(l.Root, nil) {
-		if open, ok := sw.Serve.OpenNamed(far); !m.failed[far] && (!ok || open.Kind == "Terminal") {
+		if open, ok := sw.Serve.OpenNamed(far); !m.failed[far] && (!ok || open.Kind == serve.OpenTerminal) {
 			// Still to come
 			return
 		}

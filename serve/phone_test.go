@@ -80,7 +80,11 @@ func (g *fakeGate) Ask(phone, hub string, key []byte) (string, PhoneSays, error)
 		return "", PhoneSays{}, &PhoneRefusedError{Says: PhoneSays{Word: PhoneUnpaired}}
 	}
 	if g.refuse != "" {
-		return "", PhoneSays{}, &PhoneRefusedError{Says: PhoneSays{Word: g.refuse, N: 60}}
+		says := PhoneSays{Word: g.refuse}
+		if g.refuse == PhoneWait {
+			says.N, says.Wait = 5, 3
+		}
+		return "", PhoneSays{}, &PhoneRefusedError{Says: says}
 	}
 	if g.pin == "" || g.took[string(key)] {
 		if g.asking != nil {
@@ -428,7 +432,7 @@ func TestAPhonesPINIsPartOfSigningIn(t *testing.T) {
 		_, asked, err := p.dialPhone(t, "pixel-id", "home", browser, "123456")
 		want := PhoneSays{Word: word}
 		if word == PhoneWait {
-			want.N = 60
+			want.N, want.Wait = 5, 3
 		}
 		if !refusedWith(err, want) || len(asked) != 0 {
 			t.Fatalf("%s: %v, asked %v", word, err, asked)
@@ -661,12 +665,12 @@ func TestPhonesSigningInKeepNobodyOut(t *testing.T) {
 
 // ParsePhoneSays reads what String wrote, and nothing else.
 func TestPhoneSaysOnTheWire(t *testing.T) {
-	for _, s := range []PhoneSays{{Word: PhonePIN, N: 3}, {Word: PhoneWait, N: 300}, {Word: PhoneLocked}, {Word: PhoneUnpaired}, {Word: PhonePair}, {Word: PhonePairPIN}, {Word: PhoneFailed}} {
+	for _, s := range []PhoneSays{{Word: PhonePIN, N: 3}, {Word: PhonePIN, N: 5, Wait: 3}, {Word: PhoneWait, N: 4, Wait: 2}, {Word: PhoneWait, N: 4}, {Word: PhoneLocked}, {Word: PhoneUnpaired}, {Word: PhonePair}, {Word: PhonePairPIN}, {Word: PhoneFailed}} {
 		if got, ok := ParsePhoneSays(s.String()); !ok || got != s {
 			t.Errorf("%v read as %v, %v", s, got, ok)
 		}
 	}
-	for _, bad := range []string{"", "pin", "pin -1", "pin 03", "wait x", "locked 1", "failed 1", "pin 3 ", "nope"} {
+	for _, bad := range []string{"", "pin", "pin -1", "pin 03", "wait x", "locked 1", "failed 1", "pin 3 ", "pin 3 0", "pin 3 1 1", "wait 3", "wait 3 x", "nope"} {
 		if got, ok := ParsePhoneSays(bad); ok {
 			t.Errorf("%q read as %v", bad, got)
 		}
@@ -912,5 +916,23 @@ func TestAPhoneMayOnlyWhatItIsLetDo(t *testing.T) {
 	}
 	if _, _, err := w.client.OpenChannel("new@kakel", nil); err == nil || !strings.Contains(err.Error(), phoneOnly) {
 		t.Errorf("a channel serve doesn't know: %v", err)
+	}
+}
+
+// What a refusal says counts its tries and seconds in plain English: one
+// is "1 try", not "1 tries".
+func TestPhoneRefusedSaysOneAndMany(t *testing.T) {
+	for _, c := range []struct {
+		says PhoneSays
+		want string
+	}{
+		{PhoneSays{Word: PhonePIN, N: 1, Wait: 3}, "serve: wrong PIN, 1 try left before the phone is locked: wait 3 seconds for the next"},
+		{PhoneSays{Word: PhonePIN, N: 7}, "serve: wrong PIN, 7 tries left before the phone is locked"},
+		{PhoneSays{Word: PhoneWait, N: 5, Wait: 1}, "serve: wait 1 second after a wrong PIN, 5 tries left before the phone is locked"},
+		{PhoneSays{Word: PhoneWait, N: 1, Wait: 2}, "serve: wait 2 seconds after a wrong PIN, 1 try left before the phone is locked"},
+	} {
+		if got := (&PhoneRefusedError{Says: c.says}).Error(); got != c.want {
+			t.Errorf("%+v says %q, not %q", c.says, got, c.want)
+		}
 	}
 }

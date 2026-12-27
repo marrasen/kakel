@@ -95,15 +95,16 @@ func (s *termScreen) update(st State, u *gunim.UI) {
 	if t.Key != s.key {
 		s.key = t.Key
 		if sh := s.v.shells.Get(t.Key); sh != nil {
-			was := s.t
+			// Asked before the new one is shown: showing it takes the
+			// one before away, and the keyboard with it.
+			if was := s.t; was != nil && u != nil && u.HasFocus(was) {
+				s.focus = true
+			}
 			s.t = &phoneTerm{Term: termview.New(sh, s.keymap), s: s}
 			s.t.TextInput = true
 			s.t.SetTextSize(st.TextSize, nil)
 			s.t.SetSizedHere(true, u)
 			s.holds.Show(s.t, geom.Point{}, u)
-			if was != nil && u != nil && u.HasFocus(was) {
-				s.focus = true
-			}
 		}
 	}
 	if s.t != nil && st.TextSize != s.size {

@@ -203,10 +203,14 @@ type ticket struct {
 	ports map[string]uint16
 }
 
+// releaseKey is the key whose signatures on web clients a relay takes:
+// kakel's release key, but in a build for the end-to-end tests (e2e.go).
+var releaseKey = build.ReleaseKey
+
 // NewServer makes a relay answering under secret. It takes the web
 // clients kakel's release key has signed.
 func NewServer(secret string) *Server {
-	key, _ := base64.StdEncoding.DecodeString(build.ReleaseKey)
+	key, _ := base64.StdEncoding.DecodeString(releaseKey)
 	s := &Server{secret: secret, key: key,
 		within: answerWithin, grace: graceFor, back: backWithin,
 		shareJoins: pace{burst: 20, every: 2 * time.Second}, guestJoins: pace{burst: 10, every: 4 * time.Second},

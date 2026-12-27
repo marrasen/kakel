@@ -526,11 +526,11 @@ func TestThePhonesPageAtTheComputersDoor(t *testing.T) {
 		t.Fatal(err)
 	}
 	pt.caughtUp(t)
-	if _, asked, err := pt.dial(t, ""); !pageRefused(err, serve.PhoneSays{Word: serve.PhonePIN, N: 5}) ||
-		!slices.Equal(asked, []serve.PhoneSays{{Word: serve.PhonePIN, N: 5}}) {
+	if _, asked, err := pt.dial(t, ""); !pageRefused(err, serve.PhoneSays{Word: serve.PhonePIN, N: 10}) ||
+		!slices.Equal(asked, []serve.PhoneSays{{Word: serve.PhonePIN, N: 10}}) {
 		t.Fatalf("no PIN given: %v, asked %v", err, asked)
 	}
-	if _, _, err := pt.dial(t, "000000"); !pageRefused(err, serve.PhoneSays{Word: serve.PhonePIN, N: 4}) {
+	if _, _, err := pt.dial(t, "000000"); !pageRefused(err, serve.PhoneSays{Word: serve.PhonePIN, N: 9}) {
 		t.Fatalf("a wrong PIN: %v", err)
 	}
 	w, _, err := pt.dial(t, "123456")
@@ -566,7 +566,7 @@ func TestThePhonesPageAtTheComputersDoor(t *testing.T) {
 		t.Fatal(err)
 	}
 	pt.ends(t, w, "a new PIN", serve.GoingKicked)
-	if _, _, err := pt.dial(t, "123456"); !pageRefused(err, serve.PhoneSays{Word: serve.PhonePIN, N: 4}) {
+	if _, _, err := pt.dial(t, "123456"); !pageRefused(err, serve.PhoneSays{Word: serve.PhonePIN, N: 9}) {
 		t.Fatalf("the old PIN: %v", err)
 	}
 	w, _, err = pt.dial(t, "654321")
@@ -672,8 +672,9 @@ func TestThePhonesPageAtTheComputersDoor(t *testing.T) {
 	}
 }
 
-// Wrong PINs counted by the computer make the phone wait, over its
-// connections: a wait asks for no PIN.
+// Wrong PINs counted by the computer make the phone wait a moment from the
+// fifth, over its connections: the fifth is refused with the wait, and a
+// try in it asks for no PIN and counts nothing.
 func TestThePhonesPageWaitsAfterWrongPINs(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("the relay must run as a normal user")
@@ -683,6 +684,9 @@ func TestThePhonesPageWaitsAfterWrongPINs(t *testing.T) {
 		t.Fatal(err)
 	}
 	pt.caughtUp(t)
+	// The clock stands still, so the wait of three seconds lasts.
+	at := time.Now()
+	t.Cleanup(netmember.SetNow(func() time.Time { return at }))
 	// Side by side, as a page's connections to one computer may be: a
 	// wrong PIN never lets anything in, so nothing is asked of the program.
 	host, err := pt.srv.net.cur.Load().HostSigner()
@@ -700,7 +704,7 @@ func TestThePhonesPageWaitsAfterWrongPINs(t *testing.T) {
 			t.Fatalf("try %d: %v", i, err)
 		}
 	}
-	if _, _, err := pt.dial(t, "000000"); !pageRefused(err, serve.PhoneSays{Word: serve.PhoneWait, N: 60}) {
+	if _, _, err := pt.dial(t, "000000"); !pageRefused(err, serve.PhoneSays{Word: serve.PhonePIN, N: 5, Wait: 3}) {
 		t.Fatalf("the fifth: %v", err)
 	}
 	if _, asked, err := pt.dial(t, "123456"); !pageWaits(err) || len(asked) != 0 {
@@ -709,18 +713,60 @@ func TestThePhonesPageWaitsAfterWrongPINs(t *testing.T) {
 	// Refused in the wait again, a second later: the seconds it says
 	// changed, and the Window Log says it once a minute all the same.
 	g := pt.srv.pageGate()
-	for _, n := range []int{58, 57, 56} {
-		g.refused(pt.phone, pt.hub, &serve.PhoneRefusedError{Says: serve.PhoneSays{Word: serve.PhoneWait, N: n}})
+	for _, n := range []int{3, 2, 1} {
+		g.refused(pt.phone, pt.hub, &serve.PhoneRefusedError{Says: serve.PhoneSays{Word: serve.PhoneWait, N: 5, Wait: n}})
 	}
 	if n := strings.Count(pt.said.String(), "network: refused pixel ("); n != 1 {
 		t.Errorf("a wait said %d times in a minute:\n%s", n, pt.said.String())
 	}
 }
 
-// pageWaits reports whether err says to wait, for a minute at most.
+// pageWaits reports whether err says to wait, three seconds at most, with
+// five tries left.
 func pageWaits(err error) bool {
 	r, ok := errors.AsType[*serve.PhoneRefusedError](err)
-	return ok && r.Says.Word == serve.PhoneWait && r.Says.N > 0 && r.Says.N <= 60
+	return ok && r.Says.Word == serve.PhoneWait && r.Says.Wait > 0 && r.Says.Wait <= 3 && r.Says.N == 5
+}
+
+// The tenth wrong PIN locks the phone, and the lock goes to the hub at once:
+// another computer that syncs has it, with no later sync of this one's.
+func TestAPhoneLockedGoesToTheHubAtOnce(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("the relay must run as a normal user")
+	}
+	pt := newPageTest(t)
+	ctx := t.Context()
+	if err := pt.l.m.SetPhonePIN(ctx, pt.l.admin, pt.phone, "123456"); err != nil {
+		t.Fatal(err)
+	}
+	pt.caughtUp(t)
+	// The clock moves past each wait as the test says.
+	var mu sync.Mutex
+	at := time.Now()
+	t.Cleanup(netmember.SetNow(func() time.Time { mu.Lock(); defer mu.Unlock(); return at }))
+	for i := 1; i <= netmember.PINTriesBeforeLock; i++ {
+		_, _, err := pt.dial(t, "000000")
+		want := serve.PhoneSays{Word: serve.PhonePIN, N: netmember.PINTriesBeforeLock - i}
+		if i > netmember.PINTriesBeforeWait {
+			want.Wait = 3
+		}
+		if i == netmember.PINTriesBeforeLock {
+			want = serve.PhoneSays{Word: serve.PhoneLocked}
+		}
+		if !pageRefused(err, want) {
+			t.Fatalf("wrong PIN %d: %v, not %v", i, err, want)
+		}
+		mu.Lock()
+		at = at.Add(netmember.PINWait)
+		mu.Unlock()
+	}
+	waitAll(t, "the laptop to have the lock", func() bool {
+		if err := pt.l.m.SyncAll(ctx); err != nil {
+			return false
+		}
+		locked, err := pt.l.m.PhoneLocked(pt.phone)
+		return err == nil && locked
+	}, pt.srv)
 }
 
 // wrongPIN signs in with a wrong PIN, from any goroutine, and says why it was
@@ -889,7 +935,7 @@ func TestThePageOutOfSightAsksForThePINAgain(t *testing.T) {
 	// Past them, it is ended by itself, and asked for the PIN as it comes.
 	pt.later(2 * time.Minute)
 	pt.ends(t, w, "the page out of sight for 15 minutes", serve.GoingKicked)
-	if _, asked, err := pt.dial(t, ""); !pageRefused(err, serve.PhoneSays{Word: serve.PhonePIN, N: 5}) || len(asked) != 1 {
+	if _, asked, err := pt.dial(t, ""); !pageRefused(err, serve.PhoneSays{Word: serve.PhonePIN, N: 10}) || len(asked) != 1 {
 		t.Fatalf("back after 16 minutes out of sight: %v, asked %v", err, asked)
 	}
 	if !strings.Contains(pt.said.String(), "out of sight for 15 minutes") {

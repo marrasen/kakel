@@ -319,6 +319,10 @@ const mostClipboardBytes = 64 << 20
 // the encoding does not matter.
 const chanControl = "control@gridterm"
 
+// OpenTerminal is an Open's Kind for a terminal, as kakel's window
+// calls it to the windows and phones it serves.
+const OpenTerminal = "Terminal"
+
 // Open is one thing the window being served has open.
 //
 // Its own type rather than conns.Entry: an entry carries the closures
@@ -340,7 +344,8 @@ type Open struct {
 	// window from before sends neither, or Host alone.
 	HostID string `json:"hostId,omitempty"`
 
-	// Kind, Label and Note are what the panel says about it.
+	// Kind, Label and Note are what the panel says about it. Kind is in
+	// gridterm's words: OpenTerminal for a terminal.
 	Kind  string `json:"kind"`
 	Label string `json:"label"`
 	Note  string `json:"note"`

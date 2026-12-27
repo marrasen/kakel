@@ -49,6 +49,9 @@ type hub struct {
 	comps map[string]*computer
 	// scale is the text size the person asks the browser for, 1 if 0.
 	scale float32
+	// away is how long the page may be out of sight before it hangs up,
+	// a minute if 0.
+	away time.Duration
 }
 
 func (h *hub) Computers(context.Context) ([]phoneconn.Listed, error) {
@@ -101,18 +104,27 @@ type computer struct {
 	srv   *serve.Server
 	door  *serve.PhoneDoor
 	// keys are the browsers it knows, took those that gave the PIN, and
-	// pin the PIN, "" for none; left is how many wrong PINs it takes yet.
-	keys   map[string]bool
-	took   map[string]bool
-	pin    string
-	left   int
-	wait   time.Time
-	secret string
-	choose bool
+	// pin the PIN, "" for none; left is how many wrong PINs it takes yet
+	// before the lock, ten as it starts, and from five left each brings a
+	// wait.
+	keys map[string]bool
+	took map[string]bool
+	pin  string
+	left int
+	wait time.Time
+	// waitFor is how long the wait after a wrong PIN is, 3 s if 0.
+	waitFor time.Duration
+	secret  string
+	choose  bool
 	// fail has the next pairing fail, as the computer couldn't save it.
 	fail bool
 	// slow holds each connection back that long before it is answered.
 	slow time.Duration
+	// stall holds each taking over of a terminal until it is closed, and
+	// then fails it, as kakel there stopped under it; stalled counts those
+	// held.
+	stall   chan struct{}
+	stalled int
 }
 
 // newComputer serves a computer named name, with terminals titled titles.
@@ -123,7 +135,7 @@ func (h *hub) newComputer(t *testing.T, id, name string, titles ...string) *comp
 		t.Fatal(err)
 	}
 	c := &computer{t: t, id: id, host: host, name: name, progs: map[string]*sessiontest.Echo{},
-		keys: map[string]bool{}, took: map[string]bool{}, left: 5}
+		keys: map[string]bool{}, took: map[string]bool{}, left: 10}
 	for _, title := range titles {
 		c.add(title, "")
 	}
@@ -139,7 +151,7 @@ func (h *hub) newComputer(t *testing.T, id, name string, titles ...string) *comp
 // none.
 func (c *computer) add(title, phone string) serve.Open {
 	c.n++
-	o := serve.Open{ID: fmt.Sprintf("p%d", c.n), Host: "Local", Kind: "terminal", Label: title, Shell: true, State: "opened", Phone: phone}
+	o := serve.Open{ID: fmt.Sprintf("p%d", c.n), Host: "Local", Kind: serve.OpenTerminal, Label: title, Shell: true, State: "opened", Phone: phone}
 	c.open = append(c.open, o)
 	c.progs[o.ID] = sessiontest.NewEcho("this is "+title+" on "+c.name+"\r\n", "$ ")
 	return o
@@ -161,6 +173,13 @@ func (c *computer) start() {
 		p := c.progs[want.ID]
 		if p == nil {
 			return nil, errors.New("no such terminal")
+		}
+		if st := c.stall; st != nil {
+			c.stalled++
+			c.mu.Unlock()
+			<-st
+			c.mu.Lock()
+			return nil, errors.New("kakel there stopped")
 		}
 		// Taken over at the size asked, as kakel's own computer does.
 		_ = p.Resize(cols, rows)
@@ -262,34 +281,47 @@ func (c *computer) Ask(phone, hub string, key []byte) (string, serve.PhoneSays, 
 	case c.left == 0:
 		return "", serve.PhoneSays{}, &serve.PhoneRefusedError{Says: serve.PhoneSays{Word: serve.PhoneLocked}}
 	case time.Now().Before(c.wait):
-		return "", serve.PhoneSays{}, &serve.PhoneRefusedError{Says: serve.PhoneSays{Word: serve.PhoneWait, N: int(time.Until(c.wait).Seconds()) + 1}}
+		return "", serve.PhoneSays{}, &serve.PhoneRefusedError{Says: c.waits()}
 	case c.pin == "" || c.took[string(key)]:
 		return "pixel", serve.PhoneSays{}, nil
 	}
 	return "pixel", serve.PhoneSays{Word: serve.PhonePIN, N: c.left}, nil
 }
 
-// PIN implements serve.PhoneGate: after two wrong PINs it has the phone
-// wait, after four it locks.
+// waits is the wait on now. c.mu is held.
+func (c *computer) waits() serve.PhoneSays {
+	return serve.PhoneSays{Word: serve.PhoneWait, N: c.left, Wait: int((time.Until(c.wait) + time.Second - 1) / time.Second)}
+}
+
+// PIN implements serve.PhoneGate, as kakel counts: from five tries left
+// before the lock each wrong PIN brings a wait, and in it no PIN is tried;
+// the tenth locks.
 func (c *computer) PIN(phone, hub string, key []byte, pin string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	switch {
+	case time.Now().Before(c.wait):
+		return &serve.PhoneRefusedError{Says: c.waits()}
 	case pin == c.pin:
 		c.took[string(key)] = true
 		return nil
 	case pin != "":
 		c.left--
 	}
+	says := serve.PhoneSays{Word: serve.PhonePIN, N: c.left}
 	switch {
-	case c.left <= 1:
+	case c.left <= 0:
 		c.left = 0
 		return &serve.PhoneRefusedError{Says: serve.PhoneSays{Word: serve.PhoneLocked}}
-	case c.left == 3 && pin != "":
-		c.wait = time.Now().Add(3 * time.Second)
-		return &serve.PhoneRefusedError{Says: serve.PhoneSays{Word: serve.PhoneWait, N: 3}}
+	case c.left <= 5 && pin != "":
+		wait := c.waitFor
+		if wait == 0 {
+			wait = 3 * time.Second
+		}
+		c.wait = time.Now().Add(wait)
+		says.Wait = int((wait + time.Second - 1) / time.Second)
 	}
-	return &serve.PhoneRefusedError{Says: serve.PhoneSays{Word: serve.PhonePIN, N: c.left}}
+	return &serve.PhoneRefusedError{Says: says}
 }
 
 // Pairing implements serve.PhonePairer.
@@ -382,7 +414,7 @@ func (h *hub) open(t *testing.T, key ssh.Signer, dark bool, secret string, size 
 	th := themeOf(t, dark)
 	p := &phone{t: t, hub: h, key: key, shells: screen.NewShells(), back: make(chan struct{}, 1), done: make(chan struct{}), secrets: make(chan string, 1), name: shotName(t, dark)}
 	conns, err := phoneconn.New(phoneconn.Config{Net: h, Hub: "hub.example", Key: key, Browser: "Firefox",
-		Logf: p.logf, Poll: 200 * time.Millisecond, First: 100 * time.Millisecond, Longest: time.Second})
+		Logf: p.logf, Poll: 200 * time.Millisecond, First: 100 * time.Millisecond, Longest: time.Second, Away: h.away})
 	if err != nil {
 		t.Fatal(err)
 	}

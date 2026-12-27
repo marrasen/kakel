@@ -6,19 +6,29 @@ import (
 	"time"
 )
 
-// Wrong PINs bring a wait, then the lock, each said in the plan's words,
-// and the PIN's screen stays up through the wait as the computer
-// reconnects, though another computer is open.
+// Wrong PINs, each said in the plan's words: the first ones say to try
+// again; from five tries left before the lock each says how many, and brings
+// a wait of a moment, which the pad counts down while its keys rest. A PIN
+// typed in it isn't taken. As it ends the keys come back by themselves, with
+// nothing to press and nothing seen reconnecting, and the PIN's screen
+// stays up all along, though another computer is open. The tenth locks.
 func TestWrongPINsToAWaitAndTheLock(t *testing.T) {
 	eachTheme(t, func(t *testing.T, dark bool) {
 		h := newHub()
 		desk := h.newComputer(t, "desk", "desk", "~/src/kakel")
 		nas := h.newComputer(t, "nas", "nas", "~")
+		// nas in first, with desk off the hub: the list is up as desk asks.
+		// Asked first, the PIN's screen would come up, and stay.
+		h.online("desk", false)
 		p := h.open(t, browserKey(t), dark, "", phoneSize)
 		p.allow("135790", desk)
 		p.allow("", nas)
-		p.conns.Retry("desk")
+		// Three wrong PINs typed at desk already.
+		desk.set(func(c *computer) { c.left = 7 })
 		p.conns.Retry("nas")
+		p.await("nas open", func(st State) bool { n, _ := cardOf(st, "nas"); return n.Open })
+		h.online("desk", true)
+		p.conns.Retry("desk")
 		p.await("desk asking, nas open", func(st State) bool {
 			d, _ := cardOf(st, "desk")
 			n, _ := cardOf(st, "nas")
@@ -31,33 +41,45 @@ func TestWrongPINsToAWaitAndTheLock(t *testing.T) {
 		p.moving("pin", 24)
 		p.await("the PIN's screen", func(st State) bool { return st.Screen == ScreenPIN })
 		p.typePIN("000000")
-		p.await("a wrong PIN", func(st State) bool { return strings.HasPrefix(st.PIN.Says, "Wrong PIN. 4 tries left") })
+		p.await("a wrong PIN", func(st State) bool { return st.PIN.Says == "Wrong PIN. Try again." })
 		p.settle()
 		p.shot("wrong")
 
 		p.typePIN("000000")
-		st := p.await("a wait", func(st State) bool { return strings.HasPrefix(st.PIN.Says, "Too many wrong PINs. Wait") })
-		if st.PIN.Until.IsZero() {
-			t.Error("the wait has no end to count down to")
+		st := p.await("a wait", func(st State) bool { return !st.PIN.Until.IsZero() })
+		if want := "5 tries left before the phone is locked."; st.PIN.Says != want {
+			t.Errorf("in the wait, the page says %q, not %q", st.PIN.Says, want)
+		}
+		if left := time.Until(st.PIN.Until); left <= 0 || left > 3*time.Second {
+			t.Errorf("the wait has %v left", left)
 		}
 		p.moving("wait", 24)
 		p.shot("waiting")
-		// The desk is slow to answer as the wait ends: the PIN typed as it
-		// connects again goes to it all the same.
-		desk.set(func(c *computer) { c.slow = time.Second })
-		p.await("the wait over, desk connecting", func(st State) bool {
+		// Typed in the wait: the keys rest, and nothing goes.
+		p.typePIN("000000")
+		var left int
+		desk.set(func(c *computer) { left = c.left })
+		if left != 5 {
+			t.Errorf("typed in the wait, desk counted a PIN: %d left", left)
+		}
+		p.await("the wait over", func(st State) bool {
 			if st.Screen != ScreenPIN {
 				p.t.Fatalf("the page left the PIN's screen in the wait: %+v", st)
 			}
-			d, _ := cardOf(st, "desk")
-			return st.PIN.Says == "" && st.PIN.Until.IsZero() && d.Says == "Connecting…"
+			if d, _ := cardOf(st, "desk"); d.Says == "Connecting…" {
+				p.t.Fatalf("desk is seen reconnecting as the wait ends: %+v", st)
+			}
+			return st.PIN.Until.IsZero()
 		})
+		st = p.await("the keys back", func(st State) bool { return st.PIN.Says == "Wrong PIN. 5 tries left before the phone is locked." })
 		p.settle()
 		p.shot("waited")
 
+		// On to the last try, and the lock.
+		desk.set(func(c *computer) { c.left, c.waitFor = 2, time.Second })
 		p.typePIN("000000")
-		desk.set(func(c *computer) { c.slow = 0 })
-		p.await("a wrong PIN", func(st State) bool { return strings.HasPrefix(st.PIN.Says, "Wrong PIN. 2 tries left") })
+		p.await("the last try", func(st State) bool { return st.PIN.Says == "1 try left before the phone is locked." })
+		p.await("the wait over", func(st State) bool { return st.PIN.Until.IsZero() })
 		p.typePIN("000000")
 		st = p.await("the lock", func(st State) bool { return strings.HasPrefix(st.PIN.Says, "Too many wrong PINs. Unlock it") })
 		if !st.PIN.Locked || st.Screen != ScreenPIN {
@@ -214,5 +236,95 @@ func TestAPairingNotSaved(t *testing.T) {
 			return d.Open
 		})
 		p.logged(secret)
+	})
+}
+
+// A wrong PIN brings a wait on one computer while another still takes the
+// PIN: each counts the wrong PINs tried at it, and a PIN is tried at one
+// first. The screen says only what became of the PIN typed, naming no
+// computer for a moment's wait, and the keys don't rest, as the next PIN
+// goes to the other: it counts it.
+func TestAWaitOnOneComputerAndTheOtherAsks(t *testing.T) {
+	eachTheme(t, func(t *testing.T, dark bool) {
+		h := newHub()
+		desk := h.newComputer(t, "desk", "desk", "~/src/kakel")
+		nas := h.newComputer(t, "nas", "nas", "~")
+		p := h.open(t, browserKey(t), dark, "", phoneSize)
+		p.allow("135790", desk, nas)
+		// Four wrong PINs typed at desk already, and a long wait for the
+		// test to see it.
+		desk.set(func(c *computer) { c.left, c.waitFor = 6, time.Minute })
+		p.conns.Retry("desk")
+		p.conns.Retry("nas")
+		st := p.await("the PIN's screen", func(st State) bool {
+			d, _ := cardOf(st, "desk")
+			n, _ := cardOf(st, "nas")
+			return st.Screen == ScreenPIN && d.Link == LinkPIN && n.Link == LinkPIN
+		})
+		d, _ := cardOf(st, "desk")
+		n, _ := cardOf(st, "nas")
+		p.settle()
+		p.typePIN("000000")
+		st = p.await("desk waits, nas asks", func(st State) bool {
+			c, _ := cardOf(st, "desk")
+			return st.PIN.Says == "Wrong PIN. Try again." && strings.HasPrefix(c.Says, "Wrong PIN. Try again in")
+		})
+		if strings.Contains(st.PIN.Says, d.Name) || strings.Contains(st.PIN.Says, n.Name) {
+			t.Errorf("for a moment's wait, the page names a computer: %q", st.PIN.Says)
+		}
+		if !st.PIN.Until.IsZero() {
+			t.Errorf("the keys wait until %v, though nas takes the PIN now", st.PIN.Until)
+		}
+		p.settle()
+		p.shot("one-waits")
+
+		p.typePIN("000000")
+		p.await("nas's own wrong PIN", func(st State) bool {
+			var left int
+			nas.set(func(c *computer) { left = c.left })
+			return left == 9 && st.PIN.Says == "Wrong PIN. Try again."
+		})
+		var left int
+		desk.set(func(c *computer) { left = c.left })
+		if left != 5 {
+			t.Errorf("desk counted %d wrong PINs, not the 1 typed before it waited", 6-left)
+		}
+	})
+}
+
+// The PIN's screen, up as the one computer reached asks for the PIN, stays
+// up as another comes in: it doesn't go from under a PIN being typed. Back
+// goes to the list.
+func TestThePINsScreenStaysAsAnotherComesIn(t *testing.T) {
+	eachTheme(t, func(t *testing.T, dark bool) {
+		h := newHub()
+		desk := h.newComputer(t, "desk", "desk", "~/src/kakel")
+		nas := h.newComputer(t, "nas", "nas", "~")
+		h.online("nas", false)
+		p := h.open(t, browserKey(t), dark, "", phoneSize)
+		p.allow("135790", desk)
+		p.allow("", nas)
+		p.conns.Retry("desk")
+		p.await("the PIN's screen", func(st State) bool { return st.Screen == ScreenPIN })
+		p.settle()
+		h.online("nas", true)
+		p.conns.Retry("nas")
+		p.await("nas open", func(st State) bool {
+			if st.Screen != ScreenPIN {
+				p.t.Fatalf("the PIN's screen went as nas came in: %+v", st)
+			}
+			n, _ := cardOf(st, "nas")
+			return n.Open
+		})
+		p.settle()
+		if st := p.state(); st.Screen != ScreenPIN || !st.PIN.Back {
+			t.Fatalf("with nas in, the PIN's screen is %v, Back %v", st.Screen, st.PIN.Back)
+		}
+		p.shot("stays")
+		p.tap("Back")
+		p.moving("back", 24)
+		p.await("the list", func(st State) bool { return st.Screen == ScreenList })
+		p.settle()
+		p.shot("list")
 	})
 }

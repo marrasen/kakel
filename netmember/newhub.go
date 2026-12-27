@@ -13,7 +13,6 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -541,7 +540,7 @@ type moving struct {
 
 func (m *Member) readMoving() (moving, bool) {
 	var mv moving
-	b, err := os.ReadFile(filepath.Join(m.Dir, movingFile))
+	b, err := readShared(filepath.Join(m.Dir, movingFile))
 	if err != nil || json.Unmarshal(b, &mv) != nil {
 		return mv, false
 	}

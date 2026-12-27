@@ -494,10 +494,11 @@ func (m *Member) saveLocked() error {
 // own first, so two kakels on one folder don't mix theirs.
 func WriteWhole(path string, body []byte) error { return writeWhole(path, body) }
 
-// rename is os.Rename, and readFile os.ReadFile; tests make them fail.
+// rename replaces a file, and readFile reads one, neither holding up the
+// other (newfile); tests make them fail.
 var (
-	rename   = os.Rename
-	readFile = os.ReadFile
+	rename   = newfile.RenameOnce
+	readFile = newfile.ReadOnce
 )
 
 // replaceFile puts the file at from in place of the one at to, tried again

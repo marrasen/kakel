@@ -368,9 +368,10 @@ func held(k Kind) bool {
 
 // PIN gives pin, as the person typed it, to the computers that ask for the
 // PIN, once each: first to one, the one the page shows where it asks, and
-// once it is right there, to the others. It is held only for that: it is
-// forgotten once they are signed in to, as it is wrong, or after a minute,
-// and never kept in the browser.
+// once it is right there, to the others, those that wait a moment after a
+// wrong PIN as their wait ends. It is held only for that: it is forgotten
+// once they are signed in to, as it is wrong, or after a minute, and never
+// kept in the browser.
 func (c *Conns) PIN(pin string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -379,15 +380,18 @@ func (c *Conns) PIN(pin string) {
 		return
 	}
 	now := time.Now()
-	var asking []string
+	var asking, waiting []string
 	for _, id := range c.order {
 		m := c.comps[id]
-		if m.state.Kind == AsksPIN || m.state.Kind == Wait && !m.state.Until.After(now) || m.state.Kind == Connecting && m.asks {
+		switch {
+		case m.state.Kind == AsksPIN || m.state.Kind == Wait && !m.state.Until.After(now) || m.state.Kind == Connecting && m.asks:
 			if id == c.want {
 				asking = append([]string{id}, asking...)
 			} else {
 				asking = append(asking, id)
 			}
+		case m.state.Kind == Wait:
+			waiting = append(waiting, id)
 		}
 	}
 	if len(asking) == 0 {
@@ -397,7 +401,7 @@ func (c *Conns) PIN(pin string) {
 	// One connecting takes the PIN as it is asked: a try more would ask
 	// with none.
 	first.pin, first.again = pin, first.state.Kind != Connecting
-	c.pin, c.pinAt, c.pinRest = pin, now, asking[1:]
+	c.pin, c.pinAt, c.pinRest = pin, now, append(asking[1:], waiting...)
 	c.kickLocked()
 }
 
@@ -413,8 +417,12 @@ func (c *Conns) dropPINLocked() {
 // asked for it, and forgets it. c.mu is held.
 func (c *Conns) pinRightLocked() {
 	for _, id := range c.pinRest {
-		if m := c.comps[id]; m != nil && m.state.Kind == AsksPIN {
+		switch m := c.comps[id]; {
+		case m != nil && m.state.Kind == AsksPIN:
 			m.pin, m.again = c.pin, true
+		case m != nil && m.state.Kind == Wait:
+			// Given as its wait ends.
+			m.pin = c.pin
 		}
 	}
 	c.pin, c.pinAt, c.pinRest = "", time.Time{}, nil
@@ -651,10 +659,16 @@ func (c *Conns) dueLocked(m *comp, now time.Time) (time.Time, bool) {
 		c.setLocked(m, State{Kind: Old, Seen: m.listed.Seen})
 		return time.Time{}, false
 	case m.state.Kind == Wait:
-		if m.state.Until.After(now) && !m.again {
+		switch {
+		case m.state.Until.After(now) && !m.again:
 			return m.state.Until, false
+		case m.again || m.pin != "":
+			return now, true
 		}
-		return now, true
+		// The wait is over: the computer asks for the PIN as it did, and
+		// nothing connects until one is typed.
+		c.setLocked(m, State{Kind: AsksPIN, Seen: m.state.Seen, Tries: m.state.Tries, Wrong: m.state.Wrong})
+		return time.Time{}, false
 	case m.state.Kind == Unpaired && m.state.Soon && !m.again:
 		if m.state.Next.After(now) {
 			return m.state.Next, false
@@ -732,6 +746,16 @@ func (c *Conns) ask(ctx context.Context) {
 		}
 		c.hubTries++
 		c.next = now.Add(min(c.wait(c.hubTries), c.cfg.Poll))
+		if c.hubTries == 1 {
+			// The connections are carried through the hub: one that
+			// stopped may have taken them with it, with nothing said,
+			// as when it runs on a computer that stopped. Each is tried.
+			for _, m := range c.comps {
+				if m.w != nil {
+					go c.stillThere(m.w)
+				}
+			}
+		}
 		if c.hub.Answered || c.hub.Err == nil || c.hub.Err.Error() != err.Error() {
 			c.cfg.Logf("kakel's page: the hub's list of computers: %v", err)
 		}
@@ -897,9 +921,15 @@ func (c *Conns) dial(ctx context.Context, cancel context.CancelFunc, m *comp, ge
 			// The others hear of it by the roster: tried again until
 			// they do.
 			for _, o := range c.comps {
-				if o != m && o.state.Kind == Unpaired && !o.state.Wrong {
+				switch {
+				case o == m:
+				case o.state.Kind == Unpaired && !o.state.Wrong:
 					o.tries = 0
 					o.state.Soon, o.state.Next = true, now
+				case o.state.Kind == AsksPIN && c.pairPIN != "" && !o.pairPIN && o.pin == "":
+					// It asked for the PIN before the browser paired:
+					// the one just chosen is the PIN now.
+					o.pairPIN, o.pin, o.again = true, c.pairPIN, true
 				}
 			}
 		} else {
@@ -959,7 +989,13 @@ func (c *Conns) dial(ctx context.Context, cancel context.CancelFunc, m *comp, ge
 				}
 			}
 		case Wait:
-			st.Until = now.Add(time.Duration(r.wait) * time.Second)
+			st.Until, st.Tries = now.Add(time.Duration(r.wait)*time.Second), r.tries
+			st.Wrong = r.counted && t.gave != ""
+			if !r.counted && t.pin {
+				// The PIN typed wasn't tried, as the wait was still on
+				// there: it is given as the wait ends, not lost.
+				m.pin = t.gave
+			}
 		case Unpaired:
 			switch {
 			case t.pairing:

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"encoding/json"
-	"os"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -70,7 +69,7 @@ func waysLocked(dir string) *hubWays {
 		return w
 	}
 	w := &hubWays{}
-	if b, err := os.ReadFile(filepath.Join(dir, waysFile)); err == nil {
+	if b, err := readShared(filepath.Join(dir, waysFile)); err == nil {
 		_ = json.Unmarshal(b, w)
 	}
 	waysBook.by[dir] = w

@@ -6,6 +6,7 @@ import (
 	"log"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/marrasen/gunim"
@@ -198,6 +199,12 @@ type liveTerm struct {
 	// with it, "" while it works.
 	taking bool
 	says   string
+	// on is the connection it was last taken over or opened on, and
+	// failed says taking it over there failed: it is tried again on the
+	// computer's next connection, as when the one it was taken over on
+	// went under it, the computer hanging up to ask the PIN again.
+	on     *serve.Window
+	failed bool
 	// title is what its program last called it, and told says the
 	// computer was told it shows.
 	title string
@@ -402,7 +409,7 @@ func (f *flow) make(now time.Time) {
 			open++
 			card.Open, card.Dot = true, DotOn
 			for _, o := range c.Opens {
-				if o.Kind != "terminal" || o.Window {
+				if o.Kind != serve.OpenTerminal || o.Window {
 					continue
 				}
 				card.Terms = append(card.Terms, Row{ID: o.ID, Title: termTitle(o), End: termEnd(o)})
@@ -448,16 +455,24 @@ func (f *flow) make(now time.Time) {
 		}
 		switch s.Kind {
 		case phoneconn.AsksPIN, phoneconn.Wait, phoneconn.Locked:
+			if !f.askers[c.ID] && s.Kind == phoneconn.AsksPIN && f.term != nil && f.term.comp == c.ID {
+				// The terminal on the screen waits for this PIN, as after
+				// kakel there restarted: it is asked, as if its link was
+				// tapped.
+				f.asked = true
+			}
 			f.askers[c.ID] = true
 		case phoneconn.Connecting:
 		default:
 			delete(f.askers, c.ID)
 		}
-		if s.Kind == phoneconn.AsksPIN && s.Wrong && f.wrong[c.ID] != s.Tries+1 {
-			// A wrong PIN heard of anew: the dots shake once.
+		pinKind := s.Kind == phoneconn.AsksPIN || s.Kind == phoneconn.Wait
+		if pinKind && s.Wrong && f.wrong[c.ID] != s.Tries+1 {
+			// A wrong PIN heard of anew, with a wait or not: the dots
+			// shake once, and not again as the wait ends.
 			f.wrong[c.ID] = s.Tries + 1
 			f.shake++
-		} else if s.Kind != phoneconn.AsksPIN || !s.Wrong {
+		} else if !pinKind || !s.Wrong {
 			delete(f.wrong, c.ID)
 		}
 		cards = append(cards, card)
@@ -542,6 +557,9 @@ func (f *flow) make(now time.Time) {
 		f.st.Screen = ScreenPIN
 	case (asking > 0 || len(f.askers) > 0) && (open == 0 || f.asked):
 		f.st.Screen = ScreenPIN
+		// Up, it stays up as another computer comes in: it doesn't go
+		// from under a PIN being typed. Back goes to the list.
+		f.asked = true
 	case unpaired > 0 && soon == 0 && open == 0 && busy == 0:
 		f.st.Screen = ScreenUnpaired
 		f.st.Unpaired, f.st.UnpairedSays = unpairedTitle, unpairedSays(phone)
@@ -555,37 +573,59 @@ func (f *flow) make(now time.Time) {
 }
 
 // pinSays is what the PIN's screen says of the computers that ask for it:
-// a lock, a wait, a wrong PIN, or nothing. It sets the wait on pin.
+// a lock, what became of the PIN typed, and the tries left before the lock
+// from five. Where all of them wait a moment after a wrong PIN, it sets the
+// wait on pin: the pad counts it down, and rests until it is over. Where one
+// waits and another still takes the PIN, the keys don't rest, and what is
+// typed goes to that one.
 func (f *flow) pinSays(v phoneconn.View, phone string, now time.Time, pin *PIN) string {
-	locked, waiting, asking := 0, time.Time{}, 0
-	tries, wrong := -1, false
+	waiting := time.Time{}
+	var lockers, askers []string
+	// The fewest tries left of those that wait, and of those that ask.
+	waitTries, askTries := -1, -1
+	fewest := func(a, b int) int {
+		if b >= 0 && (a < 0 || b < a) {
+			return b
+		}
+		return a
+	}
+	wrong := false
 	for _, c := range v.Computers {
 		s := c.State
 		switch s.Kind {
 		case phoneconn.Locked:
-			locked++
-		case phoneconn.Wait:
-			if s.Until.After(waiting) {
-				waiting = s.Until
+			lockers = append(lockers, nameOf(c))
+		case phoneconn.Wait, phoneconn.AsksPIN:
+			wrong = wrong || s.Wrong
+			if s.Kind == phoneconn.Wait && s.Until.After(now) {
+				if s.Until.After(waiting) {
+					waiting = s.Until
+				}
+				waitTries = fewest(waitTries, s.Tries)
+				break
 			}
-		case phoneconn.AsksPIN:
-			asking++
-			if s.Wrong && (tries < 0 || s.Tries < tries) {
-				tries, wrong = s.Tries, true
-			}
+			askers = append(askers, nameOf(c))
+			askTries = fewest(askTries, s.Tries)
 		}
 	}
 	switch {
-	case asking == 0 && waiting.After(now):
+	case len(askers) == 0 && waiting.After(now):
 		pin.Until = waiting
-		return waitSays(phone, waiting.Sub(now))
-	case asking == 0 && locked > 0:
+		return triesLeft(waitTries)
+	case len(askers) == 0 && len(lockers) > 0:
 		pin.Locked = true
 		return lockedSays(phone)
-	case wrong:
-		return wrongPIN(tries)
 	}
-	return ""
+	says := triesLeft(askTries)
+	if wrong {
+		says = wrongPIN(askTries)
+	}
+	if len(lockers) > 0 {
+		// Locked at some, which the others haven't heard of yet: the PIN
+		// still goes to those.
+		says = strings.TrimSpace(says + " " + othersTake(lockers, askers))
+	}
+	return says
 }
 
 // The terminal.
@@ -618,7 +658,7 @@ func (f *flow) newTerm(comp string) {
 		return
 	}
 	f.closeTerm()
-	t := &liveTerm{comp: comp, taking: true}
+	t := &liveTerm{comp: comp, taking: true, on: c.Window}
 	f.term = t
 	f.conns.Want(comp)
 	f.gen++
@@ -651,7 +691,7 @@ func (f *flow) size() (cols, rows int) { return screen.Cols, screen.Rows }
 // attach takes over o on w, for the terminal open.
 func (f *flow) attach(w *serve.Window, o serve.Open) {
 	t := f.term
-	t.taking, t.says = true, ""
+	t.taking, t.says, t.on, t.failed = true, "", w, false
 	f.gen++
 	gen := f.gen
 	cols, rows := f.size()
@@ -673,6 +713,7 @@ func (f *flow) took(t *liveTerm, gen int, sess session.Session, err error, faile
 	if err != nil {
 		f.cfg.Logf("kakel's page: computer %s…: %s: %v", network.IDPrefix(t.comp), failed, err)
 		t.says = failed + ": " + serve.Line(err.Error())
+		t.failed = failed == termNotTaken
 		return
 	}
 	t.sess = sess
@@ -745,7 +786,18 @@ func (f *flow) tendTerm() {
 			f.conns.Keep(t.comp, o)
 		}
 	}
-	if t.sess == nil && !t.taking && t.says == termLost && ok && c.State.Kind == phoneconn.Open {
+	if t.sess != nil && (!ok || c.Window == nil || c.Window != t.on) {
+		// Its connection is gone, though the session hasn't ended by
+		// itself yet, as one carried through a hub that stopped may not
+		// for a while: the keys would go nowhere. Lost, and taken over
+		// again once the computer is reached; the session's own end, when
+		// it comes, is the one before.
+		_ = t.sess.Close()
+		t.sess, t.says = nil, termLost
+		f.gen++
+	}
+	again := t.says == termLost || t.failed && c.Window != t.on
+	if t.sess == nil && !t.taking && again && ok && c.State.Kind == phoneconn.Open {
 		if o, ok := f.conns.Kept(t.comp); ok {
 			t.open = o
 			f.attach(c.Window, o)
@@ -765,6 +817,11 @@ func (f *flow) tendTerm() {
 		title = "Terminal"
 	}
 	says := t.says
+	if t.failed && (!ok || c.State.Kind != phoneconn.Open || c.Window != t.on) {
+		// Its connection went as it was taken over: lost, and taken over
+		// again once the computer is reached.
+		says = termLost
+	}
 	switch {
 	case t.taking && t.key == "":
 		says = termOpening

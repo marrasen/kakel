@@ -214,6 +214,9 @@ type pageDoor struct {
 	after   func(d time.Duration, f func())
 	// ending ends what the checks no longer let in: follow, or a test's.
 	ending func()
+	// spread sends what this computer just wrote to the hubs: a lock, so
+	// every computer has it now, not at some later sync. Nil for none.
+	spread func()
 }
 
 func (g *pageDoor) clock() pageStamp {
@@ -466,16 +469,21 @@ func (g *pageDoor) gateAsk(phone, hub string, key []byte) (pageAsk, error) {
 	return out, nil
 }
 
-// pinSays is what st, not right, says to the browser: locked, a wait, or the
-// tries left.
+// pinSays is what st, not right, says to the browser: locked, or the tries
+// left before the lock, with the wait there is. A wait after a PIN tried now
+// goes with the PIN refused; one a PIN wasn't tried in is a wait.
 func pinSays(st netmember.PINTry) serve.PhoneSays {
-	switch {
-	case st.Locked:
+	if st.Locked {
 		return serve.PhoneSays{Word: serve.PhoneLocked}
-	case st.Wait > 0:
-		return serve.PhoneSays{Word: serve.PhoneWait, N: int((st.Wait + time.Second - 1) / time.Second)}
 	}
-	return serve.PhoneSays{Word: serve.PhonePIN, N: st.Left}
+	says := serve.PhoneSays{Word: serve.PhonePIN, N: st.Left}
+	if st.Wait > 0 {
+		says.Wait = int((st.Wait + time.Second - 1) / time.Second)
+		if !st.Tried {
+			says.Word = serve.PhoneWait
+		}
+	}
+	return says
 }
 
 // Ask is serve.PhoneGate's.
@@ -512,8 +520,12 @@ func (g *pageDoor) PIN(phone, hub string, key []byte, pin string) error {
 			phoneCalled(m, phone), a.browser, hubWhere(m, hub), says)
 	}
 	if st.Locked {
-		// A lock ends what is open of the phone at once.
+		// A lock ends what is open of the phone at once, and goes to the
+		// other computers: till they have it, each takes the PIN still.
 		go g.follow()
+		if g.spread != nil {
+			g.spread()
+		}
 	}
 	return &serve.PhoneRefusedError{Says: says}
 }
@@ -739,6 +751,7 @@ func (a *app) pageGate() *pageDoor {
 	a.net.pageOnce.Do(func() {
 		a.net.page.member = a.net.cur.Load
 		a.net.page.on = a.net.phones.isOn
+		a.net.page.spread = func() { go func() { a.events <- a.netKickAll }() }
 	})
 	return &a.net.page
 }

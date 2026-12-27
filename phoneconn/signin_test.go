@@ -87,6 +87,71 @@ func TestThePINIsAskedForAndGivenOnce(t *testing.T) {
 	}
 }
 
+// A computer that waits a moment after a wrong PIN says so with the tries
+// left, and as the wait ends asks for the PIN again by itself, with nothing
+// connected to hear it. A PIN it refuses untried, as the wait is still on
+// there, isn't lost: it is given as the wait ends.
+func TestAWaitAfterAWrongPIN(t *testing.T) {
+	h := newHub(t)
+	key := browserKey(t)
+	laptop := newComputer(t, h, "laptop-id", "laptop", key.PublicKey())
+	laptop.gate.set(func(g *gate) { g.pin, g.wait = "2468", time.Second })
+	h.set(nil, "laptop-id")
+	p := openPage(t, h, Config{Key: key})
+	p.awaitKinds(map[string]Kind{"laptop-id": AsksPIN})
+	p.PIN("1111")
+	v := p.awaitKinds(map[string]Kind{"laptop-id": Wait})
+	if c, _ := of(v, "laptop-id"); c.State.Tries != 4 || !c.State.Wrong || c.State.Seconds(time.Now()) != 1 {
+		t.Errorf("waiting, the laptop is %+v", c.State)
+	}
+	_, before := h.counts()
+	v = p.awaitKinds(map[string]Kind{"laptop-id": AsksPIN})
+	if c, _ := of(v, "laptop-id"); c.State.Tries != 4 || !c.State.Wrong {
+		t.Errorf("after the wait, the laptop is %+v", c.State)
+	}
+	if _, after := h.counts(); after["laptop-id"] != before["laptop-id"] {
+		t.Errorf("the laptop was connected to %d times as its wait ended", after["laptop-id"]-before["laptop-id"])
+	}
+
+	// The page's clock and the laptop's differ: it still waits.
+	laptop.gate.set(func(g *gate) { g.until = time.Now().Add(time.Second) })
+	p.PIN("2468")
+	v = p.awaitKinds(map[string]Kind{"laptop-id": Wait})
+	if c, _ := of(v, "laptop-id"); c.State.Wrong || c.State.Tries != 4 {
+		t.Errorf("refused untried, the laptop is %+v", c.State)
+	}
+	p.awaitKinds(map[string]Kind{"laptop-id": Open})
+	if got := typed(laptop); !slices.Equal(got, []string{"1111", "2468"}) {
+		t.Errorf("the laptop was given %q", got)
+	}
+}
+
+// A right PIN goes on to a computer that waits after a wrong one, as its
+// wait ends: it isn't asked for again.
+func TestARightPINReachesAComputerThatWaits(t *testing.T) {
+	h := newHub(t)
+	key := browserKey(t)
+	laptop := newComputer(t, h, "laptop-id", "laptop", key.PublicKey())
+	nas := newComputer(t, h, "nas-id", "nas", key.PublicKey())
+	for _, c := range []*computer{laptop, nas} {
+		c.gate.set(func(g *gate) { g.pin, g.wait = "2468", 2*time.Second })
+	}
+	h.set(nil, "laptop-id", "nas-id")
+	p := openPage(t, h, Config{Key: key})
+	p.awaitKinds(map[string]Kind{"laptop-id": AsksPIN, "nas-id": AsksPIN})
+	p.Want("laptop-id")
+	p.PIN("1111")
+	p.awaitKinds(map[string]Kind{"laptop-id": Wait, "nas-id": AsksPIN})
+	p.PIN("2468")
+	p.awaitKinds(map[string]Kind{"laptop-id": Open, "nas-id": Open})
+	if got := typed(laptop); !slices.Equal(got, []string{"1111", "2468"}) {
+		t.Errorf("the laptop was given %q", got)
+	}
+	if got := typed(nas); !slices.Equal(got, []string{"2468"}) {
+		t.Errorf("the nas was given %q", got)
+	}
+}
+
 // Too many wrong PINs lock the phone out: the computer says so, and is not
 // tried again by itself.
 func TestALockedPhone(t *testing.T) {
@@ -246,12 +311,13 @@ func TestSentAwayItIsAskedWhy(t *testing.T) {
 // What each word of a refusal is.
 func TestTheRefusalsWords(t *testing.T) {
 	for says, want := range map[serve.PhoneSays]refusal{
-		{Word: serve.PhonePIN, N: 3}:   {kind: AsksPIN, tries: 3},
-		{Word: serve.PhoneWait, N: 60}: {kind: Wait, wait: 60},
-		{Word: serve.PhoneLocked}:      {kind: Locked},
-		{Word: serve.PhoneUnpaired}:    {kind: Unpaired},
-		{Word: serve.PhonePair}:        {kind: Unpaired},
-		{Word: serve.PhonePairPIN}:     {kind: ChoosePIN},
+		{Word: serve.PhonePIN, N: 7}:           {kind: AsksPIN, tries: 7},
+		{Word: serve.PhonePIN, N: 5, Wait: 3}:  {kind: Wait, tries: 5, wait: 3, counted: true},
+		{Word: serve.PhoneWait, N: 4, Wait: 2}: {kind: Wait, tries: 4, wait: 2},
+		{Word: serve.PhoneLocked}:              {kind: Locked},
+		{Word: serve.PhoneUnpaired}:            {kind: Unpaired},
+		{Word: serve.PhonePair}:                {kind: Unpaired},
+		{Word: serve.PhonePairPIN}:             {kind: ChoosePIN},
 	} {
 		got, ok := refusedBy(&serve.PhoneRefusedError{Says: says})
 		if !ok || got != want {
@@ -315,6 +381,29 @@ func TestABrowserPairsAndChoosesItsPIN(t *testing.T) {
 	store.mu.Unlock()
 	if l := p.logs.all(); strings.Contains(l, secret) || strings.Contains(l, "135790") {
 		t.Errorf("a secret was logged:\n%s", l)
+	}
+}
+
+// A computer that asked for the PIN before the browser paired at another,
+// as when the codes are shown again for a PIN forgotten, is given the PIN
+// chosen: the person isn't asked for it again a moment later.
+func TestAComputerThatAskedIsGivenThePINChosen(t *testing.T) {
+	h := newHub(t)
+	key := browserKey(t)
+	laptop := newComputer(t, h, "laptop-id", "laptop", browserKey(t).PublicKey())
+	nas := newComputer(t, h, "nas-id", "nas", key.PublicKey())
+	nas.gate.set(func(g *gate) { g.pin = "135790" })
+	secret := "c2VjcmV0c2VjcmV0c2VjcmV0"
+	laptop.pairer.set(secret, true)
+	h.set(nil, "laptop-id", "nas-id")
+	p := openPage(t, h, Config{Key: key, Store: newMemStore(), Browser: "Firefox"})
+	p.awaitKinds(map[string]Kind{"laptop-id": Unpaired, "nas-id": AsksPIN})
+	p.Pair(secret)
+	p.awaitKinds(map[string]Kind{"laptop-id": ChoosePIN, "nas-id": AsksPIN})
+	p.ChoosePIN("135790")
+	p.awaitKinds(map[string]Kind{"laptop-id": Open, "nas-id": Open})
+	if got := typed(nas); !slices.Equal(got, []string{"135790"}) {
+		t.Errorf("the nas was given %q", got)
 	}
 }
 

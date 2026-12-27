@@ -33,7 +33,9 @@ const (
 	// AsksPIN: the computer asks for the PIN. State.Tries and State.Wrong
 	// say more.
 	AsksPIN
-	// Wait: too many wrong PINs. A PIN may be tried again at State.Until.
+	// Wait: a moment after a wrong PIN, from the fifth there. A PIN may be
+	// tried again at State.Until, when it asks for the PIN again by itself.
+	// State.Tries and State.Wrong say more.
 	Wait
 	// Locked: too many wrong PINs, until a laptop or desktop unlocks the
 	// phone.
@@ -109,11 +111,12 @@ type State struct {
 	// Seen is when the hub last had the computer, zero for never since it
 	// started: for Offline, and kept for every other Kind.
 	Seen time.Time
-	// Tries is, for AsksPIN, how many wrong PINs may be tried before a
-	// wait, and -1 where the computer didn't say, as it first asks.
+	// Tries is, for AsksPIN and Wait, how many wrong PINs may be tried
+	// before the phone is locked, and -1 where the computer didn't say, as
+	// it first asks.
 	Tries int
-	// Wrong says, for AsksPIN, that the last PIN given was wrong, and for
-	// Unpaired that the pairing secret given was refused.
+	// Wrong says, for AsksPIN and Wait, that the last PIN given was wrong,
+	// and for Unpaired that the pairing secret given was refused.
 	Wrong bool
 	// Soon says, for Unpaired, that the browser paired at another computer
 	// a moment ago, and this one is tried again until it hears of it.

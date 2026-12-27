@@ -90,10 +90,17 @@ func (v *pageView) update(st State, u *gunim.UI) {
 		if want == v.pin {
 			from = geom.Pt(0, 1)
 		}
+		was := v.shown
 		v.shown = want
 		v.pages.Show(want, from, u)
 		if want == v.pin {
 			v.pin.shown(u)
+		}
+		if was == v.pin && want == v.main && v.term != nil {
+			// The PIN's screen had the keyboard: the terminal it went
+			// down over takes it back, to be typed in on.
+			v.term.focus = true
+			v.term.takeKeys(u)
 		}
 	}
 	u.Invalidate()

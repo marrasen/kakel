@@ -91,6 +91,41 @@ func init() {
 				return nil, nil
 			})
 		}),
+		// atAfter is a promise of where the first part a screen reader
+		// calls name after one it calls first is, in its reading order, as
+		// New terminal under a computer's name: its middle in CSS pixels,
+		// or null where there is none.
+		"atAfter": js.FuncOf(func(_ js.Value, a []js.Value) any {
+			first, name := a[0].String(), a[1].String()
+			return promise(func() (any, error) {
+				tree, err := c.Access(context.Background())
+				if err != nil {
+					return nil, err
+				}
+				seen := false
+				var found *access.Node
+				var walk func(n *access.Node)
+				walk = func(n *access.Node) {
+					if found != nil || n.Bounds.Size().W <= 1 {
+						return
+					}
+					if seen && n.Name == name {
+						found = n
+						return
+					}
+					seen = seen || n.Name == first
+					for _, k := range n.Children {
+						walk(k)
+					}
+				}
+				walk(tree.Root)
+				if found == nil {
+					return nil, nil
+				}
+				at := found.Bounds.Center()
+				return []any{at.X, at.Y}, nil
+			})
+		}),
 		// focused is a promise of the role of the part that has the
 		// keyboard, as a screen reader names it, and its height in CSS
 		// pixels, or of null for none.
@@ -145,6 +180,19 @@ func init() {
 				return tabLists(tree.Root, nil), nil
 			})
 		}),
+		// said is a promise of all a screen reader reads on the page, a
+		// line each, in its order: each part's role, name and value.
+		"said": js.FuncOf(func(js.Value, []js.Value) any {
+			return promise(func() (any, error) {
+				tree, err := c.Access(context.Background())
+				if err != nil {
+					return nil, err
+				}
+				var out []any
+				saidIn(tree.Root, &out)
+				return out, nil
+			})
+		}),
 		// wakes counts the times the page heard that the connection may be
 		// back.
 		"wakes": js.FuncOf(func(js.Value, []js.Value) any { return wakes.Load() }),
@@ -158,6 +206,21 @@ func init() {
 			return []any{size.Cols, size.Rows}
 		}),
 	}))
+}
+
+// saidIn adds what a screen reader reads of n and the parts under it with
+// some room to out, a line each.
+func saidIn(n *access.Node, out *[]any) {
+	if n.Bounds.Size().W > 1 && (n.Name != "" || n.Value != "") {
+		line := n.Role.String() + ": " + n.Name
+		if n.Value != "" {
+			line += " = " + n.Value
+		}
+		*out = append(*out, line)
+	}
+	for _, k := range n.Children {
+		saidIn(k, out)
+	}
 }
 
 // named is the first part under n with a name, and some room.

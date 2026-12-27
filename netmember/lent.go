@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -221,7 +220,7 @@ type LendChoice struct {
 // lent to nobody are not kept.
 func (m *Member) LendChoices() map[string]LendChoice {
 	out := map[string]LendChoice{}
-	raw, err := os.ReadFile(filepath.Join(m.Dir, lendFile))
+	raw, err := readShared(filepath.Join(m.Dir, lendFile))
 	if err != nil {
 		return out
 	}
