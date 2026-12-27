@@ -641,8 +641,12 @@ func (f *flow) newTerm(comp string) {
 	}
 }
 
-// size is the size a terminal is opened at, before the page lays it out.
-func (f *flow) size() (cols, rows int) { return 40, 20 }
+// size is the size a terminal is opened or taken over at, before the
+// page lays it out: the size its screen here starts at. The page tells
+// the computer a new size only when its own screen's changes, so a
+// terminal taken over at any other size would keep it, on a page whose
+// room fits the screen as it starts.
+func (f *flow) size() (cols, rows int) { return screen.Cols, screen.Rows }
 
 // attach takes over o on w, for the terminal open.
 func (f *flow) attach(w *serve.Window, o serve.Open) {
