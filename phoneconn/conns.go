@@ -185,6 +185,9 @@ type comp struct {
 	pin       string
 	pairWrong bool
 	pairPIN   bool
+	// asks says it last refused for the PIN, or a wait: connecting again,
+	// as after a wait, it is given a PIN typed meanwhile.
+	asks bool
 	// showing is what the page shows of it, and wanted when it last
 	// showed it.
 	showing []string
@@ -379,7 +382,7 @@ func (c *Conns) PIN(pin string) {
 	var asking []string
 	for _, id := range c.order {
 		m := c.comps[id]
-		if m.state.Kind == AsksPIN || m.state.Kind == Wait && !m.state.Until.After(now) {
+		if m.state.Kind == AsksPIN || m.state.Kind == Wait && !m.state.Until.After(now) || m.state.Kind == Connecting && m.asks {
 			if id == c.want {
 				asking = append([]string{id}, asking...)
 			} else {
@@ -391,7 +394,9 @@ func (c *Conns) PIN(pin string) {
 		return
 	}
 	first := c.comps[asking[0]]
-	first.pin, first.again = pin, true
+	// One connecting takes the PIN as it is asked: a try more would ask
+	// with none.
+	first.pin, first.again = pin, first.state.Kind != Connecting
 	c.pin, c.pinAt, c.pinRest = pin, now, asking[1:]
 	c.kickLocked()
 }
@@ -900,7 +905,7 @@ func (c *Conns) dial(ctx context.Context, cancel context.CancelFunc, m *comp, ge
 		} else {
 			c.inWithout = true
 		}
-		m.w, m.tries = w, 0
+		m.w, m.tries, m.asks = w, 0, false
 		m.state = State{Kind: Open, Seen: m.listed.Seen}
 		c.keepNameLocked(m.id, w)
 		if c.said[m.id] != "" {
@@ -948,6 +953,9 @@ func (c *Conns) dial(ctx context.Context, cancel context.CancelFunc, m *comp, ge
 					// The PIN chosen a moment ago, as the browser
 					// paired at another computer.
 					m.pairPIN, m.pin, m.again = true, c.pairPIN, true
+				} else if m.pin != "" {
+					// A PIN typed as it connected, after it asked.
+					m.again = true
 				}
 			}
 		case Wait:
@@ -1032,6 +1040,7 @@ func (c *Conns) secretFor(m *comp, a asked, t *tried) string {
 // log is told once for each new why. c.mu is held.
 func (c *Conns) failedLocked(m *comp, st State, why string) {
 	st.Seen = m.listed.Seen
+	m.asks = st.Kind == AsksPIN || st.Kind == Wait
 	if st.Kind.tried() {
 		m.tries++
 		st.Next = time.Now().Add(c.wait(m.tries))

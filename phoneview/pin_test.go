@@ -3,6 +3,7 @@ package phoneview
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 // Wrong PINs bring a wait, then the lock, each said in the plan's words,
@@ -41,16 +42,21 @@ func TestWrongPINsToAWaitAndTheLock(t *testing.T) {
 		}
 		p.moving("wait", 24)
 		p.shot("waiting")
-		p.await("the wait over", func(st State) bool {
+		// The desk is slow to answer as the wait ends: the PIN typed as it
+		// connects again goes to it all the same.
+		desk.set(func(c *computer) { c.slow = time.Second })
+		p.await("the wait over, desk connecting", func(st State) bool {
 			if st.Screen != ScreenPIN {
 				p.t.Fatalf("the page left the PIN's screen in the wait: %+v", st)
 			}
-			return st.PIN.Says == "" && st.PIN.Until.IsZero() && st.Screen == ScreenPIN
+			d, _ := cardOf(st, "desk")
+			return st.PIN.Says == "" && st.PIN.Until.IsZero() && d.Says == "Connecting…"
 		})
 		p.settle()
 		p.shot("waited")
 
 		p.typePIN("000000")
+		desk.set(func(c *computer) { c.slow = 0 })
 		p.await("a wrong PIN", func(st State) bool { return strings.HasPrefix(st.PIN.Says, "Wrong PIN. 2 tries left") })
 		p.typePIN("000000")
 		st = p.await("the lock", func(st State) bool { return strings.HasPrefix(st.PIN.Says, "Too many wrong PINs. Unlock it") })

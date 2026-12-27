@@ -106,6 +106,8 @@ type computer struct {
 	choose bool
 	// fail has the next pairing fail, as the computer couldn't save it.
 	fail bool
+	// slow holds each connection back that long before it is answered.
+	slow time.Duration
 }
 
 // newComputer serves a computer named name, with terminals titled titles.
@@ -193,8 +195,15 @@ func (c *computer) snapshot() serve.Snapshot {
 
 func (c *computer) bring(ctx context.Context) (net.Conn, error) {
 	c.mu.Lock()
-	door := c.door
+	door, slow := c.door, c.slow
 	c.mu.Unlock()
+	if slow > 0 {
+		select {
+		case <-time.After(slow):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, err

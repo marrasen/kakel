@@ -286,6 +286,12 @@ func (f *flow) typed(pin string) {
 		f.conns.ChoosePIN(pin)
 	default:
 		f.checking, f.checkAt = f.kindsOf(phoneconn.AsksPIN, phoneconn.Wait), time.Now()
+		for id := range f.kindsOf(phoneconn.Connecting) {
+			if f.askers[id] {
+				// Connecting again after a wait: given the PIN too.
+				f.checking[id] = true
+			}
+		}
 		f.conns.PIN(pin)
 	}
 }
