@@ -150,7 +150,9 @@ type flow struct {
 	// screen from the list.
 	checking map[string]bool
 	checkAt  time.Time
-	chosen   string
+	// checkWoken says the flow is woken as checkLeast is over.
+	checkWoken bool
+	chosen     string
 	// pairing says the PIN given is one chosen, as the browser pairs.
 	pairing bool
 	asked   bool
@@ -300,11 +302,11 @@ func (f *flow) typed(pin string) {
 			return
 		}
 		f.chosen = ""
-		f.pairing, f.checkAt = true, time.Now()
+		f.pairing, f.checkAt, f.checkWoken = true, time.Now(), false
 		f.checking = f.kindsOf(phoneconn.ChoosePIN)
 		f.conns.ChoosePIN(pin)
 	default:
-		f.checking, f.checkAt = f.kindsOf(phoneconn.AsksPIN, phoneconn.Wait), time.Now()
+		f.checking, f.checkAt, f.checkWoken = f.kindsOf(phoneconn.AsksPIN, phoneconn.Wait), time.Now(), false
 		for id := range f.kindsOf(phoneconn.Connecting) {
 			if f.askers[id] {
 				// Connecting again after a wait: given the PIN too.
@@ -354,6 +356,10 @@ func (f *flow) dropSecret() {
 // checkFor is how long a PIN given is waited on before the screen asks
 // again.
 const checkFor = 30 * time.Second
+
+// checkLeast is how long Checking the PIN… shows at least, so it is
+// read, not a flash.
+const checkLeast = 300 * time.Millisecond
 
 // make makes the state from the connections, at now.
 func (f *flow) make(now time.Time) {
@@ -477,8 +483,14 @@ func (f *flow) make(now time.Time) {
 				waiting = true
 			}
 		}
-		if !waiting && now.Sub(f.checkAt) > 300*time.Millisecond || now.Sub(f.checkAt) > checkFor {
+		switch since := now.Sub(f.checkAt); {
+		case !waiting && since > checkLeast || since > checkFor:
 			f.checking, f.pairing = nil, false
+		case !waiting && !f.checkWoken:
+			// Answered already: the page goes on as Checking has been
+			// seen, not at the next tick.
+			f.checkWoken = true
+			time.AfterFunc(checkLeast-since+time.Millisecond, func() { f.post(func() {}) })
 		}
 	}
 	for id := range f.askers {

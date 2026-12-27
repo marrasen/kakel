@@ -7,6 +7,7 @@ import (
 	"github.com/marrasen/gunim/geom"
 	"github.com/marrasen/gunim/icon"
 	gi "github.com/marrasen/gunim/input"
+	"github.com/marrasen/gunim/paint"
 	"github.com/marrasen/gunim/theme"
 	"github.com/marrasen/gunim/widget"
 )
@@ -137,10 +138,58 @@ func NewKeyRow() *KeyRow {
 	top.Grow(enter, enterWide)
 	all := widget.Column(top, r.more)
 	all.Gap, all.Cross = keyGap, widget.CrossStretch
-	pad := widget.NewPad(widget.NewThemed(all, theme.Make("keys", theme.Set(widget.ButtonPadding, keySide))))
+	pad := widget.NewPad(&unscaled{keys: widget.NewThemed(all, keysTheme(0, 0))})
 	pad.Padding = keyRoom
 	r.fold = widget.NewFold(pad, false)
 	return r
+}
+
+// unscaled keeps the keys' words the size the page was made with: the
+// keys share the page's width, so their words can't grow with the text
+// size the person asks for, as a phone's own keyboard's don't. Larger,
+// Esc and Tab would be cut to an ellipsis.
+type unscaled struct {
+	keys *widget.Themed
+	// size and height are the text's size and a key's height the keys
+	// wear now.
+	size, height float32
+}
+
+// keysTheme is the keys' theme, with text size and key height, or
+// those around them where 0.
+func keysTheme(size, height float32) theme.Theme {
+	sets := []theme.Entry{theme.Set(widget.ButtonPadding, keySide)}
+	if size > 0 {
+		sets = append(sets, theme.Set(theme.TextScale, 1), theme.Set(widget.TextSize, size), theme.Set(widget.ButtonHeight, height))
+	}
+	return theme.Make("keys", sets...)
+}
+
+// Children implements [gunim.Composite].
+func (k *unscaled) Children() []gunim.Node { return []gunim.Node{k.keys} }
+
+// Layout implements [gunim.Node].
+func (k *unscaled) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Children) geom.Size {
+	scale := theme.TextScale.Get(f.Theme)
+	size, height := widget.TextSize.Get(f.Theme), widget.ButtonHeight.Get(f.Theme)
+	if scale > 1 {
+		size, height = size/scale, height/scale
+	} else {
+		size, height = 0, 0
+	}
+	if size != k.size || height != k.height {
+		k.size, k.height = size, height
+		k.keys.Use(keysTheme(size, height))
+	}
+	kid := kids.At(0)
+	s := kid.Layout(c)
+	kid.Place(geom.Point{})
+	return s
+}
+
+// Paint implements [gunim.Node].
+func (k *unscaled) Paint(p *paint.Painter, _ gunim.Frame, _ geom.Size, kids gunim.Children) {
+	kids.At(0).Paint(p)
 }
 
 // Node is the row, to put under the terminal.

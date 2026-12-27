@@ -21,6 +21,7 @@ import (
 	"github.com/marrasen/gunim/geom"
 	"github.com/marrasen/gunim/gunimtest"
 	gi "github.com/marrasen/gunim/input"
+	"github.com/marrasen/gunim/theme"
 
 	"github.com/marrasen/kakel/guestlook"
 	"github.com/marrasen/kakel/guestview"
@@ -44,6 +45,8 @@ type hub struct {
 	mu    sync.Mutex
 	list  []phoneconn.Listed
 	comps map[string]*computer
+	// scale is the text size the person asks the browser for, 1 if 0.
+	scale float32
 }
 
 func (h *hub) Computers(context.Context) ([]phoneconn.Listed, error) {
@@ -378,7 +381,11 @@ func (h *hub) open(t *testing.T, key ssh.Signer, dark bool, secret string, size 
 	}
 	p.conns = conns
 	conns.Sight(true)
-	p.win = gunimtest.NewWith(t, gunim.WindowOptions{Size: size, Theme: guestview.Own(th.Theme, true)})
+	wth := guestview.Own(th.Theme, true)
+	if h.scale != 0 {
+		wth = theme.ScaleText(wth, h.scale)
+	}
+	p.win = gunimtest.NewWith(t, gunim.WindowOptions{Size: size, Theme: wth})
 	p.win.PaintWhenLooked(false)
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {

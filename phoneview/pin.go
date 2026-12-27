@@ -4,6 +4,8 @@ import (
 	"time"
 
 	"github.com/marrasen/gunim"
+	"github.com/marrasen/gunim/geom"
+	"github.com/marrasen/gunim/paint"
 	"github.com/marrasen/gunim/theme"
 	"github.com/marrasen/gunim/widget"
 
@@ -54,12 +56,85 @@ func newPINScreen() *pinScreen {
 		return nil
 	}
 	p.forgotLink = widget.NewFold(p.forgot, true)
-	col := widget.Column(p.title, p.pad, p.says, p.forgotLink, p.forgotFold)
-	col.Gap, col.Cross = pinRoom, widget.CrossCenter
-	col.Align(p.says, widget.CrossStretch)
-	col.Align(p.forgotFold, widget.CrossStretch)
-	p.body = screenOf(p.bar, widget.NewScroll(widget.NewPad(col)))
+	under := widget.Column(p.says, p.forgotLink, p.forgotFold)
+	under.Gap, under.Cross = pinRoom, widget.CrossCenter
+	under.Align(p.says, widget.CrossStretch)
+	under.Align(p.forgotFold, widget.CrossStretch)
+	body := &pinBody{title: p.title, pad: p.pad, under: under}
+	p.body = screenOf(p.bar, &pinRoomOf{body: body, kid: widget.NewScroll(widget.NewPad(body))})
 	return p
+}
+
+// pinRoomOf tells body how much room the screen has under its bar, which
+// the scroller round body doesn't.
+type pinRoomOf struct {
+	body *pinBody
+	kid  gunim.Node
+}
+
+// Children implements [gunim.Composite].
+func (r *pinRoomOf) Children() []gunim.Node { return []gunim.Node{r.kid} }
+
+// Layout implements [gunim.Node].
+func (r *pinRoomOf) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Children) geom.Size {
+	in := widget.Margin.Get(f.Theme)
+	r.body.room = geom.Sz(c.Max.W-in.Left-in.Right, c.Max.H-in.Top-in.Bottom)
+	k := kids.At(0)
+	s := k.Layout(c)
+	k.Place(geom.Point{})
+	return s
+}
+
+// Paint implements [gunim.Node].
+func (r *pinRoomOf) Paint(p *paint.Painter, _ gunim.Frame, _ geom.Size, kids gunim.Children) {
+	kids.At(0).Paint(p)
+}
+
+// pinBody lays out the PIN's screen. Upright, the title, the pad and what
+// is under it go down the middle. Lying down there is no room for that:
+// the words go on the left, and the pad on the right, as tall as the
+// room.
+type pinBody struct {
+	title, pad, under gunim.Node
+	// room is the room on the screen, which a scroller doesn't say.
+	room geom.Size
+}
+
+// Children implements [gunim.Composite].
+func (b *pinBody) Children() []gunim.Node { return []gunim.Node{b.title, b.pad, b.under} }
+
+// Layout implements [gunim.Node].
+func (b *pinBody) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Children) geom.Size {
+	gap := pinRoom.Get(f.Theme)
+	title, pad, under := kids.At(0), kids.At(1), kids.At(2)
+	w := c.Max.W
+	if b.room.W <= b.room.H || b.room.H <= 0 {
+		ts := title.Layout(gunim.Loose(geom.Sz(w, c.Max.H)))
+		ps := pad.Layout(gunim.Loose(geom.Sz(w, c.Max.H)))
+		us := under.Layout(gunim.Constraints{Min: geom.Sz(w, 0), Max: geom.Sz(w, c.Max.H)})
+		title.Place(geom.Pt((w-ts.W)/2, 0))
+		pad.Place(geom.Pt((w-ps.W)/2, ts.H+gap))
+		under.Place(geom.Pt(0, ts.H+gap+ps.H+gap))
+		return c.Constrain(geom.Sz(w, ts.H+gap+ps.H+gap+us.H))
+	}
+	half := (w - gap) / 2
+	ts := title.Layout(gunim.Loose(geom.Sz(half, c.Max.H)))
+	us := under.Layout(gunim.Constraints{Min: geom.Sz(half, 0), Max: geom.Sz(half, c.Max.H)})
+	ps := pad.Layout(gunim.Loose(geom.Sz(half, b.room.H)))
+	words := ts.H + gap + us.H
+	h := max(b.room.H, words, ps.H)
+	top := (h - words) / 2
+	title.Place(geom.Pt((half-ts.W)/2, top))
+	under.Place(geom.Pt(0, top+ts.H+gap))
+	pad.Place(geom.Pt(half+gap+(half-ps.W)/2, (h-ps.H)/2))
+	return c.Constrain(geom.Sz(w, h))
+}
+
+// Paint implements [gunim.Node].
+func (b *pinBody) Paint(p *paint.Painter, _ gunim.Frame, _ geom.Size, kids gunim.Children) {
+	for i := range 3 {
+		kids.At(i).Paint(p)
+	}
 }
 
 // shown has the pad take the keyboard, so a keyboard's digits go to it.
