@@ -120,6 +120,9 @@ func (c cutPhone) leaveNoted(t *testing.T) {
 // them says nothing of Home: they stay noted, and go from both relays as
 // Home comes back.
 func TestPicardWithoutTheAddressesDoesNotMeanTheyAreGone(t *testing.T) {
+	was := phoneSweepAgain
+	phoneSweepAgain = 500 * time.Millisecond
+	t.Cleanup(func() { phoneSweepAgain = was })
 	c := startCutFirst(t, true)
 	a := c.a
 	onPicard := func() int { return c.addrsOn(c.picard, c.picardPin) }
@@ -147,6 +150,13 @@ func TestPicardWithoutTheAddressesDoesNotMeanTheyAreGone(t *testing.T) {
 		t.Errorf("to take back: %+v", n)
 	}
 	a.handle(NetworkPhoneDone{})
+	// A sync that heard Home before the cut may end only now, and have it try
+	// to take them back once more. That try fails, as Home is away still.
+	for _, h := range a.net.relays {
+		h.reached = true
+	}
+	a.phoneForSweep()
+	waitFor(t, a, "no try under way", func() bool { return !a.net.phoneFor.taking })
 	c.proxy.setCut(false)
 	a.netWake()
 	// Asked with this kakel's own key, so seldom: a relay lets one key ask ten
