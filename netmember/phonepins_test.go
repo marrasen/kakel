@@ -3,6 +3,7 @@ package netmember
 import (
 	"crypto/ed25519"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sync"
@@ -419,4 +420,63 @@ func TestAPairedPINStartsEveryComputerAgain(t *testing.T) {
 	if got := try(t, server, p.ID, "975310"); !got.Right {
 		t.Fatalf("the new PIN: %+v", got)
 	}
+}
+
+// A sign-in reads the count while another writes it: on Windows a file being
+// replaced can't be opened for a moment, which is no reason to refuse the
+// phone.
+func TestTheCountIsReadWhileItIsReplaced(t *testing.T) {
+	p := newPINPhone(t)
+	srv := p.server
+	try(t, srv, p.phone, "000000")
+	wasRead := readFile
+	t.Cleanup(func() { readFile = wasRead })
+	busy := 0
+	readFile = func(path string) ([]byte, error) {
+		if filepath.Base(path) == phonePINsFile {
+			if busy++; busy <= 2 {
+				return nil, fs.ErrPermission
+			}
+		}
+		return wasRead(path)
+	}
+	if got, err := srv.PhonePIN(p.phone); err != nil || got.Left != PINTriesBeforeLock-1 {
+		t.Fatalf("while the file was busy: %+v, %v", got, err)
+	}
+	readFile = wasRead
+
+	// And for real, each written while others read.
+	r, err := srv.Roster()
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts, err := srv.readPINs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	for range 3 {
+		wg.Go(func() {
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				if got, err := srv.PhonePIN(p.phone); err != nil || got.Left != PINTriesBeforeLock-1 {
+					t.Errorf("read as it was written: %+v, %v", got, err)
+					return
+				}
+			}
+		})
+	}
+	for range 50 {
+		if err := srv.writePINs(r, counts); err != nil {
+			t.Errorf("written as it was read: %v", err)
+			break
+		}
+	}
+	close(stop)
+	wg.Wait()
 }

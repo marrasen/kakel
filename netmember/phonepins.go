@@ -126,7 +126,7 @@ func (m *Member) pinTurn(id string) chan struct{} {
 // readPINs reads the counts. A file that isn't there is none.
 func (m *Member) readPINs() (map[string]pinCount, error) {
 	path := filepath.Join(m.Dir, phonePINsFile)
-	b, err := os.ReadFile(path)
+	b, err := readShared(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return map[string]pinCount{}, nil
 	}

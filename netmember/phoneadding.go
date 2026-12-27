@@ -65,7 +65,7 @@ func (m *Member) PhonesAdding() ([]AddingPhone, error) {
 
 func (m *Member) readAdding() ([]AddingPhone, error) {
 	path := filepath.Join(m.Dir, phonesAddingFile)
-	b, err := os.ReadFile(path)
+	b, err := readShared(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}

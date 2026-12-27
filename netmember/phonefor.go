@@ -67,7 +67,7 @@ func (m *Member) KeepPhoneFor(n *PhoneForNote) error {
 // look, and is ErrPhoneForDamaged this once.
 func (m *Member) PhoneFor() (*PhoneForNote, error) {
 	path := filepath.Join(m.Dir, phoneForFile)
-	b, err := os.ReadFile(path)
+	b, err := readShared(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}

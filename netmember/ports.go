@@ -7,7 +7,6 @@ import (
 	"io/fs"
 	"log"
 	"net"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -347,7 +346,7 @@ func (c PortChoice) Agreed(p Port) bool {
 func (m *Member) PortChoices() []PortChoice {
 	var out []PortChoice
 	path := filepath.Join(m.Dir, portsFile)
-	raw, err := os.ReadFile(path)
+	raw, err := readShared(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}

@@ -48,6 +48,13 @@ func Rename(from, to string) error {
 	return Again(func() error { return rename(from, to) })
 }
 
+// ReadOnce is ReadShared with one try, and RenameOnce Rename with one: for a
+// package that tries again itself, with a step its tests make fail.
+func ReadOnce(path string) ([]byte, error) { return readOpen(path) }
+
+// RenameOnce is Rename with one try, as ReadOnce.
+func RenameOnce(from, to string) error { return renameOver(from, to) }
+
 // readFile reads a file, and rename replaces one, without holding up or
 // being held up by the other where that can be had (readOpen, renameOver).
 // A test makes them fail as Windows does.
