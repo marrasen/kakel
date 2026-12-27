@@ -927,6 +927,9 @@ func (k *kakel) click(id, what string, m match) node {
 func (k *kakel) reveal(id, what string, m match) node {
 	k.t.Helper()
 	var got node
+	// cut is it as it last stood against an edge of the area it scrolls in,
+	// where the wheel was turned to show the rest of it.
+	var cut node
 	k.await(what+" in sight in window "+id, func() string {
 		nodes, err := k.read(id)
 		if err != nil {
@@ -949,7 +952,15 @@ func (k *kakel) reveal(id, what string, m match) node {
 			}
 			// Its top, where a person clicks it, in sight.
 			top, bottom := n.Bounds.Min.Y, min(n.Bounds.Max.Y, n.Bounds.Min.Y+tall)
-			if view == nil || top >= view.Bounds.Min.Y && bottom <= view.Bounds.Max.Y {
+			seen := view == nil || top >= view.Bounds.Min.Y && bottom <= view.Bounds.Max.Y
+			// The window says only what shows of it: against an edge of the
+			// area, more of it may lie past that edge, unless the area
+			// scrolls no further and leaves it where it was.
+			if seen && view != nil && view.Role == "scroll area" && n.Bounds != cut.Bounds &&
+				(top == view.Bounds.Min.Y || n.Bounds.Max.Y == view.Bounds.Max.Y && bottom == n.Bounds.Max.Y) {
+				seen, cut = false, n
+			}
+			if seen {
 				// And still: where it moves, as a page sliding in, it is
 				// clicked once it stands where it is drawn.
 				if n.Bounds != got.Bounds || n.Name != got.Name {
@@ -961,7 +972,7 @@ func (k *kakel) reveal(id, what string, m match) node {
 			got = node{}
 			// A notch down moves the page up.
 			notches := -1
-			if top < view.Bounds.Min.Y {
+			if top <= view.Bounds.Min.Y {
 				notches = 1
 			}
 			// In the area's left margin, beside what it holds, where the
