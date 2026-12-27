@@ -477,6 +477,7 @@ func (a *app) netStay(ctx context.Context, m *netmember.Member, st *netStayHere)
 			a.netLANNudge()
 			st.since.Store(a.netRefresh(ctx, m, c, 0))
 			a.relayWireGuardAsk(ctx, m, c, st.rl)
+			a.netGivePage(ctx, m, st.rl, client)
 		},
 		Event: func(e relay.NetEvent) {
 			switch e.Event {
@@ -489,6 +490,8 @@ func (a *app) netStay(ctx context.Context, m *netmember.Member, st *netStayHere)
 				c := client()
 				st.since.Store(a.netRefresh(ctx, m, c, st.since.Load()))
 				c.Close()
+				// A roster that ticks the hub to show kakel.
+				a.netGivePage(ctx, m, st.rl, client)
 			case relay.EventRemoved:
 				a.netTakeRemoval(ctx, m, e.Rosters)
 			case relay.EventPhones:

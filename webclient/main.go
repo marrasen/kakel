@@ -81,6 +81,11 @@ func ownTheme(light bool) (look.Themed, error) {
 // showShare shows the window the page's address shares, until the page
 // closes.
 func showShare(ctx context.Context, w *gunim.Window, th look.Themed) error {
+	if phonePage() {
+		// Not a share's page: kakel's own, on a phone, from a hub.
+		opens(w)
+		return showPhone(ctx, w, th)
+	}
 	link, secret, err := opened()
 	k := &kept{id: link.ID, secret: secret}
 	if err != nil {

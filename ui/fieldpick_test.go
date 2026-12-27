@@ -17,7 +17,7 @@ func aTypedField(t *testing.T, cols int, s string) (*Field, *string) {
 	f.SetFocus(true)
 	var clip string
 	f.WriteClipboard = func(text string) { clip = text }
-	f.ReadClipboard = func() string { return clip }
+	f.Paste = func(got func(string)) { got(clip) }
 	typeField(t, f, s)
 	return f, &clip
 }

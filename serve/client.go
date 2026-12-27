@@ -66,6 +66,8 @@ type Window struct {
 	folders map[string][]string
 	// machines are the machines it is connected to.
 	machines []Machine
+	// name is what the other window calls itself, "" where it says none.
+	name string
 	// run is the token it gave for the run it is in.
 	run string
 	// watch says the other window lets this one only watch.
@@ -418,6 +420,15 @@ func (w *Window) Machines() []Machine {
 	return slices.Clone(w.machines)
 }
 
+// Name is what the other window last said it calls itself, as one line:
+// its computer's name in the user's network. "" for one that says none,
+// as one of an older build, and to a client held to some panes.
+func (w *Window) Name() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.name
+}
+
 // Run is the token the other window gave for the run it is in, "" for
 // one of an older build, or before its first list.
 func (w *Window) Run() string {
@@ -590,6 +601,7 @@ func (w *Window) watch() {
 				w.going = snap.Going
 			} else {
 				w.open, w.folders, w.machines, w.run, w.watchOnly = snap.Open, snap.Folders, snap.Machines, snap.Run, snap.Watch
+				w.name = Line(snap.Window)
 				w.waiting, w.whole, w.shared = snap.Waiting, snap.Whole, snap.Shared
 				w.gotList = true
 			}

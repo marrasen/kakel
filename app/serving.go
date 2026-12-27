@@ -987,13 +987,23 @@ func (a *app) showServing() {
 	}
 }
 
+// ownNetName is what this computer is called in the user's network, as a
+// phone's page shows it, and "" outside one. A client held to a share's
+// panes is never told it (serve.Scope).
+func (a *app) ownNetName() string {
+	if a.net.m == nil {
+		return ""
+	}
+	return strings.TrimSpace(a.net.m.Told().DeviceName)
+}
+
 // tellServed tells the windows connected what this one has open, when
 // that has changed. It runs after every change the program publishes.
 func (a *app) tellServed() {
 	if a.serving.server == nil && a.shares.server == nil {
 		return
 	}
-	snap := serve.Snapshot{}
+	snap := serve.Snapshot{Window: a.ownNetName()}
 	if !a.serving.older {
 		snap.Run = a.runToken
 	}
@@ -1045,7 +1055,7 @@ func (a *app) tellServed() {
 		}
 	}
 	a.serving.mu.Lock()
-	same := a.serving.snap.Run == snap.Run && slices.Equal(a.serving.snap.Open, snap.Open) && slices.Equal(a.serving.snap.Machines, snap.Machines) &&
+	same := a.serving.snap.Run == snap.Run && a.serving.snap.Window == snap.Window && slices.Equal(a.serving.snap.Open, snap.Open) && slices.Equal(a.serving.snap.Machines, snap.Machines) &&
 		maps.EqualFunc(a.serving.snap.Folders, snap.Folders, slices.Equal)
 	a.serving.snap = snap
 	a.serving.mu.Unlock()

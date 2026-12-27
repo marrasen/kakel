@@ -79,7 +79,10 @@ func storage(name string, do func(js.Value)) (err error) {
 			err = thrown
 		}
 	}()
-	s := js.Global().Get(name)
+	// Through Reflect.get, which is a call: a browser that blocks the
+	// page's storage throws as it is read, and Go's own Get doesn't catch
+	// that, so the whole client would stop.
+	s := js.Global().Get("Reflect").Call("get", js.Global(), name)
 	if s.IsUndefined() || s.IsNull() {
 		return errors.New("no storage")
 	}

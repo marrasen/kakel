@@ -1089,7 +1089,7 @@ func TestShiftInsertPastesIntoAFormField(t *testing.T) {
 	tf := newTestForm(t)
 	f := tf.form
 	fld := f.Fields()[0]
-	fld.ReadClipboard = func() string { return "margit" }
+	fld.Paste = func(got func(string)) { got("margit") }
 
 	took, err := f.HandleKey(press(input.KeyInsert, input.ModShift))
 	if err != nil {

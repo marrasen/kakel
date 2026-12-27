@@ -1,0 +1,82 @@
+package phoneconn
+
+import (
+	"errors"
+	"fmt"
+
+	"github.com/marrasen/kakel/serve"
+)
+
+// Signing in to a computer (review/phone-kakel-plan.md, "What passes between
+// the page, the hub and a computer"): the browser's key, and then, where the
+// computer wants it, one secret, the PIN or the pairing secret. The computer
+// says which, and why it refused one, in serve's words (serve.PhoneSays).
+// This file is the one place that reads them.
+//
+// A sign-in isn't held open while the person types: the computer has only a
+// few places for sign-ins part way through, and each times out. So the page
+// answers the PIN with "" first, which tries none and is refused with the
+// tries left. It asks the person, and signs in again with what they typed.
+
+// asked is what a computer asked for after the browser's key.
+type asked struct {
+	// pair asks for the pairing secret, and else the PIN, with tries
+	// wrong PINs left before a wait.
+	pair  bool
+	tries int
+}
+
+// refusal is what a computer said as it refused the sign-in.
+type refusal struct {
+	kind Kind
+	// tries is, for AsksPIN, how many wrong PINs are left; wait is, for
+	// Wait, the seconds until a PIN may be tried.
+	tries, wait int
+	// wrong says the secret given was wrong: a PIN, or the pairing secret.
+	wrong bool
+}
+
+// errNoSecret ends a sign-in where the computer asks for the pairing
+// secret and the page has none: nothing is tried.
+var errNoSecret = errors.New("the page has no pairing secret to give")
+
+// signIn has cfg answer what the computer asks for after the key with give,
+// which is the secret to give, "" for none. No PIN answers "", which tries
+// none; no pairing secret answers nothing, and the sign-in fails.
+func signIn(cfg *serve.DialConfig, give func(asked) string) {
+	cfg.Phone = func(ask serve.PhoneSays) (string, error) {
+		switch ask.Word {
+		case serve.PhonePIN:
+			return give(asked{tries: ask.N}), nil
+		case serve.PhonePair:
+			if s := give(asked{pair: true}); s != "" {
+				return s, nil
+			}
+			return "", errNoSecret
+		}
+		return "", fmt.Errorf("it asks for %q, which this page doesn't know", ask.Word)
+	}
+}
+
+// refusedBy is what the computer said as it refused the sign-in that failed
+// with err, false where it said nothing: the failure is then the
+// connection's.
+func refusedBy(err error) (refusal, bool) {
+	if r, ok := errors.AsType[*serve.PhoneRefusedError](err); ok {
+		switch r.Says.Word {
+		case serve.PhonePIN:
+			return refusal{kind: AsksPIN, tries: r.Says.N}, true
+		case serve.PhoneWait:
+			return refusal{kind: Wait, wait: r.Says.N}, true
+		case serve.PhoneLocked:
+			return refusal{kind: Locked}, true
+		case serve.PhonePair:
+			return refusal{kind: Unpaired, wrong: true}, true
+		}
+		return refusal{kind: Unpaired}, true
+	}
+	if _, ok := errors.AsType[*serve.GoneError](err); ok {
+		return refusal{kind: NotAllowed}, true
+	}
+	return refusal{}, false
+}

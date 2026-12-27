@@ -298,6 +298,12 @@ type netHere struct {
 	// syncing holds a *sync.Mutex for each relay, by address: one sync with
 	// it at a time waits for mu, however much it says has changed.
 	syncing sync.Map
+	// pageGiven holds, by hub address and bundle hash, each web client this
+	// kakel gave a hub for kakel's page, or is giving it (netGivePage), and
+	// pageBundle is the client and the kakel version it is of, nil for this
+	// build's: a test's own.
+	pageGiven  sync.Map
+	pageBundle func() (zipped, sig []byte, version string, ok bool)
 	// follows says that a hub found starting is followed (netHubStarts), and
 	// followEvery is hubStartedEvery as this kakel took the network: a search
 	// goes on for a moment after the network was left.

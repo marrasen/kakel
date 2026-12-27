@@ -48,8 +48,11 @@ type Field struct {
 	// OnChange is called after every change to the text.
 	OnChange func(string)
 
-	// ReadClipboard backs the paste shortcut. A nil one disables it.
-	ReadClipboard func() string
+	// Paste backs the paste shortcut: it hands got the clipboard's text,
+	// at once, or later where the program can't read the clipboard and
+	// the user pastes into a field of its own first, as gunim's UI.Paste
+	// does on a page served without HTTPS. A nil one disables it.
+	Paste func(got func(text string))
 
 	// WriteClipboard backs copy and cut. A nil one disables them.
 	WriteClipboard func(string)
@@ -555,19 +558,20 @@ func (f *Field) cut(from, to int) {
 // handled it, so the window's own paste binding still runs rather than
 // the key doing nothing at all.
 func (f *Field) paste() bool {
-	if f.ReadClipboard == nil {
+	if f.Paste == nil {
 		return false
 	}
-	s := f.ReadClipboard()
-	if i := strings.IndexAny(s, "\r\n"); i >= 0 {
-		s = s[:i]
-	}
-	if s == "" {
-		// Nothing to paste, so the selection stays: replacing it with
-		// nothing is text the user cannot get back.
-		return true
-	}
-	f.insert(s)
+	f.Paste(func(s string) {
+		if i := strings.IndexAny(s, "\r\n"); i >= 0 {
+			s = s[:i]
+		}
+		if s == "" {
+			// Nothing to paste, so the selection stays: replacing it
+			// with nothing is text the user cannot get back.
+			return
+		}
+		f.insert(s)
+	})
 	return true
 }
 

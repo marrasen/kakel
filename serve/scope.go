@@ -245,7 +245,9 @@ func (s *Server) SetScope(c *Client, sc *Scope) bool {
 // its scope, none of the window's machines or folders, and whether it
 // only watches.
 func (sc *Scope) filtered(snap Snapshot) Snapshot {
-	out := Snapshot{Window: snap.Window, Run: snap.Run, Going: snap.Going, Watch: !sc.Type}
+	// What the window calls itself is the network's business: a guest
+	// is told the share's name.
+	out := Snapshot{Run: snap.Run, Going: snap.Going, Watch: !sc.Type}
 	for _, o := range snap.Open {
 		if sc.has(o.ID) {
 			// What this window knows the machine by is its own business:
