@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"errors"
 	"maps"
 	"net"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/marrasen/kakel/e2e/wgphone"
 	"github.com/marrasen/kakel/internal/testhome"
+	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/serve"
 )
@@ -251,6 +253,19 @@ func TestPairAPhonesBrowser(t *testing.T) {
 	if pair.wrongs != before || len(pt.keys(t)) != 0 {
 		t.Fatalf("a PIN missing was counted (%d, %d) or paired %v", before, pair.wrongs, pt.keys(t))
 	}
+	// The roster can't be changed: refused as failed, not counted, and
+	// said on the step.
+	sign := pair.sign
+	pair.sign = func(context.Context, network.PhoneBrowser, string) error { return errors.New("the hub didn't answer") }
+	before = pair.wrongs
+	if _, err := pt.dial(t, newBrowser(t), pairing(pt.secret(), "123456", "Firefox")); refusedWord(err) != serve.PhoneFailed {
+		t.Fatalf("a browser that couldn't be saved: %v", err)
+	}
+	pair.sign = sign
+	waitFor(t, a, "the failure said", func() bool { return a.st.Network.PhoneAdd.Pair.Failed == "the hub didn't answer" })
+	if pair.wrongs != before || len(pt.keys(t)) != 0 {
+		t.Fatal("a browser that couldn't be saved was counted, or saved")
+	}
 	// Right: in, with the key and the PIN in one version.
 	was, _ := pt.a.net.m.Roster()
 	first := newBrowser(t)
@@ -366,5 +381,190 @@ func TestALateSecretPairsNothing(t *testing.T) {
 	})
 	if pt.said.count("no browser of it is paired with kakel yet") == 0 {
 		t.Fatalf("what is left isn't said:\n%s", pt.said)
+	}
+}
+
+// refusedWord is the word a refusal says, "" for none, and "other" for an
+// error that is no refusal.
+func refusedWord(err error) string {
+	if err == nil {
+		return ""
+	}
+	if r, ok := errors.AsType[*serve.PhoneRefusedError](err); ok {
+		return r.Says.Word
+	}
+	return "other"
+}
+
+// pairAgain closes the step, and pairs pixel's browsers again by Show the
+// codes again…, up to its last step's code.
+func (pt *pairTest) pairAgain(t *testing.T) {
+	t.Helper()
+	a := pt.a
+	phone := a.net.adding.phone.ID
+	a.handle(NetworkPhoneDone{})
+	a.handle(ShowSettings{Tab: SettingsTabNetwork})
+	a.handle(NetworkPhoneCodes{ID: phone})
+	waitFor(t, a, "the pairing again", func() bool {
+		add := a.st.Network.PhoneAdd
+		switch {
+		case add == nil || a.net.busy != "":
+			return false
+		case add.Pair != nil && add.Pair.Text.Text() != "":
+			return true
+		case add.Pair == nil:
+			a.handle(NetworkPhoneNext{Step: add.Step})
+		}
+		return false
+	})
+	pt.page = a.st.Network.PhoneAdd.Pair.Text.Text()
+}
+
+// Forgot the PIN?: a browser paired already scans the code again, and
+// chooses a new PIN with the secret, whether it was asked for its PIN, waits,
+// is locked, or was in without it. Without the secret it is answered as it
+// would have been: six digits are tried as the PIN, and "" gets what it
+// would have got. The new PIN ends a lock on every computer, and the phone's
+// other browsers are asked for it.
+func TestForgotThePIN(t *testing.T) {
+	pt := startPairTest(t)
+	a := pt.a
+	phone := a.net.adding.phone.ID
+	first, other := newBrowser(t), newBrowser(t)
+	dial := func(key ssh.Signer, answer string) error {
+		t.Helper()
+		w, err := pt.dial(t, key, func(serve.PhoneSays) string { return answer })
+		if w != nil {
+			_ = w.Close()
+		}
+		return err
+	}
+	pairs := func(key ssh.Signer, pin string) error {
+		t.Helper()
+		w, err := pt.dial(t, key, pairing(pt.secret(), pin, "Firefox"))
+		if w != nil {
+			_ = w.Close()
+		}
+		return err
+	}
+	pinIs := func(pin string) {
+		t.Helper()
+		k, _ := a.net.m.PhoneKakel(phone)
+		if k.PIN == nil || !k.PIN.Matches(phone, pin) {
+			t.Fatalf("the PIN isn't %s", pin)
+		}
+	}
+	// forget has this computer forget that the browsers gave the PIN, as
+	// after 15 minutes out of sight.
+	forget := func() {
+		g := &a.net.page
+		g.mu.Lock()
+		g.took = nil
+		g.mu.Unlock()
+	}
+	if err := pairs(first, "123456"); err != nil {
+		t.Fatal(err)
+	}
+	if err := pairs(other, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	// In without its PIN: "" and six digits are let in as before; the
+	// secret pairs again with a new PIN.
+	pt.pairAgain(t)
+	for _, answer := range []string{"", "999999"} {
+		if err := dial(first, answer); err != nil {
+			t.Fatalf("in without its PIN, answering %q: %v", answer, err)
+		}
+	}
+	if err := pairs(first, "111111"); err != nil {
+		t.Fatalf("in without its PIN, with the secret: %v", err)
+	}
+	pinIs("111111")
+	// The other browser gave the old PIN: it is asked for the new one.
+	if err := dial(other, ""); refusedWord(err) != serve.PhonePIN {
+		t.Fatalf("the other browser after a new PIN: %v", err)
+	}
+	if err := dial(other, "111111"); err != nil {
+		t.Fatalf("the other browser with the new PIN: %v", err)
+	}
+
+	// PIN forgotten: "" is asked for the PIN, the PIN lets it in, and the
+	// secret pairs again.
+	forget()
+	pt.pairAgain(t)
+	if err := dial(first, ""); refusedWord(err) != serve.PhonePIN {
+		t.Fatalf("its PIN forgotten, answering nothing: %v", err)
+	}
+	if err := dial(first, "111111"); err != nil {
+		t.Fatalf("its PIN forgotten, giving it: %v", err)
+	}
+	forget()
+	if err := pairs(first, "222222"); err != nil {
+		t.Fatalf("its PIN forgotten, with the secret: %v", err)
+	}
+	pinIs("222222")
+
+	// Waiting after wrong PINs: six digits and "" are told to wait, and the
+	// secret pairs again; the wait is gone with the new PIN.
+	forget()
+	pt.pairAgain(t)
+	for range netmember.PINTriesBeforeWait {
+		if err := dial(first, "000000"); refusedWord(err) != serve.PhonePIN && refusedWord(err) != serve.PhoneWait {
+			t.Fatalf("a wrong PIN: %v", err)
+		}
+	}
+	for _, answer := range []string{"", "222222"} {
+		if err := dial(first, answer); refusedWord(err) != serve.PhoneWait {
+			t.Fatalf("waiting, answering %q: %v", answer, err)
+		}
+	}
+	if err := pairs(first, "333333"); err != nil {
+		t.Fatalf("waiting, with the secret: %v", err)
+	}
+	pinIs("333333")
+	if try, err := a.net.m.PhonePIN(phone); err != nil || try.Wait != 0 || try.Left != netmember.PINTriesBeforeWait {
+		t.Fatalf("after the new PIN: %+v, %v", try, err)
+	}
+
+	// Locked, as every computer sees it: six digits and "" are told it is
+	// locked, and the secret pairs again; no computer takes it for locked
+	// after.
+	forget()
+	if err := a.net.m.LockPhone(phone); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.net.m.SyncAll(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := pt.m.SyncAll(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if locked, err := pt.m.PhoneLocked(phone); err != nil || !locked {
+		t.Fatalf("the laptop doesn't see the lock: %v %v", locked, err)
+	}
+	pt.pairAgain(t)
+	for _, answer := range []string{"", "333333"} {
+		if err := dial(first, answer); refusedWord(err) != serve.PhoneLocked {
+			t.Fatalf("locked, answering %q: %v", answer, err)
+		}
+	}
+	if err := pairs(first, "444444"); err != nil {
+		t.Fatalf("locked, with the secret: %v", err)
+	}
+	pinIs("444444")
+	if err := pt.m.SyncAll(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []*netmember.Member{a.net.m, pt.m} {
+		if locked, err := m.PhoneLocked(phone); err != nil || locked {
+			t.Fatalf("%s takes it for locked after the new PIN: %v %v", m.Info.DeviceName, locked, err)
+		}
+	}
+	if err := dial(other, "444444"); err != nil {
+		t.Fatalf("the other browser with the new PIN: %v", err)
+	}
+	if pt.said.count("444444") != 0 || pt.said.count("333333") != 0 {
+		t.Fatal("a PIN is in the log")
 	}
 }

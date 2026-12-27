@@ -7,7 +7,6 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"errors"
-	"fmt"
 	"net/netip"
 	"strings"
 	"sync"
@@ -186,9 +185,6 @@ func (p *phonePair) Pairing(phone, hub string) string {
 	return serve.PhonePair
 }
 
-// errPairFull says the step paired as many browsers as it takes.
-var errPairFull = fmt.Errorf("%d browsers paired at this step already, the most it takes", pairBrowsers)
-
 // refusedAs is a refusal of a pairing, saying word to the browser.
 func refusedAs(word string) error { return &serve.PhoneRefusedError{Says: serve.PhoneSays{Word: word}} }
 
@@ -234,7 +230,8 @@ func (p *phonePair) Pair(phone, hub string, key []byte, ask string, a serve.Phon
 	}
 	if len(p.paired) >= pairBrowsers {
 		p.mu.Unlock()
-		return errPairFull
+		// Filled as this one came: told it is unpaired, as Pairing says now.
+		return refusedAs(serve.PhoneUnpaired)
 	}
 	pin := ""
 	switch {
@@ -277,7 +274,9 @@ func (p *phonePair) Pair(phone, hub string, key []byte, ask string, a serve.Phon
 	p.mu.Unlock()
 	p.told()
 	if err != nil {
-		return fmt.Errorf("couldn't sign the browser into the roster: %w", err)
+		// Said on the step, and in the Window Log: the browser is told it
+		// failed, to try again, and nothing more.
+		return refusedAs(serve.PhoneFailed)
 	}
 	return nil
 }

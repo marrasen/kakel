@@ -98,6 +98,9 @@ type NetPhonePair struct {
 	Browsers []NetPhoneBrowser
 	Full     bool
 	Failed   string
+	// Others are the other hubs the phone has codes for that show kakel, by
+	// name: the code pairs through Hub alone.
+	Others []string
 	// Ticked are the hubs ticked as the phone was added, by name.
 	Ticked []string
 	// PIN says the phone asks for a PIN, NewPIN that the browser that
@@ -280,16 +283,29 @@ func (a *app) phoneWith(add *phoneAdding) netmember.PhoneWith {
 	if !with.Kakel.All {
 		with.Kakel.Devices = slices.Clone(u.only)
 	}
+	with.Hubs = a.ownHubsToTick()
+	return with
+}
+
+// hubIsOwn is hubOwn, for a test to stand in for.
+var hubIsOwn = (*app).hubOwn
+
+// ownHubsToTick are the hubs ticked to show kakel as the first phone that
+// opens kakel is added, or given that in What it can use…: with no hub
+// showing kakel yet, the user's own that run WireGuard and were never ticked
+// or unticked.
+func (a *app) ownHubsToTick() []string {
 	r := a.net.roster
 	if r == nil || len(r.LiveKakelHubs()) > 0 {
-		return with
+		return nil
 	}
+	var out []string
 	for _, rl := range r.Relays {
-		if _, had := r.KakelHubEntry(rl.Address); !had && rl.WireGuard.LiveWG() && a.hubOwn(r, rl) {
-			with.Hubs = append(with.Hubs, rl.Address)
+		if _, had := r.KakelHubEntry(rl.Address); !had && rl.WireGuard.LiveWG() && hubIsOwn(a, r, rl) {
+			out = append(out, rl.Address)
 		}
 	}
-	return with
+	return out
 }
 
 // phoneTickedSaid notes the hubs with ticked as the phone of add was added,
@@ -376,9 +392,9 @@ func (a *app) phonePairWhy(add *phoneAdding) string {
 			name + " under Phones, and choose ⋯ › Show the codes again…."
 	case a.phonePairHub() == "":
 		if len(r.Relays) == 1 {
-			return "Your hub doesn't show kakel on your phones yet. Tick it below to open kakel on " + name + "."
+			return "Your hub doesn't show kakel on your phones yet. Tick it below if it runs on a computer you own. Whoever runs it could use your computers through your phones."
 		}
-		return "No hub shows kakel on your phones yet. Tick one below to open kakel on " + name + "."
+		return "No hub shows kakel on your phones yet. Tick one below that runs on a computer you own. Whoever runs it could use your computers through your phones."
 	}
 	return ""
 }
@@ -487,6 +503,11 @@ func (a *app) phonePairState(add *phoneAdding) *NetPhonePair {
 		hub = a.phonePairHub()
 	}
 	if hub != "" {
+		for _, c := range add.codes {
+			if _, on := r.KakelHubOf(c.addr); on && c.addr != hub && !slices.Contains(out.Others, a.phoneRelayName(c.addr)) {
+				out.Others = append(out.Others, a.phoneRelayName(c.addr))
+			}
+		}
 		out.Hub = a.phoneRelayName(hub)
 		at, _ := r.KakelHubOf(hub)
 		out.OldCode = a.phoneOldCode(add, hub, at)
@@ -571,7 +592,7 @@ func (a *app) kakelHubsState() []NetKakelHub {
 	for i, rl := range r.Relays {
 		_, had := r.KakelHubEntry(rl.Address)
 		_, on := r.KakelHubOf(rl.Address)
-		out = append(out, NetKakelHub{Address: rl.Address, Name: names[i], On: on, Never: !had, Rented: !a.hubOwn(r, rl)})
+		out = append(out, NetKakelHub{Address: rl.Address, Name: names[i], On: on, Never: !had, Rented: !hubIsOwn(a, r, rl)})
 	}
 	return out
 }
@@ -655,8 +676,15 @@ func (a *app) phoneUseSave(add *phoneAdding) {
 		devices = slices.Clone(u.only)
 	}
 	what := "Couldn't change what " + name + " can use"
+	// As adding a phone does: with no hub showing kakel yet, the user's own
+	// are ticked in the same version, so the codes shown after are scanned
+	// once.
+	var hubs []string
+	if u.kakel() {
+		hubs = a.ownHubsToTick()
+	}
 	a.netWithAdmin(what, "Saving what "+name+" can use…", func(ctx context.Context, m *netmember.Member, admin ed25519.PrivateKey) error {
-		return m.SetPhoneKakel(ctx, admin, id, all, devices, u.pin)
+		return m.SetPhoneKakel(ctx, admin, id, all, devices, u.pin, hubs)
 	}, func(err error) {
 		if a.net.adding != add {
 			if err != nil {
@@ -671,8 +699,18 @@ func (a *app) phoneUseSave(add *phoneAdding) {
 		a.phoneRosterNow(a.net.m)
 		log.Printf("network: %s may use %s now", name, a.phoneUseWords(id))
 		a.phoneDone()
+		var ticked []string
+		for _, h := range hubs {
+			if _, on := a.net.roster.KakelHubOf(h); on {
+				ticked = append(ticked, a.phoneRelayName(h))
+				log.Printf("network: %s shows kakel on your phones now, ticked as %s was given computers to use", capital(a.phoneRelayName(h)), name)
+			}
+		}
 		if a.phoneNeedsCodes(id) {
 			a.phoneCodesAgain(id)
+			if add := a.net.adding; add != nil && add.phone.ID == id {
+				add.ticked = ticked
+			}
 		}
 	})
 }

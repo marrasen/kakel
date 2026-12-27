@@ -2,6 +2,7 @@ package app
 
 import (
 	"net/netip"
+	"strings"
 	"testing"
 
 	"github.com/marrasen/kakel/network"
@@ -142,5 +143,62 @@ func TestOwnHubsAreTickedForTheFirstPhone(t *testing.T) {
 	r.KakelHubs = []network.KakelHub{{Hub: "lap-hub", Addr: netip.MustParseAddr("10.98.100.1"), Off: true}}
 	if got := a.phoneWith(add).Hubs; len(got) != 1 || got[0] != "nas-hub" {
 		t.Fatalf("with one unticked before, ticked %v", got)
+	}
+}
+
+// A phone added before kakel on the phone, through a hub of the user's own
+// that shows no kakel yet: given computers in What it can use…, the hub is
+// ticked in the same version, and said, so its codes, shown again, hold the
+// hub's address for kakel at once, and the last step pairs with no second
+// scan.
+func TestAnOldPhoneGivenComputersIsScannedOnce(t *testing.T) {
+	was := hubIsOwn
+	hubIsOwn = func(*app, *network.Roster, network.Relay) bool { return true }
+	t.Cleanup(func() { hubIsOwn = was })
+	p := phoneTestOn(t, false, func() netLaptop { return startHubLaptop(t) })
+	a := p.a
+	a.handle(ShowSettings{Tab: SettingsTabNetwork})
+	// The phone as an older kakel added it: no settings for kakel.
+	a.handle(NetworkPhoneAdd{})
+	waitFor(t, a, "the step Computers", func() bool { add := a.st.Network.PhoneAdd; return add != nil && add.Use != nil })
+	a.handle(NetworkPhoneFor{Use: NetUseNone, PIN: true})
+	waitFor(t, a, "the step Name", func() bool { return a.st.Network.PhoneAdd.Use == nil })
+	p.tried(t)
+	a.handle(NetworkPhoneNext{Step: 0, Name: "pixel"})
+	waitFor(t, a, "the first code", func() bool { add := a.st.Network.PhoneAdd; return add != nil && add.Step == 1 })
+	phone := a.net.adding.phone.ID
+	a.handle(NetworkPhoneDone{})
+	r, _ := a.net.m.Roster()
+	if _, ok := r.PhoneKakelOf(phone); ok || len(r.LiveKakelHubs()) != 0 {
+		t.Fatal("the phone from before has kakel, or a hub shows it")
+	}
+
+	a.handle(NetworkPhoneUse{ID: phone})
+	waitFor(t, a, "What it can use…", func() bool { add := a.st.Network.PhoneAdd; return add != nil && add.Edit })
+	a.handle(NetworkPhoneFor{Use: NetUseAll, PIN: true})
+	waitFor(t, a, "the codes again", func() bool { add := a.st.Network.PhoneAdd; return add != nil && add.Show && !add.Edit })
+	now, _ := a.net.m.Roster()
+	if now.Version != r.Version+1 || len(now.LiveKakelHubs()) != 1 {
+		t.Fatalf("version %d after %d, %d hubs show kakel", now.Version, r.Version, len(now.LiveKakelHubs()))
+	}
+	if !p.said.has("shows kakel on your phones now, ticked as pixel was given computers to use") {
+		t.Fatalf("the tick isn't said:\n%s", p.said)
+	}
+	waitFor(t, a, "the code", func() bool {
+		add := a.st.Network.PhoneAdd
+		if add.Step == 0 && a.net.busy == "" {
+			a.handle(NetworkPhoneNext{Step: 0})
+		}
+		return add.Step == 1
+	})
+	if text := a.st.Network.PhoneAdd.Code.Text.Text(); !strings.Contains(text, "10.98.100.1/32") {
+		t.Fatalf("the code shown again lacks the hub's address for kakel:\n%s", text)
+	}
+	for add := a.st.Network.PhoneAdd; add.Step <= countCodes(add); add = a.st.Network.PhoneAdd {
+		a.handle(NetworkPhoneNext{Step: add.Step})
+	}
+	pair := a.st.Network.PhoneAdd.Pair
+	if pair == nil || pair.Why != "" || pair.OldCode || len(pair.Ticked) != 1 {
+		t.Fatalf("the last step is %+v", pair)
 	}
 }

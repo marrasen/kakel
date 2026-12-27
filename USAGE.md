@@ -3146,7 +3146,13 @@ phone**: a code to scan with the phone's camera, not with WireGuard. It
 opens kakel in the phone's browser, which asks for a new PIN, twice. Then add
 the page to the home screen (iPhone: Share, then Add to Home Screen;
 Android: ⋮, then Add to Home screen) and open kakel from there. Each browser
-that pairs is listed with its time; four at most at once.
+that pairs is listed with its time; four at most at once. kakel opens only
+while WireGuard is on, with the tunnel named after the hub, as `home`: if
+the page doesn't load, open the WireGuard app and turn `home` on.
+
+Where the phone has codes for several hubs, the code pairs through the
+first hub that shows kakel, which the step names. Open kakel through that
+hub's tunnel: through the others, kakel can't open on that phone yet.
 
 Pair from a computer the phone may use, while the page is open. The code
 holds a secret that changes every 10 minutes and is gone once you close the
@@ -3162,7 +3168,9 @@ and the page says so. One kakel can't tell is yours, as kakel-relay on a
 rented server, starts unticked: tick it on the last step or under the
 phones if it is yours. A phone that scanned its WireGuard code before its
 hub was ticked needs that code again: the page and the phone's row say so,
-and **Show** or **What it can use…** shows it.
+and **Show** or **What it can use…** shows it. Giving a phone from
+before computers in **What it can use…** ticks your own hubs in the same
+change, as adding a phone does, so its code is scanned once.
 
 Each phone's row says what it may use, as *all your computers · via home ·
 2 min ago*, *laptop and nas*, or *programs only*. Its ⋯ menu has:
@@ -3172,7 +3180,10 @@ Each phone's row says what it may use, as *all your computers · via home ·
   now needs a browser paired, a PIN chosen, or its WireGuard code again,
   the codes show again.
 - **Show the codes again…**: both codes, and the second pairs another
-  browser and sets a new PIN.
+  browser and sets a new PIN. A browser paired already can scan it too,
+  after **Forgot the PIN?** on the phone, or while the phone waits or is
+  locked: it chooses a new PIN, which ends the lock on every computer. The
+  phone's other browsers are then asked for the new PIN.
 - **Unlock**, while the phone is locked after too many wrong PINs.
 
 A computer whose kakel is too old for the phone is named on the first step

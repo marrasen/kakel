@@ -346,6 +346,11 @@ func (t *networkTab) phonePairPage(n app.NetworkState) phoneStepPage {
 	code.Size = phoneQRSize
 	pinWords := widget.NewLabel("")
 	pinWords.Fades = true
+	// Where the phone has codes for more hubs that show kakel: which one
+	// this code is for. The browser pairs through it alone.
+	others := widget.NewLabel("")
+	others.Fades = true
+	othersIn := widget.NewFold(under(others, phoneFoldUnder), false)
 	home := widget.NewLabel("Then add the page to the phone's home screen, and open kakel from there from now on.")
 	home.Face = widget.BoldFont
 	browsers := widget.NewList()
@@ -356,23 +361,24 @@ func (t *networkTab) phonePairPage(n app.NetworkState) phoneStepPage {
 	codeIn := widget.NewFold(ntColumn(head,
 		qrBeside(code,
 			faintLabel("It opens kakel in the phone's browser."),
-			pinWords,
+			phoneFolds(othersIn, pinWords),
 			home,
 			faintLabel("iPhone: tap Share, then Add to Home Screen."),
 			faintLabel("Android: tap ⋮, then Add to Home screen.")),
 		phoneFolds(under(browsers, phoneFoldUnder), full, failedIn)), false)
 	onWords := faintLabel("")
+	onIn := widget.NewFold(under(onWords, phoneFoldUnder), false)
 	done := widget.NewButton("Done")
 	done.Kind, done.Icon = widget.ButtonPrimary, icon.Check
 	done.OnClick = func(u *gunim.UI) gunim.Intent { return app.NetworkPhoneDone{} }
-	node := ntColumn(phoneFolds(tickedIn, whyIn, oldIn, warnIn, codeIn), onWords, buttons(done))
+	node := ntColumn(phoneFolds(tickedIn, whyIn, oldIn, warnIn, codeIn, onIn), buttons(done))
 	return phoneStepPage{node: node, first: done, show: func(n app.NetworkState, u *gunim.UI) {
 		p := n.PhoneAdd.Pair
 		if p == nil {
 			return
 		}
 		if len(p.Ticked) > 0 {
-			ticked.Text = "kakel ticked " + wordList(p.Ticked) + " under Phones reach kakel through: your phones reach kakel through it."
+			ticked.Text = "Your phones reach kakel through " + wordList(p.Ticked) + ". You can change that in Settings › Network, under Phones reach kakel through."
 		}
 		tickedIn.SetOpen(len(p.Ticked) > 0, u)
 		if p.Why != "" {
@@ -392,11 +398,16 @@ func (t *networkTab) phonePairPage(n app.NetworkState) phoneStepPage {
 		if text != "" {
 			setPhoneCode(code, text)
 		}
+		if len(p.Others) > 0 {
+			others.Text = "This code is for " + p.Hub + ": open kakel with the " + p.Hub + " tunnel on. Through " + wordList(p.Others) +
+				", kakel can't open on this phone yet."
+		}
+		othersIn.SetOpen(len(p.Others) > 0, u)
 		switch {
 		case !p.PIN:
 			pinWords.Text = "It asks for no PIN: you turned that off."
 		case p.Chosen:
-			pinWords.Text = "Another browser of the phone asks for the PIN the first one chose."
+			pinWords.Text = "The PIN is chosen. Any other browser on this phone uses the same one."
 		case p.NewPIN:
 			pinWords.Text = "The phone asks there for a new PIN, twice."
 		default:
@@ -411,11 +422,11 @@ func (t *networkTab) phonePairPage(n app.NetworkState) phoneStepPage {
 			failed.Text = "Couldn't pair the browser: " + p.Failed + "."
 		}
 		failedIn.SetOpen(p.Failed != "", u)
-		hub := p.Hub
-		if hub == "" {
-			hub = "the hub"
+		// Said once there is a hub: its tunnel is named after it.
+		if hub := p.Hub; hub != "" {
+			onWords.Text = "kakel opens on the phone only while WireGuard is on and " + hub + " is on. If the page doesn't load, open the WireGuard app and turn " + hub + " on."
 		}
-		onWords.Text = "kakel opens on the phone only while WireGuard is on and " + hub + " is on. If the page doesn't load, open the WireGuard app and turn " + name + " on."
+		onIn.SetOpen(p.Hub != "", u)
 		if u != nil {
 			u.Invalidate()
 		}
@@ -483,7 +494,7 @@ func (r *kakelHubRow) show(k app.NetKakelHub, n app.NetworkState, u *gunim.UI) {
 	switch {
 	case k.On:
 	case k.Rented && k.Never:
-		r.box.Detail = "kakel can't tell it is a computer of yours, so it starts unticked, as a rented server does."
+		r.box.Detail = "kakel can't tell if this is your own computer. Leave it unticked if you rent it."
 	case !k.Never:
 		r.box.Detail = "Unticked, here or on another of your laptops and desktops."
 	}

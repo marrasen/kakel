@@ -708,7 +708,10 @@ func (t *networkTab) phoneCodePage(step int) phoneStepPage {
 	keep.Fades = true
 	carries := widget.NewLabel("")
 	carries.Fades = true
-	keeps := widget.Column(keep, under(carries, linkUnder))
+	// For a phone that opens kakel, "no program yet" says nothing true:
+	// folded away.
+	carriesIn := widget.NewFold(under(carries, linkUnder), !add.Kakel || len(c.Carries) > 0)
+	keeps := widget.Column(keep, carriesIn)
 	keeps.Cross = widget.CrossStretch
 	var beside []gunim.Node
 	if c.Home != "" {
@@ -748,7 +751,10 @@ func (t *networkTab) phoneCodePage(step int) phoneStepPage {
 			wait.show(app.NetPhoneLine{Text: "Waiting for " + name + " to reach " + c.Relay + "…"}, u)
 		}
 		keep.Text = phoneKeepWords(name, c)
-		carries.Text = phoneCarriesWords(name, c)
+		if len(c.Carries) > 0 || !n.PhoneAdd.Kakel {
+			carries.Text = phoneCarriesWords(name, c)
+		}
+		carriesIn.SetOpen(len(c.Carries) > 0 || !n.PhoneAdd.Kakel, u)
 		if u != nil {
 			u.Invalidate()
 		}

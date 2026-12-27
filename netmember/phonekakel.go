@@ -105,8 +105,10 @@ func (m *Member) SetPhoneUse(ctx context.Context, admin ed25519.PrivateKey, id s
 // saves it: all, the computers of devices, or none of either. With none, a
 // phone that has no settings for kakel gets none, and one that has keeps its
 // browsers' keys and its PIN. A PIN turned off is taken off; turned on, one it
-// has stays.
-func (m *Member) SetPhoneKakel(ctx context.Context, admin ed25519.PrivateKey, id string, all bool, devices []string, ask bool) error {
+// has stays. hubs are ticked to show kakel in the same version, where the
+// phone then uses a computer, as AddPhoneWith ticks them: so its codes, shown
+// again after, hold their addresses at once.
+func (m *Member) SetPhoneKakel(ctx context.Context, admin ed25519.PrivateKey, id string, all bool, devices []string, ask bool, hubs []string) error {
 	if len(devices) > network.MostPhoneDevices {
 		return fmt.Errorf("a phone may use %d computers at most, not %d: choose all of them instead", network.MostPhoneDevices, len(devices))
 	}
@@ -122,13 +124,23 @@ func (m *Member) SetPhoneKakel(ctx context.Context, admin ed25519.PrivateKey, id
 				return nil, false, fmt.Errorf("computer %s is not in the network any more", network.IDPrefix(d))
 			}
 		}
+		ticked := false
+		if all || len(list) > 0 {
+			for _, h := range hubs {
+				_, did, err := tickHub(next, h, true)
+				if err != nil {
+					return nil, false, err
+				}
+				ticked = ticked || did
+			}
+		}
 		if k == nil {
 			if !all && len(list) == 0 {
 				return nil, false, nil
 			}
 			return &network.PhoneKakel{All: all, Devices: list, NoPIN: !ask}, true, nil
 		}
-		changed := k.All != all || !slices.Equal(k.Devices, list) || k.NoPIN == ask || !ask && k.PIN != nil
+		changed := ticked || k.All != all || !slices.Equal(k.Devices, list) || k.NoPIN == ask || !ask && k.PIN != nil
 		k.All, k.Devices, k.NoPIN = all, list, !ask
 		if !ask {
 			k.PIN = nil

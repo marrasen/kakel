@@ -113,7 +113,7 @@ func TestABrowserPairsWithItsPINInOneChange(t *testing.T) {
 
 	// What it can use, with no PIN, in one version: the keys stay.
 	was = rosterOf(t, laptop).Version
-	if err := laptop.SetPhoneKakel(ctx, admin, p.ID, false, []string{laptop.Info.Device}, false); err != nil {
+	if err := laptop.SetPhoneKakel(ctx, admin, p.ID, false, []string{laptop.Info.Device}, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	k, _ = laptop.PhoneKakel(p.ID)
@@ -121,7 +121,7 @@ func TestABrowserPairsWithItsPINInOneChange(t *testing.T) {
 		t.Fatalf("version %d after %d, entry %+v", v, was, k)
 	}
 	// None keeps the browsers, so ticking a computer again needs no pairing.
-	if err := laptop.SetPhoneKakel(ctx, admin, p.ID, false, nil, true); err != nil {
+	if err := laptop.SetPhoneKakel(ctx, admin, p.ID, false, nil, true, nil); err != nil {
 		t.Fatal(err)
 	}
 	if k, _ := laptop.PhoneKakel(p.ID); k.All || len(k.Devices) != 0 || len(k.Keys) != 2 || k.NoPIN {
@@ -133,7 +133,7 @@ func TestABrowserPairsWithItsPINInOneChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	was = rosterOf(t, laptop).Version
-	if err := laptop.SetPhoneKakel(ctx, admin, other.ID, false, nil, true); err != nil {
+	if err := laptop.SetPhoneKakel(ctx, admin, other.ID, false, nil, true, nil); err != nil {
 		t.Fatal(err)
 	}
 	if v := rosterOf(t, laptop).Version; v != was {

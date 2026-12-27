@@ -613,8 +613,8 @@ the user: the words never call a tick a wall.
   else *Start page* as before. *Now scan this with the phone's camera, not
   with WireGuard.* Beside the code: *It opens kakel in the phone's
   browser.*; *The phone asks there for a new PIN, twice.*, *The phone asks
-  for a PIN there, twice.*, once a browser chose it *Another browser of the
-  phone asks for the PIN the first one chose.*, or *It asks for no PIN: you
+  for a PIN there, twice.*, once a browser chose it *The PIN is chosen. Any
+  other browser on this phone uses the same one.*, or *It asks for no PIN: you
   turned that off.*;
   **Then add the page to the phone's home screen, and open kakel from there
   from now on.**; *iPhone: tap Share, then Add to Home Screen.*; *Android:
@@ -623,10 +623,19 @@ the user: the words never call a tick a wall.
   time. Show the codes again… pairs more.* Trouble: *Couldn't pair the
   browser: \<why\>.* Under it: *kakel opens on the phone only while
   WireGuard is on and \<hub\> is on. If the page doesn't load, open the
-  WireGuard app and turn \<phone\> on.*
+  WireGuard app and turn \<hub\> on.*: the tunnel is named after the hub.
+  The hub's code step leaves out *The phone has no program to open through
+  \<hub\> yet.* for a phone that opens kakel. The browser is refused with
+  `failed` where the computer couldn't save it (serve.PhoneFailed), for the
+  page to say so and to try again.
+- Where the phone has codes for more hubs that show kakel: *This code is for
+  \<hub\>: open kakel with the \<hub\> tunnel on. Through \<hubs\>, kakel
+  can't open on this phone yet.*
 - What keeps it from pairing, said before the scan: *Your hub doesn't show
-  kakel on your phones yet. Tick it below to open kakel on \<phone\>.* (or
-  *No hub shows kakel on your phones yet. Tick one below…*), with the hubs'
+  kakel on your phones yet. Tick it below if it runs on a computer you own.
+  Whoever runs it could use your computers through your phones.* (or *No hub
+  shows kakel on your phones yet. Tick one below that runs on a computer you
+  own. …*), with the hubs'
   ticks; *\<phone\> may not use this computer, so its browser can't pair
   here. Pair it from a laptop or desktop it may use: open Settings › Network
   there, find \<phone\> under Phones, and choose ⋯ › Show the codes
@@ -635,14 +644,16 @@ the user: the words never call a tick a wall.
   *Show*; *\<Hub\> can't reach this computer now, so kakel won't open on the
   phone until it can. Check that this computer is online.*; *Everything is
   off on this computer, so kakel won't open on the phone. Turn it on in
-  Settings › Everything.* Where kakel ticked a hub as the phone was added:
-  *kakel ticked \<hub\> under Phones reach kakel through: your phones reach
-  kakel through it.*
+  Settings › Everything.* Where kakel ticked a hub as the phone was added,
+  or as What it can use… gave it computers: *Your phones reach kakel through
+  \<hub\>. You can change that in Settings › Network, under Phones reach
+  kakel through.*
 - Window Log: *shows the code that pairs \<phone\>'s browser, through
   \<hub\>*; *paired \<browser\> on \<phone\>, through the hub at
   \<address\>*; *couldn't pair \<browser\> on \<phone\>: \<why\>*;
   *\<Hub\> shows kakel on your phones now, ticked as the first phone that
-  opens kakel was added*; closed with no browser paired: *\<phone\> is in
+  opens kakel was added*, or *…ticked as \<phone\> was given computers to
+  use*; closed with no browser paired: *\<phone\> is in
   the network, and no browser of it is paired with kakel yet: choose Show
   the codes again… from its menu to pair one, or Remove from network…*.
   Never a secret or a PIN.
@@ -660,8 +671,8 @@ the user: the words never call a tick a wall.
   computers through these. Whoever runs one could use your computers
   through your phones, so tick only computers you own, not a rented
   server.* A tick for each hub. Unticked, it says why: one kakel can't take
-  for the user's own, never ticked, *kakel can't tell it is a computer of
-  yours, so it starts unticked, as a rented server does.*; one unticked
+  for the user's own, never ticked, *kakel can't tell if this is your own
+  computer. Leave it unticked if you rent it.*; one unticked
   before *Unticked, here or on another of your laptops and desktops.*
 
 **Add a phone**, what it opens. Asked first while the phones can open
@@ -685,8 +696,8 @@ asked for, and the page says it isn't the router's:
   shared as *SSH*, once it answers: *Looking for this computer's SSH
   server…*, with the trouble *Share this computer's SSH* has.
 - *The program is on another computer* folds out how to share it there.
-- The step with the code is *Code* where there is one hub, and has the
-  hub's name where there are more; the second code of a hub is *At home*.
+- The step with the code is *Code* where there is one hub, and *Code for
+  \<hub\>* where there are more; the second code of a hub is *At home*.
 - Buttons: *Next* and *Cancel*. The name's step then has *Back*.
 - As the phone is added: *Asking every hub…*, *Giving the phone its
   addresses…* Trouble: *\<Kakel\> no longer shares \<port\>: pick
@@ -928,8 +939,9 @@ desktop: nobody can show the codes once \<kakel\> is gone.* For several,
 
 **Settings › Network › What your phones can open**:
 
-- *Each address a phone can open, and the port of a kakel it leads to.
-  Phones reach these and nothing else.*
+- *The programs on your computers that your phones can open, each at an
+  address of its own. Besides these, a phone opens only kakel, on the
+  computers it may use.*
 - *Phones can open nothing on your computers yet.* *None of your computers
   shares a program yet. Share one under Programs this computer shares, and
   then pick it here.*

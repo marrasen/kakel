@@ -56,7 +56,7 @@ func TestShotsPhoneKakel(t *testing.T) {
 		publish(st)
 		settle()
 		computers := []app.NetPhoneComputer{{ID: "d1", Name: "laptop", Here: true}, {ID: "d2", Name: "nas", Old: true}, {ID: "d3", Name: "desktop"}}
-		steps := []app.NetPhoneStep{{Label: "Computers"}, {Label: "Name"}, {Label: "home", Code: true}, {Label: "kakel on the phone"}}
+		steps := []app.NetPhoneStep{{Label: "Computers"}, {Label: "Name"}, {Label: "Code", Code: true}, {Label: "kakel on the phone"}}
 		add := app.NetPhoneAdd{Seq: 1, Title: "Add a phone", Steps: steps, Kakel: true,
 			Use: &app.NetPhoneUse{Use: app.NetUseAll, PIN: true, Computers: computers},
 			For: &app.NetPhoneFor{Ports: []app.NetPhoneForPort{{Kakel: "d1", Port: "T3 Code", Label: "T3 Code on laptop", Where: "127.0.0.1:3773"}}}}
@@ -88,7 +88,7 @@ func TestShotsPhoneKakel(t *testing.T) {
 		show("6-code-ticked")
 		// The last step, where no hub shows kakel: why, and the hubs to tick.
 		add.Step, add.At = 2, 3
-		add.Pair = &app.NetPhonePair{Why: "Your hub doesn't show kakel on phones yet. Tick it below, where whoever runs it is you: whoever runs a hub that shows kakel could use your computers through your phones.",
+		add.Pair = &app.NetPhonePair{Why: "Your hub doesn't show kakel on your phones yet. Tick it below if it runs on a computer you own. Whoever runs it could use your computers through your phones.",
 			Hubs: hubs, PIN: true, NewPIN: true}
 		show("7-pair-no-hub")
 		// Ticked there: the code scanned before is to be shown again.
@@ -101,6 +101,14 @@ func TestShotsPhoneKakel(t *testing.T) {
 		show("9-pair-code-warn")
 		add.Pair.Warn = nil
 		show("10-pair-code")
+		// Codes for two hubs that show kakel: which one this code is for.
+		add.Steps = []app.NetPhoneStep{add.Steps[0], add.Steps[1], {Label: "Code for home", Code: true, Done: true}, {Label: "Code for picard", Code: true, Done: true}, {Label: "kakel on the phone"}}
+		add.At = 4
+		add.Pair.Others = []string{"picard"}
+		show("10b-pair-two-hubs")
+		add.Steps = steps
+		add.At = 3
+		add.Pair.Others = nil
 		at := time.Date(2026, 12, 27, 14, 5, 0, 0, time.Local)
 		add.Pair.Browsers = []app.NetPhoneBrowser{{Name: "Chrome on Android", At: at}}
 		add.Pair.NewPIN, add.Pair.Chosen = false, true

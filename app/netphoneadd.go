@@ -1347,9 +1347,16 @@ func (a *app) phoneAddState() *NetPhoneAdd {
 	for _, s := range out.Steps[first:] {
 		hubs[s.Reaches] = true
 	}
-	if len(hubs) == 1 && out.Steps[first].Label == out.Steps[first].Reaches {
-		// The hub's name says nothing where there is no other to tell it from.
-		out.Steps[first].Label = "Code"
+	for i := first; i < len(out.Steps); i++ {
+		switch s := &out.Steps[i]; {
+		case s.Label != s.Reaches:
+		case len(hubs) == 1:
+			// The hub's name says nothing where there is no other to tell
+			// it from.
+			s.Label = "Code"
+		default:
+			s.Label = "Code for " + s.Label
+		}
 	}
 	if out.Kakel {
 		out.Steps = append(out.Steps, NetPhoneStep{Label: "kakel on the phone"})
