@@ -101,7 +101,7 @@ func TestAStalledPartGivesWay(t *testing.T) {
 		t.Errorf("their turns came in the order %v", order)
 	}
 	err := <-over
-	if err == nil || errors.Is(err, context.Canceled) {
+	if err == nil || errors.Is(err, context.Canceled) || !errors.Is(err, ErrKeptWaiting) {
 		t.Errorf("the part ended with %v", err)
 	}
 	if tries < 2 {
@@ -680,5 +680,29 @@ func TestAPartGivesWayWhateverItSays(t *testing.T) {
 	})
 	if err != nil || tries != 2 {
 		t.Errorf("tried %d times, %v", tries, err)
+	}
+}
+
+// A part whose relay says nothing until its time runs out, with nobody
+// waiting to cut it off, was kept waiting all the same, and says so.
+func TestAPartThatRunsOutWasKeptWaiting(t *testing.T) {
+	t.Parallel()
+	stalled := hangingRelay(t)
+	var turns Turns
+	err := turns.Do(t.Context(), func(ctx context.Context) error {
+		return Part(ctx, 300*time.Millisecond, "stalled", func(ctx context.Context) error {
+			_, err := stalled.Rosters(ctx, 0)
+			return err
+		})
+	})
+	if !errors.Is(err, ErrKeptWaiting) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("a part that ran out ended with %v", err)
+	}
+	// One that fails by itself, in its time, was not.
+	err = turns.Do(t.Context(), func(ctx context.Context) error {
+		return Part(ctx, time.Minute, "any", func(context.Context) error { return errors.New("refused") })
+	})
+	if err == nil || errors.Is(err, ErrKeptWaiting) {
+		t.Errorf("a part that was refused ended with %v", err)
 	}
 }

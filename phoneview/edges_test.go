@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/marrasen/gunim/geom"
+
+	"github.com/marrasen/kakel/screen"
 )
 
 // landSize is the small phone lying down.
@@ -85,13 +87,13 @@ func TestLyingDownAndTheKeyboard(t *testing.T) {
 		p.await("the terminal", func(st State) bool { return st.Term != nil && st.Term.Working })
 		p.settle()
 		p.shot("terminal")
-		cols, rows := desk.prog("p1").Size()
+		cols, rows := p.given(desk.prog("p1"))
 
 		p.win.Offscreen().SetKeyboardCover(160)
 		p.moving("keyboard", 12)
 		p.settle()
 		p.shot("keyboard")
-		if c, r := desk.prog("p1").Size(); c != cols || r >= rows {
+		if c, r := p.given(desk.prog("p1")); c != cols || r >= rows {
 			t.Errorf("with the keyboard up the terminal went from %dx%d to %dx%d", cols, rows, c, r)
 		}
 		keys, ok := p.find("Esc")
@@ -102,4 +104,58 @@ func TestLyingDownAndTheKeyboard(t *testing.T) {
 			t.Errorf("the keys end at %g, under the keyboard at %g", keys.Bounds.Max.Y, landSize.H-160)
 		}
 	})
+}
+
+// A terminal taken over on a page with room for the size its screen starts
+// at still has the computer told that size, though the screen never
+// changes size here.
+func TestATerminalTakenOverIsGivenThePagesSize(t *testing.T) {
+	h := newHub()
+	desk := h.newComputer(t, "desk", "desk", "~/src/kakel")
+	p := h.open(t, browserKey(t), false, "", geom.Sz(700, 700))
+	p.allow("", desk)
+	p.conns.Retry("desk")
+	p.await("the list", func(st State) bool {
+		d, _ := cardOf(st, "desk")
+		return d.Open && len(d.Terms) == 1
+	})
+	p.settle()
+	p.tap("~/src/kakel")
+	p.await("the terminal", func(st State) bool { return st.Term != nil && st.Term.Working })
+	// The window is made the size whose room fits the screen as it
+	// starts: a cell's size is seen from two windows, and the window
+	// sized from there, a cell at a time.
+	at := func(size geom.Size) (cols, rows int) {
+		p.win.Offscreen().Resize(size)
+		p.settle()
+		return p.given(desk.prog("p1"))
+	}
+	c0, r0 := at(geom.Sz(700, 700))
+	c1, r1 := at(geom.Sz(900, 900))
+	if c1 <= c0 || r1 <= r0 {
+		t.Fatalf("a larger window has %dx%d, the smaller %dx%d", c1, r1, c0, r0)
+	}
+	cell := geom.Sz(200/float32(c1-c0), 200/float32(r1-r0))
+	size := geom.Sz(900+(float32(screen.Cols-c1)+0.5)*cell.W, 900+(float32(screen.Rows-r1)+0.5)*cell.H)
+	cols, rows := at(size)
+	for range 10 {
+		if cols == screen.Cols && rows == screen.Rows {
+			break
+		}
+		size.W += float32(screen.Cols-cols) * cell.W / 2
+		size.H += float32(screen.Rows-rows) * cell.H / 2
+		cols, rows = at(size)
+	}
+	if cols != screen.Cols || rows != screen.Rows {
+		t.Fatalf("no window found whose terminal is %dx%d: the last, %v, has %dx%d", screen.Cols, screen.Rows, size, cols, rows)
+	}
+	p.tap("Back")
+	p.await("the list", func(st State) bool { return st.Term == nil && st.Screen == ScreenList })
+	p.settle()
+	p.tap("~/src/kakel")
+	p.await("the terminal again", func(st State) bool { return st.Term != nil && st.Term.Working })
+	p.settle()
+	if c, r := p.given(desk.prog("p1")); c != screen.Cols || r != screen.Rows {
+		t.Errorf("the terminal taken over again is %dx%d", c, r)
+	}
 }

@@ -28,9 +28,11 @@ import (
 	"github.com/marrasen/kakel/internal/sessiontest"
 	"github.com/marrasen/kakel/look"
 	"github.com/marrasen/kakel/phoneconn"
+	"github.com/marrasen/kakel/screen"
 	"github.com/marrasen/kakel/serve"
 	"github.com/marrasen/kakel/session"
 	"github.com/marrasen/kakel/themes"
+	"github.com/marrasen/kakel/ui"
 )
 
 // The tests' phone: the page in a window of its own, the size of a phone,
@@ -160,6 +162,8 @@ func (c *computer) start() {
 		if p == nil {
 			return nil, errors.New("no such terminal")
 		}
+		// Taken over at the size asked, as kakel's own computer does.
+		_ = p.Resize(cols, rows)
 		return sessiontest.Hold(p), nil
 	}
 	var srv *serve.Server
@@ -172,6 +176,7 @@ func (c *computer) start() {
 			o := c.add("~", "phone-pixel")
 			p := c.progs[o.ID]
 			c.mu.Unlock()
+			_ = p.Resize(cols, rows)
 			go srv.Publish(c.snapshot())
 			return sessiontest.Hold(p), serve.Attached{ID: o.ID, Host: o.Host, Kind: o.Kind}, nil
 		},
@@ -329,12 +334,14 @@ type phone struct {
 	key   ssh.Signer
 	win   *gunim.Window
 	conns *phoneconn.Conns
-	mu    sync.Mutex
-	st    State
-	terms []bool
-	logs  []string
-	back  chan struct{}
-	done  chan struct{}
+	// shells are the page's terminals, by State.Term.Key.
+	shells *screen.Shells
+	mu     sync.Mutex
+	st     State
+	terms  []bool
+	logs   []string
+	back   chan struct{}
+	done   chan struct{}
 	// secrets takes a secret come to the address while the page is open.
 	secrets chan string
 	// dropped says the secret was taken off the address.
@@ -373,7 +380,7 @@ func (p *phone) allow(pin string, comps ...*computer) {
 func (h *hub) open(t *testing.T, key ssh.Signer, dark bool, secret string, size geom.Size) *phone {
 	t.Helper()
 	th := themeOf(t, dark)
-	p := &phone{t: t, hub: h, key: key, back: make(chan struct{}, 1), done: make(chan struct{}), secrets: make(chan string, 1), name: shotName(t, dark)}
+	p := &phone{t: t, hub: h, key: key, shells: screen.NewShells(), back: make(chan struct{}, 1), done: make(chan struct{}), secrets: make(chan string, 1), name: shotName(t, dark)}
 	conns, err := phoneconn.New(phoneconn.Config{Net: h, Hub: "hub.example", Key: key, Browser: "Firefox",
 		Logf: p.logf, Poll: 200 * time.Millisecond, First: 100 * time.Millisecond, Longest: time.Second})
 	if err != nil {
@@ -391,7 +398,7 @@ func (h *hub) open(t *testing.T, key ssh.Signer, dark bool, secret string, size 
 	go func() {
 		defer close(p.done)
 		err := Run(ctx, p.win, Config{
-			Conns: conns, Theme: th, Touch: true, Secret: secret,
+			Conns: conns, Shells: p.shells, Theme: th, Touch: true, Secret: secret,
 			DropSecret: func() { p.mu.Lock(); p.dropped = true; p.mu.Unlock() },
 			Back:       p.back,
 			Secrets:    p.secrets,
@@ -489,6 +496,30 @@ func (p *phone) await(what string, ok func(st State) bool) State {
 	}
 	p.t.Fatalf("waiting for %s: the page shows %+v", what, p.state())
 	return State{}
+}
+
+// given waits for the program of the terminal open, prog, to have been
+// given the size the page's screen has, and says it. The size goes to the
+// computer as the page lays the terminal out, and comes to the program a
+// moment later.
+func (p *phone) given(prog *sessiontest.Echo) (cols, rows int) {
+	p.t.Helper()
+	var want ui.Size
+	for end := time.Now().Add(longest); time.Now().Before(end); {
+		if st := p.state(); st.Term != nil {
+			if sh := p.shells.Get(st.Term.Key); sh != nil {
+				want = sh.T.Size()
+				if c, r := prog.Size(); c == want.Cols && r == want.Rows {
+					return c, r
+				}
+			}
+		}
+		p.frames(1)
+		time.Sleep(5 * time.Millisecond)
+	}
+	c, r := prog.Size()
+	p.t.Fatalf("the page's screen is %dx%d, and its program was given %dx%d", want.Cols, want.Rows, c, r)
+	return 0, 0
 }
 
 // press presses a key.

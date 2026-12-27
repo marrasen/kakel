@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"crypto/ed25519"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -614,5 +616,54 @@ func TestASecondKakelTakesBackWhatTheNoteSaysByNow(t *testing.T) {
 	waitFor(t, b, "the note to be done with", func() bool { return b.net.phoneFor.note == nil })
 	if offers8080(t, b) || c.homeAddrs() != 0 {
 		t.Fatalf("Home has %d addresses, and the port is offered: %v", c.homeAddrs(), offers8080(t, b))
+	}
+}
+
+// A take-back that a hub kept waiting until it was given up on is tried
+// again with the next sync that gets through, the full one with that hub
+// that follows (Turns.OnLeft), and not a minute later, which would leave
+// the addresses open all that while (#620).
+func TestATakeBackAHubKeptWaitingIsTriedAgainAtItsSync(t *testing.T) {
+	c := startCutFirst(t, false)
+	a := c.a
+	ctx, stop := context.WithCancel(a.ctx)
+	t.Cleanup(stop)
+	a.ctx = ctx
+	a.handle(NetworkPhoneNext{Step: 0, Name: "pixel"})
+	waitFor(t, a, "the port being offered", func() bool { return a.net.busy == "Sharing port 8080 with your computers…" })
+	b := beside(t, a)
+	waitFor(t, a, "the addresses given", func() bool { return c.homeAddrs() == 2 })
+	stop()
+	a.net.stop()
+	noRests(t)
+	// The first take-back of the addresses, with the secrets open, is given
+	// up on as one the hub kept waiting is.
+	var tries atomic.Int32
+	was := phoneForOff
+	t.Cleanup(func() { phoneForOff = was })
+	phoneForOff = func(m *netmember.Member, ctx context.Context, admin ed25519.PrivateKey, n netmember.PhoneForNote) (netmember.PhoneForFound, error) {
+		if admin == nil {
+			return was(m, ctx, admin, n)
+		}
+		if tries.Add(1) == 1 {
+			return netmember.PhoneForFound{}, fmt.Errorf("Home, the hub, can't be asked: %w", netmember.ErrKeptWaiting)
+		}
+		return was(m, ctx, admin, n)
+	}
+	// Every hub answers, so the take-back is whole when it is tried.
+	waitFor(t, b, "Home reached and synced", func() bool {
+		h := b.net.relays[c.proxy.ln.Addr().String()]
+		return h != nil && h.reached && h.synced
+	})
+	b.handle(UnlockSecrets{})
+	waitFor(t, b, "the take-back to be given up on", func() bool { return b.net.phoneFor.failed > 0 })
+	if c.homeAddrs() != 2 {
+		t.Fatalf("Home has %d addresses", c.homeAddrs())
+	}
+	// As Turns.OnLeft has it, as it gives up on a hub.
+	b.netLeftBehind(c.proxy.ln.Addr().String())
+	waitFor(t, b, "the note to be done with", func() bool { return b.net.phoneFor.note == nil })
+	if offers8080(t, b) || c.homeAddrs() != 0 || tries.Load() != 2 {
+		t.Fatalf("Home has %d addresses, the port is offered: %v, tried %d times", c.homeAddrs(), offers8080(t, b), tries.Load())
 	}
 }
