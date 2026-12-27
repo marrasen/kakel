@@ -1,6 +1,7 @@
 package phoneview
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -162,5 +163,50 @@ func TestNothingSecretIsLogged(t *testing.T) {
 		if strings.Contains(l, "1357") {
 			t.Errorf("logged %q", l)
 		}
+	}
+}
+
+// A program that copies text (OSC 52) puts it on the phone's clipboard,
+// and a browser that won't let it is said so once, in the terminal's line.
+func TestAProgramCopies(t *testing.T) {
+	h := newHub()
+	desk := h.newComputer(t, "desk", "desk", "~")
+	p := h.open(t, browserKey(t), false, "", phoneSize)
+	p.allow("", desk)
+	p.conns.Retry("desk")
+	p.await("open", func(st State) bool { d, _ := cardOf(st, "desk"); return len(d.Terms) == 1 })
+	p.settle()
+	p.tap("~")
+	p.await("the terminal", func(st State) bool { return st.Term != nil && st.Term.Working })
+	p.settle()
+	prog := desk.prog("p1")
+	off := p.win.Offscreen()
+
+	prog.Print("\x1b]52;c;aGVsbG8=\x07") // hello
+	for end := time.Now().Add(longest); time.Now().Before(end); p.frames(1) {
+		if s, _ := off.Clipboard(); s == "hello" {
+			break
+		}
+	}
+	if s, _ := off.Clipboard(); s != "hello" {
+		t.Fatalf("the clipboard holds %q", s)
+	}
+	if st := p.state(); st.Term.Note != "" {
+		t.Errorf("a copy that worked is noted %q", st.Term.Note)
+	}
+
+	off.SetClipboardError(errors.New("not allowed"))
+	prog.Print("\x1b]52;c;dGhlcmU=\x07") // there
+	st := p.await("the note", func(st State) bool { return st.Term != nil && st.Term.Note != "" })
+	if st.Term.Note != notCopiedSays || !st.Term.Working {
+		t.Errorf("a copy refused shows %+v", *st.Term)
+	}
+	p.settle()
+	p.shot("not-copied")
+	p.await("the note gone", func(st State) bool { return st.Term != nil && st.Term.Note == "" })
+	prog.Print("\x1b]52;c;YWdhaW4=\x07") // again
+	p.frames(60)
+	if st := p.state(); st.Term.Note != "" {
+		t.Errorf("a second copy refused is said again: %q", st.Term.Note)
 	}
 }

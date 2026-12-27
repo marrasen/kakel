@@ -76,6 +76,12 @@ type (
 // outputArrived says the terminal's program wrote.
 type outputArrived struct{}
 
+// copied is text a terminal's program copied, for the clipboard.
+type copied struct{ text string }
+
+// notCopiedFor is how long the terminal's line says a copy failed.
+const notCopiedFor = 8 * time.Second
+
 // topic is what the page is published on.
 const topic = "phone"
 
@@ -106,6 +112,7 @@ func Run(ctx context.Context, w *gunim.Window, cfg Config) error {
 	}
 	gunim.RegisterView(w, topic, func(st State) *pageView { return newPageView(f.shells, cfg, st) }, (*pageView).update)
 	gunim.RegisterPatch(w, topic, func(p *pageView, _ outputArrived, u *gunim.UI) { p.output.Arrived(u) })
+	gunim.RegisterPatch(w, topic, func(_ *pageView, c copied, u *gunim.UI) { u.SetClipboard(c.text) })
 	f.make(time.Now())
 	if err := f.c.Mount(gunim.Root, topic, topic, f.st, topic); err != nil {
 		return err
@@ -153,7 +160,11 @@ type flow struct {
 	// wrong counts the wrong PINs heard of, by computer, to shake the
 	// dots once for each.
 	wrong map[string]int
-	shake int
+	// copyNote is what the terminal's line says of a copy the browser
+	// refused, once: saidCopy says it was said.
+	copyNote string
+	saidCopy bool
+	shake    int
 	// differ says the two PINs chosen differed, until one is typed.
 	differ bool
 	// term is the terminal open, nil for none, and gen counts them.
@@ -236,6 +247,14 @@ func (f *flow) post(do func()) {
 // intent does what the person asked.
 func (f *flow) intent(in gunim.Intent) {
 	switch in := in.(type) {
+	case gunim.ClipboardFailed:
+		// Never what was copied: only why it wasn't.
+		f.cfg.Logf("kakel's page: the clipboard could not be written: %s", in.Reason)
+		if !f.saidCopy {
+			// Said once: a browser that refuses one copy refuses them all.
+			f.saidCopy, f.copyNote = true, notCopiedSays
+			time.AfterFunc(notCopiedFor, func() { f.post(func() { f.copyNote = "" }) })
+		}
 	case PINTyped:
 		f.typed(in.PIN)
 	case PINAsked:
@@ -639,10 +658,18 @@ func (f *flow) took(t *liveTerm, gen int, sess session.Session, err error, faile
 			default:
 			}
 		},
-		Title:     func(s string) { f.post(func() { t.title = s }) },
-		Exit:      func() { f.post(func() { f.ended(t, gen) }) },
-		Clipboard: func(string) {},
-		Bell:      func() {},
+		Title: func(s string) { f.post(func() { t.title = s }) },
+		Exit:  func() { f.post(func() { f.ended(t, gen) }) },
+		// What a program copies (OSC 52) goes on the phone's clipboard,
+		// as on the computer's own screen.
+		Clipboard: func(text string) {
+			f.post(func() {
+				if f.term == t {
+					_ = f.c.Patch(topic, copied{text})
+				}
+			})
+		},
+		Bell: func() {},
 	})
 	f.shells.Set(key, t.sh)
 	if old := t.key; old != "" {
@@ -721,7 +748,7 @@ func (f *flow) tendTerm() {
 		// Why it isn't reached, as the list says it.
 		says = termLost + " " + say(c, f.view.Phone)
 	}
-	f.st.Term = &Term{Key: t.key, Comp: t.comp, Title: title, Says: says, Working: t.sess != nil && says == ""}
+	f.st.Term = &Term{Key: t.key, Comp: t.comp, Title: title, Says: says, Note: f.copyNote, Working: t.sess != nil && says == ""}
 }
 
 // say is what the list says of c.

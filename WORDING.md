@@ -1270,7 +1270,10 @@ use it from here.*, *Everything is off there. Turn it on in its Settings
   Reconnecting…*, with what the card says after it while the computer
   isn't reached; *This terminal is no longer open on the computer.*; *Its
   program has ended.*; *Couldn't open a terminal*; *Couldn't take over
-  the terminal*.
+  the terminal*. What a program copies goes on the phone's clipboard; a
+  browser that refuses it, as one on plain http does, is said once, for a
+  while: *Not copied: this browser doesn't let the page use the
+  clipboard.*
 - Loading the page, where it comes all at once: the busy bar, then after
   15 seconds *The network is slow. kakel opens once all of it has
   arrived.*, and after a minute *Still coming. kakel opens once all of it

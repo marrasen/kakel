@@ -187,7 +187,7 @@ var (
 	hubUnder = theme.Insets("kakel.phone.hub.under", geom.Insets{Bottom: 12})
 	// listPad is the room round the cards: the bar is room enough over
 	// them.
-	listPad = theme.Insets("kakel.phone.list.pad", geom.Insets{Left: 16, Right: 16, Bottom: 16})
+	listPad  = theme.Insets("kakel.phone.list.pad", geom.Insets{Left: 16, Right: 16, Bottom: 16})
 	noteOver = theme.Insets("kakel.phone.note.over", geom.Insets{Top: 12})
 )
 

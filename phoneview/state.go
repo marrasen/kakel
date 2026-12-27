@@ -125,7 +125,9 @@ type Term struct {
 	Key  string
 	Comp string
 	// Title is its title, and Says what is wrong, "" while it works.
-	Title, Says string
+	// Note is said in its place, while nothing is wrong, as a copy the
+	// browser refused.
+	Title, Says, Note string
 	// Working says what is typed goes to it.
 	Working bool
 }

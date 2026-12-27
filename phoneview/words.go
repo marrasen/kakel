@@ -41,6 +41,10 @@ func codesAt(phone string) string {
 		" under Phones, and choose Show the codes again… from its ⋯ menu"
 }
 
+// notCopiedSays is a terminal whose program copied something the browser
+// kept off the clipboard, as one on plain http does.
+const notCopiedSays = "Not copied: this browser doesn't let the page use the clipboard."
+
 // The PIN's screen.
 func pinTitle(phone string) string { return "PIN for " + phoneOr(phone) }
 

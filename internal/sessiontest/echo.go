@@ -169,3 +169,14 @@ func (h *Held) Wait() error {
 	}
 	return nil
 }
+
+// Print has the program print text, as if it wrote it by itself.
+func (s *Echo) Print(text string) {
+	s.mu.Lock()
+	s.out = append(s.out, text...)
+	s.mu.Unlock()
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}

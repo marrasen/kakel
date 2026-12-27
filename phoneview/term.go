@@ -88,8 +88,10 @@ func (s *termScreen) update(st State, u *gunim.UI) {
 	}
 	if t.Says != "" {
 		setText(s.says, t.Says, u)
+	} else if t.Note != "" {
+		setText(s.says, t.Note, u)
 	}
-	s.saysFold.SetOpen(t.Says != "", u)
+	s.saysFold.SetOpen(t.Says != "" || t.Note != "", u)
 	if t.Key != s.key {
 		s.key = t.Key
 		if sh := s.v.shells.Get(t.Key); sh != nil {
