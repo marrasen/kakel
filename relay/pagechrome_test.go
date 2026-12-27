@@ -251,7 +251,7 @@ func (c *pageComputer) snapshot() serve.Snapshot {
 	defer c.mu.Unlock()
 	if !c.echo {
 		return serve.Snapshot{Window: c.name, Run: "run-1", Open: []serve.Open{
-			{ID: "p1", Host: "Local", Kind: "terminal", Label: "~", Shell: true, State: "opened"}}}
+			{ID: "p1", Host: "Local", Kind: serve.OpenTerminal, Label: "~", Shell: true, State: "opened"}}}
 	}
 	return serve.Snapshot{Window: c.name, Run: "run-1", Open: append([]serve.Open(nil), c.opened...)}
 }
@@ -289,7 +289,7 @@ func (c *pageComputer) addLocked(title, phone string) serve.Open {
 	if c.progs == nil {
 		c.progs = map[string]*sessiontest.Echo{}
 	}
-	o := serve.Open{ID: fmt.Sprintf("p%d", len(c.opened)+1), Host: "Local", Kind: "terminal", Label: title, Shell: true, State: "opened", Phone: phone}
+	o := serve.Open{ID: fmt.Sprintf("p%d", len(c.opened)+1), Host: "Local", Kind: serve.OpenTerminal, Label: title, Shell: true, State: "opened", Phone: phone}
 	c.opened = append(c.opened, o)
 	c.progs[o.ID] = sessiontest.NewEcho("this is "+title+" on "+c.name+"\r\n", "$ ")
 	return o
@@ -428,8 +428,9 @@ type pageGate struct {
 	pin  string
 	took map[string]bool
 	// counted has wrong PINs counted, as kakel does, with left tries
-	// left: a wait after two, and the lock after four. Unset, every
-	// wrong PIN leaves five.
+	// left before the lock: from five left each wrong one brings a wait of
+	// three seconds, in which no PIN is tried, and none left locks. Unset,
+	// every wrong PIN leaves ten.
 	counted bool
 	left    int
 	wait    time.Time
@@ -449,35 +450,44 @@ func (g *pageGate) Ask(phone, hub string, key []byte) (string, serve.PhoneSays, 
 	case g.counted && g.left <= 0:
 		return "", serve.PhoneSays{}, &serve.PhoneRefusedError{Says: serve.PhoneSays{Word: serve.PhoneLocked}}
 	case g.counted && time.Now().Before(g.wait):
-		return "", serve.PhoneSays{}, &serve.PhoneRefusedError{Says: serve.PhoneSays{Word: serve.PhoneWait, N: int(time.Until(g.wait)/time.Second) + 1}}
+		return "", serve.PhoneSays{}, &serve.PhoneRefusedError{Says: g.waits()}
 	case g.counted:
 		return "pixel", serve.PhoneSays{Word: serve.PhonePIN, N: g.left}, nil
 	}
-	return "pixel", serve.PhoneSays{Word: serve.PhonePIN, N: 5}, nil
+	return "pixel", serve.PhoneSays{Word: serve.PhonePIN, N: 10}, nil
+}
+
+// waits is the wait on now. g.mu is held.
+func (g *pageGate) waits() serve.PhoneSays {
+	return serve.PhoneSays{Word: serve.PhoneWait, N: g.left, Wait: int((time.Until(g.wait) + time.Second - 1) / time.Second)}
 }
 
 func (g *pageGate) PIN(phone, hub string, key []byte, pin string) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.counted && time.Now().Before(g.wait) {
+		return &serve.PhoneRefusedError{Says: g.waits()}
+	}
 	if pin != "" && pin == g.pin {
 		g.took[string(key)] = true
 		return nil
 	}
 	if !g.counted {
-		return &serve.PhoneRefusedError{Says: serve.PhoneSays{Word: serve.PhonePIN, N: 5}}
+		return &serve.PhoneRefusedError{Says: serve.PhoneSays{Word: serve.PhonePIN, N: 10}}
 	}
 	if pin != "" {
 		g.left--
 	}
+	says := serve.PhoneSays{Word: serve.PhonePIN, N: g.left}
 	switch {
-	case g.left <= 1:
+	case g.left <= 0:
 		g.left = 0
 		return &serve.PhoneRefusedError{Says: serve.PhoneSays{Word: serve.PhoneLocked}}
-	case g.left == 3 && pin != "":
-		g.wait = time.Now().Add(5 * time.Second)
-		return &serve.PhoneRefusedError{Says: serve.PhoneSays{Word: serve.PhoneWait, N: 5}}
+	case g.left <= 5 && pin != "":
+		g.wait = time.Now().Add(3 * time.Second)
+		says.Wait = 3
 	}
-	return &serve.PhoneRefusedError{Says: serve.PhoneSays{Word: serve.PhonePIN, N: g.left}}
+	return &serve.PhoneRefusedError{Says: says}
 }
 
 // Pairing implements serve.PhonePairer.
@@ -506,7 +516,7 @@ func (g *pageGate) Pair(phone, hub string, key []byte, ask string, got serve.Pho
 	g.keys[string(key)], g.took[string(key)] = true, true
 	if ask == serve.PhonePairPIN {
 		// A new PIN, and so no wrong ones counted, nor a lock.
-		g.pin, g.left, g.wait = got.PIN, 5, time.Time{}
+		g.pin, g.left, g.wait = got.PIN, 10, time.Time{}
 	}
 	g.secret = ""
 	return nil

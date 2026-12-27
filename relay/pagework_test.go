@@ -42,7 +42,7 @@ func TestKakelsPageWorkedInChrome(t *testing.T) {
 	desk.mu.Unlock()
 	const secret, again, forgot = "c2VjcmV0LXNlY3JldC0xMg", "YW5vdGhlci1zZWNyZXQtMQ", "Zm9yZ290LXRoZS1waW4tMQ"
 	desk.gate.mu.Lock()
-	desk.gate.secret, desk.gate.choose, desk.gate.counted, desk.gate.left = secret, true, true, 5
+	desk.gate.secret, desk.gate.choose, desk.gate.counted, desk.gate.left = secret, true, true, 10
 	desk.gate.mu.Unlock()
 	n.desk.mu.Lock()
 	n.desk.answer = desk.answer
@@ -140,7 +140,8 @@ func TestKakelsPageWorkedInChrome(t *testing.T) {
 	pageFrames(t, p, "work-back-again", 6)
 
 	// The desktop starts again with another PIN: the one the page holds is
-	// wrong, and the person's are too, to a wait, then the lock.
+	// wrong, and the person's are too: from five tries left each brings a
+	// wait of a moment, and the last the lock.
 	desk.gate.mu.Lock()
 	desk.gate.took, desk.gate.pin = map[string]bool{}, "246800"
 	desk.gate.mu.Unlock()
@@ -152,13 +153,19 @@ func TestKakelsPageWorkedInChrome(t *testing.T) {
 	p.Await("the PIN's screen", `kakelPhone.view().screen === "pin"`, longPage)
 	pageFrames(t, p, "work-pin", 6)
 	workShot(t, p, "wrong")
+	// Whatever the page's own PIN brought is over: six tries left.
+	p.Await("no wait", `kakelPhone.view().computers.every(c => c.kind !== "waits after wrong PINs")`, longPage)
+	desk.gate.mu.Lock()
+	desk.gate.left = 6
+	desk.gate.mu.Unlock()
 	tapDigits(t, p, "000000")
-	p.Await("a wait", `kakelPhone.view().pinSays.startsWith("Too many wrong PINs. Wait")`, longPage)
+	p.Await("a wait", `kakelPhone.view().pinSays === "5 tries left before the phone is locked."`, longPage)
 	pageFrames(t, p, "work-wait", 6)
-	p.Await("the wait over", `!kakelPhone.view().pinSays.startsWith("Too many wrong PINs. Wait")`, longPage)
-	tapDigits(t, p, "000000")
-	p.Await("a wrong PIN", `kakelPhone.view().pinSays.startsWith("Wrong PIN")`, longPage)
+	p.Await("the wait over", `kakelPhone.view().pinSays === "Wrong PIN. 5 tries left before the phone is locked."`, longPage)
 	shaken()
+	desk.gate.mu.Lock()
+	desk.gate.left = 1
+	desk.gate.mu.Unlock()
 	tapDigits(t, p, "000000")
 	p.Await("the lock", `kakelPhone.view().pinSays.startsWith("Too many wrong PINs. Unlock")`, longPage)
 	workShot(t, p, "locked")
@@ -188,7 +195,7 @@ func TestKakelsPageWorkedInChrome(t *testing.T) {
 	// A browser that keeps nothing pairs with a code of its own, and says
 	// so.
 	desk.gate.mu.Lock()
-	desk.gate.secret, desk.gate.choose, desk.gate.left = again, false, 5
+	desk.gate.secret, desk.gate.choose, desk.gate.left = again, false, 10
 	desk.gate.mu.Unlock()
 	q := phoneAt(t, b, pageURL("/#"+again), false, refuseStorage)
 	q.Await("the desktop open, keeping nothing", phoneIs(ids["desktop"], "open", "desktop")+" && !kakelPhone.view().kept", longPage)

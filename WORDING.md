@@ -1249,11 +1249,19 @@ use it from here.*, *Everything is off there. Turn it on in its Settings
 - Storage refused: *This browser keeps nothing for this page, so it
   pairs again each time kakel opens. Allow it to keep data for this
   page, or leave private browsing.*
-- The PIN, under *kakel*: *PIN for pixel*; *Wrong PIN. 2 tries left
-  before you have to wait.*; *Too many wrong PINs. Wait 3 minutes, or
-  unlock it on a laptop or desktop: Phones › pixel › ⋯ › Unlock.*; *Too
-  many wrong PINs. Unlock it on a laptop or desktop: Phones › pixel › ⋯ ›
-  Unlock.*; *Checking the PIN…*. The link *Forgot the PIN?* opens *On one
+- The PIN, under *kakel*: *PIN for pixel*; *Wrong PIN. Try again.* for
+  the first ones; from five tries left, always how many, waiting or not:
+  *Wrong PIN. 4 tries left before the phone is locked.*, *1 try left
+  before the phone is locked.* In the wait of 3 seconds from the fifth
+  wrong PIN, the keys rest and say *Wrong PIN. Try again in 3 s*, counting
+  down (gunim's pad), with the tries left under them; on a computer's card
+  in the list, *Wrong PIN. Try again in 3 seconds.* One computer waiting
+  while another still takes the PIN says only what became of the PIN
+  typed: *Wrong PIN. Try again.* A lock: *Too many wrong PINs. Unlock it
+  on a laptop or desktop: Phones › pixel › ⋯ › Unlock.*, and where some
+  computers haven't heard of it yet, *Locked on box after too many wrong
+  PINs. The PIN still goes to robin-desktop.*; *Checking the PIN…*. The
+  link *Forgot the PIN?* opens *On one
   of your laptops or desktops, open Settings › Network, find pixel under
   Phones, and choose Show the codes again… from its ⋯ menu. You choose a
   new PIN with the second code.*

@@ -18,9 +18,10 @@ import (
 
 // Wrong PINs (review/phone-kakel-plan.md, "The PIN"). Each computer counts
 // the wrong PINs tried for each phone, over all its browsers, connections and
-// hubs. After five it waits 1 minute, then 5, then 30; after ten it locks the
-// phone (LockPhone), until a laptop or desktop unlocks it or a new PIN is
-// chosen.
+// hubs. From the fifth on, each wrong one brings a wait of a moment,
+// PINWait, so a person who mistyped can try again at once; the tenth locks
+// the phone (LockPhone), until a laptop or desktop unlocks it or a new PIN is
+// chosen. Either is a fresh start for every computer's count.
 //
 // The count is raised, and on the disk with the wait it brings, before the
 // slow hash runs, and only one hash runs at once for a phone. So tries side by side wait their turn,
@@ -35,25 +36,25 @@ const phonePINsFile = "phone-pins.json"
 
 // How many wrong PINs a phone may have.
 const (
-	// PINTriesBeforeWait are the wrong PINs before the first wait.
-	PINTriesBeforeWait = 5
+	// PINTriesBeforeWait are the wrong PINs with no wait after them: the
+	// next, and each after it, brings PINWait.
+	PINTriesBeforeWait = 4
 	// PINTriesBeforeLock are the wrong PINs that lock the phone.
 	PINTriesBeforeLock = 10
 )
 
-// PINWaitAfter is how long a phone waits after wrong wrong PINs in a row,
-// 0 for none: a minute after five, five after six, and half an hour after
-// more.
+// PINWait is the wait after a wrong PIN past PINTriesBeforeWait: a moment,
+// never longer. The lock is what stops guessing; the wait only keeps the
+// PINs apart, so a person in a hurry who mistyped can try again at once.
+const PINWait = 3 * time.Second
+
+// PINWaitAfter is how long a phone waits after wrong wrong PINs in a row:
+// none after the first four, and PINWait after each one more.
 func PINWaitAfter(wrong int) time.Duration {
-	switch {
-	case wrong < PINTriesBeforeWait:
+	if wrong <= PINTriesBeforeWait {
 		return 0
-	case wrong == PINTriesBeforeWait:
-		return time.Minute
-	case wrong == PINTriesBeforeWait+1:
-		return 5 * time.Minute
 	}
-	return 30 * time.Minute
+	return PINWait
 }
 
 // PINTry is where a phone's PIN stands on this computer, and what a try of
@@ -61,9 +62,11 @@ func PINWaitAfter(wrong int) time.Duration {
 type PINTry struct {
 	// Right says the PIN tried was the one: the count starts again.
 	Right bool
-	// Left is how many wrong PINs may still be tried before a wait.
+	// Left is how many wrong PINs may still be tried before the phone is
+	// locked, here; 0 where it is.
 	Left int
-	// Wait is how long until another PIN may be tried, 0 for none.
+	// Wait is how long until another PIN may be tried, 0 for none. Left
+	// says the tries left with it.
 	Wait time.Duration
 	// Tried says the PIN was hashed: it was right, or one more wrong one.
 	Tried bool
@@ -81,9 +84,18 @@ type pinCount struct {
 	// Until is when the wait ends, in Unix milliseconds, 0 for none.
 	Until int64 `json:"until,omitzero"`
 	// Lock is the lock this computer wrote as the count reached ten, ""
-	// while none is written: once a laptop or desktop clears it, the count
-	// starts again.
+	// while none is written.
 	Lock string `json:"lock,omitzero"`
+	// Cleared are the locks a laptop or desktop had cleared as the count
+	// started. Unlock is a fresh start on every computer: one more cleared
+	// since, whoever's lock it was, starts the count, and its wait, again.
+	Cleared []string `json:"cleared,omitzero"`
+}
+
+// unlockedSince reports whether cleared holds a lock that was not cleared
+// yet as the count c started: an Unlock came since.
+func (c pinCount) unlockedSince(cleared []string) bool {
+	return slices.ContainsFunc(cleared, func(l string) bool { return !slices.Contains(c.Cleared, l) })
 }
 
 // pinTurnWait is how long a try waits for the one before it on the same
@@ -102,8 +114,8 @@ var pinCounted func() bool
 // errPINStopped is a try stopped by pinCounted.
 var errPINStopped = errors.New("the try was stopped before its hash")
 
-// pinNow is the time, for a test to move on.
-var pinNow = time.Now
+// pinNow is the time, Now unless a test of this package moves it on.
+var pinNow = Now
 
 // pinTurn is the place of the phone id in m's folder.
 func (m *Member) pinTurn(id string) chan struct{} {
@@ -162,7 +174,8 @@ type pinState struct {
 }
 
 // pinState reads where the phone id's PIN stands, with counts as read. A new
-// PIN, or a lock of this computer's that was cleared, starts the count again.
+// PIN, or an Unlock since the count started, of any computer's lock, starts
+// it again.
 func (m *Member) pinState(id string, counts map[string]pinCount) (pinState, error) {
 	r, err := m.Roster()
 	if err != nil {
@@ -181,30 +194,33 @@ func (m *Member) pinState(id string, counts map[string]pinCount) (pinState, erro
 		return pinState{}, err
 	}
 	c := counts[id]
-	if !bytes.Equal(c.Salt, k.PIN.Salt) || c.Lock != "" && slices.Contains(cleared, c.Lock) {
-		c = pinCount{Salt: k.PIN.Salt}
+	if !bytes.Equal(c.Salt, k.PIN.Salt) || c.unlockedSince(cleared) {
+		// A new PIN, as a browser paired with Forgot the PIN? chose, or
+		// an Unlock: a fresh start.
+		c = pinCount{Salt: k.PIN.Salt, Cleared: slices.Clone(cleared)}
 	}
 	// The end of a wait is the wall clock's: one set back never makes it
 	// longer than the longest there is.
 	capped := false
-	if most := pinNow().Add(PINWaitAfter(PINTriesBeforeLock)).UnixMilli(); c.Until > most {
+	if most := pinNow().Add(PINWait).UnixMilli(); c.Until > most {
 		c.Until, capped = most, true
 	}
 	return pinState{r: r, pin: *k.PIN, locked: locked, count: c, capped: capped}, nil
 }
 
-// answer is what st says to a try, before it is hashed: locked, a wait, or
-// the tries left.
+// answer is what st says to a try, before it is hashed: locked, or the
+// tries left before the lock, with a wait where there is one.
 func (st pinState) answer(now time.Time) PINTry {
-	switch {
-	case st.locked || st.count.Wrong >= PINTriesBeforeLock:
+	if st.locked || st.count.Wrong >= PINTriesBeforeLock {
 		return PINTry{Locked: true}
-	case st.count.Until > now.UnixMilli():
+	}
+	out := PINTry{Left: PINTriesBeforeLock - st.count.Wrong}
+	if st.count.Until > now.UnixMilli() {
 		// Rounded up, so a wait is never said as none.
 		secs := (st.count.Until - now.UnixMilli() + 999) / 1000
-		return PINTry{Wait: time.Duration(secs) * time.Second}
+		out.Wait = time.Duration(secs) * time.Second
 	}
-	return PINTry{Left: max(0, PINTriesBeforeWait-st.count.Wrong)}
+	return out
 }
 
 // PhonePIN is where the phone id's PIN stands on this computer, without
@@ -250,7 +266,14 @@ func (m *Member) TryPhonePIN(id, pin string) (PINTry, error) {
 	case turn <- struct{}{}:
 		defer func() { <-turn }()
 	case <-time.After(pinTurnWait):
-		return PINTry{Wait: time.Second}, nil
+		// Another try runs long: this one is told to wait a moment, with
+		// where the count stands.
+		st, err := m.PhonePIN(id)
+		if err != nil || st.Locked {
+			return st, err
+		}
+		st.Wait = max(st.Wait, time.Second)
+		return st, nil
 	}
 	if pin == "" {
 		return m.PhonePIN(id)

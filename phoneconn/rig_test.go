@@ -158,7 +158,7 @@ func newComputer(t *testing.T, h *hub, id, name string, key ssh.PublicKey) *comp
 	}
 	g := newGate(key)
 	c := &computer{t: t, id: id, host: host, name: name, run: "run-1", sizes: make(chan string, 64), gate: g, pairer: &pairer{gate: g},
-		open: []serve.Open{{ID: "p1", Host: "Local", Kind: "terminal", Label: "~", Shell: true, State: "opened", Phone: "phone-pixel"}}}
+		open: []serve.Open{{ID: "p1", Host: "Local", Kind: serve.OpenTerminal, Label: "~", Shell: true, State: "opened", Phone: "phone-pixel"}}}
 	c.start()
 	h.mu.Lock()
 	h.comps[id] = c
@@ -284,6 +284,19 @@ type gate struct {
 	// took are the keys that gave the PIN; pins every PIN tried, "" too.
 	took map[string]bool
 	pins []string
+	// wait is the wait after each wrong PIN, none for 0, and until the end
+	// of the wait on now: a PIN given in it isn't tried.
+	wait  time.Duration
+	until time.Time
+}
+
+// waits is what g says of a wait on now, false for none. g.mu is held.
+func (g *gate) waits() (serve.PhoneSays, bool) {
+	left := time.Until(g.until)
+	if left <= 0 {
+		return serve.PhoneSays{}, false
+	}
+	return serve.PhoneSays{Word: serve.PhoneWait, N: g.left, Wait: int((left + time.Second - 1) / time.Second)}, true
 }
 
 func newGate(key ssh.PublicKey) *gate {
@@ -315,12 +328,18 @@ func (g *gate) Ask(phone, hub string, key []byte) (string, serve.PhoneSays, erro
 	case g.pin == "" || g.took[string(key)]:
 		return "pixel", serve.PhoneSays{}, nil
 	}
+	if w, ok := g.waits(); ok {
+		return "", serve.PhoneSays{}, &serve.PhoneRefusedError{Says: w}
+	}
 	return "pixel", serve.PhoneSays{Word: serve.PhonePIN, N: g.left}, nil
 }
 
 func (g *gate) PIN(phone, hub string, key []byte, pin string) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if w, ok := g.waits(); ok {
+		return &serve.PhoneRefusedError{Says: w}
+	}
 	g.pins = append(g.pins, pin)
 	switch {
 	case pin == g.pin:
@@ -332,7 +351,12 @@ func (g *gate) PIN(phone, hub string, key []byte, pin string) error {
 	if g.left == 0 {
 		return &serve.PhoneRefusedError{Says: serve.PhoneSays{Word: serve.PhoneLocked}}
 	}
-	return &serve.PhoneRefusedError{Says: serve.PhoneSays{Word: serve.PhonePIN, N: g.left}}
+	says := serve.PhoneSays{Word: serve.PhonePIN, N: g.left}
+	if pin != "" && g.wait > 0 {
+		g.until = time.Now().Add(g.wait)
+		says.Wait = int((g.wait + time.Second - 1) / time.Second)
+	}
+	return &serve.PhoneRefusedError{Says: says}
 }
 
 func (c *computer) snapshot() serve.Snapshot {

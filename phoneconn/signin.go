@@ -29,7 +29,7 @@ import (
 // asked is what a computer asked for after the browser's key.
 type asked struct {
 	// pair asks for the pairing secret, and choose for a PIN chosen with
-	// it; else the PIN, with tries wrong PINs left before a wait.
+	// it; else the PIN, with tries wrong PINs left before the lock.
 	pair, choose bool
 	tries        int
 }
@@ -37,11 +37,14 @@ type asked struct {
 // refusal is what a computer said as it refused the sign-in.
 type refusal struct {
 	kind Kind
-	// tries is, for AsksPIN, how many wrong PINs are left; wait is, for
-	// Wait, the seconds until a PIN may be tried.
+	// tries is, for AsksPIN and Wait, how many wrong PINs are left before
+	// the lock; wait is, for Wait, the seconds until a PIN may be tried.
 	tries, wait int
 	// wrong says the secret given was wrong: a PIN, or the pairing secret.
 	wrong bool
+	// counted says, for Wait, that the PIN given was tried, and wrong: the
+	// wait came with it. Else it wasn't tried.
+	counted bool
 }
 
 // errNoSecret ends a sign-in where the computer asks for the pairing
@@ -80,9 +83,12 @@ func refusedBy(err error) (refusal, bool) {
 	if r, ok := errors.AsType[*serve.PhoneRefusedError](err); ok {
 		switch r.Says.Word {
 		case serve.PhonePIN:
+			if r.Says.Wait > 0 {
+				return refusal{kind: Wait, tries: r.Says.N, wait: r.Says.Wait, counted: true}, true
+			}
 			return refusal{kind: AsksPIN, tries: r.Says.N}, true
 		case serve.PhoneWait:
-			return refusal{kind: Wait, wait: r.Says.N}, true
+			return refusal{kind: Wait, tries: r.Says.N, wait: r.Says.Wait}, true
 		case serve.PhoneLocked:
 			return refusal{kind: Locked}, true
 		case serve.PhonePairPIN:

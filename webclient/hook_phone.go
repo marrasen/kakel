@@ -42,14 +42,15 @@ func init() {
 		key = strings.TrimSpace(string(ssh.MarshalAuthorizedKey(c.PublicKey())))
 	}
 	js.Global().Set("kakelPhone", js.ValueOf(map[string]any{
-		// view is each computer: its ID, its name and its state, and
-		// whether the browser's key is kept.
+		// view is each computer: its ID, its name, its state and the tries
+		// left before the lock it said, and whether the browser's key is
+		// kept.
 		"view": js.FuncOf(func(js.Value, []js.Value) any {
 			mu.Lock()
 			defer mu.Unlock()
 			out := []any{}
 			for _, c := range now.Computers {
-				out = append(out, map[string]any{"id": c.ID, "name": c.Name, "kind": c.State.Kind.String(), "open": c.Window != nil, "wrong": c.State.Wrong})
+				out = append(out, map[string]any{"id": c.ID, "name": c.Name, "kind": c.State.Kind.String(), "open": c.Window != nil, "wrong": c.State.Wrong, "tries": c.State.Tries})
 			}
 			term := map[string]any{}
 			if st.Term != nil {

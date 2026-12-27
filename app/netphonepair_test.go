@@ -509,7 +509,11 @@ func TestForgotThePIN(t *testing.T) {
 	// secret pairs again; the wait is gone with the new PIN.
 	forget()
 	pt.pairAgain(t)
-	for range netmember.PINTriesBeforeWait {
+	// The clock stands still, so the wait of three seconds lasts.
+	at := time.Now()
+	undo := netmember.SetNow(func() time.Time { return at })
+	t.Cleanup(undo)
+	for range netmember.PINTriesBeforeWait + 1 {
 		if err := dial(first, "000000"); refusedWord(err) != serve.PhonePIN && refusedWord(err) != serve.PhoneWait {
 			t.Fatalf("a wrong PIN: %v", err)
 		}
@@ -523,7 +527,8 @@ func TestForgotThePIN(t *testing.T) {
 		t.Fatalf("waiting, with the secret: %v", err)
 	}
 	pinIs("333333")
-	if try, err := a.net.m.PhonePIN(phone); err != nil || try.Wait != 0 || try.Left != netmember.PINTriesBeforeWait {
+	undo()
+	if try, err := a.net.m.PhonePIN(phone); err != nil || try.Wait != 0 || try.Left != netmember.PINTriesBeforeLock {
 		t.Fatalf("after the new PIN: %+v, %v", try, err)
 	}
 

@@ -196,7 +196,7 @@ func (a *app) openInWindowFrom(from ssh.PublicKey, window int, beside string, co
 	if err != nil {
 		return nil, serve.Attached{}, err
 	}
-	return got.sess, serve.Attached{ID: got.id, Kind: "Terminal"}, nil
+	return got.sess, serve.Attached{ID: got.id, Kind: serve.OpenTerminal}, nil
 }
 
 // firstGroup is the first group of tabs in n, nil for none.

@@ -33,7 +33,8 @@ import (
 // The words of a phone's sign-in, for both ends.
 const (
 	// PhonePIN asks for the PIN, or refuses a wrong one: N is how many
-	// wrong ones may still be tried before a wait.
+	// wrong ones may still be tried before the phone is locked. Refusing,
+	// Wait is the seconds before the next may be tried, 0 for none.
 	PhonePIN = "pin"
 	// PhonePair asks for the pairing secret, where no PIN is to be chosen:
 	// the phone asks for none, or a browser chose it already. As a
@@ -43,7 +44,8 @@ const (
 	// refusal, it says the secret was right and the PIN missing, or not
 	// six digits: nothing was counted.
 	PhonePairPIN = "pair-pin"
-	// PhoneWait refuses for now: N is the seconds until a PIN may be tried.
+	// PhoneWait refuses for now, with no PIN tried: Wait is the seconds
+	// until one may be, and N the tries left before the lock.
 	PhoneWait = "wait"
 	// PhoneLocked refuses until a laptop or desktop unlocks the phone, or
 	// gives it a new PIN.
@@ -69,17 +71,21 @@ const (
 const mostPhoneSecret = 256
 
 // PhoneSays is what a computer says to a phone's browser as it signs in: a
-// word of those above, and its number, for PhonePIN and PhoneWait. The zero
-// PhoneSays asks for nothing more.
+// word of those above, and its numbers, for PhonePIN and PhoneWait. The
+// zero PhoneSays asks for nothing more.
 type PhoneSays struct {
 	Word string
-	N    int
+	// N is the tries left before the lock, and Wait the seconds of a wait.
+	N, Wait int
 }
 
-// String is s as it goes on the wire: the word, and its number where it has
-// one.
+// String is s as it goes on the wire: the word, and its numbers where it
+// has them: "pin 9", "pin 5 3" for a wrong PIN with a wait, "wait 5 2".
 func (s PhoneSays) String() string {
-	if s.Word == PhonePIN || s.Word == PhoneWait {
+	switch {
+	case s.Word == PhoneWait, s.Word == PhonePIN && s.Wait > 0:
+		return s.Word + " " + strconv.Itoa(s.N) + " " + strconv.Itoa(s.Wait)
+	case s.Word == PhonePIN:
 		return s.Word + " " + strconv.Itoa(s.N)
 	}
 	return s.Word
@@ -87,14 +93,26 @@ func (s PhoneSays) String() string {
 
 // ParsePhoneSays reads what String wrote, and false for anything else.
 func ParsePhoneSays(line string) (PhoneSays, bool) {
-	word, num, has := strings.Cut(line, " ")
+	word, rest, has := strings.Cut(line, " ")
+	nums := strings.Split(rest, " ")
 	switch word {
 	case PhonePIN, PhoneWait:
-		n, err := strconv.Atoi(num)
-		if !has || err != nil || n < 0 || strconv.Itoa(n) != num {
+		if !has || len(nums) > 2 || word == PhoneWait && len(nums) != 2 {
 			return PhoneSays{}, false
 		}
-		return PhoneSays{Word: word, N: n}, true
+		var n [2]int
+		for i, num := range nums {
+			v, err := strconv.Atoi(num)
+			if err != nil || v < 0 || strconv.Itoa(v) != num {
+				return PhoneSays{}, false
+			}
+			n[i] = v
+		}
+		if word == PhonePIN && len(nums) == 2 && n[1] == 0 {
+			// A wait of none is written without it.
+			return PhoneSays{}, false
+		}
+		return PhoneSays{Word: word, N: n[0], Wait: n[1]}, true
 	case PhonePair, PhonePairPIN, PhoneLocked, PhoneUnpaired, PhoneFailed:
 		if has {
 			return PhoneSays{}, false
@@ -111,9 +129,13 @@ type PhoneRefusedError struct{ Says PhoneSays }
 func (e *PhoneRefusedError) Error() string {
 	switch e.Says.Word {
 	case PhonePIN:
-		return fmt.Sprintf("serve: wrong PIN, %d tries left before a wait", e.Says.N)
+		s := "serve: wrong PIN, " + counted(e.Says.N, "try", "tries") + " left before the phone is locked"
+		if e.Says.Wait > 0 {
+			s += ": wait " + counted(e.Says.Wait, "second", "seconds") + " for the next"
+		}
+		return s
 	case PhoneWait:
-		return fmt.Sprintf("serve: too many wrong PINs: wait %d seconds", e.Says.N)
+		return "serve: wait " + counted(e.Says.Wait, "second", "seconds") + " after a wrong PIN, " + counted(e.Says.N, "try", "tries") + " left before the phone is locked"
 	case PhoneLocked:
 		return "serve: too many wrong PINs: the phone is locked until a laptop or desktop unlocks it"
 	case PhoneUnpaired:
@@ -585,4 +607,12 @@ func (c *Client) PhoneHeard() (heard time.Time, silent bool) {
 	c.alive.mu.Lock()
 	defer c.alive.mu.Unlock()
 	return c.alive.heard, c.alive.silent
+}
+
+// counted is n of a thing, one or many.
+func counted(n int, one, many string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return fmt.Sprintf("%d %s", n, many)
 }

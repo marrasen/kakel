@@ -1082,7 +1082,7 @@ func (a *app) tellServed() {
 func servedKind(kind string) string {
 	switch kind {
 	case KindTerminal:
-		return "Terminal"
+		return serve.OpenTerminal
 	case KindFileManager:
 		return "Files"
 	case KindReader:
@@ -1150,7 +1150,7 @@ func (a *app) openFrom(from ssh.PublicKey, phone serve.Phone, cols, rows int) (s
 	if err != nil {
 		return nil, serve.Attached{}, err
 	}
-	return got.sess, serve.Attached{ID: got.id, Kind: "Terminal"}, nil
+	return got.sess, serve.Attached{ID: got.id, Kind: serve.OpenTerminal}, nil
 }
 
 // openOnFor opens a terminal, or command in dir when there is one, on
@@ -1280,7 +1280,7 @@ func (a *app) openOnHow(from ssh.PublicKey, phone serve.Phone, host, command, di
 	if err != nil {
 		return nil, serve.Attached{}, err
 	}
-	return sess, serve.Attached{ID: got.id, Host: host, Kind: "Terminal"}, nil
+	return sess, serve.Attached{ID: got.id, Host: host, Kind: serve.OpenTerminal}, nil
 }
 
 // dialFor opens a stream to addr from a machine this window reaches,

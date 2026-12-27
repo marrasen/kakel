@@ -62,25 +62,67 @@ func forgotSays(phone string) string {
 	return codesAt(phone) + ". You choose a new PIN with the second code."
 }
 
-// wrongPIN is a wrong PIN, with the tries left before a wait.
-func wrongPIN(tries int) string {
+// triesFrom is the most tries left before the lock that are said: from
+// there on, every word of the PIN says how many are left.
+const triesFrom = 5
+
+// triesLeft says the tries left before the phone is locked, from five, and
+// is "" before.
+func triesLeft(tries int) string {
 	switch {
 	case tries == 1:
-		return "Wrong PIN. 1 try left before you have to wait."
-	case tries > 1:
-		return fmt.Sprintf("Wrong PIN. %d tries left before you have to wait.", tries)
+		return "1 try left before the phone is locked."
+	case tries > 1 && tries <= triesFrom:
+		return fmt.Sprintf("%d tries left before the phone is locked.", tries)
 	}
-	return "Wrong PIN."
+	return ""
 }
 
-// waitSays is a wait after wrong PINs, left long.
-func waitSays(phone string, left time.Duration) string {
-	return "Too many wrong PINs. Wait " + howLong(left) + ", or unlock it on a laptop or desktop: " + unlockAt(phone) + "."
+// wrongPIN is a wrong PIN, with the tries left before the lock from five.
+func wrongPIN(tries int) string {
+	if left := triesLeft(tries); left != "" {
+		return "Wrong PIN. " + left
+	}
+	return "Wrong PIN. Try again."
+}
+
+// waitSays is a moment's wait after a wrong PIN, left long: wrong says it
+// came with a PIN typed. On the PIN's screen the pad counts it down itself.
+func waitSays(wrong bool, left time.Duration) string {
+	says := "Try again in " + howLong(left) + "."
+	if wrong {
+		says = "Wrong PIN. " + says
+	}
+	return says
 }
 
 // lockedSays is a phone locked after wrong PINs.
 func lockedSays(phone string) string {
 	return "Too many wrong PINs. Unlock it on a laptop or desktop: " + unlockAt(phone) + "."
+}
+
+// othersTake is what the PIN's screen says while some computers have
+// locked the phone, and others, which haven't heard of it yet, still take
+// the PIN. No name starts a sentence, as a name keeps the letters it has.
+func othersTake(locked, asking []string) string {
+	return "Locked on " + andList(locked) + " after too many wrong PINs. " + ended("The PIN still goes to "+andList(asking))
+}
+
+// ended is s with a full stop, unless it ends with a name's ellipsis
+// already, as a computer whose name isn't known yet has.
+func ended(s string) string {
+	if strings.HasSuffix(s, "…") {
+		return s
+	}
+	return s + "."
+}
+
+// andList is names joined as a list in a sentence.
+func andList(names []string) string {
+	if len(names) < 2 {
+		return strings.Join(names, "")
+	}
+	return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
 }
 
 // howLong is a wait as the page says it: in whole minutes, rounded up,
@@ -188,7 +230,7 @@ func says(c phoneconn.Computer, name, phone string, now time.Time) string {
 		}
 		return who + " asks for the PIN."
 	case phoneconn.Wait:
-		return waitSays(phone, s.Until.Sub(now))
+		return waitSays(s.Wrong, s.Until.Sub(now))
 	case phoneconn.Locked:
 		return lockedSays(phone)
 	case phoneconn.Unpaired:

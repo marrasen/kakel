@@ -252,7 +252,7 @@ func (a *app) startAgainOr(id string, dial bool) error {
 				// ID the window gave it; one on a machine beyond it is.
 				open, ok := w.Serve.OpenNamed(farID)
 				if !ok {
-					open = serve.Open{ID: farID, Kind: "Terminal"}
+					open = serve.Open{ID: farID, Kind: serve.OpenTerminal}
 				}
 				// Only over a connection that window holds: one it would
 				// have to dial is for someone at that window to make,

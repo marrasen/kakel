@@ -396,7 +396,7 @@ func (a *app) syncMirror(win *ownWin) {
 		if shows(far) || m.shown[far] || m.out[far] || m.failed[far] || m.opening > 0 {
 			continue
 		}
-		if open, ok := sw.Serve.OpenNamed(far); !ok || open.Kind != "Terminal" {
+		if open, ok := sw.Serve.OpenNamed(far); !ok || open.Kind != serve.OpenTerminal {
 			// Not heard of yet, shown once it is; or one only the kakel there shows
 			continue
 		}

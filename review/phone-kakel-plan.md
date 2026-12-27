@@ -136,8 +136,11 @@ and fills in as each computer answers.
 
 | What happened | What the phone says |
 |---|---|
-| Wrong PIN | Wrong PIN. 3 tries left before you have to wait. |
-| Several wrong | Too many wrong PINs. Wait 5 minutes, or unlock it on a laptop or desktop: Phones › pixel › ⋯ › Unlock. |
+| Wrong PIN | Wrong PIN. Try again. |
+| Wrong, five tries or fewer left | Wrong PIN. 4 tries left before the phone is locked. |
+| From the fifth wrong: a wait of 3 seconds | *Wrong PIN. Try again in 3 s* on the keys, counting down, while they rest; under them, 5 tries left before the phone is locked. |
+| Wrong at one computer, which waits, while another still asks | Wrong PIN. Try again. The keys don't rest: the next PIN goes to the other. |
+| Ten wrong: locked | Too many wrong PINs. Unlock it on a laptop or desktop: Phones › pixel › ⋯ › Unlock. |
 | **Forgot the PIN?**, under the keys | On one of your laptops or desktops, open Settings › Network, find pixel under Phones and choose ⋯ › Show the codes again…. You choose a new PIN with the second code. |
 | The browser lost its data | This browser isn't paired with your computers. On one of your laptops or desktops, open Settings › Network, find pixel under Phones, choose ⋯ › Show the codes again… and scan the second code with this phone's camera. |
 | A computer can't be reached | Not reached since 18:40. Is it on, with kakel running? |
@@ -242,8 +245,11 @@ Fixed before parts 4 to 7, so that they can be built side by side.
   and no other is knocked so.
 - **Signing in** is the browser's key, and then, where the computer wants it, one
   secret: the PIN, or the pairing secret. The computer says which, and why one
-  was refused, in a form a program reads: `pin` with the tries left, `wait` with
-  the seconds, `locked`, `unpaired`. The names are in `serve`, for both ends.
+  was refused, in a form a program reads: `pin` with the tries left before the
+  lock (refusing a wrong PIN, and the seconds of the wait it brings where it
+  brings one: `pin 5 3`), `wait` with the tries left and the seconds, for a
+  try in a wait, which tried nothing (`wait 5 2`), `locked`, `unpaired`. The
+  names are in `serve`, for both ends.
 
 - **Pairing** is a sign-in too. The code is `http://10.98.100.<n>/#<secret>`,
   the secret being 16 random bytes in base64url without padding. A key that the
@@ -306,9 +312,31 @@ The computer showing the code signs the key and the PIN's hash into the roster.
 A computer that finds `kakel` for the phone and no PIN where one is asked for
 refuses: it never takes that for "choose one".
 
-Each computer counts wrong tries. After five, it waits 1 minute, then 5, then
-30. After ten it locks the phone, in a record all computers read, until
-**Unlock** or a new pairing. A computer that is offline counts alone.
+Each computer counts the wrong tries made at it, for itself, online or not:
+the counts and the waits are not shared. The first four wrong bring no wait.
+From the fifth on, each brings a wait of 3 seconds, never longer: the lock is
+what stops guessing, and a person in a hurry who mistyped can try again at
+once. The keys rest, visibly, and come back by themselves as the wait ends,
+with nothing to press and no reconnecting to see; nothing typed is lost or
+counted in it. The wait is counted at the computer, also over a restart.
+After ten it locks the phone, in a record all computers read, until
+**Unlock** or a new pairing. A right PIN starts the count again.
+
+From five tries left before the lock, the page always says how many are
+left, waiting or not. A PIN typed is tried at one computer first, and goes on
+to the others only if it is right, to one that waits as its wait ends. While
+one waits, the next goes to another that still asks: three seconds aren't
+worth a sentence about which computer, so the page says only what became of
+the PIN typed. A lock it names.
+
+So with N computers, up to 9·N+1 wrong PINs can be tried before the lock: 9
+at each, and the tenth at one of them locks the phone on all. Against six
+digits, a million PINs, that is still few.
+
+**Unlock** and a new PIN (a browser paired with **Forgot the PIN?**, which
+always brings a new salt) are a fresh start on every computer: each starts its
+count, and its wait, again. **Unlock** is on laptops and desktops only while
+the phone is locked.
 
 A PIN isn't asked again within 15 minutes. Each computer remembers this for
 itself, and forgets it as kakel restarts.
