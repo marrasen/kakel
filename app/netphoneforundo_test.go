@@ -616,3 +616,63 @@ func TestASecondKakelTakesBackWhatTheNoteSaysByNow(t *testing.T) {
 		t.Fatalf("Home has %d addresses, and the port is offered: %v", c.homeAddrs(), offers8080(t, b))
 	}
 }
+
+// A take-back that a slow hub keeps waiting is cut off for a step of the
+// user's, and given up on: from how slow the hub was before, it is to rest
+// longer than the take-back has left. It is tried again with the full sync
+// with the hub that follows, and not a minute later, which would leave the
+// addresses open all that while (#620).
+func TestATakeBackASlowHubKeptWaitingIsTriedAgainAtItsSync(t *testing.T) {
+	c := startCutFirst(t, false)
+	a := c.a
+	ctx, stop := context.WithCancel(a.ctx)
+	t.Cleanup(stop)
+	a.ctx = ctx
+	a.handle(NetworkPhoneNext{Step: 0, Name: "pixel"})
+	waitFor(t, a, "the port being offered", func() bool { return a.net.busy == "Sharing port 8080 with your computers…" })
+	// The hub is slow to answer as often as times says, by slow each.
+	var slow, times atomic.Int64
+	c.proxy.mu.Lock()
+	c.proxy.before = func() {
+		if times.Add(-1) >= 0 {
+			time.Sleep(time.Duration(slow.Load()))
+		}
+	}
+	c.proxy.mu.Unlock()
+	b := beside(t, a)
+	waitFor(t, a, "the addresses given", func() bool { return c.homeAddrs() == 2 })
+	stop()
+	a.net.stop()
+	noRests(t)
+	// A sync that waits long for an answer, with nobody else waiting, has
+	// the hub allowed long silences from now on, and long rests after one.
+	slow.Store(int64(1600 * time.Millisecond))
+	times.Store(1)
+	b.netRefresh(b.net.ctx, b.net.m, nil, 0)
+	// Now it is slow to say anything, as the take-back starts, and steps of
+	// the user's keep coming to wait behind it.
+	slow.Store(int64(1500 * time.Millisecond))
+	times.Store(1 << 20)
+	steps, stopSteps := context.WithCancel(t.Context())
+	defer stopSteps()
+	go func() {
+		for steps.Err() == nil {
+			go func() { _ = b.net.mu.DoNow(steps, func(context.Context) error { return nil }) }()
+			select {
+			case <-steps.Done():
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+	}()
+	b.handle(UnlockSecrets{})
+	waitFor(t, b, "the take-back to be given up on", func() bool { return b.net.phoneFor.failed > 0 })
+	stopSteps()
+	times.Store(0)
+	if c.homeAddrs() != 2 {
+		t.Fatalf("Home has %d addresses", c.homeAddrs())
+	}
+	waitFor(t, b, "the note to be done with", func() bool { return b.net.phoneFor.note == nil })
+	if offers8080(t, b) || c.homeAddrs() != 0 {
+		t.Fatalf("Home has %d addresses, and the port is offered: %v", c.homeAddrs(), offers8080(t, b))
+	}
+}

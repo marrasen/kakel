@@ -391,6 +391,13 @@ func (pat *patience) learnLocked(p *turnPart, cut cutWhy, err error) time.Durati
 // which is how long it took in all.
 type errKeptWaiting struct{ after time.Duration }
 
+// ErrKeptWaiting is what a part that was cut off and given up on is
+// (errors.Is): its relay was slow, which is not to say it refused, and a
+// full sync with it follows at once (OnLeft).
+var ErrKeptWaiting = errors.New("netmember: a hub kept this kakel waiting")
+
+func (e errKeptWaiting) Is(target error) bool { return target == ErrKeptWaiting }
+
 func (e errKeptWaiting) Error() string {
 	return fmt.Sprintf("it kept this kakel waiting, and others waited behind it, so kakel gave up on it after %v", e.after.Round(100*time.Millisecond))
 }

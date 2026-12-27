@@ -296,7 +296,9 @@ func offerName(note netmember.PhoneForNote) string {
 // relay synced with, what is known here may be old, and nothing goes. A note
 // read from the disk rests for phoneForRests first. After a
 // failure it waits phoneSweepAgain, however many syncs come meanwhile, and
-// tries again then: phoneSweepTries times by itself, and for a sync.
+// tries again then: phoneSweepTries times by itself, and for a sync. A hub
+// that only kept it waiting, cut off for others, is no such failure: the
+// next sync that gets through tries again.
 func (a *app) phoneForSweep() {
 	here, m, r, v := &a.net.phoneFor, a.net.m, a.net.roster, a.secrets
 	here.asked = here.waits
@@ -331,8 +333,21 @@ func (a *app) phoneForSweep() {
 			return
 		}
 		log.Printf("network: take back what a phone was to open: %v", strings.ReplaceAll(errors.Join(portErr, err).Error(), "\n", "; "))
-		here.waits, here.asked = true, false
 		here.failed++
+		if portErr == nil && errors.Is(err, netmember.ErrKeptWaiting) {
+			// A hub that kept this kakel waiting is synced in full at once
+			// (Turns.OnLeft), and the sync that gets through tries again:
+			// waiting a minute for it would leave open all that while what
+			// nobody asked to open. Should no sync get through, it is tried
+			// again in a minute all the same.
+			a.after(a.net.ctx, phoneSweepAgain, func() {
+				if a.net.m == m && !here.waits && here.failed <= phoneSweepTries {
+					a.phoneForSweep()
+				}
+			})
+			return
+		}
+		here.waits, here.asked = true, false
 		a.after(a.net.ctx, phoneSweepAgain, func() {
 			if a.net.m != m {
 				return
