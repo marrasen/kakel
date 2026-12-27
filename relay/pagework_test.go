@@ -70,6 +70,7 @@ func TestKakelsPageWorkedInChrome(t *testing.T) {
 	tapDigits(t, p, "135791")
 	p.Await("the two said to differ", `kakelPhone.view().pinMode === 1 && kakelPhone.view().pinSays !== ""`, longPage)
 	workShot(t, p, "pin-differ")
+	shaken()
 	tapDigits(t, p, "135790")
 	p.Await("the same PIN again", `kakelPhone.view().pinMode === 2`, longPage)
 	tapDigits(t, p, "135790")
@@ -157,6 +158,7 @@ func TestKakelsPageWorkedInChrome(t *testing.T) {
 	p.Await("the wait over", `!kakelPhone.view().pinSays.startsWith("Too many wrong PINs. Wait")`, longPage)
 	tapDigits(t, p, "000000")
 	p.Await("a wrong PIN", `kakelPhone.view().pinSays.startsWith("Wrong PIN")`, longPage)
+	shaken()
 	tapDigits(t, p, "000000")
 	p.Await("the lock", `kakelPhone.view().pinSays.startsWith("Too many wrong PINs. Unlock")`, longPage)
 	workShot(t, p, "locked")
@@ -263,6 +265,12 @@ func termKeys(t *testing.T, p *webtest.Page) {
 	}
 	t.Fatalf("the terminal never had the keyboard: %v has it", got)
 }
+
+// shaken waits out the dots' shake, as a person sees it before typing
+// again. kakelPhone.view() is ahead of what is drawn, and the shake wipes
+// what was typed before it was drawn: a digit tapped as soon as the page
+// said the PIN was wrong could be lost, on a slow machine.
+func shaken() { time.Sleep(time.Second) }
 
 // tapDigits taps a PIN on the PIN's keys.
 func tapDigits(t *testing.T, p *webtest.Page, pin string) {
