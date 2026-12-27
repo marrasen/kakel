@@ -18,6 +18,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/marrasen/kakel/internal/newfile"
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/relay"
 	"github.com/marrasen/kakel/serve"
@@ -1323,7 +1324,7 @@ func (a *app) readShareCodes() error {
 	if err != nil {
 		return err
 	}
-	raw, err := os.ReadFile(at)
+	raw, err := newfile.ReadShared(at)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return nil
@@ -1367,7 +1368,7 @@ func (a *app) writeShareCodes() error {
 	if err := os.MkdirAll(filepath.Dir(at), 0o700); err != nil {
 		return err
 	}
-	if err := os.WriteFile(at, raw, 0o600); err != nil {
+	if err := newfile.Replace(at, raw, 0o600); err != nil {
 		return fmt.Errorf("keep the shares' codes: %w", err)
 	}
 	return nil

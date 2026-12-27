@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -446,4 +447,40 @@ func TestFilesThroughTheRelayGetTheirOwnStream(t *testing.T) {
 	// connection: only that the connection goes counts here.
 	_ = g.fs.Close()
 	waitAll(t, "the files' connection to go", func() bool { return len(srv.serving.clients) == 1 }, srv, desk)
+}
+
+// The networks that are home are written whole: whoever reads them as they
+// are written has the old ones or the new, never half a file, as a crash
+// just then would leave.
+func TestTheHomesAreWrittenWhole(t *testing.T) {
+	dir := t.TempDir()
+	k := lanKept{Homes: make([]lanHome, 200)}
+	for i := range k.Homes {
+		k.Homes[i] = lanHome{Key: strings.Repeat("k", 100), Why: lanWhyFlag}
+	}
+	if err := lanSave(dir, k); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 100 {
+			if err := lanSave(dir, k); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	}()
+	for {
+		if n := len(lanLoad(dir).Homes); n != len(k.Homes) {
+			t.Errorf("read %d networks of %d", n, len(k.Homes))
+			<-done
+			return
+		}
+		select {
+		case <-done:
+			return
+		default:
+		}
+	}
 }

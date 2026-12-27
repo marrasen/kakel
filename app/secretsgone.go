@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 
+	"github.com/marrasen/kakel/internal/newfile"
 	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/network"
 )
@@ -85,7 +86,7 @@ func (a *app) watchGone(w goneWatch) {
 	}
 	if err == nil {
 		a.goneWatches.Add(1)
-		err = os.WriteFile(path, b, 0o600)
+		err = newfile.Replace(path, b, 0o600)
 	}
 	if err != nil {
 		log.Printf("network: keep who could open the synced secrets before the change: %v", err)
@@ -140,7 +141,7 @@ func (a *app) goneAfterStart(m *netmember.Member) {
 	if err != nil {
 		return
 	}
-	b, err := os.ReadFile(path)
+	b, err := newfile.ReadShared(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return
 	}

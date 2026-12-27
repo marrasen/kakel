@@ -3,6 +3,7 @@ package newfile
 import (
 	"errors"
 	"io/fs"
+	"slices"
 	"time"
 )
 
@@ -16,8 +17,10 @@ import (
 // one that counts.
 
 // Tries are the waits before each try of a file another process may have
-// open: about a second in all.
-var Tries = []time.Duration{0, 5 * time.Millisecond, 20 * time.Millisecond, 50 * time.Millisecond, 100 * time.Millisecond, 250 * time.Millisecond, 500 * time.Millisecond}
+// open: about a second in all, and never long between two, as what scans a
+// file may open it again and again, and only the moments between let it go.
+var Tries = append([]time.Duration{0, 5 * time.Millisecond, 10 * time.Millisecond, 20 * time.Millisecond},
+	slices.Repeat([]time.Duration{40 * time.Millisecond}, 24)...)
 
 // Again runs do, and again after each of Tries while it fails: with
 // anything but a file that isn't there, which waiting doesn't bring.
