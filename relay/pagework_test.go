@@ -228,15 +228,16 @@ func phoneAt(t *testing.T, b *webtest.Browser, url string, dark bool, first stri
 }
 
 // pointersSeen keeps the last of the pointer events the browser gave the
-// page, for a tap lost to say what the browser did with it.
+// page, for a tap lost to say what the browser did with it: each with its
+// own time and the time the page heard it, and a buzz, which a long press
+// gives.
 const pointersSeen = `window.kakelPointers = [];
+const kakelSaw = s => { kakelPointers.push(s); if (kakelPointers.length > 16) kakelPointers.shift(); };
 for (const type of ["pointerdown", "pointerup", "pointercancel"]) {
-	addEventListener(type, e => {
-		kakelPointers.push(type + " " + e.pointerType + " " + Math.round(e.clientX) + "," + Math.round(e.clientY) +
-			" on " + (e.target.tagName || "?") + " at " + Math.round(e.timeStamp));
-		if (kakelPointers.length > 12) kakelPointers.shift();
-	}, true);
+	addEventListener(type, e => kakelSaw(type + " " + e.pointerType + " " + Math.round(e.clientX) + "," + Math.round(e.clientY) +
+		" on " + (e.target.tagName || "?") + " at " + Math.round(e.timeStamp) + ", heard at " + Math.round(performance.now())), true);
 }
+Object.defineProperty(navigator, "vibrate", {configurable: true, value: ms => { kakelSaw("buzz " + ms + " at " + Math.round(performance.now())); return true; }});
 `
 
 // tapNamed taps with a finger what a screen reader calls name, once it
