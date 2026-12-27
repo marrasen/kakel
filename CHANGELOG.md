@@ -9,8 +9,38 @@ change how something behaves.
 
 ## Unreleased
 
+## v0.12.2-beta.36
+
+**Your terminals on your phone.** A phone on your network can open kakel in its
+browser, with nothing to install but WireGuard. It lists the computers you let it
+use. Take over a terminal that is open on one, with what is on its screen, or
+start a new one. After the phone has slept, or kakel has restarted, it comes
+back to the same terminal.
+
+Update every kakel, also the one that is your hub: the phone's page comes from
+the hub, and an older computer can't be opened from it. For a phone you
+have already, choose **What it can use…** from its ⋯ menu in
+Settings › Network, pick its computers, and scan the codes it shows.
+
+### Added
+
+- **Add a phone** asks which computers the phone may use: all, some or none. You
+  can change it, or remove the phone, at any time.
+- **A PIN for kakel on the phone**, six digits, asked each time kakel opens there
+  and after 15 minutes away. From the fifth wrong PIN there are 3 seconds
+  between tries. The tenth at one computer locks the phone, until you choose
+  **Unlock** on a laptop or desktop.
+- **Copy and paste** in terminals on the phone.
+- **Phones reach kakel through**, in Settings › Network, picks which hubs show the
+  phone's page. Your hub at home is ticked with the first such phone. A rented
+  server isn't: whoever runs it could use your computers through your phones.
+
+Not there yet: files on the phone, and machines beyond your own computers.
+
 ### Fixed
 
+- **On Windows**, kakel could fail to read a file of its own network at the
+  moment it was being replaced.
 - **Update**, **What's New**, **About** and the restart window show kakel's icon,
   and take their colours from it. They showed a "k" on a blue tile.
 
