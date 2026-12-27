@@ -3,14 +3,14 @@ package newfile
 import (
 	"errors"
 	"io/fs"
-	"os"
 	"time"
 )
 
 // A file that another process has open can't be replaced on Windows, nor
 // opened in the moment it is replaced: "being used by another process", or
-// access denied. Another kakel reading it does that, and so does whatever
-// scans new files. Each refusal passes in a moment, so what reads or
+// access denied. Whatever scans new files does that, and so did another
+// kakel reading it, until kakel read its files letting them be replaced
+// (shared_windows.go). Each refusal passes in a moment, so what reads or
 // replaces a file another process may have open tries again, for about a
 // second, before it says what went wrong. Elsewhere the first try is the
 // one that counts.
@@ -48,9 +48,10 @@ func Rename(from, to string) error {
 	return Again(func() error { return rename(from, to) })
 }
 
-// readFile is os.ReadFile, and rename os.Rename: a test makes them fail as
-// Windows does.
+// readFile reads a file, and rename replaces one, without holding up or
+// being held up by the other where that can be had (readOpen, renameOver).
+// A test makes them fail as Windows does.
 var (
-	readFile = os.ReadFile
-	rename   = os.Rename
+	readFile = readOpen
+	rename   = renameOver
 )
