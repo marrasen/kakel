@@ -41,6 +41,9 @@ type phoneForHere struct {
 	read, rests bool
 }
 
+// phoneForOff is Member.PhoneForOff: a test has a hub keep it waiting.
+var phoneForOff = (*netmember.Member).PhoneForOff
+
 // phoneForRests is how old a note read from the disk must be before it is
 // taken back by itself. Until then another kakel on this computer may be
 // adding the phone.
@@ -221,7 +224,7 @@ func (a *app) phoneForTake(done func(portErr, err error)) {
 	took, shut := false, a.net.ports.shut.Load()
 	a.netStep(func(ctx context.Context) error {
 		var err error
-		found, err = m.PhoneForOff(ctx, admin, *note)
+		found, err = phoneForOff(m, ctx, admin, *note)
 		if note.Offer != nil && !found.KeepsPort(m.Told().Device, note.Offer.Name) {
 			own, took, portErr = m.PhoneForPortOff(*note, shut)
 		}

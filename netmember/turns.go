@@ -391,12 +391,21 @@ func (pat *patience) learnLocked(p *turnPart, cut cutWhy, err error) time.Durati
 // which is how long it took in all.
 type errKeptWaiting struct{ after time.Duration }
 
-// ErrKeptWaiting is what a part that was cut off and given up on is
-// (errors.Is): its relay was slow, which is not to say it refused, and a
-// full sync with it follows at once (OnLeft).
+// ErrKeptWaiting is what a part that was given up on is (errors.Is): one
+// cut off whose time ran out, when a full sync with its relay follows at
+// once (OnLeft), and one whose time ran out with nobody to cut it off. Its
+// relay was slow, which is not to say it refused.
 var ErrKeptWaiting = errors.New("netmember: a hub kept this kakel waiting")
 
 func (e errKeptWaiting) Is(target error) bool { return target == ErrKeptWaiting }
+
+// ranOut is what a part whose time ran out ends with, err as it was, and
+// ErrKeptWaiting too.
+type ranOut struct{ err error }
+
+func (e ranOut) Error() string        { return e.err.Error() }
+func (e ranOut) Unwrap() error        { return e.err }
+func (e ranOut) Is(target error) bool { return target == ErrKeptWaiting }
 
 func (e errKeptWaiting) Error() string {
 	return fmt.Sprintf("it kept this kakel waiting, and others waited behind it, so kakel gave up on it after %v", e.after.Round(100*time.Millisecond))
@@ -427,6 +436,11 @@ func part(ctx context.Context, within time.Duration, again bool, addr string, do
 	for wasCut := false; ; wasCut = true {
 		cut, rest, err := t.once(ctx, addr, do)
 		if cut == notCut {
+			if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				// Its time ran out with nobody to cut it off: the relay
+				// kept it waiting all the same.
+				return ranOut{err}
+			}
 			if !wasCut || !stillBusy(err) {
 				return err
 			}

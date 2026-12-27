@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"crypto/ed25519"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -617,12 +619,11 @@ func TestASecondKakelTakesBackWhatTheNoteSaysByNow(t *testing.T) {
 	}
 }
 
-// A take-back that a slow hub keeps waiting is cut off for a step of the
-// user's, and given up on: from how slow the hub was before, it is to rest
-// longer than the take-back has left. It is tried again with the full sync
-// with the hub that follows, and not a minute later, which would leave the
-// addresses open all that while (#620).
-func TestATakeBackASlowHubKeptWaitingIsTriedAgainAtItsSync(t *testing.T) {
+// A take-back that a hub kept waiting until it was given up on is tried
+// again with the next sync that gets through, the full one with that hub
+// that follows (Turns.OnLeft), and not a minute later, which would leave
+// the addresses open all that while (#620).
+func TestATakeBackAHubKeptWaitingIsTriedAgainAtItsSync(t *testing.T) {
 	c := startCutFirst(t, false)
 	a := c.a
 	ctx, stop := context.WithCancel(a.ctx)
@@ -630,49 +631,39 @@ func TestATakeBackASlowHubKeptWaitingIsTriedAgainAtItsSync(t *testing.T) {
 	a.ctx = ctx
 	a.handle(NetworkPhoneNext{Step: 0, Name: "pixel"})
 	waitFor(t, a, "the port being offered", func() bool { return a.net.busy == "Sharing port 8080 with your computers…" })
-	// The hub is slow to answer as often as times says, by slow each.
-	var slow, times atomic.Int64
-	c.proxy.mu.Lock()
-	c.proxy.before = func() {
-		if times.Add(-1) >= 0 {
-			time.Sleep(time.Duration(slow.Load()))
-		}
-	}
-	c.proxy.mu.Unlock()
 	b := beside(t, a)
 	waitFor(t, a, "the addresses given", func() bool { return c.homeAddrs() == 2 })
 	stop()
 	a.net.stop()
 	noRests(t)
-	// A sync that waits long for an answer, with nobody else waiting, has
-	// the hub allowed long silences from now on, and long rests after one.
-	slow.Store(int64(1600 * time.Millisecond))
-	times.Store(1)
-	b.netRefresh(b.net.ctx, b.net.m, nil, 0)
-	// Now it is slow to say anything, as the take-back starts, and steps of
-	// the user's keep coming to wait behind it.
-	slow.Store(int64(1500 * time.Millisecond))
-	times.Store(1 << 20)
-	steps, stopSteps := context.WithCancel(t.Context())
-	defer stopSteps()
-	go func() {
-		for steps.Err() == nil {
-			go func() { _ = b.net.mu.DoNow(steps, func(context.Context) error { return nil }) }()
-			select {
-			case <-steps.Done():
-			case <-time.After(100 * time.Millisecond):
-			}
+	// The first take-back of the addresses, with the secrets open, is given
+	// up on as one the hub kept waiting is.
+	var tries atomic.Int32
+	was := phoneForOff
+	t.Cleanup(func() { phoneForOff = was })
+	phoneForOff = func(m *netmember.Member, ctx context.Context, admin ed25519.PrivateKey, n netmember.PhoneForNote) (netmember.PhoneForFound, error) {
+		if admin == nil {
+			return was(m, ctx, admin, n)
 		}
-	}()
+		if tries.Add(1) == 1 {
+			return netmember.PhoneForFound{}, fmt.Errorf("Home, the hub, can't be asked: %w", netmember.ErrKeptWaiting)
+		}
+		return was(m, ctx, admin, n)
+	}
+	// Every hub answers, so the take-back is whole when it is tried.
+	waitFor(t, b, "Home reached and synced", func() bool {
+		h := b.net.relays[c.proxy.ln.Addr().String()]
+		return h != nil && h.reached && h.synced
+	})
 	b.handle(UnlockSecrets{})
 	waitFor(t, b, "the take-back to be given up on", func() bool { return b.net.phoneFor.failed > 0 })
-	stopSteps()
-	times.Store(0)
 	if c.homeAddrs() != 2 {
 		t.Fatalf("Home has %d addresses", c.homeAddrs())
 	}
+	// As Turns.OnLeft has it, as it gives up on a hub.
+	b.netLeftBehind(c.proxy.ln.Addr().String())
 	waitFor(t, b, "the note to be done with", func() bool { return b.net.phoneFor.note == nil })
-	if offers8080(t, b) || c.homeAddrs() != 0 {
-		t.Fatalf("Home has %d addresses, and the port is offered: %v", c.homeAddrs(), offers8080(t, b))
+	if offers8080(t, b) || c.homeAddrs() != 0 || tries.Load() != 2 {
+		t.Fatalf("Home has %d addresses, the port is offered: %v, tried %d times", c.homeAddrs(), offers8080(t, b), tries.Load())
 	}
 }
