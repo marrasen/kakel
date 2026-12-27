@@ -44,6 +44,11 @@ linters:
 
   exclusions:
     rules:
+      # WireGuard's own file, kept as they wrote it but for one fix, so it
+      # can be compared with theirs.
+      - path: internal/netstack/tun\.go
+        linters: [errcheck, staticcheck]
+
       # A close in a test, on a file or a connection the test opened
       # itself. The test fails on what it came to check, and a close
       # that would not go says nothing about that.

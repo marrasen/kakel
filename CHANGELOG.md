@@ -41,6 +41,7 @@ Not there yet: files on the phone, and machines beyond your own computers.
 
 - **On Windows**, kakel could fail to read a file of its own network at the
   moment it was being replaced.
+- kakel could crash, rarely, as it checked whether a phone could reach a hub.
 - **Update**, **What's New**, **About** and the restart window show kakel's icon,
   and take their colours from it. They showed a "k" on a blue tile.
 
