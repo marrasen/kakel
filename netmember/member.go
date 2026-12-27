@@ -895,7 +895,14 @@ type DeviceBody struct {
 	// SecretsNo are the questions of others that its user refused, each
 	// named by VaultAsk.refusal.
 	SecretsNo []string `json:"secretsNo,omitempty"`
+	// Page is the version of kakel on the phone that kakel's door takes
+	// (PageKakel), 0 for a kakel from before it: Add a phone names those.
+	Page int `json:"page,omitempty"`
 }
+
+// PageKakel is the version of kakel on the phone this kakel's door takes,
+// as its device record says it.
+const PageKakel = 1
 
 // Write makes an edit of this kakel's: the next revision of the record
 // id, of kind, with body, or a delete marker with deleted set. owner is
@@ -1002,7 +1009,7 @@ func (m *Member) deviceBody() ([]byte, error) {
 	i := m.Told()
 	return json.Marshal(DeviceBody{Name: i.DeviceName, LAN: i.LAN, Network: i.Name,
 		ServeKey: i.ServeKey, ServeSig: i.ServeSig, CodeHash: i.CodeHash,
-		SecretsAsk: i.SecretsAsk, SecretsNo: i.SecretsNo})
+		SecretsAsk: i.SecretsAsk, SecretsNo: i.SecretsNo, Page: PageKakel})
 }
 
 // catchUpDevice writes this kakel's device record when a change to it didn't
@@ -1100,7 +1107,14 @@ func (m *Member) deviceOwed(r *network.Roster, ring network.Keyring) bool {
 		// Sealed with a key this kakel lacks: written again, it opens.
 		return errors.Is(err, network.ErrNoKey)
 	}
-	return rec.Deleted
+	if rec.Deleted {
+		return true
+	}
+	// Written by this kakel before it took kakel on the phone, or by an
+	// older kakel on the folder: the others take this computer for too old
+	// until it says so. Once written it is not owed again.
+	var b DeviceBody
+	return json.Unmarshal(rec.Body, &b) == nil && b.Page < PageKakel
 }
 
 // ownDeviceRecord is the ID and revision of this kakel's own device record in
@@ -1202,6 +1216,18 @@ func (m *Member) networkName() string {
 		}
 	}
 	return best
+}
+
+// PageKakels says of each kakel of the network, by device ID, whether its
+// door takes kakel on the phone, as its device record in the local copy says:
+// one whose record is from an older kakel, or not here yet, is false. This
+// kakel is true.
+func (m *Member) PageKakels() map[string]bool {
+	out := map[string]bool{m.Told().Device: true}
+	for owner, b := range m.devices() {
+		out[owner] = b.Page >= PageKakel
+	}
+	return out
 }
 
 // LANs are the addresses on the LAN each other kakel of the network

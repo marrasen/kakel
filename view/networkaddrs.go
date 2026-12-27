@@ -105,7 +105,7 @@ func newPhoneAddrs(n app.NetworkState) *phoneAddrs {
 		p.namesNote.fold, p.meansIn)
 	names.Cross, names.Gap, names.PartGaps = widget.CrossStretch, settingsDetail, true
 
-	p.node = section("What your phones can open", "The programs on your computers that your phones can open, each at an address of its own. Phones can open nothing else.",
+	p.node = section("What your phones can open", "The programs on your computers that your phones can open, each at an address of its own. Besides these, a phone opens only kakel, on the computers it may use.",
 		foldColumn(p.none, p.list, p.adds, p.note.fold, p.form.fold, p.carriedIn, names))
 	return p
 }

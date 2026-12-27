@@ -249,9 +249,7 @@ func (c *computer) Ask(phone, hub string, key []byte) (string, serve.PhoneSays, 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	switch {
-	case !c.keys[string(key)], c.secret != "" && c.choose:
-		// While a step that chooses a PIN is open, a browser paired
-		// already pairs again too, as the plan says.
+	case !c.keys[string(key)]:
 		return "", serve.PhoneSays{}, &serve.PhoneRefusedError{Says: serve.PhoneSays{Word: serve.PhoneUnpaired}}
 	case c.left == 0:
 		return "", serve.PhoneSays{}, &serve.PhoneRefusedError{Says: serve.PhoneSays{Word: serve.PhoneLocked}}

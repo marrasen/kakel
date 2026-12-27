@@ -125,14 +125,16 @@ func TestAddAPhoneAsksWhatItIsFor(t *testing.T) {
 	if got := add.For.Ports[0]; got.Label != "T3 Code on "+here || got.Where != "127.0.0.1:3773" || got.On {
 		t.Fatalf("the port to pick is %+v", got)
 	}
-	if add.At != 0 || add.Steps[0].Label != "Programs" || add.Steps[1].Label != "Name" {
+	if add.At != 0 || add.Steps[0].Label != "Computers" || add.Steps[1].Label != "Name" {
 		t.Fatalf("the steps are %+v, at %d", add.Steps, add.At)
 	}
 	me := a.net.info.Device
 	pick := []NetPhonePick{{Kakel: me, Port: "T3 Code"}}
 	a.handle(NetworkPhoneFor{Picked: pick, Other: "eighty"})
-	waitFor(t, a, "the port typed refused", func() bool { return strings.Contains(a.st.Network.Problem, `"eighty" is not a port`) })
-	if !p.said.has(`"eighty" is not a port`) {
+	waitFor(t, a, "the port typed refused", func() bool {
+		return strings.Contains(a.st.Network.Problem, `"eighty" is a name: this field takes a program's port number`)
+	})
+	if !p.said.has(`"eighty" is a name: this field takes a program's port number`) {
 		t.Fatalf("the refusal is not in the Window Log:\n%s", p.said)
 	}
 	a.handle(NetworkPhoneFor{Picked: pick, Other: "8080"})
@@ -173,7 +175,7 @@ func TestAddAPhoneAsksWhatItIsFor(t *testing.T) {
 	a.handle(NetworkPhoneDone{})
 	a.handle(NetworkPhoneAdd{})
 	waitFor(t, a, "Add a phone again", func() bool { return a.st.Network.PhoneAdd != nil })
-	if add := a.st.Network.PhoneAdd; add.For != nil || add.Steps[0].Label != "Name" {
+	if add := a.st.Network.PhoneAdd; add.For != nil || add.Use == nil || add.Steps[0].Label != "Computers" {
 		t.Fatalf("with addresses set up it asks again: %+v", add.Steps)
 	}
 	noInvalid(t, p)
@@ -206,7 +208,7 @@ func TestAPhoneGetsASecondCodeForHome(t *testing.T) {
 		labels = append(labels, s.Label)
 	}
 	port := strconv.Itoa(a.net.roster.Relays[0].Hub.Port)
-	if want := []string{"Programs", "Name", "Code", "At home", "Start page"}; !slices.Equal(labels, want) {
+	if want := []string{"Computers", "Name", "Code", "At home", "Start page"}; !slices.Equal(labels, want) {
 		t.Fatalf("the steps are %q, not %q", labels, want)
 	}
 	if text := add.Code.Text.Text(); !strings.Contains(text, "Endpoint = 192.0.2.1:"+port+"\n") || add.Code.Home != "" {

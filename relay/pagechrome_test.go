@@ -442,9 +442,7 @@ func (g *pageGate) Ask(phone, hub string, key []byte) (string, serve.PhoneSays, 
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	switch {
-	case !g.keys[string(key)], g.secret != "" && g.choose:
-		// While a step that chooses a PIN is open, a browser paired
-		// already pairs again too, as the plan says.
+	case !g.keys[string(key)]:
 		return "", serve.PhoneSays{}, &serve.PhoneRefusedError{Says: serve.PhoneSays{Word: serve.PhoneUnpaired}}
 	case g.pin == "" || g.took[string(key)]:
 		return "pixel", serve.PhoneSays{}, nil

@@ -287,7 +287,8 @@ func TestThePortTypedIsOnThisComputer(t *testing.T) {
 	}
 	for typed, why := range map[string]string{
 		"nas:9000": "is not on this computer", "192.168.1.5:9000": "is not on this computer", "[fd00::1]:9000": "is not on this computer",
-		"eighty": "is not a port", "0": "is not a port", "65536": "is not a port", "localhost:x": "is not a port", "nas": "is not a port",
+		"eighty": "is a name: this field takes a program's port number", "0": "is not a port", "65536": "is not a port", "localhost:x": "is not a port",
+		"nas": "is a name: this field takes a program's port number",
 	} {
 		if got, err := phoneOtherPort(typed); err == nil || !strings.Contains(err.Error(), why) {
 			t.Errorf("%q is %q, %v", typed, got, err)

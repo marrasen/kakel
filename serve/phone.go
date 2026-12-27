@@ -51,8 +51,9 @@ const (
 	// PhoneUnpaired refuses a browser this computer doesn't know, or a phone
 	// with no PIN chosen where one is asked for: it pairs again.
 	PhoneUnpaired = "unpaired"
-	// PhoneFailed refuses a right pairing secret the computer couldn't
-	// save the pairing of. Nothing was counted: the browser may try again.
+	// PhoneFailed refuses a pairing whose secret was right, where the
+	// computer couldn't save the browser: nothing was counted, and trying
+	// again may work.
 	PhoneFailed = "failed"
 )
 
@@ -117,12 +118,12 @@ func (e *PhoneRefusedError) Error() string {
 		return "serve: too many wrong PINs: the phone is locked until a laptop or desktop unlocks it"
 	case PhoneUnpaired:
 		return "serve: this browser isn't paired with this computer"
+	case PhoneFailed:
+		return "serve: the computer couldn't save the browser: try again"
 	case PhonePair:
 		return "serve: the pairing secret is missing"
 	case PhonePairPIN:
 		return "serve: the pairing secret is right, and a PIN of six digits is to be chosen with it"
-	case PhoneFailed:
-		return "serve: the pairing secret is right, and the computer couldn't save the pairing"
 	}
 	return "serve: the phone's sign-in was refused"
 }
@@ -212,14 +213,17 @@ type PhonePairer interface {
 	// Pairing is what a key the phone phone doesn't have, come through the
 	// hub hub, is asked for now: PhonePairPIN where a PIN is to be chosen,
 	// PhonePair where none is, and "" where the phone isn't being paired
-	// there now. The browser is then unpaired.
+	// there now. The browser is then unpaired. Where it says PhonePairPIN,
+	// a key the phone has already is asked for it too, as after Forgot the
+	// PIN?, and answered without the secret as it would have been.
 	Pairing(phone, hub string) string
 	// Pair takes p from the browser whose key is key, as Pairing asked for
 	// ask. Right, it keeps key as a browser of that phone for that hub, and
 	// the PIN chosen, so that Ask knows it and asks nothing more, before it
 	// returns nil. A wrong secret is refused with PhoneUnpaired, and
 	// counted; a right one with no PIN where one is asked for, or one that
-	// isn't six digits (PhonePINRight), with PhonePairPIN, and not counted.
+	// isn't six digits (PhonePINRight), with PhonePairPIN, and not counted;
+	// a right one the computer couldn't save with PhoneFailed, not counted.
 	// An answer that is no PhonePairing comes as one with no secret.
 	Pair(phone, hub string, key []byte, ask string, p PhonePairing) error
 }
@@ -333,11 +337,23 @@ func (s *Server) phoneAuth(pc *phoneConn, cfg *ssh.ServerConfig) {
 			return nil, errors.New("serve: the key that signed was never approved")
 		}
 		name, ask, err := gate.Ask(pc.phone, pc.hub, wire)
-		if r, ok := errors.AsType[*PhoneRefusedError](err); ok && r.Says.Word == PhoneUnpaired && pairs != nil {
-			switch word := pairs.Pairing(pc.phone, pc.hub); word {
-			case PhonePair, PhonePairPIN:
-				name, ask, err = "", PhoneSays{Word: word}, nil
-			}
+		pairing := ""
+		if pairs != nil {
+			pairing = pairs.Pairing(pc.phone, pc.hub)
+		}
+		// again says a browser paired already is asked to pair again, as
+		// after Forgot the PIN?: while a pairing step is open and its PIN
+		// is still to be chosen, it is asked for pair-pin too, where it is
+		// locked, waits, is asked for its PIN, or would be let in. With the
+		// secret it pairs again, with the PIN chosen; without it, it is
+		// answered as it would have been.
+		again := false
+		r, refused := errors.AsType[*PhoneRefusedError](err)
+		switch {
+		case refused && r.Says.Word == PhoneUnpaired && (pairing == PhonePair || pairing == PhonePairPIN):
+			name, ask, err = "", PhoneSays{Word: pairing}, nil
+		case pairing == PhonePairPIN && (err == nil || refused && (r.Says.Word == PhoneWait || r.Says.Word == PhoneLocked)):
+			name, ask, err, again = "", PhoneSays{Word: PhonePairPIN}, nil, true
 		}
 		if err != nil {
 			return nil, refuse(err)
@@ -359,14 +375,16 @@ func (s *Server) phoneAuth(pc *phoneConn, cfg *ssh.ServerConfig) {
 				if len(answers) == 1 && len(answers[0]) <= mostPhoneSecret {
 					secret = answers[0]
 				}
+				p, isPairing := ParsePhonePairing(secret)
 				switch {
+				case again && !isPairing:
+					err = s.phoneAsBefore(gate, pc, wire, secret)
 				case ask.Word == PhonePIN:
 					err = gate.PIN(pc.phone, pc.hub, wire, secret)
 				case secret == "":
 					// No answer: nothing tried, while the person chooses.
 					err = &PhoneRefusedError{Says: PhoneSays{Word: ask.Word}}
 				default:
-					p, _ := ParsePhonePairing(secret)
 					err = pairs.Pair(pc.phone, pc.hub, wire, ask.Word, p)
 				}
 				if err != nil {
@@ -385,6 +403,23 @@ func (s *Server) phoneAuth(pc *phoneConn, cfg *ssh.ServerConfig) {
 			},
 		}}
 	}
+}
+
+// phoneAsBefore answers a browser paired already that was asked to pair
+// again, and answered without the secret, as it would have been answered:
+// six digits are tried as the PIN where the PIN is asked for, and "" gets
+// what it would have got, nil where it is in.
+func (s *Server) phoneAsBefore(gate PhoneGate, pc *phoneConn, wire []byte, answer string) error {
+	_, ask, err := gate.Ask(pc.phone, pc.hub, wire)
+	switch {
+	case err != nil:
+		return err
+	case ask == (PhoneSays{}):
+		return nil
+	case ask.Word == PhonePIN && answer != "":
+		return gate.PIN(pc.phone, pc.hub, wire, answer)
+	}
+	return &PhoneRefusedError{Says: ask}
 }
 
 // phoneStill is why the browser c may not be in now, nil while it may: the
