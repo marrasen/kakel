@@ -275,8 +275,22 @@ func shaken() { time.Sleep(time.Second) }
 // tapDigits taps a PIN on the PIN's keys.
 func tapDigits(t *testing.T, p *webtest.Page, pin string) {
 	t.Helper()
-	for _, d := range pin {
+	for i, d := range pin {
 		tapNamed(t, p, string(d))
+		// Each tap lands: a dot more, or none once the last hands the PIN
+		// over. A tap lost fails here, saying so.
+		want := fmt.Sprintf("%d/%d", (i+1)%len(pin), len(pin))
+		var got string
+		for end := time.Now().Add(10 * time.Second); got != want && time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+			got = ""
+			_ = p.TryEval(`kakelGuest.value("PIN")`, &got)
+		}
+		if got != want {
+			var view any
+			_ = p.TryEval(`kakelPhone.view()`, &view)
+			workShot(t, p, "tap-lost")
+			t.Fatalf("tapping %q, digit %d of %q, the pad holds %q, not %q; the page shows %v", d, i+1, pin, got, want, view)
+		}
 	}
 }
 
