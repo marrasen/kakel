@@ -59,6 +59,22 @@ func init() {
 			}
 			return s
 		}),
+		// value is a promise of the value a screen reader reads of the part
+		// it calls name, as "2/6" of a PIN's pad, or of null where there is
+		// none.
+		"value": js.FuncOf(func(_ js.Value, a []js.Value) any {
+			name := a[0].String()
+			return promise(func() (any, error) {
+				tree, err := c.Access(context.Background())
+				if err != nil {
+					return nil, err
+				}
+				if n := named(tree.Root, name); n != nil {
+					return n.Value, nil
+				}
+				return nil, nil
+			})
+		}),
 		// at is a promise of where the part a screen reader calls name is,
 		// its middle in CSS pixels, or of null where there is none.
 		"at": js.FuncOf(func(_ js.Value, a []js.Value) any {
@@ -71,6 +87,21 @@ func init() {
 				if n := named(tree.Root, name); n != nil {
 					at := n.Bounds.Center()
 					return []any{at.X, at.Y}, nil
+				}
+				return nil, nil
+			})
+		}),
+		// focused is a promise of the role of the part that has the
+		// keyboard, as a screen reader names it, and its height in CSS
+		// pixels, or of null for none.
+		"focused": js.FuncOf(func(js.Value, []js.Value) any {
+			return promise(func() (any, error) {
+				tree, err := c.Access(context.Background())
+				if err != nil {
+					return nil, err
+				}
+				if n := focusedIn(tree.Root); n != nil {
+					return []any{n.Role.String(), n.Bounds.Size().H}, nil
 				}
 				return nil, nil
 			})
@@ -136,6 +167,19 @@ func named(n *access.Node, name string) *access.Node {
 	}
 	for _, k := range n.Children {
 		if got := named(k, name); got != nil {
+			return got
+		}
+	}
+	return nil
+}
+
+// focusedIn is the part under n that has the keyboard, nil for none.
+func focusedIn(n *access.Node) *access.Node {
+	if n.Focused {
+		return n
+	}
+	for _, k := range n.Children {
+		if got := focusedIn(k); got != nil {
 			return got
 		}
 	}

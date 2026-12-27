@@ -12,6 +12,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/marrasen/kakel/phoneconn"
+	"github.com/marrasen/kakel/phoneview"
 )
 
 // A build for the tests has window.kakelPhone on kakel's page on a phone, to
@@ -22,6 +23,7 @@ import (
 func init() {
 	var mu sync.Mutex
 	var now phoneconn.View
+	var st phoneview.State
 	var key string
 	var conns *phoneconn.Conns
 	var read, screens int
@@ -33,10 +35,10 @@ func init() {
 			failed = err.Error()
 		}
 	}
-	shownPhone = func(v phoneconn.View, c *phoneconn.Conns) {
+	shownPhone = func(v phoneconn.View, c *phoneconn.Conns, s phoneview.State) {
 		mu.Lock()
 		defer mu.Unlock()
-		now, conns = v, c
+		now, conns, st = v, c, s
 		key = strings.TrimSpace(string(ssh.MarshalAuthorizedKey(c.PublicKey())))
 	}
 	js.Global().Set("kakelPhone", js.ValueOf(map[string]any{
@@ -49,7 +51,13 @@ func init() {
 			for _, c := range now.Computers {
 				out = append(out, map[string]any{"id": c.ID, "name": c.Name, "kind": c.State.Kind.String(), "open": c.Window != nil, "wrong": c.State.Wrong})
 			}
-			return map[string]any{"computers": out, "kept": now.KeyKept, "inSight": now.InSight}
+			term := map[string]any{}
+			if st.Term != nil {
+				term = map[string]any{"title": st.Term.Title, "says": st.Term.Says, "working": st.Term.Working, "key": st.Term.Key}
+			}
+			return map[string]any{"computers": out, "kept": now.KeyKept, "inSight": now.InSight,
+				"screen": []string{"list", "pin", "unpaired"}[st.Screen], "pinSays": st.PIN.Says, "pinMode": int(st.PIN.Mode),
+				"term": term, "paired": now.Paired}
 		}),
 		// key is the browser's public key, as an authorized_keys line.
 		"key": js.FuncOf(func(js.Value, []js.Value) any {

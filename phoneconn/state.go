@@ -57,6 +57,9 @@ const (
 	// holds as many connections at the hub as it may. Conns.Want opens
 	// it.
 	Resting
+	// Failed: the computer took the pairing secret, and couldn't save the
+	// pairing. Nothing was counted: Conns.Retry pairs again.
+	Failed
 )
 
 // String names k, for the log.
@@ -94,6 +97,8 @@ func (k Kind) String() string {
 		return "lost"
 	case Resting:
 		return "resting"
+	case Failed:
+		return "couldn't save the pairing"
 	}
 	return "unknown"
 }
