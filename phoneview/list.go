@@ -128,7 +128,9 @@ func newCard(s Card) *card {
 	c.linked, c.dotIs = s.Link, s.Dot
 	c.newRow = widget.NewListRow(newTermRow, "")
 	c.newRow.Lead, c.newRow.Plain = icon.Plus, true
-	c.newRow.LeadInk = widget.Accent
+	// The card's own fill under the +, so it reads as the drawing's
+	// plain + beside the words.
+	c.newRow.LeadInk, c.newRow.LeadFill = widget.Accent, widget.CardFill
 	c.newRow.OnClick = widget.Sends(NewTerm{Comp: s.ID})
 	head := widget.Row(c.dot, c.name)
 	head.Gap, head.Cross = sayGap, widget.CrossCenter

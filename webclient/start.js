@@ -28,14 +28,18 @@
   // checked before it runs. A browser hands over a file it checks only
   // once all of it came, so how far it has come can't be shown then.
   var sums = {};
+  // whole says the client comes all at once, as the page can't show how
+  // far it has come: it says so after slowAfter, and stops after stillFor.
+  var whole = false, slowAfter = 15000;
   var sumsMeta = document.querySelector('meta[name="kakel-files"]');
   if (sumsMeta) {
     try { sums = JSON.parse(sumsMeta.content) || {}; } catch (e) { sums = {}; }
     if (sums["client.wasm"]) {
-      // Nothing moves until all of it came: the hub's own limit on a
-      // download is the one there is.
+      // Nothing moves until all of it came. The bar is busy meanwhile,
+      // the page says when it is slow, and a minute is long enough to
+      // say it failed and offer to retry.
       size = 0;
-      stillFor = 20 * 60000;
+      whole = true;
     }
   }
 
@@ -47,6 +51,8 @@
   var other = { title: "Download failed", text: "It arrived incomplete.", retry: reload };
   var memory = { title: "Not enough memory", text: "Close other tabs, then retry.", retry: reload };
   var stopped = { title: "kakel stopped", text: "An error closed it.", retry: reload };
+  var slowSays = "The network is slow. kakel opens once all of it has arrived.";
+  var tooSlow = { title: "Download too slow", text: "Check the network, then retry.", retry: load };
 
   var failed = null, turning = 0, asked = 0, breathing = 0;
 
@@ -161,12 +167,20 @@
   // program downloads and compiles the client.
   function program() {
     var quit = window.AbortController ? new AbortController() : null;
-    var timer = 0, broke = null, got = 0;
+    var timer = 0, broke = null, got = 0, slow = 0;
     function moved() {
       clearTimeout(timer);
-      timer = setTimeout(function () { if (quit) quit.abort(); }, stillFor);
+      timer = setTimeout(function () {
+        if (whole) broke = tooSlow;
+        if (quit) quit.abort();
+      }, stillFor);
     }
     moved();
+    if (whole) {
+      slow = setTimeout(function () {
+        if (!failed && body.classList.contains("waiting")) turn(function () { text.textContent = slowSays; });
+      }, slowAfter);
+    }
     var how = quit ? { signal: quit.signal } : {};
     if (sums["client.wasm"]) how.integrity = sums["client.wasm"];
     return fetch("client.wasm", how).then(function (r) {
@@ -175,8 +189,9 @@
         asked++;
         drop(r);
         var after = Math.min(Number(r.headers.get("Retry-After")) || 3, 10);
-        return new Promise(function (done) { setTimeout(done, after * 1000); }).then(function () { clearTimeout(timer); return program(); });
+        return new Promise(function (done) { setTimeout(done, after * 1000); }).then(function () { clearTimeout(timer); clearTimeout(slow); return program(); });
       }
+      clearTimeout(slow);
       if (!r.ok) return refused(r);
       var from = r.body.getReader();
       // The same bytes, counted on their way to the compiler.
@@ -209,6 +224,7 @@
         : wasm.arrayBuffer().then(function (b) { return WebAssembly.compile(b); });
     }).catch(function (err) {
       clearTimeout(timer);
+      clearTimeout(slow);
       throw problemOf(err, broke || (err instanceof WebAssembly.CompileError ? old : tooLarge(err) ? memory : lost));
     });
   }

@@ -4,20 +4,18 @@ package main
 
 import (
 	"context"
-	"errors"
+	"encoding/base64"
 	"fmt"
 	"log"
+	"strconv"
 	"strings"
 	"syscall/js"
-	"time"
 
 	"github.com/marrasen/gunim"
-	"github.com/marrasen/gunim/geom"
-	"github.com/marrasen/gunim/paint"
-	"github.com/marrasen/gunim/widget"
 
 	"github.com/marrasen/kakel/look"
 	"github.com/marrasen/kakel/phoneconn"
+	"github.com/marrasen/kakel/phoneview"
 )
 
 // kakel's page on a phone (review/phone-kakel-plan.md, "The page"): a hub
@@ -31,223 +29,123 @@ func phonePage() bool {
 	return !js.Global().Get("document").Call("querySelector", `meta[name="kakel-files"]`).IsNull()
 }
 
-// phoneTopic is what the phone's view is told things on.
-const phoneTopic = "phone"
+// shownPhone tells the tests what the page shows, in a build for them.
+var shownPhone = func(phoneconn.View, *phoneconn.Conns, phoneview.State) {}
 
-// phoneState is what the phone's page shows: each computer, as a line.
-type phoneState struct {
-	Rows []phoneLine
-}
+// phoneTextKey is what the browser keeps the size of the terminal's text
+// under, on kakel's page.
+const phoneTextKey = "kakel-phone-text-size"
 
-// phoneLine is one computer of the list.
-type phoneLine struct {
-	ID, Name, Says string
-}
-
-// shownPhone is the newest view of the page, for the tests.
-var shownPhone = func(phoneconn.View, *phoneconn.Conns) {}
-
-// showPhone shows the user's computers, as the page's connections reach
-// them, until the page closes. It is a plain list: the page's own look
-// and words come later (#599).
+// showPhone shows kakel's page on a phone, phoneview, as the page's
+// connections reach the user's computers, until the page closes.
 func showPhone(ctx context.Context, w *gunim.Window, th look.Themed) error {
 	loc := js.Global().Get("location")
-	hub := loc.Get("hostname").String()
 	conns, err := phoneconn.New(phoneconn.Config{
-		Net:   phoneconn.HubNet{Base: loc.Get("origin").String()},
-		Store: browserStore{},
-		Hub:   hub,
-		Yield: yielding(),
+		Net:     phoneconn.HubNet{Base: loc.Get("origin").String()},
+		Store:   browserStore{},
+		Hub:     loc.Get("hostname").String(),
+		Yield:   yielding(),
+		Browser: browserName(js.Global().Get("navigator").Get("userAgent").String()),
 	})
 	if err != nil {
 		return err
 	}
-	go func() {
-		if err := conns.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
-			log.Printf("kakel's page: %v", err)
-		}
-	}()
 	watchSight(ctx, conns)
-	c := w.Client()
-	gunim.RegisterView(w, phoneTopic, func(phoneState) *phoneView { return newPhoneView(th) }, (*phoneView).update)
-	if err := c.Mount(gunim.Root, phoneTopic, phoneTopic, phoneState{}, phoneTopic); err != nil {
-		return err
+	back := watchBack(ctx)
+	paintGround(th.Palette.BG)
+	return phoneview.Run(ctx, w, phoneview.Config{
+		Conns:      conns,
+		Theme:      th,
+		Touch:      coarse(),
+		Secret:     pairingSecret(loc.Get("hash").String()),
+		DropSecret: dropHash,
+		Back:       back,
+		OnTerminal: terminalStep,
+		TextSize:   storedSize(phoneTextKey),
+		SaveTextSize: func(size float32) {
+			// Its own convenience, with nothing lost where it is not kept.
+			_ = store("localStorage", phoneTextKey, strconv.FormatFloat(float64(size), 'g', -1, 32))
+		},
+		Drawn: drawn,
+		OnState: func(st phoneview.State) {
+			shownPhone(conns.View(), conns, st)
+		},
+	})
+}
+
+// pairingSecret is the pairing secret in the page's address, "#<secret>",
+// as the plan has it: 16 bytes in base64url without padding. Anything else
+// is no secret, and "" is returned. Neither is ever logged.
+func pairingSecret(hash string) string {
+	s := strings.TrimPrefix(hash, "#")
+	if b, err := base64.RawURLEncoding.DecodeString(s); err != nil || len(b) != 16 {
+		if s != "" {
+			log.Printf("kakel's page: the page's address has no pairing code it knows")
+		}
+		return ""
 	}
-	drawn()
-	// A wait's seconds count down while one is shown.
-	tick := time.NewTicker(time.Second)
-	defer tick.Stop()
-	for {
-		v := conns.View()
-		shownPhone(v, conns)
-		if err := c.Publish(phoneTopic, stateOf(v, time.Now())); err != nil {
-			return err
-		}
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-conns.Changed():
-		case <-tick.C:
-		case _, ok := <-c.Intents():
-			if !ok {
-				return nil
-			}
-		}
-	}
-}
-
-// stateOf is what the page shows of v at now.
-func stateOf(v phoneconn.View, now time.Time) phoneState {
-	var st phoneState
-	for _, c := range v.Computers {
-		name := c.Name
-		if name == "" {
-			name = "A computer"
-		}
-		st.Rows = append(st.Rows, phoneLine{ID: c.ID, Name: name, Says: says(c, now)})
-	}
-	return st
-}
-
-// says is what the list says of c, at now.
-func says(c phoneconn.Computer, now time.Time) string {
-	s := c.State
-	switch s.Kind {
-	case phoneconn.Connecting:
-		return "Connecting…"
-	case phoneconn.Open:
-		n := 0
-		for _, o := range c.Opens {
-			if o.Kind == "terminal" {
-				n++
-			}
-		}
-		if n == 1 {
-			return "1 terminal"
-		}
-		return fmt.Sprintf("%d terminals", n)
-	case phoneconn.Offline:
-		if s.Seen.IsZero() {
-			return "Not reached. Is it on, with kakel running?"
-		}
-		return "Not reached since " + s.Seen.Local().Format("15:04") + ". Is it on, with kakel running?"
-	case phoneconn.Old:
-		return "Update kakel on it to use it from here."
-	case phoneconn.NotAllowed:
-		return "It doesn't let phones in now."
-	case phoneconn.Behind:
-		return "It hasn't heard of this phone yet."
-	case phoneconn.EverythingOff:
-		return "Everything is off there."
-	case phoneconn.Busy:
-		return "Busy. Trying again…"
-	case phoneconn.AsksPIN:
-		if s.Wrong {
-			return fmt.Sprintf("Wrong PIN. %d tries left.", s.Tries)
-		}
-		return "It asks for the PIN."
-	case phoneconn.Wait:
-		return fmt.Sprintf("Too many wrong PINs. Wait %d seconds.", s.Seconds(now))
-	case phoneconn.Locked:
-		return "Too many wrong PINs: unlock it on a laptop or desktop."
-	case phoneconn.Unpaired:
-		return "This browser isn't paired with it."
-	case phoneconn.OtherVersion:
-		return "It runs another version of kakel."
-	case phoneconn.Lost:
-		return "Connection lost. Trying again…"
-	case phoneconn.Resting:
-		return "Not connected now."
-	}
-	return ""
-}
-
-// phoneView is the page: the list of computers, in a scroller.
-type phoneView struct {
-	body gunim.Node
-	list *widget.List
-	// laid says the view has been laid out, so its list is in the tree.
-	laid bool
-}
-
-func newPhoneView(th look.Themed) *phoneView {
-	l := widget.NewList()
-	empty := widget.NewLabel("Looking for your computers…")
-	empty.Fades = true
-	l.SetEmpty(empty, nil)
-	return &phoneView{body: widget.NewThemed(widget.NewPad(widget.NewScroll(l)), th.Content), list: l}
-}
-
-// update shows st: a computer that comes grows in, one that goes shrinks
-// out, and what each says fades to the new words. Before the view is in
-// the tree, its rows are there at once as it comes.
-func (v *phoneView) update(st phoneState, u *gunim.UI) {
-	at := u
-	if !v.laid {
-		at = nil
-	}
-	widget.Sync(v.list, at, st.Rows,
-		func(l phoneLine) widget.Key { return widget.Key(l.ID) },
-		newPhoneRow,
-		(*phoneRow).set)
-	u.Invalidate()
-}
-
-// Children implements [gunim.Composite].
-func (v *phoneView) Children() []gunim.Node { return []gunim.Node{v.body} }
-
-// Layout implements [gunim.Node].
-func (v *phoneView) Layout(c gunim.Constraints, _ gunim.Frame, kids gunim.Children) geom.Size {
-	v.laid = true
-	k := kids.At(0)
-	k.Layout(gunim.Tight(c.Max))
-	k.Place(geom.Point{})
-	return c.Max
-}
-
-// Paint implements [gunim.Node].
-func (v *phoneView) Paint(p *paint.Painter, _ gunim.Frame, _ geom.Size, kids gunim.Children) {
-	kids.At(0).Paint(p)
-}
-
-// phoneRow is one computer: its name, and what it says under it.
-type phoneRow struct {
-	body       gunim.Node
-	name, says *widget.Label
-}
-
-func newPhoneRow(l phoneLine) *phoneRow {
-	r := &phoneRow{name: widget.NewLabel(l.Name), says: widget.NewLabel(l.Says)}
-	r.name.Fades, r.says.Fades = true, true
-	r.name.Face = widget.BoldFont
-	r.says.Size, r.says.Color = widget.CaptionSize, look.Faint
-	col := widget.Column(r.name, r.says)
-	col.Cross = widget.CrossStretch
-	r.body = widget.NewPad(col)
-	return r
-}
-
-func (r *phoneRow) set(l phoneLine, u *gunim.UI) {
-	if r.name.Text != l.Name || r.says.Text != l.Says {
-		r.name.Text, r.says.Text = l.Name, l.Says
-		u.Invalidate()
-	}
-}
-
-// Children implements [gunim.Composite].
-func (r *phoneRow) Children() []gunim.Node { return []gunim.Node{r.body} }
-
-// Layout implements [gunim.Node].
-func (r *phoneRow) Layout(c gunim.Constraints, _ gunim.Frame, kids gunim.Children) geom.Size {
-	k := kids.At(0)
-	s := k.Layout(c)
-	k.Place(geom.Point{})
 	return s
 }
 
-// Paint implements [gunim.Node].
-func (r *phoneRow) Paint(p *paint.Painter, _ gunim.Frame, _ geom.Size, kids gunim.Children) {
-	kids.At(0).Paint(p)
+// dropHash takes the pairing secret off the page's address.
+func dropHash() {
+	loc := js.Global().Get("location")
+	h := js.Global().Get("history")
+	h.Call("replaceState", h.Get("state"), "", loc.Get("pathname").String()+loc.Get("search").String())
+}
+
+// terminalStep gives the browser a step of history as a terminal fills the
+// page, so its own Back goes back to the list, and takes it back as the
+// page goes back by itself.
+func terminalStep(open bool) {
+	h := js.Global().Get("history")
+	if open {
+		h.Call("pushState", js.ValueOf(map[string]any{"kakel": "terminal"}), "")
+		return
+	}
+	if st := h.Get("state"); st.Type() == js.TypeObject && st.Get("kakel").Type() == js.TypeString {
+		h.Call("back")
+	}
+}
+
+// watchBack has word on the channel it returns as the browser goes back
+// from a terminal's step of history, until ctx ends.
+func watchBack(ctx context.Context) <-chan struct{} {
+	back := make(chan struct{}, 1)
+	pop := js.FuncOf(func(js.Value, []js.Value) any {
+		select {
+		case back <- struct{}{}:
+		default:
+		}
+		return nil
+	})
+	win := js.Global()
+	win.Call("addEventListener", "popstate", pop)
+	context.AfterFunc(ctx, func() { win.Call("removeEventListener", "popstate", pop) })
+	return back
+}
+
+// storedSize is a size the browser keeps under key, 0 for none.
+func storedSize(key string) float32 {
+	size, err := strconv.ParseFloat(load("localStorage", key), 32)
+	if err != nil {
+		return 0
+	}
+	return float32(size)
+}
+
+// browserName is the browser's name, as the computer that pairs it shows
+// it to the user, from its user agent: "a browser" for one not known.
+func browserName(agent string) string {
+	for _, b := range []struct{ in, name string }{
+		{"SamsungBrowser", "Samsung Internet"}, {"EdgA", "Edge"}, {"Edg/", "Edge"}, {"FxiOS", "Firefox"},
+		{"Firefox", "Firefox"}, {"CriOS", "Chrome"}, {"Chrome", "Chrome"}, {"Safari", "Safari"},
+	} {
+		if strings.Contains(agent, b.in) {
+			return b.name
+		}
+	}
+	return "a browser"
 }
 
 // browserStore is the browser's localStorage, which it may refuse.

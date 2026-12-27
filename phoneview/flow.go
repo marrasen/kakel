@@ -301,8 +301,14 @@ const checkFor = 30 * time.Second
 func (f *flow) make(now time.Time) {
 	v := f.conns.View()
 	f.view = v
-	if f.secret != "" && !f.dropped && v.InWithout && !v.Paired && f.cfg.DropSecret != nil {
-		// Paired before: nothing more needs the secret.
+	closed := false
+	for _, c := range v.Computers {
+		closed = closed || c.State.Kind == phoneconn.Unpaired && c.State.Wrong
+	}
+	if f.secret != "" && !f.dropped && (v.InWithout && !v.Paired || closed) && f.cfg.DropSecret != nil {
+		// Paired before, or the step closed: nothing more needs the
+		// secret, and a copy of the page on the home screen is better
+		// without it.
 		f.dropped = true
 		f.cfg.DropSecret()
 	}
@@ -686,16 +692,25 @@ func (f *flow) closeTerm() {
 	f.gen++
 	f.conns.Showing(t.comp, nil)
 	f.conns.Forget(t.comp)
-	if t.sh != nil {
-		go t.sh.Close()
-	}
 	if t.sess != nil {
 		_ = t.sess.Close()
 	}
-	if t.key != "" {
-		f.shells.Set(t.key, nil)
-	}
+	// The screen shows what it showed last as it slides away, and lets
+	// go of it once it has gone.
+	sh, key := t.sh, t.key
+	time.AfterFunc(goneAfter, func() {
+		if sh != nil {
+			sh.Close()
+		}
+		if key != "" {
+			f.post(func() { f.shells.Set(key, nil) })
+		}
+	})
 }
+
+// goneAfter is how long a terminal left is kept drawn, as its screen
+// slides away.
+const goneAfter = time.Second
 
 // computer is the computer id, as last read.
 func (f *flow) computer(id string) (phoneconn.Computer, bool) {

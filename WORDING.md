@@ -1103,6 +1103,66 @@ request after the hub stopped showing kakel to the phone: *This hub
 doesn't show kakel to this phone now.* A stream another page opened:
 *kakel's page opens its own streams only.*
 
+The page itself (`phoneview/words.go`). Each line names the computer and
+the phone, *pixel* here, which is *this phone* until a computer says it.
+A computer whose name the page doesn't know yet is *Computer 1a2b3c…*.
+
+- The list: *Your computers*, a card for each, with its terminals and
+  *New terminal*. While none has come: *Looking for your computers…*;
+  with none for the phone: *No computers for this phone*, *On a laptop
+  or desktop, choose which computers pixel may use: Settings › Network ›
+  Phones › pixel › ⋯ › What it can use…* A terminal's row says *ended*
+  at its right once its program has.
+- What a card says, the plan's table of what went wrong: *Connecting…*;
+  *Not reached since 18:40. Is it on, with kakel running?*, or *since
+  the hub started*; *Update kakel on desk to use it from here.*; *desk
+  doesn't let pixel in now. On a laptop or desktop, check that pixel may
+  use it, under Settings › Network › Phones › pixel › ⋯ › What it can
+  use…, and that this hub is ticked under Phones reach kakel through.*;
+  *desk hasn't heard of pixel yet. It will once it has been online for a
+  minute.*; *Everything is off on desk. Turn it on there, in Settings ›
+  Network, to use it from here.*; *desk is busy with other phones'
+  connections. Trying again…*; *desk asks for the PIN.*; *desk asks for
+  a PIN to be chosen.*; *This browser isn't paired with desk.*; *desk
+  hasn't heard of this browser yet. It will in a minute.*; *desk refused
+  this code: it was used, or has expired.*; *Connection lost. Trying
+  again…*; *Not connected, as this phone has as many open as it may.*
+  Its links: `Type the PIN`, `Retry`, `Connect`.
+- The hub: *The hub doesn't answer*, *kakel opens on the phone only while
+  WireGuard is on and the hub is on. Open the WireGuard app and turn pixel
+  on. Trying again…*; *This hub doesn't show kakel to this phone now*,
+  *On a laptop or desktop, tick it under Settings › Network › Phones
+  reach kakel through.*
+- Storage refused: *This browser keeps nothing for this page, so it
+  pairs again each time kakel opens. Allow it to keep data for this
+  page, or leave private browsing.*
+- The PIN, under *kakel*: *PIN for pixel*; *Wrong PIN. 2 tries left
+  before you have to wait.*; *Too many wrong PINs. Wait 3 minutes, or
+  unlock it on a laptop or desktop: Phones › pixel › ⋯ › Unlock.*; *Too
+  many wrong PINs. Unlock it on a laptop or desktop: Phones › pixel › ⋯ ›
+  Unlock.*; *Checking the PIN…*. The link *Forgot the PIN?* opens *On one
+  of your laptops or desktops, open Settings › Network, find pixel under
+  Phones and choose ⋯ › Show the codes again…. You choose a new PIN with
+  the second code.*
+- Pairing: *Choose a PIN*, *Six digits. Each time kakel opens on this
+  phone, it asks for them.*, then *The same PIN again*; two that differ:
+  *The PINs differ. Choose one again.* A browser no computer knows: *This
+  browser isn't paired*, *This browser isn't paired with your computers.
+  On one of your laptops or desktops, open Settings › Network, find pixel
+  under Phones and choose ⋯ › Show the codes again… and scan the second
+  code with this phone's camera.* A code used or closed: *This code was
+  used, or has expired*, with the same, and *A code works only while its
+  step is open.*
+- A terminal, under its title and ←: *Opening…*; *Connection lost.
+  Reconnecting…*, with what the card says after it while the computer
+  isn't reached; *This terminal is no longer open on the computer.*; *Its
+  program has ended.*; *Couldn't open a terminal*; *Couldn't take over
+  the terminal*.
+- Loading the page, where it comes all at once: the busy bar, then after
+  15 seconds *The network is slow. kakel opens once all of it has
+  arrived.*, and after a minute *Download too slow*, *Check the network,
+  then retry.* with `Retry`.
+
 ## Command titles
 
 A command title is read in a flat list in the palette, with no menu or

@@ -51,7 +51,6 @@ const (
 	differSays  = "The PINs differ. Choose one again."
 	checking    = "Checking the PIN…"
 	forgotLink  = "Forgot the PIN?"
-	pinCancel   = "Your computers"
 )
 
 // forgotSays is what Forgot the PIN? says.
