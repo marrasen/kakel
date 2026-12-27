@@ -257,6 +257,13 @@ Fixed before parts 4 to 7, so that they can be built side by side.
     which counts as no try, hangs up, asks for the PIN twice, and signs in again.
   - A wrong secret is refused as `unpaired`. A right secret with no PIN, or one
     that isn't six digits, is refused as `pair-pin` and isn't counted.
+  - A browser that is paired already may scan the code too, as after **Forgot
+    the PIN?**. So while the step is open and no PIN is chosen at it, such a
+    browser is asked for `pair-pin` as well, also where the phone is locked,
+    waits, or would be let in without its PIN. An answer with the secret pairs
+    it again, with the PIN chosen. A page without the secret answers as it would
+    have: six digits are tried as the PIN there is, and `""` gets what it would
+    have got: in, or `pin`, `wait` or `locked`.
   - The computer writes the key and the PIN's hash in one change of the roster.
     The browser is then in, there, without being asked for the PIN.
   - The other computers hear of it by the roster. So for two minutes after it
