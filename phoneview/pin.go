@@ -58,7 +58,6 @@ func newPINScreen() *pinScreen {
 	col.Gap, col.Cross = pinRoom, widget.CrossCenter
 	col.Align(p.says, widget.CrossStretch)
 	col.Align(p.forgotFold, widget.CrossStretch)
-	col.Align(p.forgotLink, widget.CrossStretch)
 	p.body = screenOf(p.bar, widget.NewScroll(widget.NewPad(col)))
 	return p
 }

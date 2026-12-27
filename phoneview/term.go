@@ -51,9 +51,12 @@ func newTermScreen(v *pageView) *termScreen {
 		return s.t
 	}
 	s.keys.OnTextSize = func(step float32, u *gunim.UI) { u.Send(s, TextSized{Step: step}) }
-	col := widget.Column(s.bar, s.saysFold, s.holds, s.keys.Node())
+	// The text a little in from the screen's edges, as in kakel's other
+	// terminals: the room is left out of the terminal's size.
+	held := &termview.Pad{Term: s.holds}
+	col := widget.Column(s.bar, s.saysFold, held, s.keys.Node())
 	col.Cross = widget.CrossStretch
-	col.Grow(s.holds, 1)
+	col.Grow(held, 1)
 	s.body = col
 	return s
 }

@@ -4,6 +4,7 @@ import (
 	"image/color"
 
 	"github.com/marrasen/gunim"
+	"github.com/marrasen/gunim/geom"
 	"github.com/marrasen/gunim/icon"
 	"github.com/marrasen/gunim/theme"
 	"github.com/marrasen/gunim/widget"
@@ -32,15 +33,23 @@ func newListScreen() *listScreen {
 	l.empty.Face = widget.BoldFont
 	hub := widget.Column(l.hub, l.hubSays)
 	hub.Gap, hub.Cross = cardGap, widget.CrossStretch
-	l.hubFold = widget.NewFold(widget.NewCard(hub), false)
-	l.noteFold = widget.NewFold(l.note, false)
+	// The room between the hub's card, or the note, and the cards is in
+	// their folds: folded away, they take none.
+	hubPad := widget.NewPad(widget.NewCard(hub))
+	hubPad.Padding = hubUnder
+	notePad := widget.NewPad(l.note)
+	notePad.Padding = noteOver
+	l.hubFold = widget.NewFold(hubPad, false)
+	l.noteFold = widget.NewFold(notePad, false)
 	empty := widget.Column(l.empty, l.under)
 	empty.Gap, empty.Cross = cardGap, widget.CrossStretch
 	l.cards.SetEmpty(empty, nil)
 	col := widget.Column(l.hubFold, l.cards, l.noteFold)
-	col.Gap, col.Cross = sayGap, widget.CrossStretch
+	col.Cross = widget.CrossStretch
 	bar := widget.NewTopBar(listTitle)
-	scroll := widget.NewScroll(widget.NewPad(col))
+	pad := widget.NewPad(col)
+	pad.Padding = listPad
+	scroll := widget.NewScroll(pad)
 	bar.Lifts(scroll)
 	l.body = screenOf(bar, scroll)
 	return l
@@ -131,14 +140,16 @@ func newCard(s Card) *card {
 	// plain + beside the words.
 	c.newRow.LeadInk, c.newRow.LeadFill = widget.Accent, widget.CardFill
 	c.newRow.OnClick = widget.Sends(NewTerm{Comp: s.ID})
-	head := widget.Row(c.dot, c.name)
+	// The dot stands as wide as a row's icon, so the name and the rows'
+	// words start at one left edge.
+	head := widget.Row(widget.NewSized(c.dot, rowLead, 0), c.name)
 	head.Gap, head.Cross = sayGap, widget.CrossCenter
 	head.Grow(c.name, 1)
 	c.linkFold = widget.NewFold(c.link, s.Link != LinkNone)
 	under := widget.Column(c.says, c.linkFold)
 	under.Gap, under.Cross = cardGap, widget.CrossStart
 	c.saysFold = widget.NewFold(under, s.Says != "")
-	c.termsFold = widget.NewFold(c.terms, s.Open)
+	c.termsFold = widget.NewFold(widget.NewThemed(c.terms, termRows), s.Open)
 	col := widget.Column(head, c.saysFold, c.termsFold)
 	col.Gap, col.Cross = cardGap, widget.CrossStretch
 	c.body = widget.NewCard(col)
@@ -171,6 +182,32 @@ func (c *card) set(s Card, u *gunim.UI) {
 	}
 }
 
+// hubUnder is the room under the hub's card, and noteOver over the note.
+var (
+	hubUnder = theme.Insets("kakel.phone.hub.under", geom.Insets{Bottom: 12})
+	// listPad is the room round the cards: the bar is room enough over
+	// them.
+	listPad = theme.Insets("kakel.phone.list.pad", geom.Insets{Left: 16, Right: 16, Bottom: 16})
+	noteOver = theme.Insets("kakel.phone.note.over", geom.Insets{Top: 12})
+)
+
+// rowLead is the width of a row's icon, and of the dot beside a
+// computer's name.
+const rowLead = 24
+
+// termRows are the rows of a card's terminals: as tall as a finger needs
+// and no more, with one size of icon, and their words on the name's left
+// edge.
+var termRows = theme.Make("kakel.phone.rows",
+	// 48 dp at the page's own text size: a line of it and the room over
+	// and under it. A row grows past that only for larger text.
+	theme.Set(widget.ListRowHeight, 0),
+	theme.Set(widget.ListRowLeadSize, rowLead),
+	theme.Set(widget.ListRowPadding, 0),
+	theme.Set(widget.ListRowPadY, 9),
+	theme.Set(widget.ListRowGap, sayGap.Default()),
+)
+
 // termRow is a row of a computer's list: a terminal, or New terminal.
 type termRow struct {
 	Row
@@ -192,6 +229,8 @@ func (c *card) syncTerms(s Card, u *gunim.UI) {
 			}
 			row := widget.NewListRow(r.Title, "")
 			row.End, row.Plain, row.Fades = r.End, true, true
+			// Its icon says it is a terminal, to be tapped.
+			row.Lead, row.LeadInk, row.LeadFill = icon.Terminal, look.Faint, widget.CardFill
 			row.OnClick = widget.Sends(OpenTerm{Comp: c.id, ID: r.ID})
 			return row
 		},
