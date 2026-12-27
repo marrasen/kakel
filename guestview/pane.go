@@ -1,7 +1,6 @@
 package guestview
 
 import (
-	"strings"
 	"time"
 
 	"github.com/marrasen/gunim"
@@ -145,7 +144,7 @@ func (v *paneView) entered(u *gunim.UI) {
 	v.w.dock.SetActive(v.id, u)
 	v.w.retitle(u)
 	u.Send(v.w.p, In{v.id})
-	v.w.keys.update(u)
+	v.w.updateKeys(u)
 }
 
 // unreadable hears that the clipboard could not be read.
@@ -334,12 +333,6 @@ var notSharedIcon = theme.Length("kakel.page.notshared.icon", 36)
 type term struct {
 	*termview.Term
 	v *paneView
-	// ctrl and alt say the next key typed is with them, as the row of keys
-	// has it.
-	ctrl, alt bool
-	// eaten is what an input method is composing and has been typed
-	// already.
-	eaten string
 	// fits is the size the program was last said to have room for, and
 	// looking says it is to be looked at again once the panes stop gliding.
 	fits    [2]int
@@ -454,7 +447,10 @@ func (t *term) Handle(e gi.Event, u *gunim.UI) bool {
 			return true
 		}
 	case gi.Composing:
-		e, done := t.eat(e, u)
+		k, ate, e, done := t.v.w.keys.Eat(e, u)
+		if ate {
+			t.v.types(typed{ev: k}, u)
+		}
 		if done {
 			return true
 		}
@@ -505,93 +501,23 @@ func (v *paneView) keyed(e gi.Event, u *gunim.UI) bool {
 		}
 	case gi.TextInput:
 		if t != nil {
-			if k.Text = t.uneaten(k.Text); k.Text == "" {
+			if k.Text = w.keys.Uneaten(k.Text); k.Text == "" {
 				return true
 			}
-			e = t.withHeld(k, u)
+			evs := w.keys.WithHeld(k, u)
+			for _, ev := range evs[:len(evs)-1] {
+				v.types(typed{ev: ev}, u)
+			}
+			e = evs[len(evs)-1]
 		}
 	}
 	v.types(typed{ev: e}, u)
 	return true
 }
 
-// letter is the key of a letter typed alone.
-func letter(s string) (gi.Key, bool) {
-	if len(s) != 1 {
-		return 0, false
-	}
-	c := s[0] | 0x20
-	if c < 'a' || c > 'z' {
-		return 0, false
-	}
-	return gi.KeyA + gi.Key(c-'a'), true
-}
-
-// heldMods are the modifiers of the row of keys that go with the next key,
-// which they are let go with.
-func (t *term) heldMods(u *gunim.UI) (m gi.Mods) {
-	if t.ctrl {
-		m |= gi.ModControl
-	}
-	if t.alt {
-		m |= gi.ModAlt
-	}
-	if m != 0 {
-		t.ctrl, t.alt = false, false
-		t.v.w.keys.update(u)
-	}
-	return m
-}
-
-// withHeld is text typed as the row of keys has it, with its modifiers: a
-// key for a letter.
-func (t *term) withHeld(e gi.TextInput, u *gunim.UI) gi.Event {
-	if !t.ctrl && !t.alt {
-		return e
-	}
-	mods := t.heldMods(u)
-	if k, ok := letter(e.Text); ok {
-		return gi.KeyPress{Key: k, Mods: mods, Time: e.Time}
-	}
-	if mods.Has(gi.ModAlt) {
-		// As a terminal sends Alt: Escape, and the text.
-		t.v.types(typed{ev: gi.KeyPress{Key: gi.KeyEscape, Time: e.Time}}, u)
-	}
-	return e
-}
-
-// eat types the letter an input method has begun to compose, where the row
-// of keys has Ctrl or Alt for it: that is no beginning of a word. It
-// returns what is left to show, and whether that is nothing.
-func (t *term) eat(e gi.Composing, u *gunim.UI) (gi.Composing, bool) {
-	if k, ok := letter(e.Text); ok && (t.ctrl || t.alt) {
-		t.eaten = e.Text
-		t.v.types(typed{ev: gi.KeyPress{Key: k, Mods: t.heldMods(u), Time: u.Now()}}, u)
-		return e, true
-	}
-	if t.eaten == "" || e.Text == "" {
-		return e, false
-	}
-	rest, ok := strings.CutPrefix(strings.ToLower(e.Text), strings.ToLower(t.eaten))
-	if !ok {
-		t.eaten = ""
-		return e, false
-	}
-	n := len(e.Text) - len(rest)
-	e.Text = e.Text[n:]
-	e.Selected = [2]int{max(e.Selected[0]-n, 0), max(e.Selected[1]-n, 0)}
-	return e, false
-}
-
-// uneaten is the text an input method composed, without what was typed as
-// it began.
-func (t *term) uneaten(s string) string {
-	if n := len(t.eaten); n > 0 && len(s) >= n && strings.EqualFold(s[:n], t.eaten) {
-		s = s[n:]
-	}
-	t.eaten = ""
-	return s
-}
+// TypeKey implements [KeyTarget]: a key of the row, as the terminal takes
+// one pressed.
+func (t *term) TypeKey(k gi.KeyPress, u *gunim.UI) { t.Handle(k, u) }
 
 // pasted asks about a paste of more than one line, and reports whether it
 // took it.

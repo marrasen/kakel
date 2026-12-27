@@ -34,7 +34,7 @@ func TestRenamePhone(t *testing.T) {
 	if err := desktop.RenamePhone(p.ID, "Pixel"); err != nil {
 		t.Fatalf("its own name, with a capital: %v", err)
 	}
-	if err := desktop.PhoneCodesMade(p.ID, true); err != nil {
+	if err := desktop.PhoneCodesMade(p.ID, true, nil); err != nil {
 		t.Fatal(err)
 	}
 	if b := desktop.Phones()[p.ID]; b.Name != "Pixel" || b.KeptBy != laptop.Info.Device || !b.Names {

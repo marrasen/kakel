@@ -78,6 +78,8 @@ type Window struct {
 	// shared which of its folders it reaches where it does not.
 	whole  bool
 	shared []SharedFolder
+	// phone is the phone's name, as a phone's browser is told it.
+	phone string
 
 	// going is why the other window closed the connection, when it said
 	// so before closing it.
@@ -181,8 +183,9 @@ type DialConfig struct {
 
 	// Phone signs in as a phone's browser, through a PhoneDoor (phone.go):
 	// Keys are the browser's key, and Phone is asked for the secret the
-	// computer asks for after it, PhonePIN or PhonePair, and answers it. ""
-	// answers nothing, which tries no PIN. A refusal Dial returns as a
+	// computer asks for after it, and answers it: the PIN for PhonePIN, and
+	// a PhonePairing's Encode for PhonePair and PhonePairPIN. "" answers
+	// nothing, which tries nothing. A refusal Dial returns as a
 	// *PhoneRefusedError.
 	Phone func(ask PhoneSays) (string, error)
 
@@ -465,6 +468,14 @@ func (w *Window) Shared() []SharedFolder {
 	return slices.Clone(w.shared)
 }
 
+// Phone is the name of the phone this browser is of, as the other window
+// last said it, "" for none: it says it to a phone's browser alone.
+func (w *Window) Phone() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.phone
+}
+
 // Waiting reports whether the other window last said this one waits
 // for its user to let it in, to a share that asks. It reaches nothing
 // meanwhile.
@@ -603,6 +614,7 @@ func (w *Window) watch() {
 				w.open, w.folders, w.machines, w.run, w.watchOnly = snap.Open, snap.Folders, snap.Machines, snap.Run, snap.Watch
 				w.name = Line(snap.Window)
 				w.waiting, w.whole, w.shared = snap.Waiting, snap.Whole, snap.Shared
+				w.phone = Line(snap.Phone)
 				w.gotList = true
 			}
 			w.mu.Unlock()

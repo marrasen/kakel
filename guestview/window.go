@@ -64,7 +64,7 @@ type windowPage struct {
 	// as the host's window, whole.
 	tabs    *widget.Themed
 	picture *picture
-	keys    *keyRow
+	keys    *KeyRow
 	veil    *veil
 	// windows moves between the host's windows where the panes stand one
 	// at a time, and win is the one they stand in then, -1 for none.
@@ -139,7 +139,15 @@ const settleFor = 250 * time.Millisecond
 func newWindowPage(p *page) *windowPage {
 	w := &windowPage{p: p, keymap: shortcuts(), panes: map[string]*paneView{}, closed: map[string]bool{}, follow: true, win: -1, text: textIn(p.cfg.TextSize)}
 	w.st, w.themes = p.st, p.st.Themes
-	w.bar, w.veil, w.keys = newBar(w), newVeil(w), newKeyRow(w)
+	w.bar, w.veil = newBar(w), newVeil(w)
+	w.keys = NewKeyRow()
+	w.keys.Target = func() KeyTarget {
+		if v, ok := w.panes[w.dock.Active()]; ok && v.term != nil {
+			return v.term
+		}
+		return nil
+	}
+	w.keys.OnTextSize = func(step float32, u *gunim.UI) { w.setText(w.text+step, u) }
 	w.windows = newSwitcher(w)
 	w.head = widget.NewFold(w.bar, true)
 	w.unfill = sideFold(iconButton(icon.Minimize, "Exit Full Screen", func(u *gunim.UI) { u.SetFullScreen(false) }), false)
@@ -213,6 +221,18 @@ func (w *windowPage) sized(u *gunim.UI) {
 	}
 }
 
+// updateKeys shows the row of keys while it is of use: a finger is at the
+// page, the guest may type, and a terminal has the keyboard. Where the host
+// sets the size, the text fills the pane at the size that fits the host's
+// screen, and the keys that size it do nothing.
+func (w *windowPage) updateKeys(u *gunim.UI) {
+	sizing := TextSizing{AtLeast: w.text <= leastText, AtMost: w.text >= mostText}
+	if t, ok := w.keys.Target().(*term); !ok || t.Fitted() {
+		sizing.Why = sizedBy(w.st.HostName)
+	}
+	w.keys.Update(w.p.touch && w.may(), sizing, u)
+}
+
 // textIn is size as the size of the terminals' text can be: the first
 // one for none.
 func textIn(size float32) float32 {
@@ -238,7 +258,7 @@ func (w *windowPage) setText(size float32, u *gunim.UI) {
 	if !w.pinch.on {
 		w.saveText()
 	}
-	w.keys.update(u)
+	w.updateKeys(u)
 }
 
 // saveText saves the size of the terminals' text on the device.
@@ -431,7 +451,7 @@ func (w *windowPage) update(st State, u *gunim.UI) {
 	w.bar.update(st, u)
 	w.retitle(u)
 	w.veil.update(st, u)
-	w.keys.update(u)
+	w.updateKeys(u)
 	u.Invalidate()
 }
 
@@ -825,7 +845,7 @@ func (w *windowPage) hint(v *paneView, u *gunim.UI) {
 // touched hears that a finger is at the page, or a mouse is again.
 func (w *windowPage) touched(u *gunim.UI) {
 	w.tabs.Use(w.tabsLook())
-	w.keys.update(u)
+	w.updateKeys(u)
 	w.narrows(u)
 }
 
@@ -867,7 +887,7 @@ func (w *windowPage) narrowIn(room geom.Size, th *theme.Live) (narrow, loose boo
 
 // Children implements [gunim.Composite].
 func (w *windowPage) Children() []gunim.Node {
-	return []gunim.Node{w.picture, w.keys.fold, w.head, w.veil, w.unfill, w.windows.fold}
+	return []gunim.Node{w.picture, w.keys.Node(), w.head, w.veil, w.unfill, w.windows.fold}
 }
 
 // fills follows the page filling the screen, or leaving it: the bar

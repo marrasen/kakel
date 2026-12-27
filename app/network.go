@@ -204,6 +204,8 @@ type NetworkState struct {
 	// while it is open.
 	Phones   []NetPhone
 	PhoneAdd *NetPhoneAdd
+	// KakelHubs are the hubs under Phones reach kakel through.
+	KakelHubs []NetKakelHub
 	// PhoneMap is where phones reach the kakels' ports, and OfferSSH how
 	// Share this computer's SSH stands.
 	PhoneMap NetPhoneMap
@@ -401,8 +403,11 @@ type netHere struct {
 	// pageGate, and pageWay its way in to Everything while way is.
 	page     pageDoor
 	pageOnce sync.Once
-	pageWay  *serve.Way
-	seen     map[string]time.Time
+	// pairs pairs a phone's browser while the last step of Add a phone, or
+	// of Show the codes again…, is open.
+	pairs   pagePairs
+	pageWay *serve.Way
+	seen    map[string]time.Time
 	// seenErr is the last failure to write seen.json, logged once.
 	seenErr string
 	// serveWhenIn says kakel -serve waits to be approved, to serve its
@@ -2139,7 +2144,7 @@ func (a *app) showNetwork() {
 		n.Ports, n.Offers = a.netPortsShown()
 		n.Serving = a.serving.server != nil
 		n.Keys = a.netKeysState()
-		n.Phones, n.PhoneAdd = a.phonesState(), a.phoneAddState()
+		n.Phones, n.PhoneAdd, n.KakelHubs = a.phonesState(), a.phoneAddState(), a.kakelHubsState()
 		n.PhoneMap, n.OfferSSH = a.phoneMapState(), a.offerSSHState()
 	}
 	if r := a.net.roster; r != nil {

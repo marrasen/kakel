@@ -51,6 +51,11 @@ type PhoneBody struct {
 	// it asks the relay for every name. One whose codes were made with
 	// them off asks it for none.
 	Names bool `json:"names,omitempty"`
+	// Kakel are the hubs' addresses for kakel on the phone that the
+	// phone's codes send into their tunnels, as they were shown last: a hub
+	// ticked since is missing, and the phone needs its code again. None in
+	// a record from before this was kept, or from an older kakel.
+	Kakel []netip.Addr `json:"kakel,omitempty"`
 }
 
 // PhoneSettingsBody is the body of the network's one phone settings
@@ -200,8 +205,8 @@ func phoneKeyText(key []byte) string { return base64.StdEncoding.EncodeToString(
 // writePhone writes the phone record for id, named name, whose key, with
 // the public half key, is kept here, and whose codes were made with names
 // on or off.
-func (m *Member) writePhone(id, name string, key []byte, names bool) error {
-	body, err := json.Marshal(PhoneBody{Phone: id, Name: name, KeptBy: m.Info.Device, Key: phoneKeyText(key), Names: names})
+func (m *Member) writePhone(id, name string, key []byte, names bool, kakel []netip.Addr) error {
+	body, err := json.Marshal(PhoneBody{Phone: id, Name: name, KeptBy: m.Info.Device, Key: phoneKeyText(key), Names: names, Kakel: kakel})
 	if err != nil {
 		return err
 	}
@@ -221,12 +226,12 @@ func (m *Member) RenamePhone(id, name string) error {
 }
 
 // PhoneCodesMade notes whether names were on as the phone's codes were
-// shown last.
-func (m *Member) PhoneCodesMade(id string, names bool) error {
+// shown last, and the hubs' addresses for kakel they hold.
+func (m *Member) PhoneCodesMade(id string, names bool, kakel []netip.Addr) error {
 	if err := m.phonesAdmin(); err != nil {
 		return err
 	}
-	return m.changePhoneRecord(id, func(b *PhoneBody) { b.Names = names })
+	return m.changePhoneRecord(id, func(b *PhoneBody) { b.Names, b.Kakel = names, slices.Clone(kakel) })
 }
 
 // KeepPhone says in the record of the phone id that this kakel keeps its
@@ -261,7 +266,7 @@ func (m *Member) KeepPhone(id string, key []byte, name string, made bool) (bool,
 	if CheckPhoneName(name) != nil {
 		name = "phone " + network.IDPrefix(id)
 	}
-	return true, m.writePhone(id, name, key, false)
+	return true, m.writePhone(id, name, key, false, nil)
 }
 
 // changePhoneRecord changes the record of the phone id, which must be in
@@ -279,7 +284,8 @@ func (m *Member) changePhoneRecord(id string, edit func(b *PhoneBody)) error {
 		return errors.New("the phone's name hasn't reached this kakel yet: try again once it has")
 	}
 	was := b
-	if edit(&b); b == was {
+	was.Kakel = slices.Clone(b.Kakel)
+	if edit(&b); sameJSON(b, was) {
 		return nil
 	}
 	body, err := json.Marshal(b)
@@ -287,6 +293,16 @@ func (m *Member) changePhoneRecord(id string, edit func(b *PhoneBody)) error {
 		return err
 	}
 	return m.WriteShared(id, network.KindPhone, body)
+}
+
+// kakelAddrs are the addresses of the hubs that show kakel now, as the codes
+// made from the roster held send into their tunnels.
+func (m *Member) kakelAddrs() []netip.Addr {
+	var out []netip.Addr
+	for _, h := range m.KakelHubs() {
+		out = append(out, h.Addr)
+	}
+	return out
 }
 
 // freePhoneAddr is the first address from 10.98.98.2 up that no phone in
@@ -335,6 +351,22 @@ func (m *Member) phoneNameFree(name, id string) error {
 // 10.98.98.0/24, and writes the phone's record, kept here, for the next
 // sync. It returns the phone as the roster has it.
 func (m *Member) AddPhone(ctx context.Context, admin ed25519.PrivateKey, id, name string, key []byte) (network.Phone, error) {
+	return m.AddPhoneWith(ctx, admin, id, name, key, PhoneWith{})
+}
+
+// PhoneWith is what Add a phone sets for kakel on the phone as it adds one:
+// all in the version that adds it, so that nothing is left half made.
+type PhoneWith struct {
+	// Kakel is the phone's entry, nil for a phone that doesn't open kakel
+	// in its browser. Only All, Devices and NoPIN are read.
+	Kakel *network.PhoneKakel
+	// Hubs are the relays, by Address, ticked to show kakel on the phones
+	// in the same version, as the first phone that opens kakel is added.
+	Hubs []string
+}
+
+// AddPhoneWith is AddPhone, with what with says for kakel on the phone.
+func (m *Member) AddPhoneWith(ctx context.Context, admin ed25519.PrivateKey, id, name string, key []byte, with PhoneWith) (network.Phone, error) {
 	if err := m.phonesAdmin(); err != nil {
 		return network.Phone{}, err
 	}
@@ -347,10 +379,25 @@ func (m *Member) AddPhone(ctx context.Context, admin ed25519.PrivateKey, id, nam
 	if !network.ValidID(id) {
 		return network.Phone{}, errors.New("a phone's ID is made with network.NewID")
 	}
+	var kakel *network.PhoneKakel
+	if k := with.Kakel; k != nil {
+		if len(k.Devices) > network.MostPhoneDevices {
+			return network.Phone{}, fmt.Errorf("a phone may use %d computers at most, not %d: choose all of them instead", network.MostPhoneDevices, len(k.Devices))
+		}
+		kakel = &network.PhoneKakel{All: k.All, NoPIN: k.NoPIN}
+		if !k.All {
+			for _, d := range k.Devices {
+				if !slices.Contains(kakel.Devices, d) {
+					kakel.Devices = append(kakel.Devices, d)
+				}
+			}
+		}
+	}
 	var added network.Phone
 	var names bool
+	var hubs []netip.Addr
 	_, err := m.changeRoster(ctx, admin, nil, func(next *network.Roster) (bool, error) {
-		names = next.PhoneNames
+		names, hubs = next.PhoneNames, nil
 		// Our own change, pushed on an earlier pass whose answer was
 		// lost, is already there.
 		if i := slices.IndexFunc(next.Phones, func(p network.Phone) bool { return p.ID == id }); i >= 0 {
@@ -373,14 +420,31 @@ func (m *Member) AddPhone(ctx context.Context, admin ed25519.PrivateKey, id, nam
 		if slices.ContainsFunc(next.Devices, func(d network.Device) bool { return network.IDPrefix(d.ID) == network.IDPrefix(id) }) {
 			return false, errors.New("a kakel has an ID like the phone's: try again")
 		}
-		added = network.Phone{ID: id, WireGuard: slices.Clone(key), Addr: addr}
+		added = network.Phone{ID: id, WireGuard: slices.Clone(key), Addr: addr, Kakel: kakel.Clone()}
+		var devices []string
+		if kakel != nil {
+			devices = kakel.Devices
+		}
+		for _, d := range devices {
+			if _, in := next.Device(d); !in {
+				return false, fmt.Errorf("computer %s is not in the network any more", network.IDPrefix(d))
+			}
+		}
+		for _, h := range with.Hubs {
+			if _, _, err := tickHub(next, h, true); err != nil {
+				return false, err
+			}
+		}
 		next.Phones = append(next.Phones, added)
+		for _, h := range next.LiveKakelHubs() {
+			hubs = append(hubs, h.Addr)
+		}
 		return true, nil
 	})
 	if err != nil {
 		return network.Phone{}, err
 	}
-	if err := m.writePhone(added.ID, name, key, names); err != nil {
+	if err := m.writePhone(added.ID, name, key, names, hubs); err != nil {
 		return added, fmt.Errorf("%s is in the network, but its name wasn't kept: %w", name, err)
 	}
 	return added, nil
@@ -496,7 +560,7 @@ func (m *Member) NewPhoneKey(ctx context.Context, admin ed25519.PrivateKey, id s
 	}); err != nil {
 		return err
 	}
-	if err := m.writePhone(id, name, key, names); err != nil {
+	if err := m.writePhone(id, name, key, names, m.kakelAddrs()); err != nil {
 		return fmt.Errorf("%s has its new key, but its record doesn't say this kakel keeps it yet: %w", name, err)
 	}
 	return nil

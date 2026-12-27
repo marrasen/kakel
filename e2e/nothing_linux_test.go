@@ -1347,7 +1347,10 @@ func (d *newcomer) phone() {
 	np := d.networkPane(l, d.lw)
 	d.click(l, np, at, "Add a phone…", named("button", "Add a phone…"))
 	d.asksNothing(l, at)
-	d.needs(l, np, at, "what the phone is for", saying("What should the phone be able to open?"))
+	// A phone for programs alone: None of the computers (#601), and the
+	// program picked in Other programs, which None opens.
+	d.needs(l, np, "#601", "the step Computers", saying("Which computers may this phone use?"))
+	d.click(l, np, "#601", "None", named("radio button", "None"))
 	d.click(l, np, at, portName+", to pick", checked(portName, false))
 	d.next(l, np, at)
 	p := &phones{day: d.day}

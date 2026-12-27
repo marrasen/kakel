@@ -224,6 +224,38 @@ func TestPhoneRowWords(t *testing.T) {
 	}
 }
 
+// A phone with kakel on it says what it may use first, by the hub it came
+// in through, as drawn; and says on its row that it is locked, unpaired, has
+// a WireGuard code from before its hub showed kakel, or may use a computer
+// whose kakel is too old.
+func TestPhoneRowSaysWhatItUses(t *testing.T) {
+	now := time.Now()
+	p := app.NetPhone{ID: "f1", Name: "pixel", Known: true, Here: true, Status: true, Through: "home", Handshake: now.Add(-2*time.Minute - 5*time.Second), Uses: "all your computers"}
+	if got := phoneUsesWords(p, now); got != "all your computers · via home · 2 min ago" {
+		t.Errorf("%q", got)
+	}
+	p.Uses, p.Handshake, p.Through = "laptop and nas", time.Time{}, ""
+	if got := phoneUsesWords(p, now); got != "laptop and nas · never connected" {
+		t.Errorf("%q", got)
+	}
+	p.Kakel = true
+	for _, c := range []struct {
+		edit func(*app.NetPhone)
+		says string
+	}{
+		{func(p *app.NetPhone) { p.Locked = true }, "Choose Unlock from its menu"},
+		{func(p *app.NetPhone) { p.Unpaired = true }, "kakel isn't paired with its browser yet"},
+		{func(p *app.NetPhone) { p.OldCode = []string{"home"} }, "doesn't lead to kakel through home yet"},
+		{func(p *app.NetPhone) { p.Old = []string{"nas"} }, "kakel on nas is too old to be used from the phone"},
+	} {
+		q := p
+		c.edit(&q)
+		if note, _ := phoneNoteWords(q); !strings.Contains(note, c.says) {
+			t.Errorf("%+v: %q", q, note)
+		}
+	}
+}
+
 // The row's words and its dot fade from one state to the next, its line of
 // trouble grows in, and the tooltip says where the phone comes from.
 func TestPhoneRowFades(t *testing.T) {
@@ -278,8 +310,9 @@ func TestPhoneRowFades(t *testing.T) {
 	}
 }
 
-// A phone's menu: its codes only where its key is, and elsewhere where
-// that is. A server has no menu.
+// A phone's menu: what it can use, its codes only where its key is and
+// elsewhere where that is, and Unlock only while it is locked. A server
+// has no menu.
 func TestPhoneMenu(t *testing.T) {
 	admin := app.NetworkState{Admin: true}
 	p := app.NetPhone{ID: "f1", Name: "pixel", Known: true, Here: true, KeptBy: "laptop"}
@@ -292,13 +325,19 @@ func TestPhoneMenu(t *testing.T) {
 		dead bool
 	}{{p, "Show the codes again…", false}, {elsewhere, "pixel's codes are on laptop", true}, {lost, "pixel's codes are lost", true}} {
 		items, does := phoneMenu(c.p, admin)
-		if len(items) != 4 || len(does) != 4 || items[1].Label != c.says || items[1].Disabled != c.dead || items[2].Disabled || !items[3].Danger {
+		if len(items) != 5 || len(does) != 5 || items[0].Label != "What it can use…" || items[2].Label != c.says || items[2].Disabled != c.dead || items[3].Disabled || !items[4].Danger {
 			t.Errorf("%+v: %+v", c.p, items)
 		}
-		if does[0] != (app.NetworkPhoneRename{ID: "f1"}) || does[1] != (app.NetworkPhoneCodes{ID: "f1"}) ||
-			does[2] != (app.NetworkPhoneNewKey{ID: "f1"}) || does[3] != (app.NetworkPhoneRemove{ID: "f1"}) {
+		if does[0] != (app.NetworkPhoneUse{ID: "f1"}) || does[1] != (app.NetworkPhoneRename{ID: "f1"}) || does[2] != (app.NetworkPhoneCodes{ID: "f1"}) ||
+			does[3] != (app.NetworkPhoneNewKey{ID: "f1"}) || does[4] != (app.NetworkPhoneRemove{ID: "f1"}) {
 			t.Errorf("the items do %+v", does)
 		}
+	}
+	locked := p
+	locked.Locked = true
+	items, does := phoneMenu(locked, admin)
+	if len(items) != 6 || items[4].Label != "Unlock" || does[4] != (app.NetworkPhoneUnlock{ID: "f1"}) {
+		t.Errorf("a locked phone's menu: %+v", items)
 	}
 	if items, _ := phoneMenu(p, app.NetworkState{}); items != nil {
 		t.Error("a server has a menu")
@@ -328,28 +367,39 @@ func TestPhoneCodeWords(t *testing.T) {
 	}
 }
 
-// What the phone is for is a tick for each port and a field for one more:
-// Next sends those ticked and the port typed, and the name's step after
-// it has Back.
+// What the phone is for sits in Other programs on the step Computers,
+// open with None: a tick for each port and a field for one more. Next
+// sends the choice, those ticked and the port typed, and the name's step
+// after it has Back.
 func TestAddAPhoneAsksWhatItIsFor(t *testing.T) {
 	win, _, publish := windowStageOf(t, geom.Sz(1000, 900))
 	st := phonesState()
-	steps := []app.NetPhoneStep{{Label: "Programs"}, {Label: "Name"}, {Label: "home", Code: true}, {Label: "Start page"}}
-	st.Network.PhoneAdd = &app.NetPhoneAdd{Seq: 1, Title: "Add a phone", Steps: steps, For: &app.NetPhoneFor{Ports: []app.NetPhoneForPort{
-		{Kakel: "d1", Port: "T3 Code", Label: "T3 Code on laptop", Where: "127.0.0.1:3773"},
-		{Kakel: "d2", Port: "SSH", Label: "SSH on cabin", Where: "127.0.0.1:22", SSH: true}}}}
+	steps := []app.NetPhoneStep{{Label: "Computers"}, {Label: "Name"}, {Label: "home", Code: true}, {Label: "Start page"}}
+	st.Network.PhoneAdd = &app.NetPhoneAdd{Seq: 1, Title: "Add a phone", Steps: steps,
+		Use: &app.NetPhoneUse{Use: app.NetUseNone, PIN: true, Computers: []app.NetPhoneComputer{{ID: "d1", Name: "laptop", Here: true}}},
+		For: &app.NetPhoneFor{Ports: []app.NetPhoneForPort{
+			{Kakel: "d1", Port: "T3 Code", Label: "T3 Code on laptop", Where: "127.0.0.1:3773"},
+			{Kakel: "d2", Port: "SSH", Label: "SSH on cabin", Where: "127.0.0.1:22", SSH: true}}}}
 	publish(st)
 	settle()
 	tab := win.settings.network
 	var boxes []*widget.Checkbox
 	var field *widget.TextField
+	var section *widget.Section
 	buttons := map[string]*widget.Button{}
 	look := func() {
-		boxes, field, buttons = nil, nil, map[string]*widget.Button{}
+		boxes, field, section, buttons = nil, nil, nil, map[string]*widget.Button{}
 		walkNodes(tab.pages, func(n gunim.Node) {
 			switch w := n.(type) {
+			case *widget.Section:
+				if section == nil && w.Title == "Other programs, such as T3 Code" {
+					section = w
+				}
 			case *widget.Checkbox:
-				boxes = append(boxes, w)
+				// The ports' ticks, not the PIN's nor the computers'.
+				if strings.HasPrefix(w.Detail, "At ") {
+					boxes = append(boxes, w)
+				}
 			case *widget.TextField:
 				if field == nil {
 					field = w
@@ -360,15 +410,16 @@ func TestAddAPhoneAsksWhatItIsFor(t *testing.T) {
 		})
 	}
 	look()
+	if section == nil || !section.Open() {
+		t.Fatal("Other programs is shut with None")
+	}
 	if len(boxes) != 2 || boxes[0].Label != "T3 Code on laptop" || boxes[1].Detail != "At 127.0.0.1:22 there. The phone needs an SSH app for it." {
 		t.Fatalf("the ticks are %d", len(boxes))
 	}
 	if boxes[0].Checked() || boxes[1].Checked() {
 		t.Fatal("a port is ticked before it is picked")
 	}
-	if lastUI.Focused() != boxes[0] {
-		t.Fatal("the keyboard isn't at the first tick")
-	}
+	lastUI.Focus(boxes[0])
 	labels := map[string]bool{}
 	var nothing *widget.Fold
 	walkNodes(tab.pages, func(n gunim.Node) {
@@ -420,7 +471,7 @@ func TestAddAPhoneAsksWhatItIsFor(t *testing.T) {
 		t.Fatal("there is no Next")
 	}
 	got, ok := next.OnClick(lastUI).(app.NetworkPhoneFor)
-	if !ok || !slices.Equal(got.Picked, []app.NetPhonePick{{Kakel: "d2", Port: "SSH"}}) || got.Other != "8080" {
+	if !ok || got.Use != app.NetUseNone || !got.PIN || !slices.Equal(got.Picked, []app.NetPhonePick{{Kakel: "d2", Port: "SSH"}}) || got.Other != "8080" {
 		t.Fatalf("Next sends %+v", got)
 	}
 	steps[0].Done = true

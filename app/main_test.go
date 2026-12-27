@@ -36,6 +36,10 @@ func TestMain(m *testing.M) {
 	joinAskEvery = 200 * time.Millisecond
 	unhurried.Off = true
 	pickHubPort = testHubPort
+	// The tests from before the step Computers add phones that open the
+	// programs alone, as phones did then. Those of kakel on the phone
+	// start with what Add a phone starts with (phoneUseKakel).
+	phoneUseStart = func() phoneUse { return phoneUse{kind: NetUseNone, pin: true} }
 	testhome.Main(m)
 }
 

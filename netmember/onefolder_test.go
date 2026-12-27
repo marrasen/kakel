@@ -239,7 +239,7 @@ func TestAKakelWritesNothingOverAnotherFolder(t *testing.T) {
 // either, nothing is deleted, as it may be the latest.
 func TestADeviceRecordSealedWithANewerKeyIsSettledToo(t *testing.T) {
 	h := newHubHome(t)
-	body, err := json.Marshal(DeviceBody{Name: "laptop", Network: "Home"})
+	body, err := json.Marshal(DeviceBody{Name: "laptop", Network: "Home", Page: PageKakel})
 	if err != nil {
 		t.Fatal(err)
 	}
