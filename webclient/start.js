@@ -29,17 +29,22 @@
   // once all of it came, so how far it has come can't be shown then.
   var sums = {};
   // whole says the client comes all at once, as the page can't show how
-  // far it has come: it says so after slowAfter, and stops after stillFor.
-  var whole = false, slowAfter = 15000;
+  // far it has come. It says the network is slow after slowAfter, and
+  // after stillAfter that it is still coming, with Retry beside: the
+  // download goes on meanwhile, and the page opens if it arrives. A test
+  // may set both shorter, in window.kakelLoadTimes.
+  var times = window.kakelLoadTimes || {};
+  var whole = false, slowAfter = times.slow || 15000, stillAfter = times.still || 60000;
   var sumsMeta = document.querySelector('meta[name="kakel-files"]');
   if (sumsMeta) {
     try { sums = JSON.parse(sumsMeta.content) || {}; } catch (e) { sums = {}; }
     if (sums["client.wasm"]) {
-      // Nothing moves until all of it came. The bar is busy meanwhile,
-      // the page says when it is slow, and a minute is long enough to
-      // say it failed and offer to retry.
+      // Nothing moves until all of it came. The bar is busy meanwhile, and
+      // the hub's own limit on a download is the one there is: on a slow
+      // network all of it may take minutes.
       size = 0;
       whole = true;
+      stillFor = 20 * 60000;
     }
   }
 
@@ -52,9 +57,12 @@
   var memory = { title: "Not enough memory", text: "Close other tabs, then retry.", retry: reload };
   var stopped = { title: "kakel stopped", text: "An error closed it.", retry: reload };
   var slowSays = "The network is slow. kakel opens once all of it has arrived.";
-  var tooSlow = { title: "Download too slow", text: "Check the network, then retry.", retry: load };
+  var stillSays = "Still coming. kakel opens once all of it has arrived. Retry starts the download again.";
 
-  var failed = null, turning = 0, asked = 0, breathing = 0;
+  // offered is what Retry does while the client is still on its way, and
+  // tries counts the downloads started, so that one given up on says
+  // nothing.
+  var failed = null, turning = 0, asked = 0, breathing = 0, offered = null, tries = 0;
 
   function reload() { location.reload(); }
 
@@ -103,6 +111,7 @@
 
   // loading says the client is on its way.
   function loading() {
+    offered = null;
     body.classList.remove("failed", "again");
     body.classList.add("waiting");
     title.textContent = "Loading";
@@ -141,6 +150,15 @@
   }
 
   retry.addEventListener("click", function () {
+    if (offered) {
+      var restart = offered;
+      offered = null;
+      turn(function () {
+        loading();
+        restart();
+      });
+      return;
+    }
     var again = failed && failed.retry;
     if (!again) return;
     failed = null;
@@ -167,19 +185,34 @@
   // program downloads and compiles the client.
   function program() {
     var quit = window.AbortController ? new AbortController() : null;
-    var timer = 0, broke = null, got = 0, slow = 0;
+    var timer = 0, broke = null, got = 0, slow = 0, still = 0, mine = tries;
     function moved() {
       clearTimeout(timer);
-      timer = setTimeout(function () {
-        if (whole) broke = tooSlow;
-        if (quit) quit.abort();
-      }, stillFor);
+      timer = setTimeout(function () { if (quit) quit.abort(); }, stillFor);
+    }
+    // waited clears what is said while it waits, once it is over.
+    function waited() {
+      clearTimeout(slow);
+      clearTimeout(still);
+      if (mine === tries) offered = null;
     }
     moved();
     if (whole) {
       slow = setTimeout(function () {
-        if (!failed && body.classList.contains("waiting")) turn(function () { text.textContent = slowSays; });
+        if (!failed && mine === tries && body.classList.contains("waiting")) turn(function () { text.textContent = slowSays; });
       }, slowAfter);
+      still = setTimeout(function () {
+        if (failed || mine !== tries || !body.classList.contains("waiting")) return;
+        // Retry starts again from nothing; this one goes on until then.
+        offered = function () {
+          if (quit) quit.abort();
+          load();
+        };
+        turn(function () {
+          text.textContent = stillSays;
+          body.classList.add("again");
+        });
+      }, stillAfter);
     }
     var how = quit ? { signal: quit.signal } : {};
     if (sums["client.wasm"]) how.integrity = sums["client.wasm"];
@@ -189,9 +222,9 @@
         asked++;
         drop(r);
         var after = Math.min(Number(r.headers.get("Retry-After")) || 3, 10);
-        return new Promise(function (done) { setTimeout(done, after * 1000); }).then(function () { clearTimeout(timer); clearTimeout(slow); return program(); });
+        return new Promise(function (done) { setTimeout(done, after * 1000); }).then(function () { clearTimeout(timer); waited(); return program(); });
       }
-      clearTimeout(slow);
+      waited();
       if (!r.ok) return refused(r);
       var from = r.body.getReader();
       // The same bytes, counted on their way to the compiler.
@@ -224,7 +257,7 @@
         : wasm.arrayBuffer().then(function (b) { return WebAssembly.compile(b); });
     }).catch(function (err) {
       clearTimeout(timer);
-      clearTimeout(slow);
+      waited();
       throw problemOf(err, broke || (err instanceof WebAssembly.CompileError ? old : tooLarge(err) ? memory : lost));
     });
   }
@@ -284,7 +317,13 @@
   // load loads the client and runs it.
   function load() {
     asked = 0;
-    script().then(program).then(run).catch(function (err) { fail(problemOf(err, stopped)); });
+    var mine = ++tries;
+    script().then(program).then(function (module) {
+      if (mine === tries) return run(module);
+    }).catch(function (err) {
+      // A download given up on for a new one says nothing.
+      if (mine === tries) fail(problemOf(err, stopped));
+    });
   }
 
   loading();

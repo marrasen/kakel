@@ -441,7 +441,7 @@ func (f *flow) make(now time.Time) {
 		if st, ok := errors.AsType[*phoneconn.HubStatusError](v.Hub.Err); ok && st.Status == 403 {
 			f.st.Hub, f.st.HubSays = hubNotTitle, hubNotSays
 		} else {
-			f.st.Hub, f.st.HubSays = hubTitle, hubSays(phone)
+			f.st.Hub, f.st.HubSays = hubTitle, hubSays
 		}
 	}
 	f.st.Note = ""

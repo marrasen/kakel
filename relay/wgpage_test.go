@@ -896,6 +896,32 @@ type phoneProxy struct {
 	addr string
 	mu   sync.Mutex
 	seen []string
+	// wasmRate, bytes a second, sends the web client as slowly as a slow
+	// network does; 0 sends it as fast as it comes.
+	wasmRate int
+}
+
+// slowWasm has the proxy send the web client at rate bytes a second, 0 for
+// as fast as it comes.
+func (p *phoneProxy) slowWasm(rate int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.wasmRate = rate
+}
+
+// paced is a body read no faster than rate bytes a second.
+type paced struct {
+	io.ReadCloser
+	rate int
+}
+
+func (b *paced) Read(p []byte) (int, error) {
+	if len(p) > 16<<10 {
+		p = p[:16<<10]
+	}
+	n, err := b.ReadCloser.Read(p)
+	time.Sleep(time.Duration(n) * time.Second / time.Duration(b.rate))
+	return n, err
 }
 
 func newPhoneProxy(t *testing.T, ph *wgphone.Phone) *phoneProxy {
@@ -911,6 +937,15 @@ func newPhoneProxy(t *testing.T, ph *wgphone.Phone) *phoneProxy {
 		}},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			http.Error(w, err.Error(), http.StatusBadGateway)
+		},
+		ModifyResponse: func(resp *http.Response) error {
+			p.mu.Lock()
+			rate := p.wasmRate
+			p.mu.Unlock()
+			if rate > 0 && strings.HasSuffix(resp.Request.URL.Path, "/client.wasm") {
+				resp.Body = &paced{ReadCloser: resp.Body, rate: rate}
+			}
+			return nil
 		},
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")

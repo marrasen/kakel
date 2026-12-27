@@ -1105,7 +1105,11 @@ doesn't show kakel to this phone now.* A stream another page opened:
 
 The page itself (`phoneview/words.go`). Each line names the computer and
 the phone, *pixel* here, which is *this phone* until a computer says it.
-A computer whose name the page doesn't know yet is *Computer 1a2b3c…*.
+A computer whose name the page doesn't know yet is *Computer 1e493c…*,
+six hex digits of its ID, and *it* in the words under that: *It hasn't
+heard of this browser yet. It will in a minute.*, *Update kakel there to
+use it from here.*, *Everything is off there. Turn it on in its Settings
+› Network to use it from here.*
 
 - The list: *Your computers*, a card for each, with its terminals and
   *New terminal*. While none has come: *Looking for your computers…*;
@@ -1126,12 +1130,12 @@ A computer whose name the page doesn't know yet is *Computer 1a2b3c…*.
   a PIN to be chosen.*; *This browser isn't paired with desk.*; *desk
   hasn't heard of this browser yet. It will in a minute.*; *desk refused
   this code: it was used, or has expired.*; *desk couldn't save the
-  pairing. Try again.*; *Connection lost. Trying
-  again…*; *Not connected, as this phone has as many open as it may.*
+  pairing. Try again.*; *Connection lost. Trying again…*; *Not connected, as this phone has as many open as it may.*
   Its links: `Type the PIN`, `Retry`, `Connect`.
 - The hub: *The hub doesn't answer*, *kakel opens on the phone only while
-  WireGuard is on and the hub is on. Open the WireGuard app and turn pixel
-  on. Trying again…*; *This hub doesn't show kakel to this phone now*,
+  WireGuard and the hub are on. Open the WireGuard app and turn on the
+  tunnel to your hub. Trying again…* (the tunnel is named after the hub,
+  whose name the page doesn't know); *This hub doesn't show kakel to this phone now*,
   *On a laptop or desktop, tick it under Settings › Network › Phones
   reach kakel through.*
 - Storage refused: *This browser keeps nothing for this page, so it
@@ -1143,15 +1147,15 @@ A computer whose name the page doesn't know yet is *Computer 1a2b3c…*.
   many wrong PINs. Unlock it on a laptop or desktop: Phones › pixel › ⋯ ›
   Unlock.*; *Checking the PIN…*. The link *Forgot the PIN?* opens *On one
   of your laptops or desktops, open Settings › Network, find pixel under
-  Phones and choose ⋯ › Show the codes again…. You choose a new PIN with
-  the second code.*
+  Phones, and choose Show the codes again… from its ⋯ menu. You choose a
+  new PIN with the second code.*
 - Pairing: *Choose a PIN*, *Six digits. Each time kakel opens on this
   phone, it asks for them.*, then *The same PIN again*; two that differ:
   *The PINs differ. Choose one again.* A browser no computer knows: *This
   browser isn't paired*, *This browser isn't paired with your computers.
   On one of your laptops or desktops, open Settings › Network, find pixel
-  under Phones and choose ⋯ › Show the codes again… and scan the second
-  code with this phone's camera.* A code used or closed: *This code was
+  under Phones, and choose Show the codes again… from its ⋯ menu and scan
+  the second code with this phone's camera.* A code used or closed: *This code was
   used, or has expired*, with the same, and *A code works only while its
   step is open.*
 - A terminal, under its title and ←: *Opening…*; *Connection lost.
@@ -1161,8 +1165,9 @@ A computer whose name the page doesn't know yet is *Computer 1a2b3c…*.
   the terminal*.
 - Loading the page, where it comes all at once: the busy bar, then after
   15 seconds *The network is slow. kakel opens once all of it has
-  arrived.*, and after a minute *Download too slow*, *Check the network,
-  then retry.* with `Retry`.
+  arrived.*, and after a minute *Still coming. kakel opens once all of it
+  has arrived. Retry starts the download again.* with `Retry` beside it.
+  The download goes on meanwhile, up to the hub's 20 minutes.
 
 ## Command titles
 

@@ -38,7 +38,7 @@ func unlockAt(phone string) string {
 // codesAt is where a laptop or desktop shows the phone's codes again.
 func codesAt(phone string) string {
 	return "On one of your laptops or desktops, open Settings › Network, find " + phoneOr(phone) +
-		" under Phones and choose ⋯ › Show the codes again…"
+		" under Phones, and choose Show the codes again… from its ⋯ menu"
 }
 
 // The PIN's screen.
@@ -121,11 +121,9 @@ func noneSays(phone string) string {
 		" may use: Settings › Network › Phones › " + phoneOr(phone) + " › ⋯ › What it can use…"
 }
 
-// hubSays is a hub that stopped answering the page.
-func hubSays(phone string) string {
-	return "kakel opens on the phone only while WireGuard is on and the hub is on. Open the WireGuard app and turn " +
-		phoneOr(phone) + " on. Trying again…"
-}
+// hubSays is a hub that stopped answering the page. The tunnel is named
+// after the hub, whose name the page doesn't know.
+const hubSays = "kakel opens on the phone only while WireGuard and the hub are on. Open the WireGuard app and turn on the tunnel to your hub. Trying again…"
 
 // hubNotSays is a hub that refuses the page.
 const hubNotSays = "On a laptop or desktop, tick it under Settings › Network › Phones reach kakel through."
@@ -139,13 +137,23 @@ func nameOf(c phoneconn.Computer) string {
 	if c.Name != "" {
 		return c.Name
 	}
-	return "Computer " + strings.TrimSuffix(network.IDPrefix(c.ID), "…") + "…"
+	id := strings.TrimSuffix(network.IDPrefix(c.ID), "…")
+	if len(id) > 6 {
+		id = id[:6]
+	}
+	return "Computer " + id + "…"
 }
 
 // says is what the list says of computer c, named name, at now, "" for
 // nothing: it is open.
 func says(c phoneconn.Computer, name, phone string, now time.Time) string {
 	s := c.State
+	// A computer with no name of its own is "it": the card's head names
+	// it already, and once is enough.
+	who, whom, at := name, name, "on "+name
+	if c.Name == "" {
+		who, whom, at = "It", "it", "there"
+	}
 	switch s.Kind {
 	case phoneconn.Open:
 		return ""
@@ -157,21 +165,24 @@ func says(c phoneconn.Computer, name, phone string, now time.Time) string {
 		}
 		return "Not reached since " + seenAt(s.Seen, now) + ". Is it on, with kakel running?"
 	case phoneconn.Old, phoneconn.OtherVersion:
-		return "Update kakel on " + name + " to use it from here."
+		return "Update kakel " + at + " to use it from here."
 	case phoneconn.NotAllowed:
-		return name + " doesn't let " + phoneOr(phone) + " in now. On a laptop or desktop, check that " + phoneOr(phone) +
+		return who + " doesn't let " + phoneOr(phone) + " in now. On a laptop or desktop, check that " + phoneOr(phone) +
 			" may use it, under Settings › Network › Phones › " + phoneOr(phone) + " › ⋯ › What it can use…, and that this hub is ticked under Phones reach kakel through."
 	case phoneconn.Behind:
-		return name + " hasn't heard of " + phoneOr(phone) + " yet. It will once it has been online for a minute."
+		return who + " hasn't heard of " + phoneOr(phone) + " yet. It will once it has been online for a minute."
 	case phoneconn.EverythingOff:
+		if c.Name == "" {
+			return "Everything is off there. Turn it on in its Settings › Network to use it from here."
+		}
 		return "Everything is off on " + name + ". Turn it on there, in Settings › Network, to use it from here."
 	case phoneconn.Busy:
-		return name + " is busy with other phones' connections. Trying again…"
+		return who + " is busy with other phones' connections. Trying again…"
 	case phoneconn.AsksPIN:
 		if s.Wrong {
 			return wrongPIN(s.Tries)
 		}
-		return name + " asks for the PIN."
+		return who + " asks for the PIN."
 	case phoneconn.Wait:
 		return waitSays(phone, s.Until.Sub(now))
 	case phoneconn.Locked:
@@ -179,15 +190,15 @@ func says(c phoneconn.Computer, name, phone string, now time.Time) string {
 	case phoneconn.Unpaired:
 		switch {
 		case s.Soon:
-			return name + " hasn't heard of this browser yet. It will in a minute."
+			return who + " hasn't heard of this browser yet. It will in a minute."
 		case s.Wrong:
-			return name + " refused this code: it was used, or has expired."
+			return who + " refused this code: it was used, or has expired."
 		}
-		return "This browser isn't paired with " + name + "."
+		return "This browser isn't paired with " + whom + "."
 	case phoneconn.ChoosePIN:
-		return name + " asks for a PIN to be chosen."
+		return who + " asks for a PIN to be chosen."
 	case phoneconn.Failed:
-		return name + " couldn't save the pairing. Try again."
+		return who + " couldn't save the pairing. Try again."
 	case phoneconn.Lost:
 		return "Connection lost. Trying again…"
 	case phoneconn.Resting:
