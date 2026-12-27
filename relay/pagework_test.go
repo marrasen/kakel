@@ -201,7 +201,8 @@ func TestKakelsPageWorkedInChrome(t *testing.T) {
 	workShot(t, r, "dark-list")
 	tapNamed(t, r, "~")
 	r.Await("the terminal working", `kakelPhone.view().term.working === true`, longPage)
-	time.Sleep(300 * time.Millisecond)
+	// Taken over again, it shows the screen as it stands, not an empty one.
+	r.Await("the terminal's text", `(kakelGuest.screen(kakelPhone.view().term.key) || "").includes("this is ~ on ")`, longPage)
 	workShot(t, r, "dark-terminal")
 
 	for _, page := range []*webtest.Page{p, q, r} {

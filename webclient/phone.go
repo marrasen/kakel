@@ -67,7 +67,8 @@ func showPhone(ctx context.Context, w *gunim.Window, th look.Themed) error {
 			// Its own convenience, with nothing lost where it is not kept.
 			_ = store("localStorage", phoneTextKey, strconv.FormatFloat(float64(size), 'g', -1, 32))
 		},
-		Drawn: drawn,
+		Drawn:  drawn,
+		Shells: shells,
 		OnState: func(st phoneview.State) {
 			shownPhone(conns.View(), conns, st)
 		},

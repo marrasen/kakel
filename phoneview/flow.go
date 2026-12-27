@@ -49,6 +49,9 @@ type Config struct {
 	// state the page shows.
 	Drawn   func()
 	OnState func(State)
+	// Shells holds the terminal's shell by its State.Term.Key, for a
+	// test build to read what it shows; nil for one of the page's own.
+	Shells *screen.Shells
 }
 
 // The intents of the view.
@@ -98,7 +101,11 @@ func Run(ctx context.Context, w *gunim.Window, cfg Config) error {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	f := &flow{cfg: cfg, ctx: ctx, conns: cfg.Conns, c: w.Client(), shells: screen.NewShells(),
+	shells := cfg.Shells
+	if shells == nil {
+		shells = screen.NewShells()
+	}
+	f := &flow{cfg: cfg, ctx: ctx, conns: cfg.Conns, c: w.Client(), shells: shells,
 		posts: make(chan func(), 16), wrote: make(chan struct{}, 1), secret: cfg.Secret}
 	f.st.TextSize = textIn(cfg.TextSize)
 	defer f.closeTerm()

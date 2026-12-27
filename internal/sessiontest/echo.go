@@ -24,7 +24,13 @@ type Echo struct {
 	// is passed on to them.
 	holder  *Held
 	pumping bool
+	// shown is the last of what it printed, for the next to take it over.
+	shown []byte
 }
+
+// shownMost is how much of what an Echo printed is kept for the next to
+// take it over: more than a test's screen holds.
+const shownMost = 64 << 10
 
 // NewEcho is an Echo that prints first, and then prompt.
 func NewEcho(first, prompt string) *Echo {
@@ -96,12 +102,16 @@ func (s *Echo) Size() (cols, rows int) {
 // Done is closed as the session is.
 func (s *Echo) Done() <-chan struct{} { return s.done }
 
-// Hold is e taken over from elsewhere, as a pane of kakel's is: what its
-// program prints goes to the one who took it last, and closing it lets
-// go of it, with the program running on.
+// Hold is e taken over from elsewhere, as a pane of kakel's is: the one
+// who takes it is given what it printed before, as kakel gives the
+// screen as it stands, then what it prints goes to the one who took it
+// last, and closing it lets go of it, with the program running on.
 func Hold(e *Echo) *Held {
 	h := &Held{prog: e, out: make(chan []byte, 64), done: make(chan struct{})}
 	e.mu.Lock()
+	if len(e.shown) > 0 {
+		h.out <- append([]byte(nil), e.shown...)
+	}
 	e.holder = h
 	pumping := e.pumping
 	e.pumping = true
@@ -120,7 +130,14 @@ func (s *Echo) pump() {
 		if err != nil {
 			return
 		}
+		// Kept for the next to take it over, and passed to the one who
+		// holds it now: one taking it over after this lock has it in
+		// what was printed before.
 		s.mu.Lock()
+		s.shown = append(s.shown, buf[:n]...)
+		if over := len(s.shown) - shownMost; over > 0 {
+			s.shown = s.shown[over:]
+		}
 		to := s.holder
 		s.mu.Unlock()
 		if to == nil {

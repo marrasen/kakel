@@ -53,7 +53,7 @@ func init() {
 			}
 			term := map[string]any{}
 			if st.Term != nil {
-				term = map[string]any{"title": st.Term.Title, "says": st.Term.Says, "working": st.Term.Working}
+				term = map[string]any{"title": st.Term.Title, "says": st.Term.Says, "working": st.Term.Working, "key": st.Term.Key}
 			}
 			return map[string]any{"computers": out, "kept": now.KeyKept, "inSight": now.InSight,
 				"screen": []string{"list", "pin", "unpaired"}[st.Screen], "pinSays": st.PIN.Says, "pinMode": int(st.PIN.Mode),
